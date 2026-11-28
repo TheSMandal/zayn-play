@@ -141,7 +141,6 @@ class EngineStore(private val context: Context) {
             // and can never be written again (no UI writes it).
             "appLang" to "English",
             "media" to listOf("Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA", "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music", "AudioBook", "CustomMedia", "Audio", "Podcast", "Video"),
-            "pinLock" to false,
             "updNotify" to true,
             "plugAutoUpd" to true,
             "backupFreq" to "weekly",
@@ -160,6 +159,11 @@ class EngineStore(private val context: Context) {
             // (v1.0.18 P17-25) Setup profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
+            // (v2.1.1) Profile photo, persisted as a downscaled JPEG
+            // data URL (max ~256px, written by the setup/profile editor).
+            // Without a key the setup upload was in-memory only and the
+            // photo was lost on finish — the V2.1.1 profile fix.
+            "profilePhoto" to "",
             // (v1.0.18 P16-09) Primary colour, persisted (was
             // localStorage-only, lost on restore/clear-data).
             "primaryColor" to "#e8261c",
@@ -252,7 +256,6 @@ class EngineStore(private val context: Context) {
             "rowCW" to { v -> isBool(v) },
             "appLang" to { v -> v is String && v in APP_LANGS_11 },
             "media" to { v -> isStringList(v, MEDIA_TYPES) },
-            "pinLock" to { v -> isBool(v) },
             "updNotify" to { v -> isBool(v) },
             "plugAutoUpd" to { v -> isBool(v) },
             "backupFreq" to { v -> isPick(v, "never", "daily", "weekly", "monthly") },
@@ -266,6 +269,7 @@ class EngineStore(private val context: Context) {
             },
             "profileName" to { v -> v is String && v.length <= 40 },
             "profileBg" to { v -> v is String && v.length <= 200 },
+            "profilePhoto" to { v -> v is String && v.length <= 200_000 },
             "primaryColor" to { v -> v is String && Regex("^#[0-9a-fA-F]{6}$").matches(v) },
             "lastBackup" to { v -> v is String },
             "benene" to { v -> v is Number && v.toInt() >= 0 },
@@ -698,17 +702,12 @@ class EngineStore(private val context: Context) {
 
     fun accountsMap(): JSONObject = secure.accountsMap()
 
-    // (v1.0.29 item 5) 4-digit PIN lock: the hash + salt live in the
-    // encrypted store (ZaynSecureStore); the setting flag above is
-    // the ordinary ON/OFF switch. A stale stored old-lock key is
-    // never read — settingsSnapshot only emits SETTING_DEFAULTS
-    // keys and setSetting rejects unknown keys, so the old flag
-    // simply stays dead. Phones upgrading with the old lock ON get
-    // pinLock=false (the default) and set a PIN once.
-    fun pinHas(): Boolean = secure.pinHas()
-    fun pinSet(pin: String): Boolean = secure.pinSet(pin)
-    fun pinVerify(pin: String): Boolean = secure.pinVerify(pin)
-    fun pinClear() = secure.pinClear()
+    // (v2.1.1) PIN lock REMOVED: the lock setting and its four
+    // bridge methods are gone. A stale stored lock value is never
+    // read — settingsSnapshot only emits SETTING_DEFAULTS keys and
+    // setSetting rejects unknown keys, so the old flag simply stays
+    // dead. A stored lock hash in the encrypted store is inert and
+    // never consulted.
 
     // ---- custom sites (Room, P17-23) ----
 
