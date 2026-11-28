@@ -100,12 +100,13 @@ class EngineStore(private val context: Context) {
             // (v1.0.24 G ITEM 2 refinement) Saved aspect ratio:
             // the ratio Samim sets once stays set across restarts.
             "aspectRatio" to "fill",
-            "audio1" to "English",
+            "audio1" to "हिन्दी",
             "audio2" to "বাংলা",
-            // (v1.0.19 REQ1) Third audio language. Default "none": no
-            // third preference until the user picks one, so ranking
-            // with only audio1/audio2 set is byte-identical to before.
-            "audio3" to "none",
+            // (v1.0.19 REQ1) Third audio language. (v1.0.27) Default
+            // is "English", not "none": Hindi first, Bangla second,
+            // English third. A user-picked "none" still means no
+            // third preference (see the audio3 validator below).
+            "audio3" to "English",
             "timeout" to "30s",
             "reuse" to true,
             "reuseDur" to "24h",
