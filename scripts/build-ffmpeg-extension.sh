@@ -137,9 +137,28 @@ echo "Building :lib-decoder-ffmpeg:assembleRelease (Media3 $MEDIA3_TAG) ..."
 cd "$MEDIA_DIR"
 ./gradlew :lib-decoder-ffmpeg:assembleRelease --stacktrace
 
-AAR="$MEDIA_DIR/libraries/decoder_ffmpeg/build/outputs/aar/lib-decoder-ffmpeg-release.aar"
-if [ ! -f "$AAR" ]; then
-  echo "AAR not produced at $AAR" >&2
+# THIRD CI-FIX (2026-11-29, run 46177451445): Media3 1.4.1 redirects its
+# build directory — its root gradle.properties sets `buildDir=buildout`
+# (verified via raw.githubusercontent.com/androidx/media/1.4.1), so the
+# AAR lands in .../decoder_ffmpeg/buildout/outputs/aar/, NOT
+# .../decoder_ffmpeg/build/outputs/aar/. The previous run proved it:
+# :lib-decoder-ffmpeg:assembleRelease BUILD SUCCESSFUL, then the guard
+# failed looking under `build/`. Check `buildout` first (the real
+# location), fall back to `build` (plain-Gradle default) so the script
+# still works if Media3 ever drops the redirect; fail fast if neither
+# has the AAR. Explicit two-path check only — no `find`, so a stale or
+# unrelated AAR can never be picked up by accident.
+MODULE_DIR="$MEDIA_DIR/libraries/decoder_ffmpeg"
+AAR=""
+for candidate in "$MODULE_DIR/buildout/outputs/aar/lib-decoder-ffmpeg-release.aar" \
+                 "$MODULE_DIR/build/outputs/aar/lib-decoder-ffmpeg-release.aar"; do
+  if [ -f "$candidate" ]; then
+    AAR="$candidate"
+    break
+  fi
+done
+if [ -z "$AAR" ]; then
+  echo "AAR not produced at $MODULE_DIR/buildout/outputs/aar/lib-decoder-ffmpeg-release.aar (nor at $MODULE_DIR/build/outputs/aar/lib-decoder-ffmpeg-release.aar)" >&2
   exit 1
 fi
 mkdir -p "$(dirname "$OUTPUT_AAR")"
