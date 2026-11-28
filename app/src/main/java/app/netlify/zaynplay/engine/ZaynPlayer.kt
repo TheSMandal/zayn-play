@@ -1374,7 +1374,7 @@ class ZaynPlayer(
             // text track already disabled): nothing to do — the old
             // code still re-assigned the track parameters every tap.
             if (currentSubtitleText == null && currentSubtitleUrl == null &&
-                p.trackSelectionParameters.isTrackTypeDisabled(C.TRACK_TYPE_TEXT)
+                p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
             ) return@post
             val hadExternal = currentSubtitleText != null || currentSubtitleUrl != null
             currentSubtitleText = null
