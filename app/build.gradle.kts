@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -180,7 +182,7 @@ tasks.named("preBuild") {
             )
         }
         val requiredAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-        java.util.zip.ZipFile(ffmpegExtensionAar).use { zip ->
+        ZipFile(ffmpegExtensionAar).use { zip ->
             val missing = requiredAbis
                 .map { "jni/$it/libffmpegJNI.so" }
                 .filter { zip.getEntry(it) == null }
