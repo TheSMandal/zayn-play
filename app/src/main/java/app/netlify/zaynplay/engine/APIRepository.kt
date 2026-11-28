@@ -106,7 +106,7 @@ class APIRepository(val api: MainAPI) {
                     val add = SavedLoadResponse(unixTime, response, lookingForHash)
 
                     cache.withLock {
-                        if (cache.size > CACHE_SIZE) {
+                        if (cache.size >= CACHE_SIZE) {
                             cache[cacheIndex] = add // rolling cache
                             cacheIndex = (cacheIndex + 1) % CACHE_SIZE
                         } else {
@@ -180,10 +180,23 @@ class APIRepository(val api: MainAPI) {
                         with(CoroutineScope(coroutineContext)) {
                             api.mainPage.map { data ->
                                 async {
-                                    api.getMainPage(
-                                        page,
-                                        MainPageRequest(data.name, data.data, data.horizontalImages)
-                                    )
+                                    // (v1.0.28 D-F1) Per-section isolation:
+                                    // one failing section returns null
+                                    // (the result type is already
+                                    // List<HomePageResponse?>, and
+                                    // homeFeed already skips nulls) —
+                                    // it must never kill the whole feed.
+                                    try {
+                                        api.getMainPage(
+                                            page,
+                                            MainPageRequest(data.name, data.data, data.horizontalImages)
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        logError(e)
+                                        null
+                                    }
                                 }
                             }.map { it.await() }
                         }
