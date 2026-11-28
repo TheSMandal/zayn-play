@@ -4847,7 +4847,7 @@ class ZaynEngine(
      * install (ZaynPlay.apk/.zip are preserved when present; the updater
      * itself removes them on stale/failed verification or after
      * install). Old auto-backup JSONs are pruned to the latest 4.
-     * Stale *.tmp/*.partial files under cacheDir are deleted with the
+     * Stale .tmp and .partial files under cacheDir are deleted with the
      * rest of the disposable cache in this same manual clear.
      */
     /** WebView HTTP cache only (Cache/ + Code Cache/) — NOT the whole
