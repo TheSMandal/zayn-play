@@ -819,16 +819,7 @@ class ZaynEngine(
                 )
                 "accountStatus" -> ok(accounts.status())
                 "accountLogout" -> ok(accounts.logout(params.optString("provider", "")))
-                // (v1.0.29 item 5) 4-digit PIN lock. pinSet /
-                // pinVerify re-validate the format natively; only
-                // ok/fail is ever logged, never the PIN or hash.
-                "pinSet" -> pinSet(params.optString("pin", ""))
-                "pinVerify" -> pinVerify(params.optString("pin", ""))
-                "pinHas" -> ok(JSONObject().put("has", store.pinHas()))
-                "pinClear" -> {
-                    store.pinClear()
-                    ok(JSONObject().put("cleared", true))
-                }
+                // (v2.1.1) PIN lock REMOVED — no lock bridge case here.
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> ok(backupExport())
                 "backupImport" -> backupImport(params.optString("json", ""))
@@ -917,7 +908,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "1.0.29")
+        .put("version", "2.1.1")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -2377,32 +2368,6 @@ class ZaynEngine(
             "unknown_setting" -> err("unknown_setting", "Unknown setting: $key")
             "invalid_value" -> err("invalid_value", "Invalid value for $key")
             else -> err("unknown", "Could not save $key")
-        }
-    }
-
-    // ---- (v1.0.29 item 5) 4-digit PIN lock bridge helpers ----
-
-    private fun pinSet(pin: String): JSONObject {
-        if (!isValidPin(pin)) return err("invalid_pin", "PIN must be exactly 4 digits")
-        return if (store.pinSet(pin)) {
-            EngineLogger.log("accounts", "pin set ok")
-            ok(JSONObject().put("set", true))
-        } else {
-            err("pin_unavailable", "PIN store unavailable")
-        }
-    }
-
-    private fun pinVerify(pin: String): JSONObject {
-        if (!isValidPin(pin)) {
-            EngineLogger.log("accounts", "pin verify fail")
-            return err("invalid_pin", "PIN must be exactly 4 digits")
-        }
-        return if (store.pinVerify(pin)) {
-            EngineLogger.log("accounts", "pin verify ok")
-            ok(JSONObject().put("verified", true))
-        } else {
-            EngineLogger.log("accounts", "pin verify fail")
-            err("wrong_pin", "Wrong PIN")
         }
     }
 
