@@ -38,6 +38,8 @@ import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
@@ -84,6 +86,20 @@ class ZaynPlayer(
     @Volatile private var player: ExoPlayer? = null
     private var textureView: TextureView? = null
     private var cache: SimpleCache? = null
+    // (v1.0.28 E-F2) SimpleCache built once off-main: warmCache()
+    // (called from playActive, on the bridge IO thread) builds it on
+    // a daemon background thread; ensurePlayer only ATTACHES the
+    // warmed instance. pendingCacheSizeBytes is the size it was built
+    // with — a bufDisk change discards it instead of attaching a
+    // wrong-sized cache. builtCacheSizeBytes is the size the live
+    // player was built with (play() rebuild trigger, item 1).
+    @Volatile private var pendingCache: SimpleCache? = null
+    @Volatile private var pendingCacheSizeBytes: Long? = null
+    private val cacheBuilding = AtomicBoolean(false)
+    private val cacheExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "zayn-exo-cache").apply { isDaemon = true }
+    }
+    private var builtCacheSizeBytes: Long? = null
 
     // (v1.0.14 CAUSE-1) Main-thread-cached playback state: Media3
     // throws IllegalStateException ("Player is accessed on the wrong
@@ -212,10 +228,9 @@ class ZaynPlayer(
 
     // (v1.0.13 P2-B) Redact signed-token query values before logging a URL:
     // `in=<redacted>` — never log a live token (INVESTIGATION-4 §3.5).
-    private fun redactUrlForLog(url: String?): String {
-        if (url.isNullOrBlank()) return "none"
-        return url.replace(Regex("([?&]in=)[^&]*"), "$1<redacted>")
-    }
+    // (v1.0.28 item 9) Delegates to the ONE shared redactor
+    // (ZaynLogRedactor) — see ZaynEngine for the note.
+    private fun redactUrlForLog(url: String?): String = ZaynLogRedactor.redactUrl(url)
 
     /** (v1.0.13 P2-B) Cause chain of a playback error, token-redacted, at most 5 deep. */
     private fun causeChainForLog(error: Throwable): String {
@@ -604,23 +619,55 @@ class ZaynPlayer(
         }
     }
 
+    /** (v1.0.28 E-F2) Build the SimpleCache once, off the main thread.
+     * No-op when a cache is live or already warming / warmed. The
+     * warmed instance is attached by ensurePlayer on the next play;
+     * until then the play uses the direct-upstream fallback.
+     */
+    fun warmCache(cacheSizeBytes: Long) {
+        if (cache != null || pendingCache != null) return
+        if (!cacheBuilding.compareAndSet(false, true)) return
+        val size = cacheSizeBytes
+        cacheExecutor.execute {
+            try {
+                val c = SimpleCache(
+                    File(context.cacheDir, "exoplayer"),
+                    LeastRecentlyUsedCacheEvictor(size),
+                    androidx.media3.database.StandaloneDatabaseProvider(context),
+                )
+                pendingCache = c
+                pendingCacheSizeBytes = size
+            } catch (e: Exception) {
+                EngineLogger.log("player", "cache warm-up failed, direct source")
+            } finally {
+                cacheBuilding.set(false)
+            }
+        }
+    }
+
     private fun ensurePlayer(cacheSizeBytes: Long) {
         if (player != null) return
         val httpFactory = OkHttpDataSource.Factory(app.baseClient)
             .setUserAgent(USER_AGENT)
         val upstream = DefaultDataSource.Factory(context, httpFactory)
-        val cacheFactory: DefaultDataSource.Factory = try {
-            val c = SimpleCache(
-                File(context.cacheDir, "exoplayer"),
-                LeastRecentlyUsedCacheEvictor(cacheSizeBytes),
-                androidx.media3.database.StandaloneDatabaseProvider(context),
-            )
-            cache = c
+        // (v1.0.28 E-F2) Attach the warmed cache built off-main by
+        // warmCache(); never construct SimpleCache on the main thread.
+        // Not ready yet (first play) or built for a different size:
+        // play direct this time (the pre-existing direct-upstream
+        // fallback) and warm it off-main for the next play.
+        val warmed = pendingCache?.takeIf { pendingCacheSizeBytes == cacheSizeBytes }
+        if (warmed != null) {
+            pendingCache = null
+            pendingCacheSizeBytes = null
+            cache = warmed
+        }
+        val cacheFactory: DefaultDataSource.Factory = if (cache != null) {
             val cacheSource = CacheDataSource.Factory()
-                .setCache(c)
+                .setCache(cache!!)
                 .setUpstreamDataSourceFactory(upstream)
             DefaultDataSource.Factory(context, cacheSource)
-        } catch (e: Exception) {
+        } else {
+            warmCache(cacheSizeBytes)
             EngineLogger.log("player", "cache unavailable, direct source")
             upstream
         }
@@ -662,6 +709,7 @@ class ZaynPlayer(
         // first frame and in postSurfaceCheck.
         EngineLogger.log("player", "texture id=${System.identityHashCode(textureView?.surfaceTexture)}")
         builtBufferLevel = pendingBufferLevel
+        builtCacheSizeBytes = cacheSizeBytes
         EngineLogger.log("player", "ExoPlayer created")
     }
 
@@ -909,12 +957,23 @@ class ZaynPlayer(
         // (v1.0.13 P2-B T1) Log every player.play() entry (token-redacted):
         // a second play path, if one exists, becomes visible here.
         EngineLogger.log("player", "player.play() entry url=${redactUrlForLog(link.url)} source=${link.source}")
+        // (v1.0.28 E-F6) Subtitle temp file is written here, on the
+        // calling (bridge IO) thread — never inside the posted block
+        // on the main thread. Fixed names, max 2 files, no accumulation.
+        val prewrittenSubtitleFile = if (subtitleText != null) writeSubtitleFile(subtitleText) else null
         mainHandler.post {
             // (v1.0.4) A changed Buffering level rebuilds the player here
             // (LoadControl is build-time); the new play starts fresh
             // anyway, so nothing in progress is disturbed.
             pendingBufferLevel = bufferLevel
-            if (builtBufferLevel != null && builtBufferLevel != bufferLevel) {
+            // (v1.0.28 item 1) A changed bufDisk rebuilds the cache
+            // too (same shape as the buffer-level check): releaseNow()
+            // drops the player + its SimpleCache, and ensurePlayer
+            // rebuilds with the new size. The RAM streaming buffers
+            // (loadControlFor) are untouched — disk cache and RAM
+            // buffer are different things.
+            if (player != null && ((builtBufferLevel != null && builtBufferLevel != bufferLevel) ||
+                (builtCacheSizeBytes != null && builtCacheSizeBytes != cacheSizeBytes))) {
                 releaseNow()
             }
             // (v1.0.12 §8/§9) Fresh per-play diagnostics + recovery budget.
@@ -996,42 +1055,24 @@ class ZaynPlayer(
                 ExtractorLinkType.DASH -> MimeTypes.APPLICATION_MPD
                 else -> null
             }
-            val item = buildMediaItem(link, mime, subtitleText, subtitleLang, subtitleUrl)
+            val item = buildMediaItem(link, mime, subtitleText, subtitleLang, subtitleUrl, prewrittenSubtitleFile)
             // Per-link factory: rebuild the source factory so the link's
             // headers/referer apply (the player-level factory has none).
             p.setMediaSource(
                 DefaultMediaSourceFactory(dataFactory).createMediaSource(item),
             )
-            // (v1.0.22 B) A new play starts from a clean slate: a track override or subtitle-Off from the previous title must not leak into this one (overrides are per-player, not per-item; buildUpon keeps Worker A's maxVideoSize cap).
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            // (v1.0.22 B) A new play starts from a clean slate: a track override or subtitle-Off from the previous title must not leak into this one (overrides are per-player, not per-item).
+            // (v1.0.4) NO-SWITCH rule: pin ExoPlayer's audio-track selector to the picked link's language, so a multi-audio manifest cannot silently switch to another language (e.g. Tamil) mid-play while the player shows the picked language.
+            // (v1.0.22 ITEM 6) Pin adaptive track selection to the picked link's own resolution: an HLS/DASH manifest must not drift above the resolution the user chose. Height comes from the link's qualityLabel ("1080p" -> 1080, "4K" -> 2160, "2K" -> 1440); unknown ("") leaves the selector untouched.
+            // (v1.0.28 E-F4) ONE assignment: clear-overrides + preferred audio + resolution cap in a single buildUpon() chain (was three assignments = three reselection passes). Same final parameter set.
+            val capH = resolutionHeightFor(link.qualityLabel)
+            val tspBuilder = p.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .build()
-            // (v1.0.4) NO-SWITCH rule: pin ExoPlayer's audio-track selector
-            // to the picked link's language, so a multi-audio manifest
-            // cannot silently switch to another language (e.g. Tamil)
-            // mid-play while the player shows the picked language.
-            if (preferredAudioLang != null) {
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setPreferredAudioLanguage(preferredAudioLang)
-                    .build()
-            }
-            // (v1.0.22 ITEM 6) Pin adaptive track selection to the picked
-            // link's own resolution: an HLS/DASH manifest must not drift
-            // above the resolution the user chose (or the auto-picked
-            // server's). Height comes from the link's qualityLabel
-            // ("1080p" -> 1080, "4K" -> 2160, "2K" -> 1440); unknown ("")
-            // leaves the selector untouched. Single-track (progressive)
-            // sources are unaffected — the cap only binds multi-variant
-            // manifests. Re-set on every play, so it always follows the
-            // current link.
-            val capH = resolutionHeightFor(link.qualityLabel)
-            if (capH > 0) {
-                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                    .setMaxVideoSize(Int.MAX_VALUE, capH)
-                    .build()
-            }
+            if (preferredAudioLang != null) tspBuilder.setPreferredAudioLanguage(preferredAudioLang)
+            if (capH > 0) tspBuilder.setMaxVideoSize(Int.MAX_VALUE, capH)
+            p.trackSelectionParameters = tspBuilder.build()
             // (v1.0.9) Belt-and-braces: make the framework create the
             // SurfaceTexture promptly, before prepare.
             textureView?.visibility = View.VISIBLE
@@ -1131,13 +1172,16 @@ class ZaynPlayer(
         subtitleText: String?,
         subtitleLang: String?,
         subtitleUrl: String?,
+        // (v1.0.28 E-F6) Subtitle file already written off-main by the
+        // caller (play / setSubtitleText); null = write here (legacy path).
+        prewrittenSubFile: File? = null,
     ): MediaItem {
         // (v1.0.13 P2-B T1) Log PlayLink.url (token-redacted) at buildMediaItem.
         EngineLogger.log("player", "buildMediaItem url=${redactUrlForLog(link.url)} source=${link.source}")
         val builder = MediaItem.Builder().setUri(Uri.parse(link.url))
         if (mime != null) builder.setMimeType(mime)
         if (subtitleText != null) {
-            val subFile = writeSubtitleFile(subtitleText)
+            val subFile = prewrittenSubFile ?: writeSubtitleFile(subtitleText)
             if (subFile != null) {
                 val subMime = if (subtitleText.trimStart().startsWith("WEBVTT")) {
                     MimeTypes.TEXT_VTT
@@ -1306,6 +1350,8 @@ class ZaynPlayer(
         mainHandler.post {
             val p = player ?: return@post
             val link = currentLink ?: return@post
+            // (v1.0.28 E-F3) Dedupe: same URL + language already active.
+            if (url == currentSubtitleUrl && lang == currentSubtitleLang && currentSubtitleText == null) return@post
             currentSubtitleText = null
             currentSubtitleUrl = url
             currentSubtitleLang = lang
@@ -1324,6 +1370,12 @@ class ZaynPlayer(
     fun setSubtitleOff() {
         mainHandler.post {
             val p = player ?: return@post
+            // (v1.0.28 E-F3) Already off (no external subtitle and the
+            // text track already disabled): nothing to do — the old
+            // code still re-assigned the track parameters every tap.
+            if (currentSubtitleText == null && currentSubtitleUrl == null &&
+                p.trackSelectionParameters.isTrackTypeDisabled(C.TRACK_TYPE_TEXT)
+            ) return@post
             val hadExternal = currentSubtitleText != null || currentSubtitleUrl != null
             currentSubtitleText = null
             currentSubtitleUrl = null
@@ -1344,16 +1396,22 @@ class ZaynPlayer(
 
     /** Attach downloaded subtitle text to the current item, keeping position. */
     fun setSubtitleText(text: String?, lang: String?) {
+        // (v1.0.28 E-F6) Write the temp file on the calling (bridge IO)
+        // thread, not the main thread.
+        val prewritten = if (text != null) writeSubtitleFile(text) else null
         mainHandler.post {
             val p = player ?: return@post
             val link = currentLink ?: return@post
+            // (v1.0.28 E-F3) Dedupe: re-selecting the already-active
+            // subtitle must not re-fetch the manifest + re-buffer.
+            if (text == currentSubtitleText && lang == currentSubtitleLang && currentSubtitleUrl == null) return@post
             currentSubtitleText = text
             currentSubtitleUrl = null
             currentSubtitleLang = lang
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
             val pos = p.currentPosition
             val wasPlaying = p.isPlaying
-            val item = buildMediaItem(link, mimeOf(link), text, lang, null)
+            val item = buildMediaItem(link, mimeOf(link), text, lang, null, prewritten)
             // Media3 1.4.1 has no 3-arg setMediaItem(item, pos, reset): set the
             // item, then seek to the saved position before preparing.
             p.setMediaItem(item)
