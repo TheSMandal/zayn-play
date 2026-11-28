@@ -439,6 +439,13 @@ class EngineStore(private val context: Context) {
     fun isProviderOn(repoId: String, providerName: String): Boolean =
         providerRow(repoId, providerName)?.on ?: false
 
+    /** (v1.0.26 item 6) Does a provider row EXIST (ON or OFF)? The
+     *  default-repo seed must tell "never installed" (no row -> install
+     *  ON) apart from "deliberately turned OFF" (row present, off ->
+     *  leave alone). Absence of a row is not the same as OFF. */
+    fun hasProviderRow(repoId: String, providerName: String): Boolean =
+        providerRow(repoId, providerName) != null
+
     fun setProviderOn(repoId: String, providerName: String, on: Boolean) {
         upsertProviderField(repoId, providerName) { it.copy(on = on) }
     }
