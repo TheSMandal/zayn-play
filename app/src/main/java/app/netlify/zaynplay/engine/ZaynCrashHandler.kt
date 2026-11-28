@@ -1,0 +1,121 @@
+package app.netlify.zaynplay.engine
+
+import android.content.Context
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * (v1.0.28 item 8) Minimal FATAL-ONLY crash handler. Until now a real
+ * fatal crash left NO in-app report at all (no SDK, no uncaught
+ * handler; CloudStreamApp is not even registered in the manifest).
+ *
+ * Bounds, all deliberate:
+ * - ONE file: `cacheDir/crashes/latest-crash.txt`, max 64 KB, OVERWRITE
+ *   (never append), latest 1 only. No other file is ever written here.
+ * - Stack-hash dedup: an identical fatal (same exception class + top 5
+ *   frames) is not rewritten — the existing report already says it.
+ * - Never silently discards a fatal: a report is replaced only by a
+ *   NEWER, DIFFERENT fatal, or by an explicit user Clear-Cache /
+ *   Clear-Data (which wipes cacheDir as a whole).
+ * - Never uploads anything: no upload mechanism exists and none is
+ *   created here. The file is on-device only.
+ * - Never hides/suppresses real crash signals: the handler chains to
+ *   the previous default handler, so the OS still handles the crash
+ *   exactly as before (process death, system tombstone/logcat).
+ * - Non-fatal provider/player errors NEVER enter this file — they stay
+ *   in the in-memory EngineLogger ring + logcat, as today.
+ * - Sensitive data is redacted with the shared ZaynLogRedactor before
+ *   anything is written.
+ *
+ * Installed from SplashActivity.onCreate (earliest entry point) and
+ * again from MainActivity.onCreate (idempotent guard) so a cold start
+ * that skips the splash still gets it.
+ */
+object ZaynCrashHandler {
+
+    const val MAX_BYTES = 64 * 1024
+
+    private val installed = AtomicBoolean(false)
+
+    fun install(context: Context) {
+        if (!installed.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        // Prune stale files from our own directory only; the single
+        // latest-crash.txt is the only report this handler ever keeps.
+        try {
+            val dir = File(appContext.cacheDir, "crashes")
+            dir.listFiles()?.forEach { f ->
+                if (f.name != "latest-crash.txt") {
+                    try {
+                        f.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                writeReport(appContext, thread, throwable)
+            } catch (_: Exception) {
+                // A failing report must never mask the crash itself.
+            }
+            // Chain to the previous handler so the OS still handles the
+            // crash normally (process death, tombstone, logcat).
+            try {
+                previous?.uncaughtException(thread, throwable)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun stackHash(throwable: Throwable): String {
+        val frames = throwable.stackTrace.take(5)
+            .joinToString("\n") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${throwable.javaClass.name}\n$frames".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    private fun writeReport(context: Context, thread: Thread, throwable: Throwable) {
+        val dir = File(context.cacheDir, "crashes")
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, "latest-crash.txt")
+        val hash = stackHash(throwable)
+        val existing = try {
+            if (file.exists()) file.readText() else null
+        } catch (_: Exception) {
+            null
+        }
+        // Identical fatal already recorded — do not rewrite it.
+        if (existing != null && existing.startsWith("stackHash=$hash\n")) return
+        @Suppress("DEPRECATION")
+        val versionCode = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
+        } catch (_: Exception) {
+            -1L
+        }
+        val versionName = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val trace = ZaynLogRedactor.redactText(android.util.Log.getStackTraceString(throwable))
+        val report = buildString {
+            appendLine("stackHash=$hash")
+            appendLine("app=Zayn Play versionName=$versionName versionCode=$versionCode")
+            appendLine("time=$stamp thread=${thread.name}")
+            appendLine("exception=${throwable.javaClass.name}: ${ZaynLogRedactor.redactText(throwable.message)}")
+            appendLine("---")
+            append(trace)
+        }
+        val bytes = report.toByteArray(Charsets.UTF_8)
+        file.writeBytes(if (bytes.size > MAX_BYTES) bytes.copyOf(MAX_BYTES) else bytes)
+    }
+}
