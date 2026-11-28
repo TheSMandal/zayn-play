@@ -574,7 +574,16 @@ class MainActivity : AppCompatActivity() {
                 pushEngineEvent(type, data)
             }
         }
-        zaynPlayer = ZaynPlayer(this, playerEventCallback)
+        zaynPlayer = ZaynPlayer(this, playerEventCallback) { isPlaying ->
+            // (v1.0.29) Keep the screen on while a video is playing;
+            // release on pause/end/exit so the phone's own screen-timeout
+            // setting applies again. Window flag only — no WakeLock.
+            if (isPlaying) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
         zaynPlayer.setTextureView(playerSurface)
         zaynDownloads = ZaynDownloads(this, engineStore) { type, data -> pushEngineEvent(type, data) }
         zaynEngine = ZaynEngine(this, engineStore, zaynPlayer, zaynDownloads, engineScope, { type, data -> pushEngineEvent(type, data) }, { rect ->
