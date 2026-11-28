@@ -1,4 +1,5 @@
 package com.lagradost.cloudstream3.plugins
+import app.netlify.zaynplay.engine.ZaynLogRedactor
 
 import android.content.Context
 import androidx.annotation.WorkerThread
@@ -443,9 +444,13 @@ object RepositoryManager {
         }
 
         // (v0.2.2) FORCE_NETWORK: a .cs3 must always come from the
-        // network, never from the OkHttp cache (whose responses are
-        // rewritten to max-stale=68y by CacheInterceptor, so a stale or
-        // poisoned entry would otherwise be served forever).
+        // network, never from the OkHttp cache. (v1.0.28 D-F17
+        // correction: the old comment overstated this — the
+        // CacheInterceptor rewrite to max-stale=68y alone cannot serve
+        // stale data, because every request carries max-age=<cacheTime>
+        // (default 0) and OkHttp revalidates; the rewrite only causes
+        // cache-write churn. FORCE_NETWORK stays regardless: a .cs3
+        // must never be served from cache.)
         // (v0.2.3) timeout=120s: a .cs3 on a slow network gets a fair
         // chance. (v0.2.4) Callers no longer bound it below 120s:
         // providerTest runs the download outside its 45s content box
@@ -496,7 +501,7 @@ object RepositoryManager {
                 // keeps what arrived, so the next attempt resumes.
                 val code = if (e is java.net.SocketTimeoutException) "timeout" else "download_failed"
                 lastDownloadError = code
-                EngineLogger.log("download", "GET failed ${file.name} (attempt $attempt/3): ${e.javaClass.simpleName} ${e.message}")
+                EngineLogger.log("download", "GET failed ${file.name} (attempt $attempt/3): ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
                 if (e is java.io.IOException && attempt < 3) continue
                 return PluginDownloadResult.Err(code, "Could not reach the server (${e.javaClass.simpleName})")
             }
@@ -573,7 +578,7 @@ object RepositoryManager {
                 // written stay in the partial for the next attempt.
                 val code = if (e is java.net.SocketTimeoutException) "timeout" else "download_failed"
                 lastDownloadError = code
-                EngineLogger.log("download", "body read failed ${file.name} (attempt $attempt/3): ${e.message}")
+                EngineLogger.log("download", "body read failed ${file.name} (attempt $attempt/3): ${ZaynLogRedactor.redactText(e.message)}")
                 if (e is java.io.IOException && attempt < 3) continue
                 return PluginDownloadResult.Err(code, "Download interrupted (${e.javaClass.simpleName})")
             }
@@ -645,7 +650,7 @@ object RepositoryManager {
             partialFile.delete()
             partialHashFile.delete()
             lastDownloadError = "download_io"
-            EngineLogger.log("download", "move failed ${file.name}: ${e.message}")
+            EngineLogger.log("download", "move failed ${file.name}: ${ZaynLogRedactor.redactText(e.message)}")
             return PluginDownloadResult.Err("download_io", "Could not save the file (${e.javaClass.simpleName})")
         }
 
@@ -655,8 +660,22 @@ object RepositoryManager {
         return PluginDownloadResult.Ok(file)
     }
 
+    // (v1.0.28 D-F8) Memoized repo list: getRepositories() used to
+    // re-read + re-parse the whole SharedPreferences JSON array on
+    // every call (13 parses per search fan-out, once per provider in
+    // every health sweep). Invalidated on add/remove — the only two
+    // writers of REPOSITORIES_KEY.
+    @Volatile
+    private var reposMemo: Array<RepositoryData>? = null
+
     fun getRepositories(): Array<RepositoryData> {
-        return getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
+        reposMemo?.let { return it }
+        synchronized(this) {
+            reposMemo?.let { return it }
+            val repos = getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
+            reposMemo = repos
+            return repos
+        }
     }
 
     // Don't want to read before we write in another thread
@@ -673,6 +692,7 @@ object RepositoryManager {
                 currentRepos[index] = repository
             }
             setKey(REPOSITORIES_KEY, currentRepos)
+            reposMemo = null
         }
         // (v0.2.1-p) A re-added / renamed repo must not serve a stale manifest.
         invalidateRepoCache(repository.url)
@@ -689,6 +709,7 @@ object RepositoryManager {
             // No duplicates
             val newRepos = currentRepos.filter { it.url != repository.url }
             setKey(REPOSITORIES_KEY, newRepos)
+            reposMemo = null
         }
         // (v0.2.1-p) Drop the cached manifest / plugin list with the repo.
         invalidateRepoCache(repository.url)
