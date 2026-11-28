@@ -124,7 +124,7 @@ class EngineStore(private val context: Context) {
             "gDtPause" to false,
             "gHold2x" to true,
             "seekAmt" to 10,
-            "bufDisk" to "250 MB",
+            "bufDisk" to "100 MB",
             "buffer" to "normal",
             "theme" to "system",
             // (v1.0.18 P17-13) Default is "auto": MainActivity's
@@ -424,6 +424,12 @@ class EngineStore(private val context: Context) {
 
     private fun providerRow(repoId: String, providerName: String): ProviderRow? =
         room.providerRow("$repoId|$providerName")
+
+    /** (v1.0.28 D-F9) Single-row snapshot for providerRowJson: one Room
+     * query per provider row instead of four (on / autoOff / health /
+     * healthDetail each queried separately). */
+    fun providerRowSnapshot(repoId: String, providerName: String): ProviderRow? =
+        providerRow(repoId, providerName)
 
     private fun upsertProviderField(
         repoId: String,
