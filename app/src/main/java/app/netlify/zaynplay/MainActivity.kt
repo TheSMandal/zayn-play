@@ -161,11 +161,6 @@ class MainActivity : AppCompatActivity() {
     // onShowFileChooser + an ActivityResultLauncher.
     private var fileChooserCallback: ValueCallback<Array<android.net.Uri>>? = null
     private lateinit var fileChooserLauncher: ActivityResultLauncher<String>
-    // (v1.0.29 item 5) PIN lock session state: unlocked once per
-    // process after the correct 4-digit PIN is entered (see
-    // checkPinLock). The PIN itself never lives in memory here —
-    // only its salted hash, in the encrypted store.
-    private var pinUnlocked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
@@ -251,11 +246,6 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pageJsReady = true
                 flushPendingEngineEvents()
-                // (v1.0.29 item 5) The onCreate gate runs before the
-                // page JS exists, so it can only hide the WebView;
-                // this re-run (JS ready) is what shows the PIN
-                // screen. checkPinLock is idempotent.
-                checkPinLock()
             }
 
             // Sample links inside the UI (provider sites, repo pages) open
@@ -282,6 +272,13 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (url.scheme == "http" || url.scheme == "https") {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
+                    return true
+                }
+                // (v2.1.1) About's Email row uses a mailto: link — without
+                // this the WebView tries to load it and shows an error
+                // page. Hand it to the mail app like http(s) links.
+                if (url.scheme == "mailto") {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
                     return true
                 }
@@ -409,19 +406,6 @@ class MainActivity : AppCompatActivity() {
                     requestedOrientation = if (form == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
-                }
-            }
-
-            @JavascriptInterface
-            fun onPinUnlocked() {
-                // (v1.0.29 item 5) The page calls this after the
-                // 4-digit PIN verifies against the salted hash in
-                // the encrypted store (bridge pinVerify). Unlocks
-                // once per process; a later onResume does not
-                // re-lock.
-                runOnUiThread {
-                    pinUnlocked = true
-                    if (::webView.isInitialized) webView.visibility = View.VISIBLE
                 }
             }
 
@@ -709,10 +693,6 @@ class MainActivity : AppCompatActivity() {
         // in-WebView splash so the user is not shown it twice).
         webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
 
-        // (v1.0.29 item 5) PIN lock: the WebView stays hidden until
-        // the 4-digit PIN verifies; the page shows its PIN screen.
-        checkPinLock()
-
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // Let the UI handle Back first (close a sheet, or go Home);
@@ -804,9 +784,6 @@ class MainActivity : AppCompatActivity() {
         // return from Recents showed black until the WebView redrew.
         webView.onResume()
         webView.resumeTimers()
-        // (v1.0.29 item 5) A dismissed PIN screen re-appears on return
-        // from background — Back/cancel must never unlock the app.
-        checkPinLock()
         // Returning to the activity (e.g. after the transient bars were
         // swiped in, or after another app) must not leave the status bar
         // visible over fullscreen video.
@@ -1418,44 +1395,4 @@ class MainActivity : AppCompatActivity() {
         return if (resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
     }
 
-    /**
-     * (v1.0.29 item 5) 4-digit PIN lock — replaces the v1.0.18
-     * lock (system prompt removed). Cold start AND every
-     * return from background while locked: the WebView goes INVISIBLE
-     * at once and the page shows its in-HTML PIN screen
-     * (window.ZP_showPinLock). A correct PIN calls back through
-     * ZaynAppNative.onPinUnlocked, which sets pinUnlocked and makes
-     * the WebView VISIBLE again. pinLock ON but no PIN hash stored
-     * (e.g. a backup restored without the encrypted store) skips the
-     * lock and logs it, so a restore can never brick the app — the
-     * same fail-open shape the old lock had for unenrolled
-     * devices. A wrong PIN or Back NEVER unlocks; the next onResume
-     * re-shows the PIN screen.
-     */
-    private fun checkPinLock() {
-        if (pinUnlocked || !::engineStore.isInitialized || !::webView.isInitialized) return
-        val locked = try {
-            engineStore.getSettingBoolean("pinLock", false)
-        } catch (e: Exception) {
-            false
-        }
-        if (!locked) {
-            pinUnlocked = true
-            return
-        }
-        val hasPin = try {
-            engineStore.pinHas()
-        } catch (e: Exception) {
-            false
-        }
-        if (!hasPin) {
-            EngineLogger.log("accounts", "pinLock on but no PIN set — lock skipped")
-            pinUnlocked = true
-            return
-        }
-        webView.visibility = View.INVISIBLE
-        runOnUiThread {
-            webView.evaluateJavascript("window.ZP_showPinLock && window.ZP_showPinLock()", null)
-        }
-    }
 }
