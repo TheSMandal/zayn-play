@@ -97,6 +97,40 @@ echo "Building FFmpeg ($FFMPEG_TAG) for 4 ABIs, decoders: ${ENABLED_DECODERS[*]}
 cd "$FFMPEG_MODULE_PATH/jni"
 ./build_ffmpeg.sh "$FFMPEG_MODULE_PATH" "$NDK_PATH" "$HOST_PLATFORM" "$ANDROID_ABI" "${ENABLED_DECODERS[@]}"
 
+# CI-FIX (2026-11-29, run 46175925208): the Gradle/CMake half of this build
+# must use the SAME NDK + API level as build_ffmpeg.sh above (r26b / API 26).
+# Media3 1.4.1 declares NO ndkVersion anywhere in its build files, so its
+# AGP 8.3.2 auto-installed its default NDK 25.1.8937393 (AGP 8.3.0 release
+# notes: default NDK 25.1.8937393); and its minSdk is 19
+# (constants.gradle -> common_library_config.gradle), so CMake linked
+# libffmpegJNI.so for android-21 (64-bit floor) — whose libc has NO `stderr`
+# symbol, while the API-26 FFmpeg static libs reference it
+# (libavutil/log.c). Link failed: `ld: error: undefined symbol: stderr`.
+# The clone is scratch (re-cloned every run), so patch the cloned module's
+# build file here. All three settings are required: ndkVersion picks the
+# r26b toolchain, minSdk 26 makes CMake target android-26 (the app's own
+# minSdk; this AAR is consumed only by this app), and the explicit
+# ANDROID_PLATFORM argument pins the link target so the fix does not depend
+# on AGP's minSdk-to-platform derivation. Values come from $NDK_VERSION /
+# $ANDROID_ABI above (single source of truth) — no hardcoded second copy.
+MEDIA_BUILD_GRADLE="$MEDIA_DIR/libraries/decoder_ffmpeg/build.gradle"
+cat >> "$MEDIA_BUILD_GRADLE" <<EOF
+// --- Zayn Play CI fix (2026-11-29): match build_ffmpeg.sh (NDK r26b, API 26). ---
+android {
+    ndkVersion '$NDK_VERSION'
+    defaultConfig {
+        minSdk $ANDROID_ABI
+    }
+    externalNativeBuild {
+        cmake {
+            arguments '-DANDROID_PLATFORM=android-$ANDROID_ABI'
+        }
+    }
+}
+EOF
+grep -q "ndkVersion '$NDK_VERSION'" "$MEDIA_BUILD_GRADLE" || { echo "FFmpeg module patch did not apply" >&2; exit 1; }
+grep -q "minSdk $ANDROID_ABI" "$MEDIA_BUILD_GRADLE" || { echo "FFmpeg module patch did not apply" >&2; exit 1; }
+
 echo "Building :lib-decoder-ffmpeg:assembleRelease (Media3 $MEDIA3_TAG) ..."
 cd "$MEDIA_DIR"
 ./gradlew :lib-decoder-ffmpeg:assembleRelease --stacktrace
