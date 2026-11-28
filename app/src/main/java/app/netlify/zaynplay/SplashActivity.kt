@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.appcompat.app.AppCompatActivity
+import app.netlify.zaynplay.engine.ZaynCrashHandler
 
 /**
  * Splash #13 "Bokeh Nights" (native). Shows on cold start, then opens the
@@ -39,6 +40,9 @@ class SplashActivity : AppCompatActivity() {
         // night/light resources (FOLLOW_SYSTEM when nothing is stored).
         ThemePrefs.applyStoredNightMode(this)
         super.onCreate(savedInstanceState)
+        // (v1.0.28 item 8) Fatal-only crash handler: earliest app
+        // entry point (also installed from MainActivity.onCreate).
+        ZaynCrashHandler.install(this)
         // Same form-factor rule as MainActivity: TV / tablet open in
         // landscape by default, phone stays portrait.
         val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
