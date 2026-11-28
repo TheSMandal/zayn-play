@@ -1,4 +1,5 @@
 package com.lagradost.cloudstream3.extractors
+import app.netlify.zaynplay.engine.ZaynLogRedactor
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.api.Log
@@ -95,7 +96,7 @@ open class GDMirrorbot : ExtractorApi() {
                     else -> loadExtractor(fullUrl, referer ?: mainUrl, subtitleCallback, callback)
                 }
             } catch (e: Exception) {
-                Log.e("GDMirrorbot", "Failed to extract from $friendlyName at $fullUrl: $e")
+                Log.e("GDMirrorbot", "Failed to extract from $friendlyName at ${ZaynLogRedactor.redactUrl(fullUrl)}: ${e.javaClass.simpleName}: ${ZaynLogRedactor.redactText(e.message)}")
             }
         }
     }
