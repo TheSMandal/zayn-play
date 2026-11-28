@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 1029
-        versionName = "1.0.29"
+        versionCode = 2101
+        versionName = "2.1.1"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -356,9 +356,9 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    // (v1.0.29 item 5) RESIDUAL: the lock is a 4-digit PIN now and
-    // no code uses this dependency any more. It stays in place on
-    // purpose — removing a dependency risks build churn for zero
+    // (v2.1.1) RESIDUAL: the PIN lock (v1.0.29 item 5) is removed
+    // and no code uses this dependency any more. It stays in place
+    // on purpose — removing a dependency risks build churn for zero
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
