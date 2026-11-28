@@ -68,6 +68,10 @@ import org.json.JSONObject
 class ZaynPlayer(
     private val context: Context,
     private val onEvent: (type: String, data: JSONObject) -> Unit,
+    // (v1.0.29) Screen-on callback: MainActivity sets/clears
+    // FLAG_KEEP_SCREEN_ON on the activity window while a video is
+    // playing. Default no-op so the player stays usable standalone.
+    private val onPlayingChanged: (Boolean) -> Unit = {},
 ) {
     data class PlayLink(
         val url: String,
@@ -495,6 +499,10 @@ class ZaynPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastPlaying = isPlaying
+            // (v1.0.29) Single funnel for real playback state: keep the
+            // screen on while playing (incl. buffering), release on
+            // pause/end/error so the phone's timeout setting applies.
+            onPlayingChanged(isPlaying)
             if (isPlaying) startTicker() else stopTicker()
             // (v1.0.12 §8 L12) UNVERIFIED-by-code: isPlaying proves the
             // pipeline runs, NOT that a frame is displayed — only an
@@ -1722,5 +1730,8 @@ class ZaynPlayer(
         } catch (e: Exception) {
         }
         cache = null
+        // (v1.0.29) Last-chance clear: after player.release() the
+        // listener may not fire, so release the screen-on flag here.
+        onPlayingChanged(false)
     }
 }
