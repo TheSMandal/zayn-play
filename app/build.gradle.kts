@@ -157,6 +157,43 @@ android {
     }
 }
 
+// (v1.0.29 item 7) Fail fast when the FFmpeg audio extension AAR is
+// missing or lacks a native lib for any ABI. A files() dependency on a
+// missing AAR is silently IGNORED by Gradle — and because
+// DefaultRenderersFactory loads FfmpegAudioRenderer by reflection, the
+// build would then SUCCEED while shipping an APK with no software
+// E-AC-3 decoder at all. So preBuild (every variant) requires
+// app/libs/lib-decoder-ffmpeg-release.aar with jni/<abi>/libffmpegJNI.so
+// for all four split ABIs. The AAR is produced by
+// scripts/build-ffmpeg-extension.sh (run by the CI workflow before this
+// build); run that script locally if you build outside CI.
+val ffmpegExtensionAar = file("libs/lib-decoder-ffmpeg-release.aar")
+tasks.named("preBuild") {
+    doFirst {
+        if (!ffmpegExtensionAar.exists()) {
+            throw GradleException(
+                "Missing app/libs/lib-decoder-ffmpeg-release.aar (FFmpeg audio " +
+                    "extension, v1.0.29 item 7). Build it with " +
+                    "scripts/build-ffmpeg-extension.sh (CI runs it before " +
+                    ":app:assembleRelease) — refusing to ship an APK with no " +
+                    "software E-AC-3 decoder."
+            )
+        }
+        val requiredAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        java.util.zip.ZipFile(ffmpegExtensionAar).use { zip ->
+            val missing = requiredAbis
+                .map { "jni/$it/libffmpegJNI.so" }
+                .filter { zip.getEntry(it) == null }
+            if (missing.isNotEmpty()) {
+                throw GradleException(
+                    "FFmpeg audio extension AAR is missing native libs: $missing. " +
+                        "Rebuild it with scripts/build-ffmpeg-extension.sh."
+                )
+            }
+        }
+    }
+}
+
 // (V1.0.4) Exactly ONE coroutines-core on every classpath: the patched jar
 // in dependencies below. Any Maven coroutines-core — pulled transitively by
 // coroutines-android, ktor-http, or anything else — would put a second
@@ -225,6 +262,27 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
     implementation("androidx.media3:media3-common:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
+    // (v1.0.29 item 7) FFmpeg AUDIO extension (lib-decoder-ffmpeg,
+    // Media3 1.4.1, built from source in CI — see
+    // scripts/build-ffmpeg-extension.sh). There is NO prebuilt
+    // androidx.media3 FFmpeg artifact on Google Maven or Maven
+    // Central (both artifact names 404), and no community prebuilt
+    // targets Media3 1.4.1 (anilbeesetti nextlib-media3ext starts at
+    // 1.7.1; darkstar085 nextlib-extended-media3ext targets 1.11.1
+    // + kotlin-stdlib 2.2.10), so the AAR is built from the official
+    // androidx/media 1.4.1 sources + FFmpeg 6.0.1 with NDK r26b and
+    // the CI workflow copies it to app/libs/ before this build.
+    // A files() dep carries NO transitive deps — none are needed:
+    // the AAR's lib-decoder / lib-exoplayer classes already arrive
+    // via media3-exoplayer:1.4.1 above (its POM depends on
+    // media3-decoder:1.4.1). The AAR contains ONE native lib per ABI
+    // (libffmpegJNI.so, statically linking libavcodec/libavutil/
+    // libswresample) — audio decoders only, built with
+    // --disable-everything + the decoder list in the script, NO
+    // --enable-gpl / --enable-version3 / --enable-nonfree (LGPL).
+    // The preBuild check below fails the build instead of silently
+    // shipping an APK without the decoder if the AAR is missing.
+    implementation(files("libs/lib-decoder-ffmpeg-release.aar"))
     // (v1.0.23) Second player engine REMOVED (user decision 2026-11-28:
     // its AAR + bundled native libs took the APK from ~25 MB to 144 MB).
     // ExoPlayer (media3 1.4.1 above) is the only player — do NOT
@@ -296,7 +354,10 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    // (v1.0.18 P17-17) BiometricPrompt for the fingerprint lock.
+    // (v1.0.29 item 5) RESIDUAL: the lock is a 4-digit PIN now and
+    // no code uses this dependency any more. It stays in place on
+    // purpose — removing a dependency risks build churn for zero
+    // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
