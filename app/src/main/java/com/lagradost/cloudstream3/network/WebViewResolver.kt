@@ -1,4 +1,5 @@
 package com.lagradost.cloudstream3.network
+import app.netlify.zaynplay.engine.ZaynLogRedactor
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -109,7 +110,7 @@ class WebViewResolver constructor(
     ): Pair<Request?, List<Request>> {
         val url = request.url.toString()
         val headers = request.headers
-        Log.i(TAG, "Initial web-view request: $url")
+        Log.i(TAG, "Initial web-view request: ${ZaynLogRedactor.redactUrl(url)}")
         var webView: WebView? = null
         // Extra assurance it exits as it should.
         var shouldExit = false
@@ -152,7 +153,7 @@ class WebViewResolver constructor(
                         request: WebResourceRequest
                     ): WebResourceResponse? = runBlocking {
                         val webViewUrl = request.url.toString()
-                        Log.i(TAG, "Loading WebView URL: $webViewUrl")
+                        Log.i(TAG, "Loading WebView URL: ${ZaynLogRedactor.redactUrl(webViewUrl)}")
 
                         if (script != null) {
                             runOnMainThread {
@@ -165,7 +166,7 @@ class WebViewResolver constructor(
                             fixedRequest = request.toRequest()?.also {
                                 requestCallBack(it)
                             }
-                            Log.i(TAG, "Web-view request finished: $webViewUrl")
+                            Log.i(TAG, "Web-view request finished: ${ZaynLogRedactor.redactUrl(webViewUrl)}")
                             destroyWebView()
                             return@runBlocking null
                         }
