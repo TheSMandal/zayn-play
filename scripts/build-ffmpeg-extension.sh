@@ -107,11 +107,18 @@ cd "$FFMPEG_MODULE_PATH/jni"
 # symbol, while the API-26 FFmpeg static libs reference it
 # (libavutil/log.c). Link failed: `ld: error: undefined symbol: stderr`.
 # The clone is scratch (re-cloned every run), so patch the cloned module's
-# build file here. All three settings are required: ndkVersion picks the
+# build file here. Two settings are required: ndkVersion picks the
 # r26b toolchain, minSdk 26 makes CMake target android-26 (the app's own
-# minSdk; this AAR is consumed only by this app), and the explicit
-# ANDROID_PLATFORM argument pins the link target so the fix does not depend
-# on AGP's minSdk-to-platform derivation. Values come from $NDK_VERSION /
+# minSdk; this AAR is consumed only by this app). AGP derives the CMake
+# platform from minSdk, so no explicit platform flag is needed.
+# SECOND CI-FIX (2026-11-29, run 46176773922, job 141077148937): the first
+# fix also appended an explicit platform flag under the top-level
+# android native-build cmake block — that is NOT a valid method at that
+# DSL level in AGP 8.3.2 (it accepts only path/version there), so Gradle
+# failed at configuration with "Could not find method ...() ...
+# on object of type ...CmakeOptions$AgpDecorated" before any compile.
+# The flag is therefore REMOVED, in any form and at any level — minSdk 26
+# alone drives the platform. Values come from $NDK_VERSION /
 # $ANDROID_ABI above (single source of truth) — no hardcoded second copy.
 MEDIA_BUILD_GRADLE="$MEDIA_DIR/libraries/decoder_ffmpeg/build.gradle"
 cat >> "$MEDIA_BUILD_GRADLE" <<EOF
@@ -120,11 +127,6 @@ android {
     ndkVersion '$NDK_VERSION'
     defaultConfig {
         minSdk $ANDROID_ABI
-    }
-    externalNativeBuild {
-        cmake {
-            arguments '-DANDROID_PLATFORM=android-$ANDROID_ABI'
-        }
     }
 }
 EOF
