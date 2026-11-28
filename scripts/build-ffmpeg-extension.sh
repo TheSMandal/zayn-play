@@ -1,0 +1,121 @@
+#!/bin/bash
+# Build the Media3 FFmpeg AUDIO extension AAR for Zayn Play (v1.0.29 item 7).
+#
+# WHY THIS SCRIPT EXISTS (route decision, 2026-11-28):
+#   Samim's phone has no hardware E-AC-3 decoder: an E-AC-3 5.1 track fails
+#   with ERROR_CODE_DECODER_INIT_FAILED / NO_UNSUPPORTED_TYPE
+#   (verify-1.0.30/log-2026-11-28-2309-eac3.txt line 92). The fix is
+#   ExoPlayer's FFmpeg audio extension (FfmpegAudioRenderer, software
+#   fallback behind hardware MediaCodec). There is NO prebuilt artifact:
+#     - Google Maven + Maven Central: androidx.media3:media3-decoder-ffmpeg
+#       AND media3-exoplayer-ffmpeg, version 1.4.1 — both HTTP 404
+#       (verified 2026-11-28 via dl.google.com + repo1.maven.org).
+#     - io.github.anilbeesetti:nextlib-media3ext — earliest published
+#       version is 1.7.1-0.9.0; no 1.4.1 build exists.
+#     - io.github.darkstar085:nextlib-extended-media3ext 1.0.0/1.1.0 —
+#       targets Media3 1.11.1 + kotlin-stdlib 2.2.10 (per its POM);
+#       incompatible with the frozen 1.4.1 / Kotlin 1.9.24 toolchain.
+#   So the extension is built from the OFFICIAL sources (Route A):
+#   androidx/media at tag 1.4.1 + FFmpeg n6.0.1, NDK r26b — exactly the
+#   recipe in libraries/decoder_ffmpeg/README.md at that tag.
+#
+# WHAT IT BUILDS:
+#   - FFmpeg 6.0.1, audio decoders ONLY, via the module's build_ffmpeg.sh
+#     (--disable-everything + one --enable-decoder per decoder below;
+#     NO --enable-gpl / --enable-version3 / --enable-nonfree, so the
+#     result is LGPL). Decoder names are the official ones from
+#     developer.android.com/media/media3/exoplayer/supported-formats
+#     (FFmpeg library table): vorbis opus mp3 aac ac3 eac3 dca (DTS).
+#     Final 7 decoders per Samim's decision 2026-11-28 ~23:43 + ~23:46:
+#     E-AC-3, AC-3, DTS, AAC, MP3, Opus, Vorbis. One codec is EXCLUDED
+#     by user decision — his phone already decodes it via hardware
+#     MediaCodec, so no software decoder is built for it.
+#     Claim ONLY these decoders — the gate checks the built APK's
+#     libffmpegJNI.so for their symbols.
+#   - One AAR, :lib-decoder-ffmpeg:assembleRelease, containing exactly
+#     ONE native lib per ABI (libffmpegJNI.so, statically linking
+#     libavcodec/libavutil/libswresample) for all 4 ABIs:
+#     armeabi-v7a, arm64-v8a, x86, x86_64.
+#
+# OUTPUT: app/libs/lib-decoder-ffmpeg-release.aar (relative to the repo
+#   root this script is run from; override with OUTPUT_AAR). The app's
+#   build.gradle.kts depends on that file and FAILS the build if it is
+#   missing or lacks any ABI, so a broken extension build can never
+#   silently ship a decoder-less APK.
+#
+# REQUIREMENTS: git, bash, JDK 17, Android SDK (ANDROID_HOME set, as on
+#   the CI runner) with NDK r26b (26.2.11394342) + CMake 3.22.1 installed
+#   (the CI workflow installs them via sdkmanager first). ANDROID_ABI=26
+#   (= the app's minSdk; the README requires it not exceed minSdk).
+#   Network to github.com (media + FFmpeg checkouts) and Google Maven
+#   (the media repo's own Gradle build). Takes a while: FFmpeg configures
+#   + makes 4 ABIs, then the media repo builds the AAR.
+#
+# USAGE (CI): bash scripts/build-ffmpeg-extension.sh
+#   Env overrides: FFMPEG_BUILD_DIR (default $RUNNER_TEMP or /tmp),
+#   OUTPUT_AAR (default <repo>/app/libs/lib-decoder-ffmpeg-release.aar).
+set -euo pipefail
+
+MEDIA3_TAG="1.4.1"
+FFMPEG_TAG="n6.0.1"          # FFmpeg 6.0.1 (release/6.0 patch release)
+NDK_VERSION="26.2.11394342"  # NDK r26b — the version Media3 1.4.1 was tested with
+ANDROID_ABI="26"             # = app minSdk (README: must not exceed minSdk)
+HOST_PLATFORM="linux-x86_64"
+# Official decoder names (developer.android.com supported-formats, FFmpeg table).
+ENABLED_DECODERS=(vorbis opus mp3 aac ac3 eac3 dca)
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD_DIR="${FFMPEG_BUILD_DIR:-${RUNNER_TEMP:-/tmp}/zaynplay-ffmpeg-extension}"
+OUTPUT_AAR="${OUTPUT_AAR:-$REPO_ROOT/app/libs/lib-decoder-ffmpeg-release.aar}"
+
+ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$ANDROID_HOME" ]; then
+  echo "ANDROID_HOME (or ANDROID_SDK_ROOT) is not set" >&2
+  exit 1
+fi
+NDK_PATH="$ANDROID_HOME/ndk/$NDK_VERSION"
+if [ ! -d "$NDK_PATH/toolchains/llvm/prebuilt/$HOST_PLATFORM/bin" ]; then
+  echo "NDK r26b not found at $NDK_PATH" >&2
+  echo "Install it first: sdkmanager \"ndk;$NDK_VERSION\" \"cmake;3.22.1\"" >&2
+  exit 1
+fi
+
+rm -rf "$BUILD_DIR"
+mkdir -p "$BUILD_DIR"
+MEDIA_DIR="$BUILD_DIR/media"
+FFMPEG_DIR="$BUILD_DIR/ffmpeg"
+
+echo "Cloning androidx/media @ $MEDIA3_TAG ..."
+git clone --depth 1 --branch "$MEDIA3_TAG" https://github.com/androidx/media.git "$MEDIA_DIR"
+echo "Cloning FFmpeg @ $FFMPEG_TAG (GitHub mirror of git.ffmpeg.org) ..."
+git clone --depth 1 --branch "$FFMPEG_TAG" https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_DIR"
+
+FFMPEG_MODULE_PATH="$MEDIA_DIR/libraries/decoder_ffmpeg/src/main"
+ln -s "$FFMPEG_DIR" "$FFMPEG_MODULE_PATH/jni/ffmpeg"
+
+echo "Building FFmpeg ($FFMPEG_TAG) for 4 ABIs, decoders: ${ENABLED_DECODERS[*]} ..."
+cd "$FFMPEG_MODULE_PATH/jni"
+./build_ffmpeg.sh "$FFMPEG_MODULE_PATH" "$NDK_PATH" "$HOST_PLATFORM" "$ANDROID_ABI" "${ENABLED_DECODERS[@]}"
+
+echo "Building :lib-decoder-ffmpeg:assembleRelease (Media3 $MEDIA3_TAG) ..."
+cd "$MEDIA_DIR"
+./gradlew :lib-decoder-ffmpeg:assembleRelease --stacktrace
+
+AAR="$MEDIA_DIR/libraries/decoder_ffmpeg/build/outputs/aar/lib-decoder-ffmpeg-release.aar"
+if [ ! -f "$AAR" ]; then
+  echo "AAR not produced at $AAR" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$OUTPUT_AAR")"
+cp "$AAR" "$OUTPUT_AAR"
+
+echo "Verifying $OUTPUT_AAR contains libffmpegJNI.so for all 4 ABIs ..."
+for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+  unzip -l "$OUTPUT_AAR" "jni/$abi/libffmpegJNI.so" > /dev/null || {
+    echo "MISSING jni/$abi/libffmpegJNI.so in the AAR" >&2
+    exit 1
+  }
+  echo "  ok jni/$abi/libffmpegJNI.so"
+done
+ls -l "$OUTPUT_AAR"
+echo "FFmpeg audio extension AAR ready: $OUTPUT_AAR"
