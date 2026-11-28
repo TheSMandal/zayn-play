@@ -47,6 +47,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import app.netlify.zaynplay.engine.EngineApp
 import app.netlify.zaynplay.engine.EngineLogger
 import app.netlify.zaynplay.engine.EngineStore
+import app.netlify.zaynplay.engine.ZaynCrashHandler
+import app.netlify.zaynplay.engine.ZaynLogRedactor
 import app.netlify.zaynplay.engine.ZaynBackupScheduler
 import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
@@ -171,6 +173,9 @@ class MainActivity : AppCompatActivity() {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
         // perfFirstPaint bridge call) measures against this.
         EngineLogger.coldStartT0Ms = SystemClock.elapsedRealtime()
+        // (v1.0.28 item 8) Fatal-only crash handler (also installed
+        // from SplashActivity; idempotent).
+        ZaynCrashHandler.install(this)
         // FIX 5: follow the STORED app theme choice (System/Dark/Light);
         // FOLLOW_SYSTEM only when nothing is stored yet. The WebView's
         // prefers-color-scheme then matches the app theme, and the in-app
@@ -413,7 +418,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 } catch (e: Exception) {
-                    EngineLogger.log("settings", "openBatterySettings failed: ${e.message}")
+                    EngineLogger.log("settings", "openBatterySettings failed: ${ZaynLogRedactor.redactText(e.message)}")
                 }
             }
 
@@ -593,7 +598,7 @@ class MainActivity : AppCompatActivity() {
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(this@MainActivity, false)
             } catch (e: Exception) {
                 pluginLoadError = "${e.javaClass.simpleName}: ${e.message}"
-                EngineLogger.log("engine", "initial plugin load threw ${e.message}")
+                EngineLogger.log("engine", "initial plugin load threw ${ZaynLogRedactor.redactText(e.message)}")
             }
             // (v0.2.1-g) APIHolder.initAll() was never called: apply
             // MainAPI.init() / clone-site overrides to every loaded API.
@@ -603,7 +608,7 @@ class MainActivity : AppCompatActivity() {
                 com.lagradost.cloudstream3.APIHolder.initAll()
             } catch (e: Exception) {
                 if (pluginLoadError == null) pluginLoadError = "${e.javaClass.simpleName}: ${e.message}"
-                EngineLogger.log("engine", "APIHolder.initAll threw ${e.message}")
+                EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(e.message)}")
             }
             if (pluginLoadError != null) {
                 pushEngineEvent("pluginsChanged", JSONObject().put("ready", false).put("error", pluginLoadError))
@@ -628,7 +633,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                EngineLogger.log("engine", "ensureDefaultRepo threw ${e.javaClass.simpleName}: ${e.message}")
+                EngineLogger.log("engine", "ensureDefaultRepo threw ${e.javaClass.simpleName}: ${ZaynLogRedactor.redactText(e.message)}")
             }
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
@@ -835,6 +840,20 @@ class MainActivity : AppCompatActivity() {
         // Phase C: release the player + stop downloads.
         if (::zaynPlayer.isInitialized) zaynPlayer.release()
         if (::zaynDownloads.isInitialized) zaynDownloads.shutdown()
+        // (v1.0.28 item 7) Explicit WebView destroy on activity
+        // destroy ONLY — never on backgrounding (that would lose
+        // session / scroll state). Interfaces removed first. No
+        // cache clear on launch/transition anywhere: login, session
+        // and storage must survive (no fetch-reduction was found that
+        // is provably safe, so none was made — see IMPLEMENT doc).
+        if (::webView.isInitialized) {
+            try {
+                webView.removeJavascriptInterface("ZaynEngineNative")
+                webView.removeJavascriptInterface("ZaynAppNative")
+                webView.destroy()
+            } catch (e: Exception) {
+            }
+        }
         super.onDestroy()
     }
 
@@ -901,7 +920,7 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (e: Exception) {
             systemVolumeObserver = null
-            EngineLogger.log("player", "system volume observer register failed ${e.message}")
+            EngineLogger.log("player", "system volume observer register failed ${ZaynLogRedactor.redactText(e.message)}")
         }
     }
 
@@ -1273,7 +1292,10 @@ class MainActivity : AppCompatActivity() {
                     probeHealthLogged = true
                     EngineLogger.log("player", "health UNHEALTHY — audio playing but no video frame in 5s (frames stopped at #$frameCount)")
                 }
-                playerSurface.postDelayed(this, 250)
+                // (v1.0.28 E-F7) Back off while paused: 1000 ms. The
+                // 250 ms cadence stays while playing — the 5 s stall
+                // rule (20 consecutive playing polls) depends on it.
+                playerSurface.postDelayed(this, if (playingNow) 250 else 1000)
             }
         }
         playerSurface.post(probe)
@@ -1456,7 +1478,7 @@ class MainActivity : AppCompatActivity() {
             prompt.authenticate(info)
         } catch (e: Exception) {
             bioPromptShowing = false
-            EngineLogger.log("accounts", "bioLock prompt failed: ${e.message}")
+            EngineLogger.log("accounts", "bioLock prompt failed: ${ZaynLogRedactor.redactText(e.message)}")
         }
     }
 }
