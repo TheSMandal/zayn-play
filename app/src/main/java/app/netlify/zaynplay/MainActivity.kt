@@ -37,9 +37,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -164,10 +161,11 @@ class MainActivity : AppCompatActivity() {
     // onShowFileChooser + an ActivityResultLauncher.
     private var fileChooserCallback: ValueCallback<Array<android.net.Uri>>? = null
     private lateinit var fileChooserLauncher: ActivityResultLauncher<String>
-    // (v1.0.18 P17-17) Fingerprint lock session state: unlocked once
-    // per process after a successful biometric/device-credential auth.
-    private var bioUnlocked = false
-    private var bioPromptShowing = false
+    // (v1.0.29 item 5) PIN lock session state: unlocked once per
+    // process after the correct 4-digit PIN is entered (see
+    // checkPinLock). The PIN itself never lives in memory here —
+    // only its salted hash, in the encrypted store.
+    private var pinUnlocked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
@@ -253,6 +251,11 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pageJsReady = true
                 flushPendingEngineEvents()
+                // (v1.0.29 item 5) The onCreate gate runs before the
+                // page JS exists, so it can only hide the WebView;
+                // this re-run (JS ready) is what shows the PIN
+                // screen. checkPinLock is idempotent.
+                checkPinLock()
             }
 
             // Sample links inside the UI (provider sites, repo pages) open
@@ -406,6 +409,19 @@ class MainActivity : AppCompatActivity() {
                     requestedOrientation = if (form == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+                }
+            }
+
+            @JavascriptInterface
+            fun onPinUnlocked() {
+                // (v1.0.29 item 5) The page calls this after the
+                // 4-digit PIN verifies against the salted hash in
+                // the encrypted store (bridge pinVerify). Unlocks
+                // once per process; a later onResume does not
+                // re-lock.
+                runOnUiThread {
+                    pinUnlocked = true
+                    if (::webView.isInitialized) webView.visibility = View.VISIBLE
                 }
             }
 
@@ -625,25 +641,6 @@ class MainActivity : AppCompatActivity() {
                 zaynEngine.markReady()
                 pushEngineEvent("pluginsChanged", JSONObject().put("ready", true))
             }
-            // (v1.0.26 item 6) Seed Samim's built-in repo AFTER the
-            // initial plugin load (the seed's apisForPlugin check
-            // needs the loaded .cs3 files) and AFTER markReady /
-            // pluginsChanged, so the seed — 13 sequential provider
-            // downloads on a fresh install — can never delay the
-            // first paint. This launch coroutine is joined by
-            // nothing; ensureDefaultRepo() is bounded (15 min) and
-            // tolerates per-plugin failure, retrying on the next
-            // cold start, and emits pluginsChanged itself if it
-            // installed anything. NOT in EngineStore.init: the store
-            // has no engine (repoAdd / providerSetOn live in
-            // ZaynEngine) and no plugin load has happened yet there.
-            try {
-                zaynEngine.ensureDefaultRepo()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                EngineLogger.log("engine", "ensureDefaultRepo threw ${e.javaClass.simpleName}: ${ZaynLogRedactor.redactText(e.message)}")
-            }
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
             // (scheduleBootPluginCheck — throttled to once a day, 15 s
@@ -712,9 +709,9 @@ class MainActivity : AppCompatActivity() {
         // in-WebView splash so the user is not shown it twice).
         webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
 
-        // (v1.0.18 P17-17) Fingerprint lock: the WebView stays hidden
-        // until the biometric/device-credential prompt succeeds.
-        checkBioLock()
+        // (v1.0.29 item 5) PIN lock: the WebView stays hidden until
+        // the 4-digit PIN verifies; the page shows its PIN screen.
+        checkPinLock()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -807,9 +804,9 @@ class MainActivity : AppCompatActivity() {
         // return from Recents showed black until the WebView redrew.
         webView.onResume()
         webView.resumeTimers()
-        // (v1.0.18 P17-17) A cancelled lock prompt re-appears on return
-        // from background — cancelling must never unlock the app.
-        checkBioLock()
+        // (v1.0.29 item 5) A dismissed PIN screen re-appears on return
+        // from background — Back/cancel must never unlock the app.
+        checkPinLock()
         // Returning to the activity (e.g. after the transient bars were
         // swiped in, or after another app) must not leave the status bar
         // visible over fullscreen video.
@@ -1422,72 +1419,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (v1.0.18 P17-17) Fingerprint lock (BiometricPrompt, Samim's
-     * Accounts & Security request). Cold start AND every return from
-     * background while locked: the WebView stays INVISIBLE until auth
-     * succeeds. No biometric/credential enrolled -> the lock is
-     * skipped (and logged) rather than bricking the app. An error or
-     * cancel NEVER unlocks; the next onResume re-prompts.
+     * (v1.0.29 item 5) 4-digit PIN lock — replaces the v1.0.18
+     * lock (system prompt removed). Cold start AND every
+     * return from background while locked: the WebView goes INVISIBLE
+     * at once and the page shows its in-HTML PIN screen
+     * (window.ZP_showPinLock). A correct PIN calls back through
+     * ZaynAppNative.onPinUnlocked, which sets pinUnlocked and makes
+     * the WebView VISIBLE again. pinLock ON but no PIN hash stored
+     * (e.g. a backup restored without the encrypted store) skips the
+     * lock and logs it, so a restore can never brick the app — the
+     * same fail-open shape the old lock had for unenrolled
+     * devices. A wrong PIN or Back NEVER unlocks; the next onResume
+     * re-shows the PIN screen.
      */
-    private fun checkBioLock() {
-        if (bioUnlocked || !::engineStore.isInitialized || !::webView.isInitialized) return
+    private fun checkPinLock() {
+        if (pinUnlocked || !::engineStore.isInitialized || !::webView.isInitialized) return
         val locked = try {
-            engineStore.getSettingBoolean("bioLock", false)
+            engineStore.getSettingBoolean("pinLock", false)
         } catch (e: Exception) {
             false
         }
         if (!locked) {
-            bioUnlocked = true
+            pinUnlocked = true
+            return
+        }
+        val hasPin = try {
+            engineStore.pinHas()
+        } catch (e: Exception) {
+            false
+        }
+        if (!hasPin) {
+            EngineLogger.log("accounts", "pinLock on but no PIN set — lock skipped")
+            pinUnlocked = true
             return
         }
         webView.visibility = View.INVISIBLE
-        showBioPrompt()
-    }
-
-    private fun showBioPrompt() {
-        if (bioPromptShowing) return
-        val canAuth = BiometricManager.from(this).canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-        )
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            EngineLogger.log("accounts", "bioLock on but no biometric/credential enrolled ($canAuth) — lock skipped")
-            bioUnlocked = true
-            runOnUiThread { webView.visibility = View.VISIBLE }
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(this)
-        val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                bioPromptShowing = false
-                bioUnlocked = true
-                runOnUiThread { webView.visibility = View.VISIBLE }
-                EngineLogger.log("accounts", "bioLock unlocked")
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                bioPromptShowing = false
-                EngineLogger.log("accounts", "bioLock auth error $errorCode: $errString")
-            }
-
-            override fun onAuthenticationFailed() {
-                // A bad fingerprint: the prompt stays up for another try.
-            }
-        })
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock Zayn Play")
-            .setSubtitle("Use your fingerprint or device PIN to open the app")
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-            )
-            .build()
-        bioPromptShowing = true
-        try {
-            prompt.authenticate(info)
-        } catch (e: Exception) {
-            bioPromptShowing = false
-            EngineLogger.log("accounts", "bioLock prompt failed: ${ZaynLogRedactor.redactText(e.message)}")
+        runOnUiThread {
+            webView.evaluateJavascript("window.ZP_showPinLock && window.ZP_showPinLock()", null)
         }
     }
 }
