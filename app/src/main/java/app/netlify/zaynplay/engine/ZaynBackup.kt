@@ -30,6 +30,8 @@ import java.util.Locale
  */
 object ZaynBackup {
     const val FORMAT = "zaynplay-backup-0.3.0"
+    /** (v1.0.28 item 6) Auto-backup retention: keep the latest 4. */
+    const val KEEP_LATEST_BACKUPS = 4
     const val FILE_NAME = "zaynplay-backup-0.3.0.json"
 
     fun exportJson(context: Context, store: EngineStore): JSONObject {
@@ -82,7 +84,31 @@ object ZaynBackup {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "zaynplay-backup-$stamp.json")
         file.writeText(json.toString(2))
+        // (v1.0.28 item 6) Prune here, at the only write point: the
+        // timestamped name used to accumulate forever (one JSON per
+        // backup, no retention anywhere). Keep the latest 4.
+        pruneOldBackups(context, folderSetting)
         return file
+    }
+
+    /** (v1.0.28 item 6) Keep only the latest [keepLatest] auto-backup
+     * JSONs in the folder; delete older ones. Only files matching the
+     * app's own `zaynplay-backup-*.json` name are ever touched, and
+     * only by last-modified order — never user downloads, DB files,
+     * provider repos or anything else in the folder. Returns how many
+     * were deleted. Also called from cacheClear(). */
+    fun pruneOldBackups(context: Context, folderSetting: String, keepLatest: Int = KEEP_LATEST_BACKUPS): Int {
+        return try {
+            val dir = resolveFolder(context, folderSetting)
+            val files = dir.listFiles { f ->
+                f.isFile && f.name.startsWith("zaynplay-backup-") && f.name.endsWith(".json")
+            }?.sortedByDescending { it.lastModified() } ?: return 0
+            var deleted = 0
+            files.drop(keepLatest).forEach { if (it.delete()) deleted++ }
+            deleted
+        } catch (e: Exception) {
+            0
+        }
     }
 
     /** Folder path shown to the user (the real dir, not the picker label). */
