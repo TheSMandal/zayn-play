@@ -611,6 +611,25 @@ class MainActivity : AppCompatActivity() {
                 zaynEngine.markReady()
                 pushEngineEvent("pluginsChanged", JSONObject().put("ready", true))
             }
+            // (v1.0.26 item 6) Seed Samim's built-in repo AFTER the
+            // initial plugin load (the seed's apisForPlugin check
+            // needs the loaded .cs3 files) and AFTER markReady /
+            // pluginsChanged, so the seed — 13 sequential provider
+            // downloads on a fresh install — can never delay the
+            // first paint. This launch coroutine is joined by
+            // nothing; ensureDefaultRepo() is bounded (15 min) and
+            // tolerates per-plugin failure, retrying on the next
+            // cold start, and emits pluginsChanged itself if it
+            // installed anything. NOT in EngineStore.init: the store
+            // has no engine (repoAdd / providerSetOn live in
+            // ZaynEngine) and no plugin load has happened yet there.
+            try {
+                zaynEngine.ensureDefaultRepo()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EngineLogger.log("engine", "ensureDefaultRepo threw ${e.javaClass.simpleName}: ${e.message}")
+            }
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
             // (scheduleBootPluginCheck — throttled to once a day, 15 s
