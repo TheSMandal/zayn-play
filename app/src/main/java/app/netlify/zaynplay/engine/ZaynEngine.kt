@@ -885,7 +885,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "1.0.26")
+        .put("version", "1.0.27")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -3207,12 +3207,12 @@ class ZaynEngine(
         // one — the language tier still dominates, only the quality
         // tier is dropped). "quality" (default) keeps the old order.
         val srcPrioSpeed = store.getSettingString("srcPrio", "quality") == "speed"
-        val a1 = audioCodeOf(store.getSettingString("audio1", "English"))
+        val a1 = audioCodeOf(store.getSettingString("audio1", "हिन्दी"))
         val a2 = audioCodeOf(store.getSettingString("audio2", "বাংলা"))
         // (v1.0.19 REQ1) Third audio language; "none" maps to null
-        // via audioCodeOf, so an unset third slot contributes nothing
-        // and ranking with only audio1/audio2 set is unchanged.
-        val a3 = audioCodeOf(store.getSettingString("audio3", "none"))
+        // via audioCodeOf, so a user-picked None contributes nothing.
+        // (v1.0.27) Default is "English", not "none".
+        val a3 = audioCodeOf(store.getSettingString("audio3", "English"))
         val playable = links.filter { link ->
             if (link.type == ExtractorLinkType.TORRENT || link.type == ExtractorLinkType.MAGNET) return@filter false
             // (v1.0.5 B1) A .txt URL is a playlist stub / error marker, not
@@ -4222,7 +4222,7 @@ class ZaynEngine(
      */
     private fun preferredAudioLang(linkAudio: String?): String? {
         if (linkAudio != null) return linkAudio
-        return audioCodeOf(store.getSettingString("audio1", "English"))
+        return audioCodeOf(store.getSettingString("audio1", "हिन्दी"))
     }
 
     private suspend fun playerControl(params: JSONObject, requestId: String? = null): JSONObject {
