@@ -819,6 +819,16 @@ class ZaynEngine(
                 )
                 "accountStatus" -> ok(accounts.status())
                 "accountLogout" -> ok(accounts.logout(params.optString("provider", "")))
+                // (v1.0.29 item 5) 4-digit PIN lock. pinSet /
+                // pinVerify re-validate the format natively; only
+                // ok/fail is ever logged, never the PIN or hash.
+                "pinSet" -> pinSet(params.optString("pin", ""))
+                "pinVerify" -> pinVerify(params.optString("pin", ""))
+                "pinHas" -> ok(JSONObject().put("has", store.pinHas()))
+                "pinClear" -> {
+                    store.pinClear()
+                    ok(JSONObject().put("cleared", true))
+                }
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> ok(backupExport())
                 "backupImport" -> backupImport(params.optString("json", ""))
@@ -997,15 +1007,6 @@ class ZaynEngine(
 
     private suspend fun repoRemove(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
-        // (v1.0.26 item 6) The built-in repo cannot be deleted —
-        // every UI delete path funnels through here (verified: this
-        // is the sole caller of removeRepository), so one guard
-        // covers all of them. Compared by URL, the stable identity
-        // (ids are hashes of it). The JS deleteRepo() caller toasts
-        // this message and drops no local state on failure.
-        if (repo.url == DEFAULT_REPO_URL) {
-            return err("repo_builtin", "This repository is built in and cannot be removed")
-        }
         // State keys use the canonical hash id, not whichever id form the
         // caller passed (catalogue id / hex suffix would miss otherwise).
         val canonicalId = repoId(repo.url)
@@ -1018,120 +1019,6 @@ class ZaynEngine(
         store.clearRepoState(canonicalId)
         EngineLogger.log("bridge", "repoRemove removed ${repo.name}")
         return ok(JSONObject().put("repoId", canonicalId))
-    }
-
-    /**
-     * (v1.0.26 item 6) Seed Samim's built-in repo — "Aarekta jinis korbe,
-     * ei repo ta giye by default e amar apps e install kore dao. Ar ei
-     * repo by default e on thakbe. Eta keu delete korte parbe na."
-     * (Samim, 2026-11-28 ~19:05). Runs on EVERY cold start (re-assert,
-     * not a one-time flag) and after a backup restore, so an upgrade
-     * from V1.0.25, a restored backup, or a repo missing for any other
-     * reason heals itself on the next launch / restore.
-     *
-     * Provider decision (coordinator, 2026-11-28 — Samim's words lock
-     * the REPO, not the providers): providers are seeded ON and stay
-     * individually toggleable afterwards. This re-assert installs
-     * provider rows that are MISSING, but NEVER forces ON a provider
-     * the user deliberately turned OFF (a row exists, off).
-     *
-     * No re-download when already current: providerSetOn()
-     * short-circuits (v1.0.28 D-F2) when the plugin is already loaded
-     * and the stored .cs3's SHA-256 matches the manifest fileHash, so
-     * a provider that is already effectively ON (plugin-name row, or
-     * any expanded MainAPI row — multi-API plugins clear the
-     * plugin-name key when ON) is skipped before providerSetOn is
-     * ever called.
-     *
-     * Bounded and off the boot critical path: the whole seed is capped
-     * by DEFAULT_REPO_SEED_TIMEOUT_MS; a per-plugin failure (down /
-     * network / load) is logged and skipped, and the next cold start
-     * retries it. Called from MainActivity AFTER the initial plugin
-     * load and AFTER markReady/pluginsChanged, so it can never delay
-     * the first paint; if it installs anything it emits
-     * pluginsChanged itself and the page rebuilds the Home tabs.
-     * Home still loads even if the seed is still running or the
-     * network is down.
-     */
-    suspend fun ensureDefaultRepo() {
-        val done = try {
-            withTimeoutOrNull(DEFAULT_REPO_SEED_TIMEOUT_MS) { ensureDefaultRepoInner() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            EngineLogger.log("bridge", "ensureDefaultRepo threw ${e.javaClass.simpleName}")
-            null
-        }
-        if (done != true) {
-            EngineLogger.log("bridge", "ensureDefaultRepo did not finish — will retry next launch")
-        }
-    }
-
-    private suspend fun ensureDefaultRepoInner(): Boolean {
-        var repo = RepositoryManager.getRepositories()
-            .firstOrNull { it.url == DEFAULT_REPO_URL }
-        if (repo == null) {
-            val added = repoAdd(DEFAULT_REPO_URL)
-            if (!added.optBoolean("ok", false)) {
-                EngineLogger.log(
-                    "bridge",
-                    "ensureDefaultRepo repoAdd failed: ${added.optString("code", "?")}",
-                )
-                return false
-            }
-            repo = RepositoryManager.getRepositories()
-                .firstOrNull { it.url == DEFAULT_REPO_URL } ?: return false
-        }
-        val repoId = DEFAULT_REPO_ID
-        val wrappers = try {
-            RepositoryManager.getRepoPlugins(repo)
-        } catch (e: Exception) {
-            null
-        } ?: run {
-            EngineLogger.log("bridge", "ensureDefaultRepo could not list providers")
-            return false
-        }
-        var changed = false
-        for (wrapper in wrappers) {
-            val name = wrapper.plugin.name
-            // (v1.0.26 item 6) Effective ON: the plugin-name row, or any
-            // expanded MainAPI row (CNC Verse -> 7 rows; the plugin-name
-            // key is cleared when a multi-API plugin is ON).
-            val apis = try {
-                apisForPlugin(repo, wrapper.plugin)
-            } catch (e: Exception) {
-                emptyList()
-            }
-            val effectivelyOn = store.isProviderOn(repoId, name) ||
-                apis.any { store.isProviderOn(repoId, it.name) }
-            if (effectivelyOn) continue
-            // A row exists but OFF = deliberately turned OFF: leave alone.
-            val known = store.hasProviderRow(repoId, name) ||
-                apis.any { store.hasProviderRow(repoId, it.name) }
-            if (known) continue
-            val res = try {
-                providerSetOn(repoId, name, true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                EngineLogger.log("bridge", "ensureDefaultRepo $name threw ${e.javaClass.simpleName}")
-                null
-            }
-            if (res != null && res.optBoolean("ok", false)) {
-                changed = true
-            } else {
-                EngineLogger.log(
-                    "bridge",
-                    "ensureDefaultRepo $name not installed: ${res?.optString("code", "?")}",
-                )
-            }
-        }
-        if (changed) {
-            // Providers appeared after the first paint: rebuild Home.
-            // (The page's pluginsChanged handler runs rebuildCatalog().)
-            onEvent("pluginsChanged", JSONObject().put("ready", true))
-        }
-        return true
     }
 
     // ---- E5 / E6 ----
@@ -2490,6 +2377,32 @@ class ZaynEngine(
             "unknown_setting" -> err("unknown_setting", "Unknown setting: $key")
             "invalid_value" -> err("invalid_value", "Invalid value for $key")
             else -> err("unknown", "Could not save $key")
+        }
+    }
+
+    // ---- (v1.0.29 item 5) 4-digit PIN lock bridge helpers ----
+
+    private fun pinSet(pin: String): JSONObject {
+        if (!isValidPin(pin)) return err("invalid_pin", "PIN must be exactly 4 digits")
+        return if (store.pinSet(pin)) {
+            EngineLogger.log("accounts", "pin set ok")
+            ok(JSONObject().put("set", true))
+        } else {
+            err("pin_unavailable", "PIN store unavailable")
+        }
+    }
+
+    private fun pinVerify(pin: String): JSONObject {
+        if (!isValidPin(pin)) {
+            EngineLogger.log("accounts", "pin verify fail")
+            return err("invalid_pin", "PIN must be exactly 4 digits")
+        }
+        return if (store.pinVerify(pin)) {
+            EngineLogger.log("accounts", "pin verify ok")
+            ok(JSONObject().put("verified", true))
+        } else {
+            EngineLogger.log("accounts", "pin verify fail")
+            err("wrong_pin", "Wrong PIN")
         }
     }
 
@@ -4712,18 +4625,6 @@ class ZaynEngine(
             // writeJsonMap would reset those rows to OFF.
             // mergeProviderMap keeps keys the backup lacks.
             if (legacyProvOn != null) mergeProviderMap("zayn/provOn", legacyProvOn)
-            // (v1.0.26 item 6) Re-assert the built-in repo after a
-            // restore (repo missing / provider rows missing ->
-            // installed ON; deliberately-OFF rows untouched).
-            // Fire-and-forget: the restore reply must not wait on
-            // downloads.
-            bridgeScope.launch {
-                try {
-                    ensureDefaultRepo()
-                } catch (e: Exception) {
-                    EngineLogger.log("bridge", "ensureDefaultRepo after restore threw ${e.javaClass.simpleName}")
-                }
-            }
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
         var settingsApplied = 0
@@ -4741,16 +4642,6 @@ class ZaynEngine(
         val libraryMerged = mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
         val progressMerged = mergeRowMap(EngineStore.KEY_PROGRESS, json.optJSONObject("progress"))
         val downloadsMerged = mergeRowMap(EngineStore.KEY_DOWNLOADS, json.optJSONObject("downloads"))
-        // (v1.0.26 item 6) Re-assert the built-in repo after a
-        // restore — see the legacy path above for why this is
-        // fire-and-forget on bridgeScope.
-        bridgeScope.launch {
-            try {
-                ensureDefaultRepo()
-            } catch (e: Exception) {
-                EngineLogger.log("bridge", "ensureDefaultRepo after restore threw ${e.javaClass.simpleName}")
-            }
-        }
         return ok(
             JSONObject()
                 .put("restored", true)
@@ -5265,27 +5156,6 @@ class ZaynEngine(
          * id; catalogueIdOf() now always returns null.
          */
         private val CATALOGUE_REPOS: List<Pair<String, String>> = listOf()
-        /**
-         * (v1.0.26 item 6) Samim's repo, built in by default — only
-         * the "fresh install has zero repos" sentence of Target 15
-         * above is superseded: a fresh install has exactly ONE repo,
-         * this one. The 39-repo catalogue stays removed
-         * (CATALOGUE_REPOS stays empty); third-party repos are still
-         * only ever added manually via repoAdd. NOTE: the sibling
-         * URL .../main/repo.json has byte-identical content but a
-         * DIFFERENT hash id — never use it. Live-verified
-         * 2026-11-28: 13 plugins, all status 1, all with fileHash
-         * and fileSize (7 CNC + 6 Phisher).
-         */
-        const val DEFAULT_REPO_URL: String =
-            "https://raw.githubusercontent.com/TheSMandal/zayn-play-repo/main/zaynplay.json"
-        /** Hash id of DEFAULT_REPO_URL: repo-fded83e55bdce2c9. */
-        val DEFAULT_REPO_ID: String = repoId(DEFAULT_REPO_URL)
-        /** Whole-seed budget: 13 plugins, 120 s x 3 attempts worst
-         *  case each, but the seed must never hang boot — a timeout
-         *  leaves already-installed providers installed and the
-         *  next cold start retries the rest. */
-        private const val DEFAULT_REPO_SEED_TIMEOUT_MS: Long = 15 * 60 * 1000L
         private val CATALOGUE_URL_BY_ID: Map<String, String> = CATALOGUE_REPOS.toMap()
         private val CATALOGUE_ID_BY_URL: Map<String, String> =
             CATALOGUE_REPOS.associate { (id, url) -> url to id }
