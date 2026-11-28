@@ -482,9 +482,21 @@ class ZaynUpdater(
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
             }
+            // (v1.0.27 item 2, M6) Notification in the selected app language:
+            // appLang is stored by the WebView bridge (enginePersistSetting)
+            // as the language NAME ("English"/"Bengali"/...) in the
+            // DataStore settings wrapper "zayn/settings/appLang". Bengali
+            // is the only non-English translation that exists in the app
+            // for this text, so every other language falls back to English
+            // (the app's own forward-fallback rule) -- never invent one.
+            val appLangName = try {
+                ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
+                    ?.let { JSONObject(it).optString("v", "English") } ?: "English"
+            } catch (e: Exception) { "English" }
+            val isBn = appLangName == "Bengali"
             val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle("Zayn Play v$version এসেছে")
-                .setContentText("নতুন ভার্সন ডাউনলোড করতে অ্যাপটি খুলুন")
+                .setContentTitle(if (isBn) "Zayn Play v$version এসেছে" else "Zayn Play v$version is here")
+                .setContentText(if (isBn) "নতুন ভার্সন ডাউনলোড করতে অ্যাপটি খুলুন" else "Open the app to download the new version")
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setAutoCancel(true)
             if (pending != null) builder.setContentIntent(pending)
