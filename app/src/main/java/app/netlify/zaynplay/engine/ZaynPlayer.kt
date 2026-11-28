@@ -28,6 +28,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.TrackSelectionOverride
@@ -679,7 +680,27 @@ class ZaynPlayer(
             EngineLogger.log("player", "cache unavailable, direct source")
             upstream
         }
+        // (v1.0.29 item 7) FFmpeg AUDIO extension (E-AC-3 etc.): a phone
+        // with no hardware E-AC-3 decoder failed with
+        // ERROR_CODE_DECODER_INIT_FAILED / NO_UNSUPPORTED_TYPE on
+        // audio/eac3 6ch 48kHz (log-2026-11-28-2309-eac3.txt line 92),
+        // and the DECODE_ERROR next-link retry cannot help (same audio
+        // on every link). EXTENSION_RENDERER_MODE_ON lets Media3's
+        // DefaultRenderersFactory load FfmpegAudioRenderer by
+        // reflection (androidx.media3.decoder.ffmpeg, from the
+        // lib-decoder-ffmpeg AAR built from source in CI — see
+        // scripts/build-ffmpeg-extension.sh) as a SOFTWARE fallback.
+        // Hardware-first order is UNCHANGED: with mode ON the factory
+        // appends the extension renderer AFTER MediaCodecAudioRenderer
+        // (DefaultRenderersFactory 1.4.1 buildAudioRenderers), so AAC
+        // etc. still decode in hardware. AUDIO ONLY: no video
+        // decoders, no second player engine, no player-behaviour change; the
+        // DECODE_ERROR recovery path below is untouched.
         val exo = ExoPlayer.Builder(context)
+            .setRenderersFactory(
+                DefaultRenderersFactory(context)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
+            )
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
             .setLoadControl(loadControlFor(pendingBufferLevel))
             .build()
