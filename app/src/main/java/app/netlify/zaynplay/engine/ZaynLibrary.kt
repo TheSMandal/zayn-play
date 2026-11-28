@@ -45,6 +45,34 @@ class ZaynLibrary(private val store: EngineStore) {
     fun library(): JSONObject {
         val map = store.readJsonMap(EngineStore.KEY_LIBRARY)
         val progress = store.readJsonMap(EngineStore.KEY_PROGRESS)
+        // (v1.0.28 D-F16) One episode index map for the whole call
+        // (was O(library x progress): every entry scanned every
+        // progress key for "#ep:" suffixes). Best = largest posSec,
+        // ties break to the higher episode number, same rule as before.
+        val episodeBest = HashMap<String, Pair<JSONObject, String>>()
+        run {
+            val pk = progress.keys()
+            while (pk.hasNext()) {
+                val k = pk.next()
+                val hashIdx = k.lastIndexOf("#ep:")
+                if (hashIdx < 0) continue
+                val base = k.substring(0, hashIdx)
+                val ep = k.substring(hashIdx + 4)
+                val cand = progress.optJSONObject(k) ?: continue
+                val cur = episodeBest[base]
+                if (cur == null) {
+                    episodeBest[base] = cand to ep
+                } else {
+                    val candPos = cand.optInt("posSec", 0)
+                    val curPos = cur.first.optInt("posSec", 0)
+                    val candNum = ep.removePrefix("E").toIntOrNull() ?: 0
+                    val curNum = cur.second.removePrefix("E").toIntOrNull() ?: 0
+                    if (candPos > curPos || (candPos == curPos && candNum > curNum)) {
+                        episodeBest[base] = cand to ep
+                    }
+                }
+            }
+        }
         val arr = JSONArray()
         val keys = map.keys()
         while (keys.hasNext()) {
@@ -62,12 +90,7 @@ class ZaynLibrary(private val store: EngineStore) {
             var best: JSONObject? = progress.optJSONObject(baseKey)
             var bestEp = ""
             if (baseKey.isNotBlank()) {
-                val pk = progress.keys()
-                while (pk.hasNext()) {
-                    val k = pk.next()
-                    if (!k.startsWith("$baseKey#ep:")) continue
-                    val cand = progress.optJSONObject(k) ?: continue
-                    val candEp = k.removePrefix("$baseKey#ep:")
+                episodeBest[baseKey]?.let { (cand, candEp) ->
                     val candPos = cand.optInt("posSec", 0)
                     val bestPos = best?.optInt("posSec", 0) ?: -1
                     val candNum = candEp.removePrefix("E").toIntOrNull() ?: 0
