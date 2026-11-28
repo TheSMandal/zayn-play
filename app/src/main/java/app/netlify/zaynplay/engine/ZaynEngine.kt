@@ -71,6 +71,7 @@ import java.util.Collections
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
+import com.lagradost.nicehttp.Requests.Companion.await
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -137,6 +138,16 @@ class ZaynEngine(
         )
     }
     private val subtitleCache = ConcurrentHashMap<String, String>()
+    // (v1.0.28 D-F3) Short-TTL resolved-links cache: links() populates
+    // it, playInternal() reuses it, so loadLinks runs at most twice per
+    // play (links + play) instead of three times (warmLinks is a direct
+    // loadLinks and never populates it). 60 s TTL, keyed by (provider,
+    // SHA-256 of the loadLinks data). Entries holding signed URLs are
+    // never stored (isSignedUrl) — a stale token must never be replayed.
+    private data class ResolvedLinksEntry(val resolved: ResolvedLinks, val atMs: Long)
+    private val resolvedLinksCache = ConcurrentHashMap<String, ResolvedLinksEntry>()
+    // (v1.0.28 D-F5) pluginUpdateCheck single-flight flag.
+    private val pluginUpdateCheckActive = AtomicBoolean(false)
     @Volatile
     var engineReady: Boolean = false
         private set
@@ -480,6 +491,11 @@ class ZaynEngine(
         // (v1.0.18 P17-02) Subtitle style from Settings, for the
         // ExoPlayer HTML overlay.
         val subtitleStyle = subtitleStyleJson()
+        // (v1.0.28 E-F2) Start the off-main SimpleCache build now so
+        // ensurePlayer can attach a warmed cache instead of building
+        // one on the main thread (first play falls back to direct
+        // upstream until the warm build lands — see ZaynPlayer).
+        player.warmCache(cacheSizeBytes)
         player.play(link, startAtMs, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes, bufferLevel, preferredAudioLang, subtitleStyle)
     }
 
@@ -855,9 +871,15 @@ class ZaynEngine(
                 }
             }.also { result ->
                 if (dedupKey != null && result.optBoolean("ok", false)) {
-                    synchronized(readDedup) {
-                        while (readDedup.size >= 64) readDedup.remove(readDedup.keys.first())
-                        readDedup[dedupKey] = System.currentTimeMillis() to result
+                    // (v1.0.28 D-F10) Byte bound: a whole homeFeed /
+                    // fan-out search reply can be hundreds of KB, so
+                    // 64 count-bounded entries were byte-unbounded.
+                    // Replies over ~256 KB are served but not retained.
+                    if (result.toString().length <= 262_144) {
+                        synchronized(readDedup) {
+                            while (readDedup.size >= 64) readDedup.remove(readDedup.keys.first())
+                            readDedup[dedupKey] = System.currentTimeMillis() to result
+                        }
                     }
                 }
             }
@@ -875,7 +897,7 @@ class ZaynEngine(
             // Message stays the generic "Engine error" — no invented
             // friendly wording; the code does not know the cause until the
             // log names it. Latch behaviour unchanged.
-            val cause = "${e.javaClass.simpleName}: ${e.message}"
+            val cause = "${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}"
             EngineLogger.log("bridge", "$method threw $cause")
             android.util.Log.e("ZaynPlay", "bridge $method threw $cause", e)
             err("internal_error", "Engine error", "$method: $cause")
@@ -885,7 +907,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "1.0.27")
+        .put("version", "1.0.28")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -1013,12 +1035,13 @@ class ZaynEngine(
      * provider rows that are MISSING, but NEVER forces ON a provider
      * the user deliberately turned OFF (a row exists, off).
      *
-     * No re-download on later launches: providerSetOn() ALWAYS
-     * re-downloads the .cs3 (downloadPluginToFile has no
-     * already-downloaded short-circuit — verified 2026-11-28), so a
-     * provider that is already effectively ON (plugin-name row, or any
-     * expanded MainAPI row — multi-API plugins clear the plugin-name
-     * key when ON) is skipped before providerSetOn is ever called.
+     * No re-download when already current: providerSetOn()
+     * short-circuits (v1.0.28 D-F2) when the plugin is already loaded
+     * and the stored .cs3's SHA-256 matches the manifest fileHash, so
+     * a provider that is already effectively ON (plugin-name row, or
+     * any expanded MainAPI row — multi-API plugins clear the
+     * plugin-name key when ON) is skipped before providerSetOn is
+     * ever called.
      *
      * Bounded and off the boot critical path: the whole seed is capped
      * by DEFAULT_REPO_SEED_TIMEOUT_MS; a per-plugin failure (down /
@@ -1193,6 +1216,9 @@ class ZaynEngine(
         noApi: Boolean = false,
     ): JSONObject {
         val id = repoId(repo.url)
+        // (v1.0.28 D-F9) One Room query per row (was four: on /
+        // autoOff / health / healthDetail each queried separately).
+        val row = store.providerRowSnapshot(id, name)
         val loadedPlugin = api?.let { loadedPluginFor(it) }
         return JSONObject()
             .put("name", name)
@@ -1201,10 +1227,12 @@ class ZaynEngine(
             .put("lang", api?.lang ?: p.language ?: JSONObject.NULL)
             .put("version", p.version)
             .put("status", p.status)
-            .put("on", store.isProviderOn(id, name))
-            .put("autoOff", store.isProviderAutoOff(id, name))
-            .put("health", store.providerHealth(id, name) ?: JSONObject.NULL)
-            .put("healthDetail", store.providerHealthDetail(id, name) ?: JSONObject.NULL)
+            .put("on", row?.on ?: false)
+            .put("autoOff", row?.autoOff ?: false)
+            .put("health", row?.health ?: JSONObject.NULL)
+            .put("healthDetail", row?.healthDetail?.takeIf { it.isNotBlank() }?.let { raw ->
+                try { JSONObject(raw) } catch (e: Exception) { null }
+            } ?: JSONObject.NULL)
             .put("hasSettings", (loadedPlugin as? Plugin)?.openSettings != null)
             .put("mainUrl", api?.mainUrl ?: JSONObject.NULL)
             .put("types", JSONArray(p.tvTypes ?: emptyList<String>()))
@@ -1241,7 +1269,31 @@ class ZaynEngine(
             // read after the fact.
             // (v0.2.6) Triple now: the detail names the missing class
             // for load_class_missing; p.fileSize is checked too.
-            val (loaded, failureCode, failureDetail) = try {
+            // (v1.0.28 D-F2) Hash short-circuit: the plugin is already
+            // loaded AND the stored .cs3's SHA-256 matches the manifest
+            // fileHash — skip the re-download entirely. The gate is the
+            // hash, never the version alone; a blank manifest hash, an
+            // unloaded plugin or an unreadable file never skips (falls
+            // through to the download, as before).
+            val alreadyCurrent = run {
+                val stored = storedPluginData(repo, p.internalName)
+                val manifestHash = p.fileHash
+                if (stored == null || manifestHash.isNullOrBlank()) false
+                else if (!PluginManager.plugins.containsKey(stored.filePath)) false
+                else {
+                    val file = File(stored.filePath)
+                    if (!file.exists()) false
+                    else try {
+                        RepositoryManager.sha256(file) == manifestHash
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+            }
+            val (loaded, failureCode, failureDetail) = if (alreadyCurrent) {
+                EngineLogger.log("bridge", "providerSetOn $providerName already current (hash match) — skipping download")
+                Triple<Boolean, String?, String?>(true, null, null)
+            } else try {
                 PluginManager.downloadPluginDetailed(
                     activity, p.url, p.fileHash, p.internalName, repo.url, true, p.fileSize
                 )
@@ -1580,6 +1632,10 @@ class ZaynEngine(
             } catch (e: TimeoutCancellationException) {
                 EngineLogger.log("bridge", "providerTest timeout $providerName")
                 error = "timeout"
+            } catch (e: CancellationException) {
+                // (v1.0.28) A scope cancellation is not a provider
+                // failure: rethrow it, never report network_error.
+                throw e
             } catch (e: Exception) {
                 EngineLogger.log("bridge", "providerTest threw")
                 error = "network_error"
@@ -2058,7 +2114,7 @@ class ZaynEngine(
             // error — rethrow like providerTest/firstContentItem do.
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} ${e.javaClass.simpleName}: ${e.message}")
+            EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             return err("network_error", "Could not load the home feed")
         }
         val sections = (feed as? Resource.Success<List<HomePageResponse?>>)?.value
@@ -2139,7 +2195,7 @@ class ZaynEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex ${e.javaClass.simpleName}: ${e.message}")
+            EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             return err("network_error", "Could not load the home feed")
         }
         val sections = (feed as? Resource.Success<List<HomePageResponse?>>)?.value
@@ -2214,9 +2270,16 @@ class ZaynEngine(
             val api = resolveApi(providerName, null)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
-                APIRepository(api).search(query, page.coerceAtLeast(1))
+                // (v1.0.28 D-F7) Cap the single-provider search at
+                // min(provider timeout, 150 s) = the JS wait, so the
+                // native job cannot run up to 480 s after JS gave up.
+                withTimeout(minOf(APIRepository.getTimeout(api.searchTimeoutMs), 150_000)) {
+                    APIRepository(api).search(query, page.coerceAtLeast(1))
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                EngineLogger.log("bridge", "search threw ${e.javaClass.simpleName}: ${e.message}")
+                EngineLogger.log("bridge", "search threw ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
                 return err("network_error", "Search failed")
             }
             val list = (res as? Resource.Success<SearchResponseList>)?.value
@@ -2378,7 +2441,7 @@ class ZaynEngine(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("bridge", "details threw ${e.javaClass.simpleName}: ${e.message}")
+            EngineLogger.log("bridge", "details threw ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             return err("network_error", "Could not load details")
         }
         val resp = (loaded as? Resource.Success<LoadResponse>)?.value
@@ -2432,7 +2495,23 @@ class ZaynEngine(
 
     // ---- E28 ----
 
+    // (v1.0.28 D-F5) Native 120 s timeout + single-flight for the
+    // update sweep (was: no timeout, and a second tap started a second
+    // concurrent sweep while the first ran on after the JS 30 s wait).
+    // A second call while one runs gets err("busy"). JS must wait
+    // 120 s for this call (the HTML worker owns the JS wait value).
     private suspend fun pluginUpdateCheck(manual: Boolean): JSONObject {
+        if (!pluginUpdateCheckActive.compareAndSet(false, true)) {
+            return err("busy", "An update check is already running")
+        }
+        return try {
+            withTimeout(120_000) { pluginUpdateCheckInner(manual) }
+        } finally {
+            pluginUpdateCheckActive.set(false)
+        }
+    }
+
+    private suspend fun pluginUpdateCheckInner(manual: Boolean): JSONObject {
         // (v0.2.1-f) The manual parameter is honoured now: a manual check
         // forces a fresh manifest fetch (bypassing the 15-min repo cache)
         // and runs even when automatic plugin updates are off. An
@@ -2608,7 +2687,7 @@ class ZaynEngine(
                 // this job.
                 EngineLogger.log("bridge", "warmLinks cancelled provider=$providerName ms=${System.currentTimeMillis() - warmT0}")
             } catch (e: Exception) {
-                EngineLogger.log("bridge", "warmLinks threw provider=$providerName ${e.javaClass.simpleName}: ${e.message}")
+                EngineLogger.log("bridge", "warmLinks threw provider=$providerName ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             } finally {
                 warmLinksActive.set(false)
             }
@@ -2650,6 +2729,11 @@ class ZaynEngine(
     // sends timeoutSec when it has one; the setting default is 30 s).
     // A timeout with zero links is flagged timedOut so callers report
     // "timeout" instead of misreporting it as "no_links" (S-5).
+    private fun sha256Hex16(s: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
     private suspend fun resolveLinks(params: JSONObject): Pair<ResolvedLinks?, String?> {
         val resolveStartMs = System.currentTimeMillis()
         val providerName = params.optString("providerName", "")
@@ -2663,6 +2747,18 @@ class ZaynEngine(
         // (v1.0.13 P2-C P1) Provider Loaded.
         providerDiag("P1", "Provider Loaded", "provider=$providerName", providerName)
         val data = resolveLinkData(params, api) ?: return null to "no_data"
+        // (v1.0.28 D-F3) Short-TTL cache: links() populated this entry
+        // <60 s ago for the same provider + data — reuse it instead of
+        // running loadLinks a third time for the same play.
+        val linksCacheKey = "$providerName|${sha256Hex16(data)}"
+        resolvedLinksCache[linksCacheKey]?.let { entry ->
+            if (System.currentTimeMillis() - entry.atMs < 60_000) {
+                EngineLogger.log("bridge", "resolveLinks cache hit provider=$providerName")
+                return entry.resolved to null
+            } else {
+                resolvedLinksCache.remove(linksCacheKey)
+            }
+        }
         val dataSource = when {
             params.optString("episodeData", "").isNotBlank() -> "episodeData"
             params.optString("data", "").isNotBlank() -> "data"
@@ -2894,7 +2990,14 @@ class ZaynEngine(
             if (foundLinks.isEmpty()) upd.put("lastError", linksError ?: "no_links")
             recordHealthByName(providerName, upd)
         }
-        return ResolvedLinks(api, foundLinks, foundSubs, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && foundLinks.isEmpty() && !loadLinksOk) to null
+        val resolved = ResolvedLinks(api, foundLinks, foundSubs, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && foundLinks.isEmpty() && !loadLinksOk)
+        // (v1.0.28 D-F3) Populate the cache only on a real success with
+        // no signed URL among the links (a signed token must never be
+        // served from cache to a later play).
+        if (loadLinksOk && foundLinks.isNotEmpty() && foundLinks.none { ZaynHeaderManager.isSignedUrl(it.url) }) {
+            resolvedLinksCache[linksCacheKey] = ResolvedLinksEntry(resolved, System.currentTimeMillis())
+        }
+        return resolved to null
     }
 
     /** (v1.0.6 D1) loadLinks errors that mean the provided `data` JSON
@@ -2998,10 +3101,10 @@ class ZaynEngine(
 
     // (v1.0.13 P2-B) Redact signed-token query values before logging a URL:
     // `in=<redacted>` — never log a live token (INVESTIGATION-4 §3.5).
-    private fun redactUrlForLog(url: String?): String {
-        if (url.isNullOrBlank()) return "none"
-        return url.replace(Regex("([?&]in=)[^&]*"), "$1<redacted>")
-    }
+    // (v1.0.28 item 9) Delegates to the ONE shared redactor
+    // (ZaynLogRedactor): all token/signature/key-like query params,
+    // not just `in=` — the old copy lived in two files and missed them.
+    private fun redactUrlForLog(url: String?): String = ZaynLogRedactor.redactUrl(url)
 
     /** (v1.0.13 P2-B) Cause chain of a playback error, token-redacted, at most 5 deep. */
     private fun causeChainForLog(error: Throwable): String {
@@ -3295,7 +3398,7 @@ class ZaynEngine(
                                 val req = Request.Builder().url(link.url)
                                     .apply { ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) } }
                                     .header("Range", "bytes=0-0").build()
-                                com.lagradost.cloudstream3.app.baseClient.newCall(req).execute().use {
+                                com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use {
                                     it.body?.close()
                                     // (v1.0.4) Server-only TTFB: response-received
                                     // minus request-sent excludes DNS + TCP + TLS
@@ -3372,7 +3475,7 @@ class ZaynEngine(
                 val req = Request.Builder().url(link.url)
                     .apply { ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) } }
                     .header("Range", "bytes=0-0").build()
-                com.lagradost.cloudstream3.app.baseClient.newCall(req).execute().use { resp ->
+                com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use { resp ->
                     val head = ByteArray(2048)
                     var headLen = 0
                     resp.body?.byteStream()?.use { stream ->
@@ -3529,7 +3632,7 @@ class ZaynEngine(
                     ZaynHeaderManager.cacheControlFor(url)?.let { header("Cache-Control", it) }
                 }
                 .build()
-            com.lagradost.cloudstream3.app.baseClient.newCall(req).execute().use { resp ->
+            com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use { resp ->
                 val ct = (resp.header("Content-Type") ?: "").lowercase()
                 val buf = ByteArray(maxManifestBytes + 1)
                 var len = 0
@@ -4165,8 +4268,8 @@ class ZaynEngine(
      * code clamped the raw number, so "1 GB" would have clamped to 1).
      */
     private fun cacheSizeBytes(): Long {
-        val raw = store.getSettingString("bufDisk", "250 MB")
-        val num = Regex("""(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 250L
+        val raw = store.getSettingString("bufDisk", "100 MB")
+        val num = Regex("""(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 100L
         val mb = if (raw.contains("GB", ignoreCase = true)) num * 1024L else num
         return mb.coerceIn(16, 2048) * 1024L * 1024L
     }
@@ -4247,6 +4350,15 @@ class ZaynEngine(
                 val value = if (params.has("value") && !params.isNull("value")) params.optDouble("value") else null
                 val state = player.control(action, value)
                 ok(JSONObject().put("state", state))
+            }
+            // (v1.0.28 E-F1) Release decoders/buffers on player exit:
+            // stop() + clearMediaItems() via the existing
+            // stopPlayback(); the player instance + SimpleCache stay,
+            // so the next play stays cheap. Called from JS
+            // exitPlayerCleanup() (pipActive guard lives there).
+            "stop" -> {
+                player.stopPlayback()
+                ok(JSONObject().put("state", activeStateSnapshot()))
             }
             "setSubtitle" -> {
                 val text = if (params.has("text") && !params.isNull("text")) params.optString("text") else null
@@ -4357,6 +4469,9 @@ class ZaynEngine(
         }
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
+            // (v1.0.28 D-F12) Bounded to 64 like manifestValidationCache
+            // (was: entries added, never evicted, for the process life).
+            if (subtitleCache.size >= 64) subtitleCache.clear()
             subtitleCache[row.optString("id")] = row.optString("url")
         }
         return ok(JSONObject().put("subtitles", rows))
@@ -4527,7 +4642,7 @@ class ZaynEngine(
                     .put("bytes", file.length()),
             )
         } catch (e: Exception) {
-            EngineLogger.log("backup", "backupSave failed: ${e.javaClass.simpleName}: ${e.message}")
+            EngineLogger.log("backup", "backupSave failed: ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             err("backup_failed", "Could not write the backup file")
         }
     }
@@ -4717,48 +4832,150 @@ class ZaynEngine(
      * never the old hardcoded 248 MB. WebView.clearCache(true) runs
      * async on the UI thread, so its bytes cannot be re-measured
      * synchronously afterwards: they are counted from the pre-clear
-     * measurement (webViewBytesBefore) and reported separately as
-     * webViewMB too. freedMB therefore covers cacheDir + poster +
-     * WebView, all measured, none invented.
+     * measurement (webViewCacheBytesBefore) and reported separately as
+     * webViewMB too. freedMB therefore covers cacheDir + WebView cache,
+     * all measured, none invented.
+     * (v1.0.28 item 4) FIXED double-count: posterBytes used to be added
+     * on top of dirSize(cacheDir), which already includes posters/ —
+     * before/after are now dirSize(cacheDir) alone, and freedMB counts
+     * only the WebView HTTP-cache portion (Cache/ + Code Cache/), not
+     * the whole app_webview dir (Local Storage, databases, GPUCache are
+     * storage, not cache, and are never cleared here).
+     * (v1.0.28 item 6) Safe cleanup: only disposable cache is deleted —
+     * never user downloads, the Room DB, provider repos/extensions,
+     * account data, settings, or a downloaded update APK/ZIP awaiting
+     * install (ZaynPlay.apk/.zip are preserved when present; the updater
+     * itself removes them on stale/failed verification or after
+     * install). Old auto-backup JSONs are pruned to the latest 4.
+     * Stale *.tmp/*.partial files under cacheDir are deleted with the
+     * rest of the disposable cache in this same manual clear.
      */
+    /** WebView HTTP cache only (Cache/ + Code Cache/) — NOT the whole
+     * app_webview dir (Local Storage, databases, GPUCache are storage). */
+    private fun webViewCacheBytes(): Long {
+        val webViewDir = File(activity.applicationInfo.dataDir, "app_webview")
+        return dirSize(File(webViewDir, "Cache")) + dirSize(File(webViewDir, "Code Cache"))
+    }
+
+    /** Delete disposable cache contents, preserving a downloaded update
+     * APK/ZIP awaiting install (item 6: never delete active updater
+     * files) and the posters/ dir (posterCache.clear() above already
+     * closed + recreated that cache — deleting its directory again here
+     * would repeat the old close-ordering bug for the fresh instance).
+     * Everything else under cacheDir is disposable cache. */
+    private fun deleteCacheContents(f: File) {
+        f.listFiles()?.forEach {
+            try {
+                if (it.isFile && (it.name == "ZaynPlay.apk" || it.name == "ZaynPlay.zip")) return@forEach
+                if (it.isDirectory && it.name == "posters") return@forEach
+                if (it.isDirectory) it.deleteRecursively() else it.delete()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     private suspend fun cacheClear(): JSONObject {
         val cacheDir = activity.cacheDir
         val extCache = activity.externalCacheDir
-        val webViewDir = File(activity.applicationInfo.dataDir, "app_webview")
         val posterBytesBefore = posterCache.sizeBytes()
-        val webViewBytesBefore = dirSize(webViewDir)
-        val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0) + posterBytesBefore
+        val webViewCacheBytesBefore = webViewCacheBytes()
+        val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
         // Release the player first (its SimpleCache lives in cacheDir).
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
             player.clearCache { cont.resume(Unit) }
         }
         posterCache.clear()
         clearWebViewCache?.invoke()
-        deleteContents(cacheDir)
+        try {
+            ZaynBackup.pruneOldBackups(activity, store.getSettingString("backupFolder", "/Zayn Play/Backup"))
+        } catch (e: Exception) {
+        }
+        deleteCacheContents(cacheDir)
         if (extCache != null) deleteContents(extCache)
-        val after = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0) + posterCache.sizeBytes()
+        val after = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
         // WebView bytes (pre-clear measurement — the async clear has
         // already been requested above) join the re-measured delta.
-        val freedMB = ((before - after).coerceAtLeast(0) + webViewBytesBefore) / 1048576.0
-        EngineLogger.log("cache", "cleared ${"%.1f".format(freedMB)} MB (webView ${"%.1f".format(webViewBytesBefore / 1048576.0)} MB via WebView.clearCache)")
+        val freedMB = ((before - after).coerceAtLeast(0) + webViewCacheBytesBefore) / 1048576.0
+        EngineLogger.log("cache", "cleared ${"%.1f".format(freedMB)} MB (webView ${"%.1f".format(webViewCacheBytesBefore / 1048576.0)} MB via WebView.clearCache)")
         return JSONObject()
             .put("freedMB", freedMB)
             .put("webViewCleared", clearWebViewCache != null)
-            .put("webViewMB", webViewBytesBefore / 1048576.0)
+            .put("webViewMB", webViewCacheBytesBefore / 1048576.0)
             .put("posterBytes", posterBytesBefore)
     }
 
-    /** (v1.0.18 P16-06) Real cache sizes, for the Settings cache page. */
+    /**
+     * (v1.0.18 P16-06) Real cache sizes, for the Settings cache page.
+     * (v1.0.28 item 4) FIXED double-count: cacheMB is dirSize(cacheDir)
+     * alone — posterMB is a SUB-ITEM of it, never added on top (the old
+     * code added posterBytes on top, and the JS summed cacheMB +
+     * posterMB). webViewMB is still the whole app_webview dir for the
+     * old display, but `areas` now breaks it into webviewCache (HTTP
+     * cache) vs webviewStorage (Local Storage / databases / GPUCache).
+     * (v1.0.28 item 5) Phase 1D per-area breakdown, measured without
+     * double-counting: every byte under cacheDir appears in exactly one
+     * of exoplayer / posters / http_cache / subtitle / updater /
+     * otherCache; the remaining areas live outside cacheDir. Field
+     * names are the contract with the JS renderer — keep them exactly.
+     */
     private fun cacheSize(): JSONObject {
+        val cacheDir = activity.cacheDir
         val webViewDir = File(activity.applicationInfo.dataDir, "app_webview")
-        val cacheBytes = dirSize(activity.cacheDir) +
-            (activity.externalCacheDir?.let { dirSize(it) } ?: 0)
+        val dataDir = File(activity.applicationInfo.dataDir)
+        val exoBytes = dirSize(File(cacheDir, "exoplayer"))
+        val posterBytes = dirSize(File(cacheDir, "posters"))
+        val httpCacheBytes = dirSize(File(cacheDir, "http_cache"))
+        val subtitleBytes = fileBytes(File(cacheDir, "zp-sub.vtt")) + fileBytes(File(cacheDir, "zp-sub.srt"))
+        val updaterBytes = fileBytes(File(cacheDir, "ZaynPlay.apk")) + fileBytes(File(cacheDir, "ZaynPlay.zip"))
+        val cacheDirBytes = dirSize(cacheDir)
+        val otherCacheBytes = (cacheDirBytes - exoBytes - posterBytes - httpCacheBytes - subtitleBytes - updaterBytes).coerceAtLeast(0)
+        val externalCacheBytes = activity.externalCacheDir?.let { dirSize(it) } ?: 0
+        val webviewCacheBytes = webViewCacheBytes()
+        val webviewStorageBytes = (dirSize(webViewDir) - webviewCacheBytes).coerceAtLeast(0)
+        val dbBytes = dirSize(File(dataDir, "databases"))
+        val pluginsBytes = dirSize(File(activity.filesDir, RepositoryManager.ONLINE_PLUGINS_FOLDER))
+        val downloadsBytes = try {
+            dirSize(downloads.downloadDir())
+        } catch (e: Exception) {
+            0L
+        }
+        val backupsBytes = try {
+            listOf("/Download/Zayn Play Backup", "/Documents/Zayn Play", "/Zayn Play/Backup")
+                .sumOf { dirSize(ZaynBackup.resolveFolder(activity, it)) }
+        } catch (e: Exception) {
+            0L
+        }
+        val cacheBytes = cacheDirBytes + externalCacheBytes
+        val areas = JSONObject()
+            .put("exoplayer", exoBytes)
+            .put("posters", posterBytes)
+            .put("http_cache", httpCacheBytes)
+            .put("subtitle", subtitleBytes)
+            .put("updater", updaterBytes)
+            .put("otherCache", otherCacheBytes)
+            .put("externalCache", externalCacheBytes)
+            .put("webviewCache", webviewCacheBytes)
+            .put("webviewStorage", webviewStorageBytes)
+            .put("db", dbBytes)
+            .put("plugins", pluginsBytes)
+            .put("downloads", downloadsBytes)
+            .put("backups", backupsBytes)
+        val posterStats = posterCache.stats()
         return JSONObject()
             .put("cacheMB", cacheBytes / 1048576.0)
             .put("webViewMB", dirSize(webViewDir) / 1048576.0)
             .put("posterMB", posterCache.sizeBytes() / 1048576.0)
             .put("posterBytes", posterCache.sizeBytes())
+            .put("areas", areas)
+            .put("posterStats", JSONObject()
+                .put("hits", posterStats.hits)
+                .put("misses", posterStats.misses)
+                .put("evicted", posterStats.evictedBytes)
+                .put("bytesDownloaded", posterStats.bytesDownloaded))
+            .put("exoStats", JSONObject().put("cacheBytes", exoBytes))
     }
+
+    private fun fileBytes(f: File): Long = if (f.exists() && f.isFile) f.length() else 0L
 
     /** (v1.0.18 P17-23) Persist custom sites (Room) from the clone page. */
     private fun customSitesSet(params: JSONObject): JSONObject {
