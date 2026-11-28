@@ -1,5 +1,6 @@
 @file:OptIn(InternalAPI::class)
 package com.lagradost.cloudstream3.plugins
+import app.netlify.zaynplay.engine.ZaynLogRedactor
 
 import android.Manifest
 import android.app.Activity
@@ -179,6 +180,7 @@ object PluginManager {
                 val plugins = getPluginsOnline()
                 val newPlugins = plugins.filter { it.filePath != data.filePath } + data
                 setKey(PLUGINS_KEY, newPlugins)
+                pluginsOnlineMemo = null
             } else {
                 val plugins = getPluginsLocal()
                 setKey(PLUGINS_KEY_LOCAL, plugins.filter { it.filePath != data.filePath } + data)
@@ -192,6 +194,7 @@ object PluginManager {
             if (data.isOnline) {
                 val plugins = getPluginsOnline().filter { it.url != data.url }
                 setKey(PLUGINS_KEY, plugins)
+                pluginsOnlineMemo = null
             } else {
                 val plugins = getPluginsLocal().filter { it.filePath != data.filePath }
                 setKey(PLUGINS_KEY_LOCAL, plugins)
@@ -209,6 +212,7 @@ object PluginManager {
                 if (file.exists()) file.deleteRecursively()
             }
             setKey(PLUGINS_KEY, plugins)
+            pluginsOnlineMemo = null
         }
     }
 
@@ -226,8 +230,21 @@ object PluginManager {
     }
 
 
+    // (v1.0.28 D-F8) Memoized plugin list, same pattern as
+    // RepositoryManager.getRepositories: getPluginsOnline() re-parsed
+    // the whole plugins JSON array per call (once per provider row).
+    // Invalidated on every setKey(PLUGINS_KEY, ...) below.
+    @Volatile
+    private var pluginsOnlineMemo: Array<PluginData>? = null
+
     fun getPluginsOnline(): Array<PluginData> {
-        return getKey<Array<PluginData>>(PLUGINS_KEY) ?: emptyArray()
+        pluginsOnlineMemo?.let { return it }
+        synchronized(this) {
+            pluginsOnlineMemo?.let { return it }
+            val plugins = getKey<Array<PluginData>>(PLUGINS_KEY) ?: emptyArray()
+            pluginsOnlineMemo = plugins
+            return plugins
+        }
     }
 
     fun getPluginsLocal(): Array<PluginData> {
@@ -497,7 +514,7 @@ object PluginManager {
             lastError = "Failed to load plugin $fileName"
             EngineLogger.log(
                 "load",
-                "bad zip ${file.name}: size=${file.length()} sha=$fileSha magic=$magic (${e.message})"
+                "bad zip ${file.name}: size=${file.length()} sha=$fileSha magic=$magic (${ZaynLogRedactor.redactText(e.message)})"
             )
             Log.e(TAG, "Failed to load plugin $fileName: not a zip (magic=$magic)", e)
             return null
@@ -507,7 +524,7 @@ object PluginManager {
             lastError = "Failed to load plugin $fileName"
             EngineLogger.log(
                 "load",
-                "bad zip ${file.name}: size=${file.length()} sha=$fileSha magic=$magic (${e.javaClass.simpleName} ${e.message})"
+                "bad zip ${file.name}: size=${file.length()} sha=$fileSha magic=$magic (${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)})"
             )
             Log.e(TAG, "Failed to load plugin $fileName: cannot open zip (magic=$magic)", e)
             return null
@@ -534,7 +551,7 @@ object PluginManager {
                 } catch (e: Exception) {
                     lastLoadError = "bad_manifest"
                     lastError = "Failed to load plugin $fileName"
-                    EngineLogger.log("load", "bad manifest in ${file.name}: ${e.javaClass.simpleName} ${e.message}")
+                    EngineLogger.log("load", "bad manifest in ${file.name}: ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
                     Log.e(TAG, "Failed to load plugin $fileName: bad manifest", e)
                     // (v0.2.7) A manifest that does not parse can never
                     // load — but the file is NOT deleted here (see the
@@ -571,7 +588,7 @@ object PluginManager {
             lastLoadDetail = "${e.javaClass.simpleName}: ${e.message ?: "no message"}"
                 .replace('\n', ' ').take(200)
             lastError = "Failed to load plugin $fileName"
-            EngineLogger.log("load", "read classes.dex failed ${file.name}: ${e.javaClass.simpleName} ${e.message}")
+            EngineLogger.log("load", "read classes.dex failed ${file.name}: ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
             Log.e(TAG, "Failed to read classes.dex from $fileName", e)
             null
         }
@@ -1092,7 +1109,7 @@ object PluginManager {
             throw e
         } catch (e: Exception) {
             lastDownloadError = "download_failed"
-            EngineLogger.log("download", "downloadPlugin threw $internalName: ${e.javaClass.simpleName} ${e.message}")
+            EngineLogger.log("download", "downloadPlugin threw $internalName: ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
             logError(e)
             return Triple(false, "download_failed", "${e.javaClass.simpleName}: ${e.message ?: "no message"}")
         }
