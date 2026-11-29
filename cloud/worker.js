@@ -1656,54 +1656,106 @@ async function handleRepoToggle(request, env) {
 // the same email-OTP flow as the app; the token lives in sessionStorage.
 export function adminPageHtml() {
   return `<!DOCTYPE html>
-<html lang="bn">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Zayn Play — Admin</title>
 <style>
-body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:system-ui,-apple-system,sans-serif}
-.wrap{max-width:920px;margin:0 auto;padding:20px}
-h1{font-size:24px;margin:8px 0}
-h2{font-size:18px;margin:24px 0 8px}
+/* Glass Dark (#7) — glassmorphism dark dashboard.
+   Stats: stat cards with mini bar charts. Users: compact list rows with
+   avatars. Logins: small table. Layout: no navigation, single column. */
+*{box-sizing:border-box}
+body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif}
+.wrap{max-width:920px;margin:0 auto;padding:20px 16px 48px}
 .muted{color:#9AA5B5}
-.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
-.card{background:#14161D;border-radius:14px;padding:16px}
-.num{font-size:30px;font-weight:800}
-.lbl{color:#9AA5B5;font-size:14px}
-table{width:100%;border-collapse:collapse}
-th,td{padding:8px;border-bottom:1px solid #222;text-align:left;font-size:14px;word-break:break-word}
-input{width:100%;box-sizing:border-box;background:#1D2029;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px;margin:8px 0}
-.btn{background:#E8261C;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
-.btn2{background:#1D2029;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
-ul{padding-left:20px}
-li{margin:4px 0}
+.small{font-size:12px}
+/* --- login view --- */
+.login-view{display:flex;justify-content:center;padding:32px 0}
+.login-card{width:360px;max-width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:24px;text-align:center}
+.login-card img.logo-img{width:64px;height:64px;border-radius:16px}
+.login-card h3{margin:12px 0 4px;font-size:18px}
+.login-card label{display:block;text-align:left;font-size:13px;font-weight:600;margin:14px 0 4px}
+.login-card input{width:100%;box-sizing:border-box;padding:10px 12px;background:#0A0A0F;border:1px solid #333;border-radius:8px;font-size:14px;color:#fff}
+.btn-primary{display:block;width:100%;margin-top:12px;padding:11px;border:0;border-radius:8px;background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;font-weight:700;font-size:14px;cursor:pointer}
+/* --- dashboard shell --- */
+.dash-shell{background:linear-gradient(160deg,#14161D,#0A0A0F);border:1px solid rgba(255,255,255,.14);border-radius:12px;overflow:hidden}
+.dash-header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.14)}
+.dash-header img.logo-img{width:34px;height:34px;border-radius:9px}
+.brand{font-weight:800;font-size:16px}
+.spacer{flex:1}
+.dash-body{padding:16px}
+.btn-glass{padding:7px 12px;border:1px solid rgba(255,255,255,.2);border-radius:8px;background:rgba(255,255,255,.06);font-size:13px;color:#F4F6F9;cursor:pointer}
+.btn{background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;border:0;border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+.btn2{background:rgba(255,255,255,.06);color:#F4F6F9;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+/* --- stats: chart cards --- */
+.stat-charts{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.chart-card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:14px}
+.chart-card svg{display:block;margin-top:8px;width:100%;height:36px}
+.stat-num{font-size:28px;font-weight:800}
+.stat-label{font-size:13px;color:#9AA5B5;margin-top:2px}
+/* --- panels --- */
+.panel{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:14px 16px;margin-top:14px}
+.panel h3{margin:0 0 10px;font-size:15px}
+.panel h2{margin:0 0 8px;font-size:15px}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:14px 16px}
+/* --- users: compact rows with avatars --- */
+.user-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.user-row:last-child{border-bottom:0}
+.avatar{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
+.grow{flex:1;min-width:0}
+.grow .muted{overflow-wrap:break-word}
+/* --- logins: small table --- */
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:#9AA5B5;font-weight:600;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.14)}
+td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;word-break:break-word}
+/* --- provider control --- */
+input{width:100%;box-sizing:border-box;background:#0A0A0F;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px;margin:8px 0}
+@media (max-width:640px){.stat-charts{grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
 <div class="wrap">
-<h1>Zayn Play — Admin</h1>
-<p class="muted">শুধু তোমার অ্যাকাউন্ট দিয়ে দেখা যায়। সার্ভার শুধু sign up, login আর শেষ sync-এর সময় জানে — কে কী দেখছে সেটা নয়।</p>
-<div id="login">
-<input id="email" type="email" placeholder="তোমার ইমেইল" autocomplete="email">
-<button class="btn" id="sendBtn">কোড পাঠাও</button>
+<div id="login" class="login-view">
+<div class="login-card">
+<img class="logo-img" src="data:image/png;base64,${LOGO_BASE64}" alt="Zayn Play logo">
+<h3>Zayn Play Admin</h3>
+<p class="muted">Sign in with the owner's email to view the dashboard.</p>
+<label for="email">Email</label>
+<input id="email" type="email" placeholder="zaynplayofficial@gmail.com" autocomplete="email">
+<button class="btn-primary" id="sendBtn">Send Code</button>
 <div id="otpBox" style="display:none">
-<input id="code" type="text" inputmode="numeric" placeholder="৬ সংখ্যার কোড" maxlength="6">
-<button class="btn" id="verifyBtn">Stats দেখাও</button>
+<label for="code">Verification code</label>
+<input id="code" type="text" inputmode="numeric" placeholder="6-digit code" maxlength="6">
+<button class="btn-primary" id="verifyBtn">Show Stats</button>
 </div>
 <p id="loginMsg" class="muted"></p>
+<p class="muted small">Only the owner's account can view this dashboard.</p>
 </div>
-<div id="stats" style="display:none">
-<div class="cards">
-<div class="card"><div class="num" id="totalUsers">—</div><div class="lbl">মোট User</div></div>
-<div class="card"><div class="num" id="signups24">—</div><div class="lbl">গত ২৪ ঘণ্টায় Sign Up</div></div>
-<div class="card"><div class="num" id="logins24">—</div><div class="lbl">গত ২৪ ঘণ্টায় Login</div></div>
-<div class="card"><div class="num" id="syncedUsers">—</div><div class="lbl">Sync করেছে (মোটের মধ্যে)</div></div>
 </div>
-<h2>নতুন User-রা</h2>
-<table><thead><tr><th>নাম</th><th>ইমেইল</th><th>মোবাইল</th><th>Sign Up</th><th>শেষ Sync</th></tr></thead><tbody id="usersBody"></tbody></table>
-<h2>সাম্প্রতিক Login</h2>
-<ul id="loginsList"></ul>
+<div id="stats" class="dash-shell" style="display:none">
+<header class="dash-header">
+<img class="logo-img" src="data:image/png;base64,${LOGO_BASE64}" alt="Zayn Play logo">
+<span class="brand">Zayn Play Admin</span>
+<span class="spacer"></span>
+<button class="btn-glass" id="refreshBtn">Refresh</button>
+<button class="btn-glass" id="signoutBtn">Sign out</button>
+</header>
+<div class="dash-body">
+<div class="stat-charts">
+<div class="chart-card"><div class="stat-num" id="totalUsers">—</div><div class="stat-label">Total Users</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="23" width="9" height="11" rx="2" fill="#E8261C"/><rect x="14" y="15" width="9" height="19" rx="2" fill="#E8261C"/><rect x="28" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="42" y="8" width="9" height="26" rx="2" fill="#E8261C"/><rect x="56" y="12" width="9" height="22" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="8" width="9" height="26" rx="2" fill="#E8261C"/></svg></div>
+<div class="chart-card"><div class="stat-num" id="signups24">—</div><div class="stat-label">New Signups (24h)</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="22" width="9" height="12" rx="2" fill="#E8261C"/><rect x="14" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="28" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="42" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="56" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="10" width="9" height="24" rx="2" fill="#E8261C"/></svg></div>
+<div class="chart-card"><div class="stat-num" id="logins24">—</div><div class="stat-label">Logins (24h)</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="14" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="28" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="42" y="13" width="9" height="21" rx="2" fill="#E8261C"/><rect x="56" y="7" width="9" height="27" rx="2" fill="#E8261C"/><rect x="70" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="84" y="4" width="9" height="30" rx="2" fill="#E8261C"/></svg></div>
+<div class="chart-card"><div class="stat-num" id="syncedUsers">—</div><div class="stat-label">Synced Users</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="32" width="9" height="2" rx="2" fill="#E8261C"/><rect x="14" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="28" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="42" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="56" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="19" width="9" height="15" rx="2" fill="#E8261C"/></svg></div>
+</div>
+<div class="panel users-list">
+<h3>Latest Users</h3>
+<div id="usersBody"></div>
+</div>
+<div class="panel logins-table">
+<h3>Recent Logins</h3>
+<table><thead><tr><th>Email</th><th>Time</th></tr></thead><tbody id="loginsList"></tbody></table>
+</div>
 <!-- ==================== PROVIDER CONTROL BLOCK (V2.1.9) ====================
      Owner provider ON/OFF control. SELF-CONTAINED: a dashboard redesign
      must carry this whole block (HTML + the provider JS below) into the
@@ -1715,23 +1767,24 @@ li{margin:4px 0}
        {key, name} adds a manual provider (default OFF).
      Repo OFF hides ALL of its providers from GET /providers even when
      individually ON; repo ON leaves it to the per-provider toggles. -->
-<h2>Providers</h2>
-<p class="muted">তোমার admin panel থেকে provider ON/OFF করো — সবার অ্যাপে আপনাআপনি তাই হবে। Repo OFF থাকলে তার সব provider বন্ধ থাকে, যতই আলাদা করে ON থাকুক।</p>
+<div class="panel">
+<h3>Providers</h3>
+<p class="muted">Turn providers ON/OFF from your admin panel — every user's app follows automatically. If a repo is OFF, all of its providers stay off, even if individually ON.</p>
 <div class="card">
-<input id="repoUrl" type="text" placeholder="Repo link বা shortcode — যেমন zaynplay">
-<button class="btn" id="repoLoadBtn">Repo Load করো</button>
+<input id="repoUrl" type="text" placeholder="Repo link or shortcode — e.g. zaynplay">
+<button class="btn" id="repoLoadBtn">Load Repo</button>
 <p id="repoMsg" class="muted"></p>
 </div>
 <div class="card" style="margin-top:12px">
-<input id="manualKey" type="text" placeholder="Provider key — যেমন dailymotion">
-<input id="manualName" type="text" placeholder="Provider নাম — যেমন Dailymotion">
-<button class="btn" id="manualAddBtn">Provider যোগ করো</button>
+<input id="manualKey" type="text" placeholder="Provider key — e.g. dailymotion">
+<input id="manualName" type="text" placeholder="Provider name — e.g. Dailymotion">
+<button class="btn" id="manualAddBtn">Add Provider</button>
 <p id="manualMsg" class="muted"></p>
 </div>
 <div id="reposList"></div>
-<button class="btn" id="refreshBtn">Refresh</button>
-<button class="btn2" id="signoutBtn">Sign out</button>
+</div>
 <p id="statsMsg" class="muted"></p>
+</div>
 </div>
 </div>
 <script>
@@ -1741,7 +1794,7 @@ function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function fmt(ts){ if(!ts) return '—'; return new Date(ts*1000).toLocaleString(); }
 function msg(id, text, bad){ var el = $(id); el.textContent = text; el.style.color = bad ? '#ff6b61' : '#9AA5B5'; }
-function showStats(show){ $('login').style.display = show ? 'none' : 'block'; $('stats').style.display = show ? 'block' : 'none'; }
+function showStats(show){ $('login').style.display = show ? 'none' : 'flex'; $('stats').style.display = show ? 'block' : 'none'; }
 async function post(path, body, auth){
   var h = {'Content-Type':'application/json'};
   if(auth) h['Authorization'] = 'Bearer ' + token;
@@ -1751,24 +1804,24 @@ async function post(path, body, auth){
 }
 $('sendBtn').onclick = async function(){
   email = $('email').value.trim();
-  if(!email){ msg('loginMsg','ইমেইল লেখো।', true); return; }
-  msg('loginMsg','কোড পাঠানো হচ্ছে…', false);
+  if(!email){ msg('loginMsg','Enter your email.', true); return; }
+  msg('loginMsg','Sending code…', false);
   var res = await post('/auth/otp/request', {email: email, purpose: 'login'});
-  if(res.ok){ $('otpBox').style.display = 'block'; msg('loginMsg','কোড গেছে — ইমেইলে দেখো।', false); }
-  else { msg('loginMsg', res.data.message || res.data.error || 'কোড পাঠানো যায়নি।', true); }
+  if(res.ok){ $('otpBox').style.display = 'block'; msg('loginMsg','Code sent — check your email.', false); }
+  else { msg('loginMsg', res.data.message || res.data.error || 'Could not send the code.', true); }
 };
 $('verifyBtn').onclick = async function(){
   var code = $('code').value.trim();
-  if(code.length !== 6){ msg('loginMsg','৬ সংখ্যার কোড লেখো।', true); return; }
+  if(code.length !== 6){ msg('loginMsg','Enter the 6-digit code.', true); return; }
   var res = await post('/auth/otp/verify', {email: email, purpose: 'login', code: code});
   if(res.ok && res.data.token){ token = res.data.token; sessionStorage.setItem('zp_admin_token', token); loadStats(); }
-  else { msg('loginMsg', res.data.message || res.data.error || 'কোড ভুল।', true); }
+  else { msg('loginMsg', res.data.message || res.data.error || 'Wrong code.', true); }
 };
 async function loadStats(){
-  msg('statsMsg','লোড হচ্ছে…', false);
+  msg('statsMsg','Loading…', false);
   var r = await fetch('/admin/stats', {headers: {'Authorization': 'Bearer ' + token}});
-  if(r.status === 401){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','আবার লগইন করো।', true); return; }
-  if(r.status === 403){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','এই অ্যাকাউন্টে admin দেখা যাবে না। শুধু owner-এর অ্যাকাউন্ট দিয়ে দেখা যায়।', true); return; }
+  if(r.status === 401){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','Please log in again.', true); return; }
+  if(r.status === 403){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','This account cannot view admin. Only the owner\u2019s account can view it.', true); return; }
   var d = await r.json();
   $('totalUsers').textContent = d.total_users;
   $('signups24').textContent = d.signups_24h;
@@ -1776,12 +1829,16 @@ async function loadStats(){
   $('syncedUsers').textContent = d.synced_users + ' / ' + d.total_users;
   var rows = '';
   d.latest_users.forEach(function(u){
-    rows += '<tr><td>' + esc(u.name) + '</td><td>' + esc(u.email) + '</td><td>' + esc(u.mobile_number) + '</td><td>' + fmt(u.created_at) + '</td><td>' + (u.last_sync ? fmt(u.last_sync) : 'এখনো sync হয়নি') + '</td></tr>';
+    var initial = ((u.name || u.email || '?').trim().charAt(0) || '?').toUpperCase();
+    rows += '<div class="user-row"><div class="avatar">' + esc(initial) + '</div>'
+      + '<div class="grow"><b>' + esc(u.name) + '</b><div class="muted">' + esc(u.email) + '</div>'
+      + '<div class="muted small">' + esc(u.mobile_number) + ' &middot; ' + (u.last_sync ? 'Last sync ' + fmt(u.last_sync) : 'Not synced yet') + '</div></div>'
+      + '<div class="muted">' + fmt(u.created_at) + '</div></div>';
   });
-  $('usersBody').innerHTML = rows || '<tr><td colspan="5">এখনো কোনো user নেই।</td></tr>';
+  $('usersBody').innerHTML = rows || '<p class="muted">No users yet.</p>';
   var logs = '';
-  d.recent_logins.forEach(function(l){ logs += '<li>' + esc(l.email) + ' — ' + fmt(l.created_at) + '</li>'; });
-  $('loginsList').innerHTML = logs || '<li>গত ২৪ ঘণ্টায় কোনো login নেই।</li>';
+  d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
+  $('loginsList').innerHTML = logs || '<tr><td colspan="2">No logins in the last 24 hours.</td></tr>';
   showStats(true);
   loadRepos();
   msg('statsMsg','', false);
@@ -1794,13 +1851,13 @@ $('signoutBtn').onclick = async function(){
 /* ---- Provider control (V2.1.9) — part of the PROVIDER CONTROL BLOCK ---- */
 function provRow(p){
   var state = p.enabled ? 'ON' : 'OFF';
-  return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #222">'
-    + '<div><div>' + esc(p.name) + '</div><div class="muted" style="font-size:12px">' + esc(p.internalName) + ' · ' + esc(p.key) + '</div></div>'
+  return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)">'
+    + '<div><div>' + esc(p.name) + '</div><div class="muted" style="font-size:12px">' + esc(p.internalName) + ' &middot; ' + esc(p.key) + '</div></div>'
     + '<button class="' + (p.enabled ? 'btn' : 'btn2') + '" data-prov-key="' + esc(p.key) + '" data-prov-on="' + (p.enabled ? 0 : 1) + '">' + state + '</button></div>';
 }
 async function loadRepos(){
   var r = await fetch('/admin/repos', {headers: {'Authorization': 'Bearer ' + token}});
-  if(!r.ok){ $('reposList').innerHTML = '<p class="muted">Provider list লোড হয়নি।</p>'; return; }
+  if(!r.ok){ $('reposList').innerHTML = '<p class="muted">Provider list did not load.</p>'; return; }
   var d = await r.json();
   var html = '';
   d.repos.forEach(function(g){
@@ -1810,11 +1867,11 @@ async function loadRepos(){
       html += '<p><button class="' + (g.enabled ? 'btn' : 'btn2') + '" data-repo-url="' + esc(g.repo_url) + '" data-repo-on="' + (g.enabled ? 0 : 1) + '">Repo: ' + repoState + '</button> <span class="muted" style="font-size:12px">' + esc(g.repo_url) + '</span></p>';
     }
     html += '<div class="card">';
-    if(!g.providers.length) html += '<p class="muted">এই repo-তে কোনো provider নেই।</p>';
+    if(!g.providers.length) html += '<p class="muted">No providers in this repo.</p>';
     g.providers.forEach(function(p){ html += provRow(p); });
     html += '</div>';
   });
-  $('reposList').innerHTML = html || '<p class="muted">এখনো কোনো repo load হয়নি।</p>';
+  $('reposList').innerHTML = html || '<p class="muted">No repo loaded yet.</p>';
 }
 async function provPost(path, body){
   var h = {'Content-Type':'application/json', 'Authorization': 'Bearer ' + token};
@@ -1826,26 +1883,26 @@ $('reposList').addEventListener('click', async function(ev){
   var b = ev.target.closest('button'); if(!b) return;
   if(b.hasAttribute('data-prov-key')){
     var res = await provPost('/admin/providers', {key: b.getAttribute('data-prov-key'), enabled: Number(b.getAttribute('data-prov-on'))});
-    if(!res.ok) msg('repoMsg', res.data.message || res.data.error || 'বদলানো যায়নি।', true); else loadRepos();
+    if(!res.ok) msg('repoMsg', res.data.message || res.data.error || 'Could not change it.', true); else loadRepos();
   } else if(b.hasAttribute('data-repo-url')){
     var res2 = await provPost('/admin/repo/toggle', {repo_url: b.getAttribute('data-repo-url'), enabled: Number(b.getAttribute('data-repo-on'))});
-    if(!res2.ok) msg('repoMsg', res2.data.message || res2.data.error || 'বদলানো যায়নি।', true); else loadRepos();
+    if(!res2.ok) msg('repoMsg', res2.data.message || res2.data.error || 'Could not change it.', true); else loadRepos();
   }
 });
 $('repoLoadBtn').onclick = async function(){
   var url = $('repoUrl').value.trim();
-  if(!url){ msg('repoMsg','Repo link বা shortcode লেখো।', true); return; }
-  msg('repoMsg','Repo load হচ্ছে…', false);
+  if(!url){ msg('repoMsg','Enter a repo link or shortcode.', true); return; }
+  msg('repoMsg','Loading repo…', false);
   var res = await provPost('/admin/repo/load', {url: url});
-  if(res.ok){ msg('repoMsg','“' + res.data.repo_name + '” load হয়েছে — ' + res.data.added + ' নতুন, ' + res.data.updated + ' আপডেট। নতুন provider OFF থাকে — ON করে দাও।', false); $('repoUrl').value=''; loadRepos(); }
-  else { msg('repoMsg', res.data.message || res.data.error || 'Repo load হয়নি।', true); }
+  if(res.ok){ msg('repoMsg','\u201c' + res.data.repo_name + '\u201d loaded — ' + res.data.added + ' new, ' + res.data.updated + ' updated. New providers start OFF — turn them ON.', false); $('repoUrl').value=''; loadRepos(); }
+  else { msg('repoMsg', res.data.message || res.data.error || 'Could not load the repo.', true); }
 };
 $('manualAddBtn').onclick = async function(){
   var key = $('manualKey').value.trim(), name = $('manualName').value.trim();
-  if(!key || !name){ msg('manualMsg','Key আর নাম দুটোই লেখো।', true); return; }
+  if(!key || !name){ msg('manualMsg','Enter both the key and the name.', true); return; }
   var res = await provPost('/admin/providers', {key: key, name: name});
-  if(res.ok){ msg('manualMsg','“' + name + '” যোগ হয়েছে (OFF)।', false); $('manualKey').value=''; $('manualName').value=''; loadRepos(); }
-  else { msg('manualMsg', res.data.message || res.data.error || 'যোগ করা যায়নি।', true); }
+  if(res.ok){ msg('manualMsg','\u201c' + name + '\u201d added (OFF).', false); $('manualKey').value=''; $('manualName').value=''; loadRepos(); }
+  else { msg('manualMsg', res.data.message || res.data.error || 'Could not add it.', true); }
 };
 if(token){ loadStats(); }
 </script>
