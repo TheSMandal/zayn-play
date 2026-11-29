@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  (v2.1.4) Google Drive backup — OAuth web client ID placeholder.
+
+  REPLACE-ME — see TRACE-2.1.4-DRIVEBACKUP.md §14.
+
+  The Google Cloud registration does not exist yet, so this value is
+  NOT a working client ID and Google sign-in CANNOT complete until the
+  parent creates the Cloud project, enables the Drive API, sets up the
+  OAuth consent screen and creates the Android OAuth client (package
+  app.netlify.zaynplay, SHA-1 B4:7E:36:69:7E:23:31:23:0C:F5:2B:ED:
+  51:00:00:0F:FA:37:79:AE). Until then sign-in fails honestly at
+  Google's end (DEVELOPER_ERROR) — never a fake success.
+
+  This string is NOT consulted by the sign-in flow at all: the
+  on-device token path (GoogleSignIn + GoogleAuthUtil.getToken, §13)
+  needs NO web client ID and NO google-services.json. It exists only
+  so a future server-auth-code flow has a named slot. Never present
+  this placeholder as working.
+-->
+<resources>
+    <string name="drive_oauth_web_client_id" translatable="false">REPLACE-ME</string>
+</resources>
