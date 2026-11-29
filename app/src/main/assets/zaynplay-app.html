@@ -822,54 +822,51 @@ body.native-video #phone{ background:transparent; }
       .setup-body::-webkit-scrollbar{ display:none; }
       .setup-step{ display:none; }
       .setup-step.on{ display:block; }
-      /* (v2.1.4) Setup first page — Floating Sheet #14 sign-in choice.
-         Shown only while choosing (setupEl carries .setup-choosing,
-         which hides the step counter/bar/dots and the foot: the first
-         page has no Next — Google / Guest are the only way forward).
-         Values are the preview's exact literals (settings-sync-20
-         setupScreen), with .phone-screen.theme-light overrides, so
-         the page looks identical in both themes. */
+      /* (v2.1.5) Login page first — design #7 "Glass Cards" (user pick
+         2026-11-29, settings-previews/login-12.html DESIGNS[6]).
+         Preview CSS literals verbatim (.d7bg blobs, .d7, .d7 .glass,
+         .d7 .btns, .gbtn incl. .rec badge, .guest, .wm, .tag, .note),
+         adapted only to app tokens: colours via --app-ink /
+         --app-ink-2 / --app-line and .phone-screen.theme-light
+         overrides instead of the preview's .phone vars; icon is the
+         setup page's own inline SVG logo-mark (never a CSS-drawn
+         tile, never the preview's st() status-bar mock). Shown only
+         while choosing (setupEl carries .setup-choosing, which hides
+         the step counter/bar/dots and the foot: the first page has
+         no Next — Google / Guest are the only way forward). */
       .setup-choosing .setup-top, .setup-choosing .setup-foot{ display:none; }
-      .setup-signin{ text-align:center; padding-top:28px; }
-      .setup-signin-icon{ width:72px; height:72px; margin:0 auto; border-radius:18px; overflow:hidden; box-shadow:0 8px 22px rgba(0,0,0,.4); }
+      .setup-signin{ position:relative; flex:1; display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; padding-top:28px; }
+      .setup-signin[hidden]{ display:none; }
+      .setup-signin>*:not(.zp-login-bg){ position:relative; }
+      .zp-login-bg{ position:absolute; inset:0; overflow:hidden; pointer-events:none; }
+      .zp-login-blob{ position:absolute; border-radius:50%; filter:blur(2px); }
+      .zp-login-blob.b1{ width:220px; height:220px; top:-40px; right:-60px; background:radial-gradient(circle, #ff5147cc, transparent 70%); }
+      .zp-login-blob.b2{ width:200px; height:200px; bottom:60px; left:-70px; background:radial-gradient(circle, #E8261C99, transparent 70%); }
+      .phone-screen.theme-light .zp-login-blob.b1{ background:radial-gradient(circle, #ffb3ac, transparent 70%); }
+      .phone-screen.theme-light .zp-login-blob.b2{ background:radial-gradient(circle, #ffc9c4, transparent 70%); }
+      .setup-signin-icon{ width:64px; height:64px; margin:0 auto; border-radius:24%; overflow:hidden; }
       .setup-signin-icon svg{ width:100%; height:100%; display:block; }
-      .setup-signin-title{ font-size:24px; font-weight:800; margin-top:12px; color:#F4F6F9; }
-      .phone-screen.theme-light .setup-signin-title{ color:#111; }
-      .setup-signin-tag{ font-size:10px; letter-spacing:1.2px; color:#ff5147; font-weight:700; margin-top:3px; }
-      .phone-screen.theme-light .setup-signin-tag{ color:#E8261C; }
-      .setup-signin-wel{ font-size:13px; color:#9AA5B5; margin:14px 0 4px; }
-      .phone-screen.theme-light .setup-signin-wel{ color:#888; }
-      .setup-gbtn{
-        background:#fff; color:#1f1f1f; border:0; border-radius:16px; padding:13px 12px; margin-top:12px;
-        display:flex; align-items:center; gap:11px; text-align:left; width:100%;
-        box-shadow:0 6px 18px rgba(0,0,0,.35); font:inherit; cursor:pointer;
-      }
-      .setup-gbtn b{ display:block; font-size:14.5px; font-weight:800; color:#1f1f1f; }
-      .setup-gbtn .setup-gbtn-sub{ display:block; font-size:11px; color:#5f6368; margin-top:2px; }
-      .setup-gbtn-tx{ flex:1; min-width:0; }
-      .setup-glogo{ width:34px; height:34px; border-radius:50%; background:#fff; display:flex; align-items:center; justify-content:center; flex:none; }
-      .setup-glogo svg{ width:20px; height:20px; }
-      .setup-rec{ background:#E8261C; color:#fff; font-size:9px; font-weight:800; letter-spacing:.6px; border-radius:999px; padding:3px 8px; flex:none; }
-      .setup-guestbtn{
-        background:#14161D; border:1px solid #2A2E38; color:#F4F6F9; border-radius:16px;
-        padding:13px 12px; margin-top:10px; display:flex; align-items:center; gap:11px; text-align:left; width:100%;
+      .setup-signin-title{ font-size:28px; font-weight:800; letter-spacing:.2px; color:var(--app-ink); line-height:1.1; }
+      .setup-signin-title span{ color:#ff5147; }
+      .setup-signin-tag{ font-size:10.5px; letter-spacing:2.6px; color:var(--app-ink-2); font-weight:700; }
+      .zp-login-btns{ width:100%; display:flex; flex-direction:column; gap:12px; margin-top:14px; }
+      .zp-login-glass{ width:100%; background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.16); border-radius:18px; padding:10px; }
+      .phone-screen.theme-light .zp-login-glass{ background:rgba(255,255,255,.72); border-color:#E0E2E8; }
+      .zp-login-gbtn{
+        display:flex; align-items:center; justify-content:center; gap:10px; width:100%;
+        background:#fff; color:#1f1f1f; font-weight:700; font-size:14.5px; border-radius:14px;
+        padding:13px 12px; border:1px solid #E3E5E8; position:relative; box-shadow:0 2px 10px rgba(0,0,0,.20);
         font:inherit; cursor:pointer;
       }
-      .phone-screen.theme-light .setup-guestbtn{ background:#fff; border-color:#E0E2E8; color:#111; }
-      .setup-guestbtn b{ display:block; font-size:14.5px; font-weight:800; }
-      .setup-guestbtn .setup-guestbtn-sub{ display:block; font-size:11px; color:#9AA5B5; margin-top:2px; }
-      .phone-screen.theme-light .setup-guestbtn .setup-guestbtn-sub{ color:#888; }
-      .setup-guestbtn-tx{ flex:1; min-width:0; }
-      .setup-uico{ width:34px; height:34px; border-radius:50%; background:#2A2E38; display:flex; align-items:center; justify-content:center; flex:none; }
-      .phone-screen.theme-light .setup-uico{ background:#EDEFF2; }
-      .setup-uico svg{ width:18px; height:18px; }
-      .setup-chev{ color:#9AA5B5; font-size:16px; flex:none; }
-      .phone-screen.theme-light .setup-chev{ color:#aaa; }
-      .setup-signin-note{
-        font-size:11.5px; color:#9AA5B5; line-height:1.55; margin-top:12px;
-        background:#14161D; border:1px solid #23262F; border-radius:12px; padding:11px 12px;
+      .zp-login-gbtn svg{ width:20px; height:20px; flex-shrink:0; }
+      .zp-login-rec{ position:absolute; top:-10px; right:10px; background:#E8261C; color:#fff; font-size:9px; font-weight:800; letter-spacing:.8px; border-radius:20px; padding:3px 8px; box-shadow:0 2px 6px rgba(0,0,0,.25); }
+      .zp-login-guest{
+        display:flex; align-items:center; justify-content:center; width:100%;
+        background:transparent; border:1.5px solid var(--app-line); color:var(--app-ink);
+        font-weight:700; font-size:14.5px; border-radius:14px; padding:12px;
+        font:inherit; cursor:pointer;
       }
-      .phone-screen.theme-light .setup-signin-note{ background:#fff; border-color:#E0E2E8; color:#888; }
+      .setup-signin-note{ font-size:11px; color:var(--app-ink-2); text-align:center; line-height:1.5; }
       .setup-step h2{ margin:0 0 5px; font-family:"Sora",sans-serif; font-size:21px; line-height:1.2; }
       .setup-step .setup-sub{ margin:0 0 16px; color:var(--app-ink-2); font-size:13.5px; line-height:1.6; }
       .prof-preview-wrap{ display:flex; flex-direction:column; align-items:center; gap:8px; margin:4px 0 16px; }
@@ -1880,11 +1877,11 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
   }
     .v31-avatar img{ width:100%; height:100%; object-fit:cover; display:block; }
     .v31-profile h3{ margin:0; font-size:16px; }
-  /* (v2.1.4) Floating Sheet #14 (user pick 2026-11-29): the Settings
+  /* (v2.1.5) Floating Sheet #14 (user pick 2026-11-29): the Settings
      hub is a red gradient bar with the profile card FLOATING over it.
      The card is theme-aware (var(--p-panel) / var(--p-line)) and the
      name uses the theme ink var(--p-ink) — this is the light-name fix
-     (v2.1.4 light-name trace): the old hero hardcoded a white name
+     (v2.1.5 light-name trace): the old hero hardcoded a white name
      on the light end of the red gradient (3.22:1, below 4.5:1). The
      new pair is 16.69:1 dark (#F4F6F9 on #14161D) and 18.88:1 light
      (#111111 on #ffffff). No tagline, no edit pill on this card; the
@@ -2174,7 +2171,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                   <div class="splash-wm">ZAYN <span>PLAY</span></div>
                   <p class="splash-tag">ONE APPS EVERY UNIVERSE</p>
                   <div class="splash-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <p class="splash-ver">Zayn Play v2.1.4</p>
+                  <p class="splash-ver">Zayn Play v2.1.5</p>
                 </div>
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
@@ -2191,19 +2188,22 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                   <div class="setup-dots" aria-hidden="true"><i class="done"></i><i></i><i></i><i></i><i></i></div>
                 </div>
                 <div class="setup-body">
-                  <!-- (v2.1.4) Setup first page: Floating Sheet #14 — choose how to
-                       start. Shown only when signed out; Guest goes to the profile
-                       step, Google signs in (restore-or-upload) and then either
-                       skips setup (backup restored) or lands on the profile step
-                       pre-filled. The 5 steps after it are unchanged. -->
+                  <!-- (v2.1.5) Login page first — Glass Cards #7 (user pick
+                       2026-11-29). Exactly two options: Continue with
+                       Google (primary, RECOMMENDED) and Continue as
+                       Guest (secondary). Icon = the setup page's own
+                       inline SVG logo-mark. -->
                   <div class="setup-signin" data-setup-signin hidden>
+                    <div class="zp-login-bg" aria-hidden="true"><div class="zp-login-blob b1"></div><div class="zp-login-blob b2"></div></div>
                     <div class="setup-signin-icon"><svg viewBox="0 0 64 64"><defs><linearGradient id="lg-signin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5147"/><stop offset="1" stop-color="#b3000c"/></linearGradient></defs><rect x="4" y="4" width="56" height="56" rx="15" fill="url(#lg-signin)"/><g fill="#fff"><polygon points="19,13 47,13 31,41 49,41 49,53 17,53 33,25 19,25"/></g><polygon points="28.5,27.5 40,33 28.5,38.5" fill="#c4000b"/></svg></div>
-                    <div class="setup-signin-title">Zayn Play</div>
+                    <div class="setup-signin-title">Zayn <span>Play</span></div>
                     <div class="setup-signin-tag">ONE APPS EVERY UNIVERSE</div>
-                    <div class="setup-signin-wel">Welcome — choose how to start</div>
-                    <button class="setup-gbtn" data-setup-google><span class="setup-glogo"><svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.5 6.1 29.5 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.5 6.1 29.5 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg></span><span class="setup-gbtn-tx"><b>Continue with Google</b><span class="setup-gbtn-sub">Backup &amp; sync on — never set up twice</span></span><span class="setup-rec">RECOMMENDED</span></button>
-                    <button class="setup-guestbtn" data-setup-guest><span class="setup-uico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg></span><span class="setup-guestbtn-tx"><b>Continue as Guest</b><span class="setup-guestbtn-sub">No account — everything stays on this device</span></span><span class="setup-chev">›</span></button>
-                    <div class="setup-signin-note">You can sign in later from your profile in Settings.</div>
+                    <div class="zp-login-btns">
+                      <div class="zp-login-glass"><button class="zp-login-gbtn" data-setup-google><svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.5 6.1 29.5 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.5 6.1 29.5 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg><span>Continue with Google</span><span class="zp-login-rec">RECOMMENDED</span></button></div>
+                      <div class="zp-login-glass"><button class="zp-login-guest" data-setup-guest>Continue as Guest</button></div>
+                    </div>
+                    <div class="setup-signin-note">Google sign-in backs up your library, settings &amp; playlists to your Drive automatically.</div>
+                  </div>
                   </div>
                   <!-- Step 1: Profile (user's own step — Zayn Play has none) -->
                   <div class="setup-step on" data-step-panel="0">
@@ -2343,7 +2343,14 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                         var home = document.getElementById('scr-home');
                         var setup = document.getElementById('setup');
                         if (/[?&]bootsplash=0/.test(location.search)) {
-                          if (done) { if (home) home.classList.add('on'); }
+                          /* (v2.1.5) Login first, pre-paint: a signed-out
+                             user gets the setup overlay (the login page)
+                             instead of Home flashing first — the boot JS
+                             below then picks the sign-in panel. Signed-in
+                             + setup done goes straight Home. */
+                          var _signedInPP = false;
+                          try { _signedInPP = localStorage.getItem('zayn-drive-signed-in') === '1'; } catch (e) {}
+                          if (done && _signedInPP) { if (home) home.classList.add('on'); }
                           else if (setup) { setup.classList.remove('hide'); }
                         } else if (home) { home.classList.add('on'); }
                       }catch(e){}
@@ -5270,7 +5277,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       function engineCall(method, params, timeoutMs, slot){
         try{
           var _p = window.ZaynEngine.call(method, params, timeoutMs, slot);
-          /* (v2.1.4) Auto-backup hook: any settings / library / progress /
+          /* (v2.1.5) Auto-backup hook: any settings / library / progress /
              provider change re-arms the 60 s debounced Drive backup (the
              driveLastBackup stamp itself is excluded, or the backup would
              re-arm its own timer forever). Drive calls never trigger it:
@@ -5397,18 +5404,19 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         }catch(e){}
       }
 
-      /* ================= (v2.1.4) Google Drive backup & sync =================
+      /* ================= (v2.1.5) Google Drive backup & sync =================
          FULLY AUTOMATIC, no manual buttons anywhere (user 2026-11-29
          ~10:35: "Extra kono option amar setting e add korar dorkar nei").
          These are INTERNAL operations, called from sign-in / sign-out and
          from the debounced auto-backup hook in engineCall: sign-in
          restores when a Drive backup exists and uploads when none does;
-         changes auto-back up 60 s later while signed in; sign-out offers
-         keep-or-wipe. No Backup & Sync page, no new Settings menu — the
+         changes auto-back up 60 s later while signed in; sign-out uploads
+         first, then signs out (local data always stays). No Backup &
+         Sync page, no new Settings menu — the
          only visible surface is the Sign in / Sign out rows in the
          existing profile editor (rProfile). Every toast is honest: a
          silent success stays silent, a failure names itself. */
-      var ZP_DRIVE = { status: null, statusAt: 0, signingIn: false, backingUp: false, restoring: false, autoTimer: null, progress: null };
+      var ZP_DRIVE = { status: null, statusAt: 0, signingIn: false, backingUp: false, restoring: false, autoTimer: null, progress: null, lastSyncError: '' };
       function zpDriveStatus(force){
         var now = Date.now();
         if (!force && ZP_DRIVE.status && now - ZP_DRIVE.statusAt < 60000) return Promise.resolve(ZP_DRIVE.status);
@@ -5430,54 +5438,102 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           insts.forEach(function(inst){ try{ fn(inst); }catch(e){} });
         }catch(e){}
       }
-      /* Sign in, then sync automatically: a backup on Drive restores
-         itself (setup is skipped when one is applied); with no backup
-         yet, the current state uploads itself. The Google photo
-         auto-fills only after the restore, only when the account has
-         one, only when no photo is stored and no manual photo exists —
-         manual wins once set, an explicit removal stays removed (§9). */
+      /* Sign in, then sync automatically: the Google name/photo are
+         applied to the stored profile FIRST (name only when the
+         stored name is still the default 'Zayn'/empty, so a manual
+         name wins; photo only when the account has one, no photo is
+         stored and no manual photo exists — manual wins once set,
+         an explicit removal stays removed, §9); then a backup on
+         Drive restores itself (setup is skipped when one is applied)
+         or, with no backup yet, the current state — now already
+         carrying the Google name/photo — uploads itself. Every
+         failure names its real error; no retry is ever promised. */
+      /* (v2.1.5) Signed-in test for the login-first boot gate: the
+         cached driveStatus wins, then the stored syncEmail setting,
+         then the localStorage hint set on sign-in / cleared on
+         sign-out. A status-call failure alone never counts as signed
+         out — zpDriveStatus falls back to the cached status, and the
+         hint only changes on an explicit sign-in/out. */
+      function zpIsSignedIn(){
+        try{ if (typeof ZP_DRIVE !== 'undefined' && ZP_DRIVE.status && ZP_DRIVE.status.signedIn) return true; }catch(e){}
+        try{ if (zpDriveSetting('syncEmail', '')) return true; }catch(e){}
+        try{ if (typeof localStorage !== 'undefined' && localStorage.getItem('zayn-drive-signed-in') === '1') return true; }catch(e){}
+        return false;
+      }
       function zpDriveSignIn(){
         if (ZP_DRIVE.signingIn) return Promise.resolve(null);
         ZP_DRIVE.signingIn = true;
+        ZP_DRIVE.lastSyncError = '';
         return engineCall('driveSignIn', {}, 120000).then(function(d){
           ZP_DRIVE.signingIn = false;
           if (!d || !d.email) return null;
           enginePersistSetting('syncEmail', d.email);
+          try{ localStorage.setItem('zayn-drive-signed-in', '1'); }catch(e){}
           zpDriveApplyToInstances(function(inst){ inst.set.syncEmail = d.email; });
           ZP_DRIVE.status = { signedIn: true, email: d.email, driveLastBackup: zpDriveSetting('driveLastBackup', ''), driveLastRestore: zpDriveSetting('driveLastRestore', '') };
           ZP_DRIVE.statusAt = Date.now();
-          return zpDriveRestoreOrUpload().then(function(r){
-            var src = zpDriveSetting('profilePhotoSource', '');
-            var cur = zpDriveSetting('profilePhoto', '');
-            if (d.hasPhoto && d.photoUrl && src !== 'manual' && !cur){
-              return engineCall('drivePhotoFetch', { url: d.photoUrl }, 60000).then(function(p){
-                if (p && p.dataUrl){
-                  enginePersistSetting('profilePhoto', p.dataUrl);
-                  enginePersistSetting('profilePhotoSource', 'google');
-                  zpDriveApplyToInstances(function(inst){ inst.set.profilePhoto = p.dataUrl; inst.set.profilePhotoSource = 'google'; });
-                  if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
-                }
-              }).catch(function(){ /* no photo: manual add stays as-is */ }).then(function(){ return r; });
+          /* (v2.1.5) Google NAME auto-fill, BEFORE any restore/upload:
+             apply d.name when non-blank, guarded so a manually set
+             name wins — fill only when the stored name is still the
+             default 'Zayn' or empty. A restored backup later
+             overwrites this with the backup's own name, which is the
+             source of truth then; with no backup, the upload below
+             carries it. */
+          if (d.name && String(d.name).trim()){
+            var _storedName = zpDriveSetting('profileName', '');
+            if (!_storedName || _storedName === 'Zayn'){
+              var _gName = String(d.name).trim();
+              enginePersistSetting('profileName', _gName);
+              zpDriveApplyToInstances(function(inst){ inst.set.profileName = _gName; });
             }
-            return r;
-          }).then(function(r){
+          }
+          /* (v2.1.5) ORDERING: the Google PHOTO fetch runs BEFORE
+             zpDriveRestoreOrUpload, so the first uploaded backup
+             already contains the Google photo/name. Same manual-wins
+             guard as before: only when the account has one, no photo
+             is stored, and no manual photo exists. */
+          var _photoP = Promise.resolve(null);
+          var _src0 = zpDriveSetting('profilePhotoSource', '');
+          var _cur0 = zpDriveSetting('profilePhoto', '');
+          if (d.hasPhoto && d.photoUrl && _src0 !== 'manual' && !_cur0){
+            _photoP = engineCall('drivePhotoFetch', { url: d.photoUrl }, 60000).then(function(p){
+              if (p && p.dataUrl){
+                enginePersistSetting('profilePhoto', p.dataUrl);
+                enginePersistSetting('profilePhotoSource', 'google');
+                zpDriveApplyToInstances(function(inst){ inst.set.profilePhoto = p.dataUrl; inst.set.profilePhotoSource = 'google'; });
+                if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
+              }
+            }).catch(function(){ /* no photo: manual add stays as-is */ });
+          }
+          return _photoP.then(function(){ return zpDriveRestoreOrUpload(); }).then(function(r){
             if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
             if (r && r.restored) toast('Signed in as ' + d.email + ' — your backup was restored ✓');
             else if (r && r.uploaded) toast('Signed in as ' + d.email + ' — sync is on ✓');
-            else toast('Signed in as ' + d.email + ' — sync will retry automatically');
+            /* (v2.1.5) Honest sync failure: the REAL error recorded by
+               zpDriveRestore / zpDriveBackupNow (e.g. a download
+               error) — never promises an automatic retry: no
+               retry is scheduled anywhere. */
+            else if (ZP_DRIVE.lastSyncError) toast('Signed in as ' + d.email + ' — sync failed: ' + ZP_DRIVE.lastSyncError);
+            else toast('Signed in as ' + d.email + ' — sync failed: no backup was restored or uploaded');
             return d;
           });
         }).catch(function(e){
           ZP_DRIVE.signingIn = false;
+          /* (v2.1.5) Honest sign-in failure: the real code/message,
+             as-is — including account_store_failed from the native
+             read-back check (ZaynDrive.kt:502-516). Never the retry
+             toast: no retry is scheduled anywhere. */
           toast(engineErrText(e));
           return null;
         });
       }
+
       /* Automatic sync after sign-in: restore the Drive backup when one
          exists, otherwise upload the current state. A restore ERROR
          returns null and never uploads — overwriting the Drive backup
          with local state on a transient failure would destroy it. */
       function zpDriveRestoreOrUpload(){
+        ZP_DRIVE.lastSyncError = '';
         return zpDriveRestore(true).then(function(r){
           if (r && r.restored) return { restored: true };
           if (r === null) return null;
@@ -5511,6 +5567,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           });
         }).catch(function(e){
           ZP_DRIVE.restoring = false;
+          ZP_DRIVE.lastSyncError = engineErrText(e);
           if (!quiet) toast(engineErrText(e));
           return null;
         });
@@ -5538,6 +5595,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           return null;
         }).catch(function(e){
           ZP_DRIVE.backingUp = false;
+          ZP_DRIVE.lastSyncError = engineErrText(e);
           if (!quiet) toast(engineErrText(e));
           return null;
         });
@@ -5571,73 +5629,34 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           go('home');
         }catch(e){}
       }
-      /* Sign out: keep = clear the account only (local data stays);
-         wipe = settingsReset + clear library/progress + remove the setup
-         flag + show setup again. The account is always cleared first. */
-      function zpDriveSignOut(wipe){
-        return engineCall('driveSignOut', {}, 30000).then(function(){
-          ZP_DRIVE.status = { signedIn: false, email: '' };
-          ZP_DRIVE.statusAt = Date.now();
-          if (ZP_DRIVE.autoTimer){ clearTimeout(ZP_DRIVE.autoTimer); ZP_DRIVE.autoTimer = null; }
-          zpDriveApplyToInstances(function(inst){ inst.set.syncEmail = ''; });
-          if (!wipe){
+      /* (v2.1.5) Sign out: upload FIRST, then sign out. The upload is
+         awaited and reported honestly — a failed upload still signs
+         out (the user asked to), but the toast says the backup did
+         not upload, so the next sign-in is not expected to restore
+         it. The erase-everything option is REMOVED entirely (user
+         2026-11-29): no wipe step, no settingsReset, no library /
+         progress wipe, local data always stays. Logout → login
+         returns to exactly the previous state because the state was
+         uploaded before signing out. */
+      function zpDriveSignOut(){
+        ZP_DRIVE.lastSyncError = '';
+        return zpDriveBackupNow(true).then(function(u){
+          var _upOk = !!(u && u.uploaded);
+          var _upErr = _upOk ? '' : (ZP_DRIVE.lastSyncError || '');
+          return engineCall('driveSignOut', {}, 30000).then(function(){
+            ZP_DRIVE.status = { signedIn: false, email: '' };
+            ZP_DRIVE.statusAt = Date.now();
+            try{ localStorage.removeItem('zayn-drive-signed-in'); }catch(e){}
+            if (ZP_DRIVE.autoTimer){ clearTimeout(ZP_DRIVE.autoTimer); ZP_DRIVE.autoTimer = null; }
+            zpDriveApplyToInstances(function(inst){ inst.set.syncEmail = ''; });
             if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-            toast('Signed out — your data stays on this phone');
+            if (_upOk) toast('Signed out — your data stays on this phone');
+            else toast('Signed out — but the backup did not upload' + (_upErr ? ': ' + _upErr : '') + ' — your data stays on this phone');
             return { signedOut: true, wiped: false };
-          }
-          return engineCall('settingsReset', {}, 60000).then(function(){
-            return zpDriveWipeLibraryProgress();
-          }).then(function(failed){
-            return engineCall('settingsGet', {}).then(function(sd){
-              var set = (sd && sd.settings) || null;
-              if (set) applyEngineSettings(set);
-            }).catch(function(){}).then(function(){
-              try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
-              if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-              if (failed > 0) toast('Signed out — some local data could not be erased, try again');
-              else toast('Signed out — everything on this phone was erased');
-              if (typeof playSetup === 'function') playSetup();
-              return { signedOut: true, wiped: true };
-            });
           });
         }).catch(function(e){
           toast(engineErrText(e));
           return null;
-        });
-      }
-      /* Wipe helper: remove every library row (librarySet 'remove' by
-         id) and every progress row (clearProgress by its map key).
-         Best-effort in batches of 10; returns the failed count, never
-         throws. Downloads and repos are device-local and stay. */
-      function zpDriveWipeLibraryProgress(){
-        function chunked(items, fn){
-          var i = 0, failed = 0;
-          function next(){
-            if (i >= items.length) return Promise.resolve(failed);
-            var batch = items.slice(i, i + 10); i += 10;
-            return Promise.all(batch.map(function(it){
-              return fn(it).catch(function(){ failed++; });
-            })).then(next);
-          }
-          return next();
-        }
-        var failed = 0;
-        return engineCall('library', {}, 60000).then(function(d){
-          var items = (d && d.items) || [];
-          return chunked(items, function(it){
-            return engineCall('librarySet', { id: it.id, status: 'remove' }, 30000);
-          });
-        }).catch(function(){ failed++; return 0; }).then(function(n){
-          failed += n;
-          return engineCall('progressAll', {}, 60000).catch(function(){ failed++; return {}; });
-        }).then(function(d){
-          var keys = Object.keys(d || {});
-          return chunked(keys, function(k){
-            return engineCall('clearProgress', { title: k }, 30000);
-          });
-        }).then(function(n){
-          failed += n;
-          return failed;
         });
       }
 
@@ -7072,7 +7091,13 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       function hideSplash(){
         clearTimeout(splashTimer);
         splashEl.classList.add('hide');
-        if (!setupDone) setupEl.classList.remove('hide');
+        /* (v2.1.5) Login first: after the splash, a fresh install
+           opens setup on the sign-in page (playSetup), and a
+           signed-out user whose setup is done gets the login page
+           instead of Home (zpShowLoginPage keeps setupDone, so
+           Guest goes straight home). Signed-in users go to Home. */
+        if (!setupDone) playSetup();
+        else if (typeof zpIsSignedIn === 'function' && !zpIsSignedIn()) zpShowLoginPage();
       }
       function playSplash(){
         clearTimeout(splashTimer);
@@ -7089,19 +7114,39 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       var setupEl = document.getElementById('setup');
       var setupDone = false;
       var setupStep = 0;
-      var SETUP_STEPS = 5;
+      /* (v2.1.5) Google-signed-in users SKIP the "Create your profile"
+         step (user rule 2026-11-29): their name/photo come from Google,
+         so the profile is already created — even when Google returns
+         no name/photo, setup is never blocked on it. Single source of
+         truth for the VISIBLE steps: showSetupStep, the counter, the
+         bar, the dots, Back and Next/Finish all derive from
+         zpSetupVisiblePanels(). Guest = all 5 panels [0..4], profile
+         first; Google = [1..4], Language first, "Step 1 of 4".
+         zpIsSignedIn() is reliable here: after Google sign-in the
+         cached status / stored syncEmail / localStorage hint are all
+         set (see zpDriveSignIn), and a restored backup never reaches
+         setup. setupStep is always a VISIBLE index, never a panel
+         index — so Back from the first visible step can never return
+         to the skipped profile panel. */
+      function zpSetupVisiblePanels(){
+        var signedIn = (typeof zpIsSignedIn === 'function') ? zpIsSignedIn() : false;
+        return signedIn ? [1,2,3,4] : [0,1,2,3,4];
+      }
+      function zpSetupStepCount(){ return zpSetupVisiblePanels().length; }
       var profileState = { name:'', bg:'linear-gradient(135deg,#ff5147,#b3000c)', label:'Z', img:'' };
       var setupCrop = null; /* (v2.1.2) crop state for setup's own-photo upload; null when no crop is open */
       function showSetupStep(n){
-        setupStep = Math.max(0, Math.min(SETUP_STEPS - 1, n));
+        var vis = zpSetupVisiblePanels();
+        var total = vis.length;
+        setupStep = Math.max(0, Math.min(total - 1, n));
         var panels = setupEl.querySelectorAll('[data-step-panel]');
-        for (var i=0;i<panels.length;i++) panels[i].classList.toggle('on', i === setupStep);
-        setupEl.querySelector('[data-setup-count]').textContent = 'Step ' + (setupStep + 1) + ' of ' + SETUP_STEPS;
-        setupEl.querySelector('[data-setup-bar]').style.width = ((setupStep + 1) / SETUP_STEPS * 100) + '%';
+        for (var i=0;i<panels.length;i++) panels[i].classList.toggle('on', i === vis[setupStep]);
+        setupEl.querySelector('[data-setup-count]').textContent = 'Step ' + (setupStep + 1) + ' of ' + total;
+        setupEl.querySelector('[data-setup-bar]').style.width = ((setupStep + 1) / total * 100) + '%';
         var dots = setupEl.querySelectorAll('.setup-dots i');
-        for (var d=0;d<dots.length;d++) dots[d].classList.toggle('done', d <= setupStep);
+        for (var d=0;d<dots.length;d++){ dots[d].classList.toggle('done', d <= setupStep); dots[d].style.display = (d < total) ? '' : 'none'; }
         setupEl.querySelector('[data-setup-back]').classList.toggle('show', setupStep > 0);
-        setupEl.querySelector('[data-setup-next]').textContent = setupStep === SETUP_STEPS - 1 ? 'Finish Setup' : 'Next';
+        setupEl.querySelector('[data-setup-next]').textContent = setupStep === total - 1 ? 'Finish Setup' : 'Next';
         setupEl.querySelector('.setup-body').scrollTop = 0;
       }
       function applyProfile(){
@@ -7367,11 +7412,19 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
              fix finishSetup saved only name + bg, so a photo picked in
              setup was in-memory only and lost on finish. */
           enginePersistSetting('profilePhoto', profileState.img || '');
-          /* (v2.1.4 §9) Finishing setup with this photo is a manual
-             choice — same rule as the profile editor save. */
-          enginePersistSetting('profilePhotoSource', 'manual');
+          /* (v2.1.5 §9) Finishing setup WITH a photo is a manual
+             choice — same rule as the profile editor save — but ONLY
+             when a photo was actually picked: setting 'manual' with
+             no photo blocked every later Google-photo auto-fill
+             (the guard src !== 'manual' could never pass). With no
+             photo the source stays '' so a later Google sign-in can
+             fill it. An explicit removal stays 'manual' (set in the
+             editor), so a removed photo is never re-filled. */
+          if (profileState.img){
+            enginePersistSetting('profilePhotoSource', 'manual');
+          }
           var _finsts = (typeof window !== 'undefined' && window.__v31Instances) || [];
-          _finsts.forEach(function(inst){ inst.set.profileName = _pn; inst.set.profileBg = profileState.bg; inst.set.profilePhoto = profileState.img || ''; inst.set.profilePhotoSource = 'manual'; });
+          _finsts.forEach(function(inst){ inst.set.profileName = _pn; inst.set.profileBg = profileState.bg; inst.set.profilePhoto = profileState.img || ''; if (profileState.img) inst.set.profilePhotoSource = 'manual'; });
           if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
         }catch(e){}
         setupDone = true;
@@ -7380,9 +7433,16 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         go('home');
         toast(profileState.name.trim() ? ('স্বাগতম, ' + profileState.name.trim() + '! সেটআপ শেষ') : 'সেটআপ শেষ — স্বাগতম!');
       }
-      function playSetup(){
-        setupDone = false;
-        try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
+      function playSetup(keepDone){
+        /* (v2.1.5) keepDone: the login-first boot path re-shows the
+           login page for a signed-out user whose setup is already
+           done — that must NOT clear setupDone / the setup flag, or
+           Guest → home would send the user back into setup. A real
+           replay (no arg) still resets, exactly as before. */
+        if (!keepDone){
+          setupDone = false;
+          try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
+        }
         hideSplashInstant();
         /* (v2.1.3 ITEM 4) Seed the setup draft from the STORED profile,
            so re-running setup ("Redo setup" / replay) and finishing it
@@ -7415,14 +7475,14 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           for (var _bi = 0; _bi < _btns.length; _bi++)
             _btns[_bi].classList.toggle('on', _btns[_bi].getAttribute('data-layout') === _eff);
         }catch(e){}
-        /* (v2.1.4) Floating Sheet #14: setup opens on the sign-in
+        /* (v2.1.5) Glass Cards #7: setup opens on the sign-in
            first page when signed out (Google RECOMMENDED / Guest);
-           signed-in users go straight to the profile step. The 5
-           steps after the first page are unchanged. showSetupStep(0)
+           signed-in users go straight to the first VISIBLE step —
+           Language for Google (profile skipped, user rule
+           2026-11-29), profile for Guest. showSetupStep(0)
            runs first so the counter/bar/dots are initialised, then
            the panels are hidden again while the first page shows. */
-        var _signedIn = false;
-        try{ var _si2 = (typeof window !== 'undefined' && window.__v31Instances && window.__v31Instances[0]) || null; _signedIn = !!(_si2 && _si2.set && _si2.set.syncEmail); }catch(e){}
+        var _signedIn = (typeof zpIsSignedIn === 'function') ? zpIsSignedIn() : false;
         showSetupStep(0);
         var _signinEl = setupEl.querySelector('[data-setup-signin]');
         if (_signinEl){
@@ -7435,6 +7495,11 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         }
         setupEl.classList.remove('hide');
       }
+      /* (v2.1.5) Show the login page for a signed-out user whose
+         setup is already done (login-first boot / after splash):
+         the sign-in first page, without resetting setupDone — Guest
+         then goes straight home (see the Guest handler). */
+      function zpShowLoginPage(){ playSetup(true); }
       function hideSplashInstant(){
         clearTimeout(splashTimer);
         splashEl.classList.add('hide');
@@ -7470,17 +7535,25 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           }
           e.stopPropagation(); return;
         }
-        /* (v2.1.4) Setup first page: Guest goes to the profile step;
-           Google signs in (restore-or-upload). A restored backup
-           skips setup entirely inside zpDriveSignIn; a fresh upload
-           re-runs playSetup so the profile step is seeded from the
-           Google name/photo. A failed/cancelled sign-in stays on the
-           first page — the user can retry or go Guest. */
+        /* (v2.1.5) Login first page: Guest goes to the profile step
+           (or straight home when setup is already done); Google
+           signs in (name/photo are written to the stored profile
+           BEFORE restore-or-upload inside zpDriveSignIn, so a fresh
+           upload carries them and playSetup below seeds the profile
+           step from them). A restored backup skips setup entirely
+           inside zpDriveSignIn. A failed/cancelled sign-in stays on
+           the first page — the user can retry or go Guest. */
         if (e.target.closest('[data-setup-guest]')){
+          /* (v2.1.5) Guest: homepage directly when setup is already
+             done (login-first boot path — setupDone / the flag were
+             kept by zpShowLoginPage); otherwise the profile step. */
+          var _gDone = setupDone;
+          try{ _gDone = _gDone || localStorage.getItem('zayn-setup-done') === '1'; }catch(e){}
           var _sg = setupEl.querySelector('[data-setup-signin]');
           if (_sg) _sg.hidden = true;
           setupEl.classList.remove('setup-choosing');
-          showSetupStep(0);
+          if (_gDone){ setupEl.classList.add('hide'); go('home'); }
+          else showSetupStep(0);
           e.stopPropagation(); return;
         }
         if (e.target.closest('[data-setup-google]')){
@@ -7494,12 +7567,12 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           e.stopPropagation(); return;
         }
         if (e.target.closest('[data-setup-next]')){
-          if (setupStep === SETUP_STEPS - 1) finishSetup(); else showSetupStep(setupStep + 1);
+          if (setupStep === zpSetupStepCount() - 1) finishSetup(); else showSetupStep(setupStep + 1);
           e.stopPropagation(); return;
         }
         if (e.target.closest('[data-setup-back]')){ showSetupStep(setupStep - 1); e.stopPropagation(); return; }
         if (e.target.closest('[data-setup-skip]')){
-          if (setupStep === SETUP_STEPS - 1) finishSetup(); else showSetupStep(setupStep + 1);
+          if (setupStep === zpSetupStepCount() - 1) finishSetup(); else showSetupStep(setupStep + 1);
           e.stopPropagation(); return;
         }
         if (e.target.closest('[data-setup-crop-set]')){
@@ -10696,7 +10769,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       /* Phase C: engine settings + progress + accounts are the source of truth
          at boot — the UI's defaults() are only the fallback. */
       engineCall('settingsGet', {}).then(function(d){ var set = (d && d.settings) || null; if (set) applyEngineSettings(set); }).catch(function(){});
-      /* (v2.1.4) Cache the Drive sign-in state at boot, so the profile
+      /* (v2.1.5) Cache the Drive sign-in state at boot, so the profile
          editor shows Sign in / Sign out without waiting for a tap. The
          editor falls back to the stored syncEmail setting until this
          lands, so a slow call never shows the wrong row. */
@@ -10744,7 +10817,11 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       try{ if (localStorage.getItem('zayn-setup-done') === '1') setupDone = true; }catch(e){}
       if (/[?&]bootsplash=0/.test(location.search)) {
         hideSplashInstant();
-        if (!setupDone) setupEl.classList.remove('hide');
+        /* (v2.1.5) Login first (no-splash build): fresh install opens
+           setup on the sign-in page; signed-out + setup done gets
+           the login page; signed-in goes to Home. */
+        if (!setupDone) playSetup();
+        else if (typeof zpIsSignedIn === 'function' && !zpIsSignedIn()) zpShowLoginPage();
       } else { playSplash(); }
     </script>
     <script>
@@ -11185,7 +11262,7 @@ function defaults(){
       appLang:'English',
       media: readSetupMedia(),
       profileName:'Zayn', profileBg:'linear-gradient(135deg,#ff5147,#b3000c)', profilePhoto:'', primaryColor:'#e8261c',
-      /* (v2.1.4) Drive backup + sync: syncEmail = the Google account
+      /* (v2.1.5) Drive backup + sync: syncEmail = the Google account
          syncing ('' = signed out); profilePhotoSource = where the photo
          came from ('' unset | 'manual' | 'google') — the manual-wins
          rule (§9) reads it before any Google-photo write; driveLast*
@@ -11292,14 +11369,14 @@ function profileAvatarHtml(inst, cls){
     esc(((inst.set.profileName || 'Zayn').charAt(0) || 'Z').toUpperCase());
   return '<span class="v31-avatar' + (cls ? ' ' + cls : '') + '" style="background:' + esc(inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)') + '">' + inner + '</span>';
 }
-/* (v2.1.4) Floating Sheet #14 (user pick 2026-11-29): red gradient
+/* (v2.1.5) Floating Sheet #14 (user pick 2026-11-29): red gradient
    bar with the profile card floating over it (name + sync email when
    signed in, no tagline, no edit pill); the 7 menus are ONE list card
    below the search bar (see hubMain); the version footer is the LAST
    centred line at the very bottom and reads the real version
    (inst.appVersion, from engineStatus) — never a hardcoded stale
    string. The old (v2.1.2) hero (white name on the red gradient,
-   3.22:1) is gone — see the (v2.1.4) light-name trace. */
+   3.22:1) is gone — see the (v2.1.5) light-name trace. */
 function rHub(inst){
   var email = inst.set.syncEmail || '';
   var h = '<h2 class="v31-ptitle">সেটিংস</h2>' +
@@ -11309,11 +11386,11 @@ function rHub(inst){
     (email ? '<div class="v31-float-email">' + esc(email) + '</div>' : '') + '</div>' +
     '<div class="v31-search">' + IC.search + '<input type="search" data-v31-hubq placeholder="সেটিংসে খুঁজুন… যেমন: সাবটাইটেল, রং, ডাউনলোড" autocomplete="off" /></div>' +
     '<div data-v31-hubmain>' + hubMain(inst) + '</div>' +
-    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.4') + '</p>';
+    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.5') + '</p>';
   return h;
 }
 function hubMain(inst){
-  /* (v2.1.4) Floating Sheet #14: the 7 menus are ONE list card
+  /* (v2.1.5) Floating Sheet #14: the 7 menus are ONE list card
      (radius 16; rows are divided by .v31-row's own bottom border),
      not separate cards. There is NO Backup & Sync menu — sync is
      fully automatic (scope change 2026-11-29 ~10:35). (g.isNew ?
@@ -11572,7 +11649,7 @@ var SOCIAL_ICONS = {
    description + app info, developer card with his photo, and the 7
    social rows. Tapping a row opens the profile directly (rAct 'link'
    -> window.location.href -> MainActivity opens it externally).
-   (v2.1.4) The developer Email row is REMOVED (user 2026-11-29
+   (v2.1.5) The developer Email row is REMOVED (user 2026-11-29
    ~10:41: no email id in the app or on the website) — 8 rows become
    7, and the mail icon above goes with it. The SYNC email in the
    Settings profile card is a different thing and stays.
@@ -11629,7 +11706,7 @@ function rProfile(inst){
      Set only stages the draft — nothing is persisted until Save. */
   var photoRow = inst._profileCrop ? zpCropHtml('profile', inst._profileCrop.src, inst._profileCrop)
     : '<label>Photo</label><input type="file" data-profile-photo-upload accept="image/*" />';
-  /* (v2.1.4) Google sync lives ONLY here — no new menu, no new page
+  /* (v2.1.5) Google sync lives ONLY here — no new menu, no new page
      (user 2026-11-29 ~10:35). Signed out: a Sign in with Google row.
      Signed in: the sync email (read-only) + a Sign out row. The state
      is the cached zpDriveStatus, falling back to the stored syncEmail
@@ -12266,7 +12343,7 @@ function commitProfileSave(inst, name){
   }
   enginePersistSetting('profileName', name);
   enginePersistSetting('profilePhoto', _np);
-  /* (v2.1.4 §9) A save from this editor is a MANUAL photo choice —
+  /* (v2.1.5 §9) A save from this editor is a MANUAL photo choice —
      a later Google-photo fetch must never overwrite it. */
   enginePersistSetting('profilePhotoSource', 'manual');
   inst.set.profileName = name; inst.set.profilePhoto = _np; inst.set.profilePhotoSource = 'manual';
@@ -12455,7 +12532,7 @@ function doAct(inst, act, el){
     render(inst, true);
   } else if (act === 'profilePhotoRemove'){
     enginePersistSetting('profilePhoto', '');
-    /* (v2.1.4 §9) An explicit removal is a MANUAL choice too — a
+    /* (v2.1.5 §9) An explicit removal is a MANUAL choice too — a
        later Google-photo fetch must not silently re-fill a photo the
        user deliberately removed. */
     enginePersistSetting('profilePhotoSource', 'manual');
@@ -12464,30 +12541,24 @@ function doAct(inst, act, el){
     toast(inst, 'Photo removed');
     render(inst, true);
   } else if (act === 'driveSignIn'){
-    /* (v2.1.4) The profile editor's Sign in row: automatic sync runs
+    /* (v2.1.5) The profile editor's Sign in row: automatic sync runs
        inside zpDriveSignIn (restore-or-upload + Google photo). */
     if (typeof zpDriveSignIn === 'function') zpDriveSignIn();
   } else if (act === 'driveSignOut'){
-    /* (v2.1.4) Keep-or-wipe, two confirms on the existing sheet: first
-       the sign-out itself, then whether to erase everything too. The
-       sheet's OK button is hard-labelled "Delete", so its text is set
-       per step and restored afterwards. Cancel at step 2 still signs
-       out — it only means "keep my data". */
+    /* (v2.1.5) Sign out: ONE confirm only — the erase-everything
+       second step is REMOVED entirely (user 2026-11-29). Local data
+       always stays; zpDriveSignOut uploads first, then signs out. */
     (function(){
       var email = '';
       try{ email = (typeof ZP_DRIVE !== 'undefined' && ZP_DRIVE.status && ZP_DRIVE.status.email) || inst.set.syncEmail || ''; }catch(e){}
       var okBtn = document.getElementById('zp-confirm-ok');
       function setOkLabel(t){ try{ if (okBtn) okBtn.textContent = t; }catch(e){} }
       function restoreOkLabel(){ setOkLabel('Delete'); }
-      if (typeof zpConfirm !== 'function'){ if (typeof zpDriveSignOut === 'function') zpDriveSignOut(false); return; }
+      if (typeof zpConfirm !== 'function'){ if (typeof zpDriveSignOut === 'function') zpDriveSignOut(); return; }
       setOkLabel('Sign out');
-      zpConfirm('Sign out of Google sync?', (email ? 'Signed in as ' + email + '. ' : '') + 'Your library, progress and settings stay on this phone unless you erase them.').then(function(ok1){
-        if (!ok1){ restoreOkLabel(); return; }
-        setOkLabel('Erase everything');
-        zpConfirm('Erase everything too?', 'Also erase everything on this phone — library, progress and settings — and show setup again? Cancel keeps your data.').then(function(wipe){
-          restoreOkLabel();
-          if (typeof zpDriveSignOut === 'function') zpDriveSignOut(!!wipe);
-        });
+      zpConfirm('Sign out of Google sync?', (email ? 'Signed in as ' + email + '. ' : '') + 'Your library, progress and settings stay on this phone. A backup uploads first, so signing in again brings everything back.').then(function(ok){
+        restoreOkLabel();
+        if (ok && typeof zpDriveSignOut === 'function') zpDriveSignOut();
       });
     })();
   } else if (act === 'cloneSite'){
