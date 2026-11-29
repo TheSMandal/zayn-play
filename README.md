@@ -133,3 +133,4 @@ Found a bug, or want a feature? Open an [issue](https://github.com/TheSMandal/za
 ## License
 
 Zayn Play is free and open-source software, licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for the full text. You are free to use, study, change and share it, under the terms of the GPL-3.0.
+
