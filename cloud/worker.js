@@ -480,10 +480,14 @@ export function buildOtpMime(to, code) {
     `--${altBoundary}--`,
     "",
     `--${relBoundary}`,
-    `Content-Type: image/png; name="zaynplay-logo.png"`,
+    // NOTE: deliberately NO filename here — Gmail lists any MIME part
+    // carrying a filename as a separate downloadable attachment card
+    // ("zaynplay-logo.png"), even with Content-Disposition: inline.
+    // Without a filename the part renders only inside the body via cid:.
+    `Content-Type: image/png`,
     "Content-Transfer-Encoding: base64",
     "Content-ID: <zaynplay-logo>",
-    `Content-Disposition: inline; filename="zaynplay-logo.png"`,
+    `Content-Disposition: inline`,
     "",
     wrapBase64(LOGO_BASE64),
     `--${relBoundary}--`,
