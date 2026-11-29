@@ -1764,15 +1764,20 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
 #scr-settings .v31-toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px)); }
 
     /* ================= v31 — নতুন সেটিংস (preview v32 থেকে অ্যাপে নেওয়া — Zayn Play v0.1.4 Part A) ================= */
+    /* (v2.1.2) Hero tokens: the Settings pages use the Hero Dark/Light
+       tokens from the picked design (#3 dark / #13 light) directly, so
+       the hub and every inner page share one background, card and
+       border — the theme switch (ZPTheme / zpApplyTheme, .lt below)
+       still decides which set applies. */
     .v31-root{
-    --p-bg:var(--app-bg); --p-panel:var(--app-panel); --p-panel2:var(--app-panel-2); --p-ink:var(--app-ink); --p-ink2:var(--app-ink-2);
-    --p-line:var(--app-line); --p-field:var(--app-panel-2); --p-shadow:0 8px 20px -12px rgba(0,0,0,.45);
-    position:relative; color:var(--p-ink);
+    --p-bg:#0A0A0F; --p-panel:#14161D; --p-panel2:#1D2029; --p-ink:#F4F6F9; --p-ink2:#9AA5B5;
+    --p-line:#23262F; --p-field:#212327; --p-shadow:0 8px 20px -12px rgba(0,0,0,.45);
+    position:relative; color:var(--p-ink); background:var(--p-bg);
     font-family:"Hind Siliguri","Noto Sans Bengali",system-ui,sans-serif;
   }
     .v31-root.lt{
-    --p-bg:#f2f3f7; --p-panel:#ffffff; --p-panel2:#e9ebf1; --p-ink:#14161d; --p-ink2:#5d6774;
-    --p-line:#dfe3ea; --p-field:#e9ebf1; --p-shadow:0 8px 18px -12px rgba(30,35,60,.22);
+    --p-bg:#F2F3F5; --p-panel:#ffffff; --p-panel2:#EDEFF2; --p-ink:#111111; --p-ink2:#888888;
+    --p-line:#E0E2E8; --p-field:#ffffff; --p-shadow:0 1px 4px rgba(0,0,0,.06);
   }
     .v31-view{ overflow:visible; padding:6px 14px 22px; }
   
@@ -1808,6 +1813,19 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
   }
     .v31-avatar img{ width:100%; height:100%; object-fit:cover; display:block; }
     .v31-profile h3{ margin:0; font-size:16px; }
+  /* hero settings (v2.1.2: Hero Dark #3 / Hero Light #13 — red gradient
+     banner with the profile photo, name, tagline + edit pill; the menus
+     below are separate cards; the version footer is the last centred
+     line at the very bottom of the page) */
+    .v31-hero{
+    display:flex; flex-direction:column; align-items:center; text-align:center;
+    background:linear-gradient(135deg,#ff5147,#b3000c); border-radius:16px;
+    padding:20px 12px 16px; margin-top:10px; cursor:pointer; color:#fff;
+  }
+    .v31-hero .v31-avatar{ width:76px; height:76px; font-size:30px; border:3px solid rgba(255,255,255,.85); }
+    .v31-hero h3{ margin:9px 0 0; font-size:20px; font-weight:800; font-family:"Sora",sans-serif; color:#fff; }
+    .v31-hero-tag{ font-size:10.5px; letter-spacing:1.5px; font-weight:700; margin-top:4px; opacity:.92; }
+    .v31-hero-pill{ display:inline-block; margin-top:9px; font-size:11.5px; font-weight:700; border-radius:20px; padding:5px 13px; background:rgba(255,255,255,.22); color:#fff; }
   /* about (v2.1.1): hero + developer card, centred like the profile */
     .v31-about-hero{ text-align:center; padding:18px 14px 14px; }
     .v31-about-logo{ width:64px; height:64px; margin:0 auto 10px; display:block; }
@@ -1823,6 +1841,19 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
     .v31-prof-edit{ text-align:center; padding:16px 14px 6px; }
     .v31-prof-edit .v31-avatar{ width:72px; height:72px; font-size:28px; margin:0 auto 10px; }
     .v31-prof-edit .v31-btn{ margin-top:12px; }
+  /* photo crop (v2.1.2): upload -> move/zoom the frame -> live circle
+     preview -> Set stages the cropped photo (saved only on Save).
+     --app-* vars (not --p-*) so the same rules work in setup, which
+     lives outside .v31-root. */
+    .zp-crop{ margin-top:12px; }
+    .zp-crop-stage{ position:relative; width:280px; height:280px; margin:0 auto; overflow:hidden; background:#000; border-radius:14px; touch-action:none; }
+    .zp-crop-stage img{ position:absolute; max-width:none; -webkit-user-drag:none; user-select:none; touch-action:none; }
+    .zp-crop-frame{ position:absolute; left:40px; top:40px; width:200px; height:200px; border:2px solid #fff; border-radius:50%; box-shadow:0 0 0 9999px rgba(0,0,0,.55); pointer-events:none; }
+    .zp-crop-prev{ width:72px; height:72px; border-radius:50%; overflow:hidden; position:relative; margin:12px auto 4px; background:var(--app-panel-2); }
+    .zp-crop-prev img{ position:absolute; max-width:none; }
+    .zp-crop-zoom{ width:100%; accent-color:var(--app-accent); margin:10px 0 2px; }
+    .zp-crop-hint{ font-size:12px; color:var(--app-ink-2); text-align:center; margin:6px 0 0; line-height:1.5; }
+    .zp-crop-btns{ display:flex; gap:10px; margin-top:12px; }
   /* search */
     .v31-search{
     display:flex; align-items:center; gap:8px; background:var(--p-field); border:1px solid var(--p-line);
@@ -2066,7 +2097,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                   <div class="splash-wm">ZAYN <span>PLAY</span></div>
                   <p class="splash-tag">ONE APPS EVERY UNIVERSE</p>
                   <div class="splash-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <p class="splash-ver">Zayn Play v2.1.1</p>
+                  <p class="splash-ver">Zayn Play v2.1.2</p>
                 </div>
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
@@ -2102,6 +2133,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                       <button class="avatar-opt" data-avatar data-label="T" data-bg="linear-gradient(135deg,#64748b,#0f172a)" style="background:linear-gradient(135deg,#64748b,#0f172a)" aria-label="Slate T avatar">T</button>
                     </div>
                     <label class="upload-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M8.5 5 10 3h4l1.5 2"/></svg>Upload your own photo<input type="file" accept="image/*" data-avatar-upload /></label>
+                    <div data-setup-crop hidden><div data-setup-crop-slot></div></div>
                     <div class="name-field">
                       <label for="setup-name">Your name</label>
                       <input id="setup-name" data-profile-name type="text" placeholder="e.g. Samim" maxlength="30" autocomplete="off" />
@@ -4792,6 +4824,11 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
             toast(engineErrText(e));
           });
         }
+        /* (v2.1.2) Auto-hide follows play state: playing arms the 3 s
+           hide; pausing clears it so the controls stay put. (On a
+           failed viaEngine call the icon reverts above but the timer
+           stays as armed here — a tap still brings the controls back.) */
+        if (typeof armControlsHide === 'function'){ if (on) armControlsHide(); else clearControlsHide(); }
       }
       /* ===== ZaynEngine bridge (engine phase C) — player, downloads,
          library, accounts, updater, backup/cache/logcat are real now;
@@ -5214,6 +5251,9 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           }catch(e){}
           /* render() lives inside the v31 IIFE — re-render through its hook. */
           if (typeof window !== 'undefined' && typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
+          /* (v2.1.2) The stored photo lands on the home avatar on every
+             settings overlay (boot, restore, reopen) — not just setup. */
+          if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
           syncPBFromSettings(set);
         }catch(e){}
       }
@@ -6668,6 +6708,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       var setupStep = 0;
       var SETUP_STEPS = 5;
       var profileState = { name:'', bg:'linear-gradient(135deg,#ff5147,#b3000c)', label:'Z', img:'' };
+      var setupCrop = null; /* (v2.1.2) crop state for setup's own-photo upload; null when no crop is open */
       function showSetupStep(n){
         setupStep = Math.max(0, Math.min(SETUP_STEPS - 1, n));
         var panels = setupEl.querySelectorAll('[data-step-panel]');
@@ -6697,6 +6738,38 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           if (nm) nm.textContent = name;
         }
       }
+      /* (v2.1.2) Home/search app-bar avatar: the saved profile photo.
+         TRACE (verified): the home avatar is static markup ("Z" on a
+         fixed gradient, H:2239 home / H:2301 search) and applyProfile()
+         above only runs from finishSetup() on the setup draft — so a
+         photo saved later in Settings, or loaded on restart, never
+         reached Home. profileAvatarHtml() has exactly one caller
+         (rHub). This reads the SAME stored source it uses
+         (inst.set.profilePhoto / profileName / profileBg) and paints
+         every #phone .avatar. Called from profileSave /
+         profilePhotoRemove and from applyEngineSettings (boot /
+         restore / reopen), so the photo shows after a save AND after
+         a restart. Fallback: first initial on the picked gradient. */
+      function zpApplyHomeAvatar(){
+        try{
+          var inst = (typeof window !== 'undefined' && window.__v31Instances && window.__v31Instances[0]) || null;
+          if (!inst || !inst.set) return;
+          var photo = inst.set.profilePhoto || '';
+          var name = (inst.set.profileName || 'Zayn');
+          var label = (name.trim().charAt(0) || 'Z').toUpperCase();
+          var bg = inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)';
+          var avatars = document.querySelectorAll('#phone .avatar');
+          for (var i=0;i<avatars.length;i++){
+            var a = avatars[i];
+            if (photo){
+              a.style.background = ''; a.style.backgroundImage = 'url(' + photo + ')';
+              a.style.backgroundSize = 'cover'; a.style.backgroundPosition = 'center'; a.textContent = '';
+            } else {
+              a.style.backgroundImage = ''; a.style.background = bg; a.textContent = label;
+            }
+          }
+        }catch(e){}
+      }
       /* (v2.1.1) Downscale an uploaded profile photo to a 256px JPEG
          before persisting: a phone photo as a raw data URL is megabytes
          and must never land in the settings store. Cover-crops to a
@@ -6723,6 +6796,137 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           im.onerror = function(){ cb(dataUrl); };
           im.src = dataUrl;
         }catch(e){ cb(dataUrl); }
+      }
+      /* (v2.1.2) Manual photo crop — shared by the Settings profile
+         editor and setup's own-photo option. Pure HTML/CSS/JS, no new
+         dependency. The crop frame is a fixed 200px circle centred in
+         a 280px stage; the image is drawn at (x, y) with displayed
+         size (dw, dh) from a natural image (natW, natH). zpCropBox
+         returns the largest centred square of the frame that lies on
+         the image, in natural pixels (null when the frame misses the
+         image entirely). zpCropPhoto renders that square to a 256px
+         JPEG — the same size safety as zpDownscalePhoto — and falls
+         back to the whole-image downscale whenever anything fails, so
+         a crop can never lose the photo. */
+      var ZP_CROP_STAGE = 280, ZP_CROP_FRAME = 200;
+      function zpCropFrameXY(){ var o = (ZP_CROP_STAGE - ZP_CROP_FRAME) / 2; return { x: o, y: o, s: ZP_CROP_FRAME }; }
+      function zpCropBox(img, frame, nat){
+        try{
+          var ix0 = Math.max(img.x, frame.x), iy0 = Math.max(img.y, frame.y);
+          var ix1 = Math.min(img.x + img.w, frame.x + frame.s), iy1 = Math.min(img.y + img.h, frame.y + frame.s);
+          var dw = ix1 - ix0, dh = iy1 - iy0;
+          if (dw <= 0 || dh <= 0) return null;
+          var kx = nat.w / img.w, ky = nat.h / img.h;
+          var nx = (ix0 - img.x) * kx, ny = (iy0 - img.y) * ky;
+          var nw = dw * kx, nh = dh * ky;
+          var sq = Math.min(nw, nh);
+          if (sq <= 0) return null;
+          var sx = nx + (nw - sq) / 2, sy = ny + (nh - sq) / 2;
+          sx = Math.max(0, Math.min(nat.w - sq, sx)); sy = Math.max(0, Math.min(nat.h - sq, sy));
+          return { sx: Math.round(sx), sy: Math.round(sy), s: Math.round(sq) };
+        }catch(e){ return null; }
+      }
+      function zpCropClamp(c){
+        var f = zpCropFrameXY();
+        c.x = Math.min(f.x, Math.max(f.x + f.s - c.dw, c.x));
+        c.y = Math.min(f.y, Math.max(f.y + f.s - c.dh, c.y));
+        return c;
+      }
+      function zpCropInit(natW, natH){
+        var base = ZP_CROP_STAGE / Math.min(natW, natH);
+        var dw = natW * base, dh = natH * base;
+        return zpCropClamp({ src: '', natW: natW, natH: natH, zoom: 1, dw: dw, dh: dh, x: (ZP_CROP_STAGE - dw) / 2, y: (ZP_CROP_STAGE - dh) / 2 });
+      }
+      function zpCropZoom(c, zoom){
+        zoom = Math.max(1, Math.min(3, zoom || 1));
+        var base = ZP_CROP_STAGE / Math.min(c.natW, c.natH);
+        var ndw = c.natW * base * zoom, ndh = c.natH * base * zoom;
+        var fx = ndw / c.dw, fy = ndh / c.dh;
+        c.x = ZP_CROP_STAGE / 2 - (ZP_CROP_STAGE / 2 - c.x) * fx;
+        c.y = ZP_CROP_STAGE / 2 - (ZP_CROP_STAGE / 2 - c.y) * fy;
+        c.dw = ndw; c.dh = ndh; c.zoom = zoom;
+        return zpCropClamp(c);
+      }
+      function zpCropPaint(root, c){
+        if (!root || !c) return;
+        try{
+          var img = root.querySelector('[data-crop-img]');
+          if (img){ img.style.left = c.x + 'px'; img.style.top = c.y + 'px'; img.style.width = c.dw + 'px'; img.style.height = c.dh + 'px'; }
+          var pv = root.querySelector('[data-crop-preview]');
+          if (pv){
+            var k = 72 / ZP_CROP_FRAME, f = zpCropFrameXY();
+            var r1 = function(v){ return Math.round(v * 10) / 10; };
+            pv.style.width = r1(c.dw * k) + 'px'; pv.style.height = r1(c.dh * k) + 'px';
+            pv.style.left = r1((c.x - f.x) * k) + 'px'; pv.style.top = r1((c.y - f.y) * k) + 'px';
+          }
+        }catch(e){}
+      }
+      function zpCropPhoto(dataUrl, box, cb){
+        try{
+          if (typeof Image === 'undefined' || typeof document === 'undefined' || !document.createElement || !box){ zpDownscalePhoto(dataUrl, cb); return; }
+          var im = new Image();
+          im.onload = function(){
+            try{
+              var cv = document.createElement('canvas'); cv.width = 256; cv.height = 256;
+              var cx = cv.getContext('2d');
+              if (!cx){ zpDownscalePhoto(dataUrl, cb); return; }
+              cx.drawImage(im, box.sx, box.sy, box.s, box.s, 0, 0, 256, 256);
+              var out = cv.toDataURL('image/jpeg', 0.85);
+              cb(out && out.indexOf('data:image/jpeg') === 0 ? out : dataUrl);
+            }catch(e){ zpDownscalePhoto(dataUrl, cb); }
+          };
+          im.onerror = function(){ zpDownscalePhoto(dataUrl, cb); };
+          im.src = dataUrl;
+        }catch(e){ zpDownscalePhoto(dataUrl, cb); }
+      }
+      /* Crop UI markup shared by the profile editor (mode 'profile')
+         and setup (mode 'setup'). Stage image + fixed circle frame +
+         live circle preview + zoom slider; Set/Cancel carry
+         mode-specific actions (v31 doAct vs the setup click
+         delegation). The preview img is pre-positioned from the same
+         state, so the first paint already shows the framed result. */
+      function zpCropHtml(mode, src, c){
+        var setAct = mode === 'setup' ? 'data-setup-crop-set' : 'data-v31-act="profileCropSet"';
+        var cancelAct = mode === 'setup' ? 'data-setup-crop-cancel' : 'data-v31-act="profileCropCancel"';
+        var k = 72 / ZP_CROP_FRAME, f = zpCropFrameXY();
+        return '<div class="zp-crop"><div class="zp-crop-stage" data-crop-stage>' +
+          '<img data-crop-img src="' + esc(src) + '" alt="" draggable="false" style="left:' + c.x + 'px;top:' + c.y + 'px;width:' + c.dw + 'px;height:' + c.dh + 'px;" />' +
+          '<div class="zp-crop-frame"></div></div>' +
+          '<div class="zp-crop-prev"><img data-crop-preview src="' + esc(src) + '" alt="" draggable="false" style="width:' + (Math.round(c.dw * k * 10) / 10) + 'px;height:' + (Math.round(c.dh * k * 10) / 10) + 'px;left:' + (Math.round((c.x - f.x) * k * 10) / 10) + 'px;top:' + (Math.round((c.y - f.y) * k * 10) / 10) + 'px;" /></div>' +
+          '<p class="zp-crop-hint">Move the photo to frame it — drag, or use the slider to zoom. The circle shows exactly what your avatar will look like.</p>' +
+          '<input type="range" class="zp-crop-zoom" data-crop-zoom min="1" max="3" step="0.05" value="1" aria-label="Zoom" />' +
+          '<div class="zp-crop-btns"><button class="v31-btn" ' + setAct + '>Set photo</button>' +
+          '<button class="v31-btn ghost" ' + cancelAct + '>Cancel</button></div></div>';
+      }
+      /* Pointer drag for the crop stage: moves the image under the
+         fixed frame, then repaints the stage + live preview. The
+         caller supplies getCrop()/paint() because the state lives in
+         different places (inst._profileCrop vs setupCrop). */
+      function zpCropStartDrag(e, getCrop, paint){
+        var c = getCrop(); if (!c) return;
+        if (e.preventDefault) e.preventDefault();
+        var sx = e.clientX, sy = e.clientY, ox = c.x, oy = c.y;
+        function mv(ev){
+          c.x = ox + (ev.clientX - sx); c.y = oy + (ev.clientY - sy);
+          zpCropClamp(c); paint();
+        }
+        function up(){
+          try{ document.removeEventListener('pointermove', mv); }catch(err){}
+          try{ document.removeEventListener('pointerup', up); }catch(err){}
+        }
+        try{ document.addEventListener('pointermove', mv); document.addEventListener('pointerup', up); }catch(err){}
+      }
+      /* (v2.1.2) Setup crop fallback: when the uploaded image cannot be
+         measured, stage the whole photo downscaled, as in (v2.1.1) —
+         the upload is never lost because the crop UI could not open. */
+      function setupPhotoFallback(src){
+        zpDownscalePhoto(src, function(small){
+          profileState.img = small;
+          var opts = setupEl.querySelectorAll('[data-avatar]');
+          for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
+          updateProfPreview();
+          toast('প্রোফাইল ছবি সেট হয়েছে');
+        });
       }
       function updateProfPreview(){
         var pv = setupEl.querySelector('[data-prof-preview]');
@@ -6855,6 +7059,29 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           if (setupStep === SETUP_STEPS - 1) finishSetup(); else showSetupStep(setupStep + 1);
           e.stopPropagation(); return;
         }
+        if (e.target.closest('[data-setup-crop-set]')){
+          /* (v2.1.2) Crop Set in setup: render the framed square to a
+             256px JPEG and stage it on profileState (persisted at
+             Finish, like any picked photo). */
+          if (setupCrop){
+            var _box = zpCropBox({ x: setupCrop.x, y: setupCrop.y, w: setupCrop.dw, h: setupCrop.dh }, zpCropFrameXY(), { w: setupCrop.natW, h: setupCrop.natH });
+            var _src3 = setupCrop.src; setupCrop = null;
+            var _wrap3 = setupEl.querySelector('[data-setup-crop]'); if (_wrap3) _wrap3.hidden = true;
+            zpCropPhoto(_src3, _box, function(small){
+              profileState.img = small;
+              var opts = setupEl.querySelectorAll('[data-avatar]');
+              for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
+              updateProfPreview();
+              toast('প্রোফাইল ছবি সেট হয়েছে');
+            });
+          }
+          e.stopPropagation(); return;
+        }
+        if (e.target.closest('[data-setup-crop-cancel]')){
+          setupCrop = null;
+          var _wrap4 = setupEl.querySelector('[data-setup-crop]'); if (_wrap4) _wrap4.hidden = true;
+          e.stopPropagation(); return;
+        }
         e.stopPropagation();
       });
       setupEl.addEventListener('input', function(e){
@@ -6863,21 +7090,42 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
           if (!profileState.img && e.target.value.trim()) profileState.label = e.target.value.trim().charAt(0).toUpperCase();
           updateProfPreview();
         }
+        if (e.target.hasAttribute('data-crop-zoom') && setupCrop){
+          zpCropZoom(setupCrop, parseFloat(e.target.value) || 1);
+          zpCropPaint(setupEl, setupCrop);
+        }
+      });
+      setupEl.addEventListener('pointerdown', function(e){
+        var st = e.target && e.target.closest ? e.target.closest('[data-crop-stage]') : null;
+        if (!st || !setupCrop) return;
+        zpCropStartDrag(e, function(){ return setupCrop; }, function(){ zpCropPaint(setupEl, setupCrop); });
       });
       setupEl.addEventListener('change', function(e){
         var up = e.target.closest('[data-avatar-upload]');
         if (up && up.files && up.files[0]){
           var reader = new FileReader();
           reader.onload = function(){
-            /* (v2.1.1) Downscale before storing: the raw file can be
-               megabytes; the persisted photo is a 256px JPEG. */
-            zpDownscalePhoto(reader.result, function(small){
-              profileState.img = small;
-              var opts = setupEl.querySelectorAll('[data-avatar]');
-              for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
-              updateProfPreview();
-              toast('প্রোফাইল ছবি সেট হয়েছে');
-            });
+            /* (v2.1.2) Own-photo upload opens the crop UI: the image is
+               measured, then he frames it his way (drag / zoom) with a
+               live circle preview. Set stages the cropped 256px JPEG
+               on profileState (persisted at Finish); Cancel keeps
+               whatever was there before. Unmeasurable image -> the
+               whole-photo downscale fallback, never a lost upload. */
+            var _src = reader.result;
+            try{
+              var _im = new Image();
+              _im.onload = function(){
+                var _nw = _im.naturalWidth || _im.width, _nh = _im.naturalHeight || _im.height;
+                if (!_nw || !_nh){ setupPhotoFallback(_src); return; }
+                var _c = zpCropInit(_nw, _nh); _c.src = _src; setupCrop = _c;
+                var _slot = setupEl.querySelector('[data-setup-crop-slot]');
+                var _wrap = setupEl.querySelector('[data-setup-crop]');
+                if (_slot) _slot.innerHTML = zpCropHtml('setup', _src, _c);
+                if (_wrap) _wrap.hidden = false;
+              };
+              _im.onerror = function(){ setupPhotoFallback(_src); };
+              _im.src = _src;
+            }catch(err){ setupPhotoFallback(_src); }
           };
           reader.readAsDataURL(up.files[0]);
         }
@@ -6992,10 +7240,42 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
          a double-tap seek, otherwise the single tap toggles the controls.
          The seek buttons and the centre play/pause button work as before. */
       var tapTimer = null, tapSide = null;
+      var controlsTimer = null;
+      /* (v2.1.2) Player controls auto-hide. TRACE (verified): the ONLY
+         visibility mechanism is the .controls-hidden class on
+         .stage-video (CSS H:945), flipped only by toggleControls() on
+         tap — no timer ever ADDED the class, so once shown the
+         controls stayed forever (enterPlayerNow / gear / exit only
+         REMOVE it). This arms a 3 s timer whenever the controls are
+         shown; it hides them only while playing with no sheet/menu
+         open, and re-arms while a pop-up is open or playback is
+         paused, so the controls never vanish under a menu or while
+         paused. Any stage touch restarts the countdown. Single-tap
+         toggle, gestures and pop-ups are untouched. The typeof guards
+         keep toggleControls() safe when it is eval'd standalone
+         (gate harnesses) without these helpers. */
+      function armControlsHide(){
+        try{ if (typeof controlsTimer !== 'undefined' && controlsTimer) clearTimeout(controlsTimer); }catch(e){}
+        controlsTimer = setTimeout(function(){
+          controlsTimer = null;
+          try{
+            if (typeof playing !== 'undefined' && !playing) return; /* paused: controls stay; setPlaying(true) re-arms on resume */
+            if (typeof sheetEl !== 'undefined' && sheetEl && sheetEl.classList.contains('open')) { armControlsHide(); return; }
+            if (document.querySelectorAll('.quality-menu.open').length) { armControlsHide(); return; }
+            var stg = document.querySelector('#scr-player .stage-video');
+            if (stg) stg.classList.add('controls-hidden');
+          }catch(e){}
+        }, 3000);
+      }
+      function clearControlsHide(){
+        try{ if (typeof controlsTimer !== 'undefined' && controlsTimer) clearTimeout(controlsTimer); }catch(e){}
+        controlsTimer = null;
+      }
       function toggleControls(){
         var stg = document.querySelector('#scr-player .stage-video');
         var hidden = stg.classList.toggle('controls-hidden');
-        if (hidden){ closeMenus(); sheetEl.classList.remove('open'); volRail.classList.remove('open'); }
+        if (hidden){ closeMenus(); sheetEl.classList.remove('open'); volRail.classList.remove('open'); if (typeof clearControlsHide === 'function') clearControlsHide(); }
+        else if (typeof armControlsHide === 'function') armControlsHide();
       }
       function zoneTap(side){
         if (Date.now() < suppressTapUntil) return;
@@ -7030,6 +7310,14 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       })
       document.getElementById('zone-l').addEventListener('click', function(){ zoneTap('left'); });
       document.getElementById('zone-r').addEventListener('click', function(){ zoneTap('right'); });
+      /* (v2.1.2) Any touch on the stage (tap, scrub, swipe, hold)
+         restarts the auto-hide countdown while the controls are
+         visible — the controls never vanish mid-gesture. */
+      ['pointerdown', 'pointermove'].forEach(function(ev){
+        stageEl.addEventListener(ev, function(){
+          try{ if (!stageEl.classList.contains('controls-hidden') && typeof armControlsHide === 'function') armControlsHide(); }catch(e){}
+        });
+      });
       renderTime();
 
       /* volume rail */
@@ -8014,6 +8302,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         if (!curScr || curScr.id !== 'scr-player') go('player');
         var stg0 = document.querySelector('#scr-player .stage-video');
         if (stg0) stg0.classList.remove('controls-hidden');
+        if (typeof armControlsHide === 'function') armControlsHide();
         if (!fsOn) setFS(true);
         reportStageRect();
       }
@@ -10538,7 +10827,7 @@ var GROUPS = [
   { p:'g-lang', t:'ভাষা', d:'অ্যাপের ভাষা', icon:IC.globe, c:'#2563eb' },
   { p:'g-prov', t:'প্রোভাইডার ও এক্সটেনশন', d:'সোর্স, রিপো আর প্রোভাইডার বাছাই', icon:IC.puzzle, c:'#d97706' },
   { p:'g-upd', t:'আপডেট ও ব্যাকআপ', d:'নতুন ভার্সন আর সবকিছু সেভ রাখা', icon:IC.refresh, c:'#0891b2' },
-  { p:'g-about', t:'About', d:'অ্যাপের তথ্য, ডেভেলপার আর যোগাযোগ', icon:IC.info, c:'#0d9488', isNew:true }
+  { p:'g-about', t:'About', d:'অ্যাপের তথ্য, ডেভেলপার আর যোগাযোগ', icon:IC.info, c:'#0d9488' }
 ];
 /* (v2.1.1) Profile avatar: the saved photo when one exists, else the
    first initial on the picked gradient. Shared by the hub card and the
@@ -10549,21 +10838,31 @@ function profileAvatarHtml(inst, cls){
     esc(((inst.set.profileName || 'Zayn').charAt(0) || 'Z').toUpperCase());
   return '<span class="v31-avatar' + (cls ? ' ' + cls : '') + '" style="background:' + esc(inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)') + '">' + inner + '</span>';
 }
+/* (v2.1.2) Hero Settings hub (picked design #3 dark / #13 light):
+   red gradient banner with the profile photo, name, tagline and the
+   "Tap to edit photo & name" pill (tapping the banner opens the
+   profile editor); the 7 menus are separate cards below the search
+   bar; the version footer is the LAST centred line at the very bottom
+   and reads the real version (inst.appVersion, from engineStatus) —
+   never a hardcoded stale string. */
 function rHub(inst){
-  var h = '<h2 class="v31-ptitle">সেটিংস</h2>' +
-    '<div class="v31-profile" data-v31-go="profile" role="button" aria-label="Profile">' + profileAvatarHtml(inst) + '<h3>' + esc(inst.set.profileName || 'Zayn') + '</h3></div>' +
+  var h = '<div class="v31-hero" data-v31-go="profile" role="button" aria-label="Profile">' + profileAvatarHtml(inst) + '<h3>' + esc(inst.set.profileName || 'Zayn') + '</h3><div class="v31-hero-tag">ONE APPS EVERY UNIVERSE</div><span class="v31-hero-pill">Tap to edit photo &amp; name</span></div>' +
+    '<h2 class="v31-ptitle">সেটিংস</h2>' +
     '<div class="v31-search">' + IC.search + '<input type="search" data-v31-hubq placeholder="সেটিংসে খুঁজুন… যেমন: সাবটাইটেল, রং, ডাউনলোড" autocomplete="off" /></div>' +
     '<div data-v31-hubmain>' + hubMain(inst) + '</div>' +
-    '<p class="v31-foot">Zayn Play</p>';
+    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.2') + '</p>';
   return h;
 }
 function hubMain(inst){
+  /* (v2.1.2) Hero layout: every menu is its own card (8px gaps), not
+     one shared list card. (g.isNew ? badgeNew() : '') stays in the
+     row builder — no group carries isNew anymore, so no badge renders. */
   var rows = GROUPS.map(function(g){
-    return '<button class="v31-row v31-group-row" data-v31-go="' + g.p + '">' + mi(g.icon, g.c) +
+    return '<div class="v31-card" style="margin-top:8px"><button class="v31-row v31-group-row" data-v31-go="' + g.p + '">' + mi(g.icon, g.c) +
       '<span class="v31-row-tx"><span class="v31-row-t">' + esc(g.t) + (g.isNew ? badgeNew() : '') + '</span><span class="v31-row-d">' + esc(g.d) + '</span></span>' +
-      '<span class="v31-val">' + CHEV + '</span></button>';
+      '<span class="v31-val">' + CHEV + '</span></button></div>';
   }).join('');
-  return '<div class="v31-card" style="margin-top:14px">' + rows + '</div>';
+  return rows;
 }
 function rPlay(inst){
   var s = inst.set;
@@ -10843,10 +11142,16 @@ function rProfile(inst){
   var photo = (draft !== null) ? draft : (inst.set.profilePhoto || '');
   var prev = photo ? '<img src="' + esc(photo) + '" alt="" />' :
     esc(((inst.set.profileName || 'Zayn').charAt(0) || 'Z').toUpperCase());
+  /* (v2.1.2) While a crop is open the file input is replaced by the
+     crop UI (drag / zoom / live circle preview / Set / Cancel); the
+     name field, Save and Remove photo stay exactly as before, and
+     Set only stages the draft — nothing is persisted until Save. */
+  var photoRow = inst._profileCrop ? zpCropHtml('profile', inst._profileCrop.src, inst._profileCrop)
+    : '<label>Photo</label><input type="file" data-profile-photo-upload accept="image/*" />';
   return head('Profile', 'Change your name and photo') +
     card('<div class="v31-prof-edit"><span class="v31-avatar" data-profile-preview style="background:' + esc(inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)') + '">' + prev + '</span></div>' +
     '<div class="v31-form"><label>Name</label><input type="text" data-profile-edit-name value="' + esc(inst.set.profileName || 'Zayn') + '" autocomplete="off" maxlength="40" />' +
-    '<label>Photo</label><input type="file" data-profile-photo-upload accept="image/*" />' +
+    photoRow +
     '<button class="v31-btn" data-v31-act="profileSave">Save</button>' +
     (photo ? '<button class="v31-btn ghost" data-v31-act="profilePhotoRemove">Remove photo</button>' : '') +
     '</div>');
@@ -11555,11 +11860,31 @@ function doAct(inst, act, el){
     enginePersistSetting('profilePhoto', _np);
     inst.set.profileName = _nn; inst.set.profilePhoto = _np;
     inst._profilePhotoDraft = null;
+    if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
     toast(inst, 'Profile saved');
     goBack(inst);
+  } else if (act === 'profileCropSet'){
+    /* (v2.1.2) Crop Set: render the framed square to a 256px JPEG
+       (same size safety as the whole-photo downscale) and stage it
+       as the draft — nothing is persisted until Save. */
+    var _cc = inst._profileCrop;
+    if (_cc){
+      var _box = zpCropBox({ x: _cc.x, y: _cc.y, w: _cc.dw, h: _cc.dh }, zpCropFrameXY(), { w: _cc.natW, h: _cc.natH });
+      var _src2 = _cc.src;
+      inst._profileCrop = null;
+      zpCropPhoto(_src2, _box, function(small){
+        inst._profilePhotoDraft = small;
+        render(inst, true);
+        toast(inst, 'Profile photo set');
+      });
+    }
+  } else if (act === 'profileCropCancel'){
+    inst._profileCrop = null;
+    render(inst, true);
   } else if (act === 'profilePhotoRemove'){
     enginePersistSetting('profilePhoto', '');
     inst.set.profilePhoto = ''; inst._profilePhotoDraft = null;
+    if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
     toast(inst, 'Photo removed');
     render(inst, true);
   } else if (act === 'cloneSite'){
@@ -11888,6 +12213,11 @@ function bindInstance(inst){
   });
   root.addEventListener('input', function(ev){
     var el = ev.target;
+    if (el.hasAttribute('data-crop-zoom')){
+      var _cz = inst._profileCrop;
+      if (_cz){ zpCropZoom(_cz, parseFloat(el.value) || 1); zpCropPaint(root, _cz); }
+      return;
+    }
     if (el.hasAttribute('data-v31-hubq')){ hubSearch(inst, el.value); return; }
     if (el.hasAttribute('data-v31-extq')){
       inst.ext.q = el.value;
@@ -11918,24 +12248,47 @@ function bindInstance(inst){
       return;
     }
   });
+  root.addEventListener('pointerdown', function(ev){
+    var st = ev.target && ev.target.closest ? ev.target.closest('[data-crop-stage]') : null;
+    if (!st || !inst._profileCrop) return;
+    zpCropStartDrag(ev, function(){ return inst._profileCrop; }, function(){ zpCropPaint(root, inst._profileCrop); });
+  });
   root.addEventListener('change', function(ev){
     var el = ev.target;
     if (el.hasAttribute('data-v31-site-prov')){ var _sv = el.value, _si = _sv.indexOf('|'); inst.ext.siteRepo = (_si >= 0) ? _sv.slice(0, _si) : ''; inst.ext.siteProv = (_si >= 0) ? _sv.slice(_si + 1) : _sv; }
     if (el.hasAttribute('data-v31-site-lang')) inst.ext.siteLang = el.value;
-    /* (v2.1.1) Profile editor photo pick: downscale, stage on the
-       instance, refresh the preview. Nothing is persisted until Save. */
+    /* (v2.1.2) Profile editor photo pick: open the crop UI instead of
+       staging the whole photo. The file is read, its natural size
+       measured, and the crop state is staged on the instance — nothing
+       is persisted until Set (draft) then Save. An unmeasurable image
+       falls back to the old whole-photo downscale, never a lost pick. */
     if (el.hasAttribute('data-profile-photo-upload') && el.files && el.files[0]){
       var _pr = new FileReader();
       _pr.onload = function(){
-        zpDownscalePhoto(_pr.result, function(small){
-          inst._profilePhotoDraft = small;
-          var _pv = root.querySelector('[data-profile-preview]');
-          if (_pv){
-            _pv.style.backgroundImage = ''; _pv.style.background = inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)';
-            _pv.innerHTML = '<img src="' + esc(small) + '" alt="" />';
-          }
-          toast(inst, 'Profile photo set');
-        });
+        var _src = _pr.result;
+        function _wholePhoto(){
+          zpDownscalePhoto(_src, function(small){
+            inst._profilePhotoDraft = small;
+            var _pv = root.querySelector('[data-profile-preview]');
+            if (_pv){
+              _pv.style.backgroundImage = ''; _pv.style.background = inst.set.profileBg || 'linear-gradient(135deg,#ff5147,#b3000c)';
+              _pv.innerHTML = '<img src="' + esc(small) + '" alt="" />';
+            }
+            toast(inst, 'Profile photo set');
+          });
+        }
+        try{
+          var _im = new Image();
+          _im.onload = function(){
+            var _nw = _im.naturalWidth || _im.width, _nh = _im.naturalHeight || _im.height;
+            if (!_nw || !_nh){ _wholePhoto(); return; }
+            var _c = zpCropInit(_nw, _nh); _c.src = _src;
+            inst._profileCrop = _c;
+            render(inst, true);
+          };
+          _im.onerror = function(){ _wholePhoto(); };
+          _im.src = _src;
+        }catch(err){ _wholePhoto(); }
       };
       _pr.readAsDataURL(el.files[0]);
     }
