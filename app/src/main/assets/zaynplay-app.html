@@ -1799,6 +1799,25 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
     .v31-gt .v31-sub{ font-weight:600; font-size:11px; color:var(--p-ink2); opacity:.85; letter-spacing:0; }
     .v31-card{ background:var(--p-panel); border:1px solid var(--p-line); border-radius:14px; box-shadow:var(--p-shadow); overflow:hidden; }
   .v31-card + .v31-card{ margin-top:10px; }
+  /* (v2.1.3) Providers Big Cards (picked design #2 "Big Cards" from
+     settings-previews/providers-20.html): every section is its own big
+     card — 16px titles, roomy 16px padding — in dark AND light via the
+     shared --p-* tokens. The Extensions summary card sits at the very
+     bottom of the page (see extSummaryHTML). */
+  .v31-card.v31-big{ margin-top:10px; padding:16px 14px; }
+  .v31-big .v31-row{ padding:0; border-bottom:0; min-height:0; }
+  .v31-big .v31-mi.sm{ width:52px; height:52px; border-radius:12px; }
+  .v31-big .v31-mi.sm svg{ width:24px; height:24px; }
+  .v31-big .v31-row-t{ font-size:16px; }
+  .v31-big .v31-row-d{ font-size:12.5px; }
+  .v31-big .v31-val{ font-size:13px; }
+  .v31-big .v31-form{ padding:0; }
+  .v31-big .v31-form label:first-child{ font-size:16px; color:var(--p-ink); }
+  .v31-repo{ padding:16px 14px; }
+  .v31-repo-top b{ font-size:16px; }
+  .v31-repo-top p{ font-size:12.5px; }
+  .v31-repo-ic{ width:46px; height:46px; border-radius:12px; font-size:18px; }
+  .v31-repo-meta{ font-size:13px; }
   /* profile (v2.1.1: centred — avatar above the name, tap to edit;
      the LOCAL badge and "Local account • Not synced" line are gone) */
     .v31-profile{
@@ -2097,7 +2116,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                   <div class="splash-wm">ZAYN <span>PLAY</span></div>
                   <p class="splash-tag">ONE APPS EVERY UNIVERSE</p>
                   <div class="splash-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <p class="splash-ver">Zayn Play v2.1.2</p>
+                  <p class="splash-ver">Zayn Play v2.1.3</p>
                 </div>
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
@@ -2819,6 +2838,20 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
       var ZPTheme = { pref:'system', sysDemo:false,
         sys: (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light' };
       function zpEffectiveTheme(){ return ZPTheme.pref === 'system' ? ZPTheme.sys : ZPTheme.pref; }
+      /* (v2.1.3) Live system-theme read: ZPTheme.sys is only a snapshot
+         (boot read + matchMedia change events), so any code that needs
+         the phone's CURRENT theme must call this instead of trusting
+         the cache. */
+      function zpReadSysTheme(){ try{ return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'; }catch(e){ return ZPTheme.sys; } }
+      /* (v2.1.3) System-mode re-sync (the bug fix — see the theme
+         trace doc): re-read the live scheme and re-apply
+         when the user is still on System. Idempotent; a no-op unless
+         pref is 'system'. */
+      function zpResyncSystemTheme(){
+        var now = zpReadSysTheme();
+        if (now !== ZPTheme.sys) ZPTheme.sys = now;
+        if (ZPTheme.pref === 'system') zpApplyTheme();
+      }
       function zpApplyTheme(){
         var eff = zpEffectiveTheme();
         var screens = document.querySelectorAll('.phone-screen');
@@ -2878,7 +2911,28 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         /* (v1.0.18 P17-12) No localStorage write: the accent lives in
            the engine store; the accent click handler persists it. */
       }
-      function zpSetPref(p){ ZPTheme.pref = p; zpApplyTheme(); }
+      function zpSetPref(p){
+        ZPTheme.pref = p;
+        if (p === 'system'){
+          /* (v2.1.3) System tap: re-read the live scheme at tap time,
+             then re-sync again after the native bridge round-trip lands
+             (setThemePref -> MODE_NIGHT_FOLLOW_SYSTEM -> the WebView
+             re-evaluates prefers-color-scheme). The tap-time read alone
+             is NOT enough: a previous Light pick left MODE_NIGHT_NO in
+             effect, so the live query still reads 'light' until that
+             flip lands — and the matchMedia 'change' event for the
+             delegate-driven flip is not relied on (the user's phone
+             proves it never repairs the theme). Both timers are
+             one-shot, guarded by pref still being 'system', and
+             harmless if the event already repaired it. */
+          ZPTheme.sys = zpReadSysTheme();
+          zpApplyTheme();
+          setTimeout(function(){ zpResyncSystemTheme(); }, 350);
+          setTimeout(function(){ zpResyncSystemTheme(); }, 1200);
+        } else {
+          zpApplyTheme();
+        }
+      }
       function zpSetSys(m){ ZPTheme.sys = m; ZPTheme.sysDemo = true; zpApplyTheme(); }
       if (window.matchMedia){
         var zpMq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -10850,7 +10904,7 @@ function rHub(inst){
     '<h2 class="v31-ptitle">সেটিংস</h2>' +
     '<div class="v31-search">' + IC.search + '<input type="search" data-v31-hubq placeholder="সেটিংসে খুঁজুন… যেমন: সাবটাইটেল, রং, ডাউনলোড" autocomplete="off" /></div>' +
     '<div data-v31-hubmain>' + hubMain(inst) + '</div>' +
-    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.2') + '</p>';
+    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.3') + '</p>';
   return h;
 }
 function hubMain(inst){
@@ -10990,16 +11044,33 @@ function rLang(inst){
   /* (v1.0.19 REQ2) The Provider Language row is removed: provider
      content shows in ALL languages. The App language picker is
      untouched — the strict single-language UI rule still applies. */
+  /* (v2.1.3) Language opens the picker DIRECTLY: the old intermediate
+     "App Language" row (rPick 'appLang' -> a second pick page) is gone
+     — this page IS the 11-language list. Rows are byte-identical to
+     rPickPage's appLang rows (same v31-opt markup, same
+     data-v31-pickopt="appLang" attributes), so the existing pickopt
+     handler persists + applies the language unchanged, and tapping a
+     language goes back to the hub. PICK.appLang and the persistence
+     (enginePersistSetting / ZP_setAppLang) are untouched. */
+  var p = PICK.appLang;
+  var cur = String(inst.set.appLang);
+  var rows = p.opts.map(function(o){
+    var on = String(o[0]) === cur;
+    return '<button class="v31-opt' + (on ? ' on' : '') + '" data-v31-pickopt="appLang" data-v31-v="' + esc(o[0]) + '">' +
+      '<span class="v31-row-tx"><span class="v31-row-t">' + esc(o[1]) + '</span>' +
+      (o[2] ? '<span class="v31-row-d">' + esc(o[2]) + '</span>' : '') + '</span><span class="v31-radio"></span></button>';
+  }).join('');
   return head('ভাষা', 'অ্যাপের ভাষা') +
-    secT('ভাষা') + card(
-      rPick(inst, 'appLang', 'অ্যাপের ভাষা', 'পুরো অ্যাপ এই ভাষায় দেখাবে', IC.globe, '#2563eb')
-    );
+    secT('ভাষা') + card(rows);
 }
 function rProv(inst){
+  /* (v2.1.3) Providers Big Cards (picked design #2): Preferred Media is
+     its own big card; the rest of the sections live in extHTML, in
+     order: repo, auto-download, add-a-new-repo, Extensions LAST. */
   return head('প্রোভাইডার ও এক্সটেনশন', 'কোথা থেকে কনটেন্ট আসবে') +
-    secT('প্রোভাইডার') + card(
-      rMulti(inst, 'media', 'কী ধরনের জিনিস দেখাবে', 'সিনেমা, সিরিজ, অ্যানিমে — যা বাছবেন তাই আগে আসবে', IC.film, '#e8261c')
-    ) +
+    '<div class="v31-card v31-big">' +
+      rMulti(inst, 'media', 'কী ধরনের জিনিস দেখাবে', 'সিনেমা, সিরিজ, অ্যানিমে — যা বাছবেন তাই আগে আসবে', IC.film, '#e8261c') +
+    '</div>' +
     extHTML(inst);
 }
  function updCardHtml(){
@@ -11220,26 +11291,30 @@ function chipsFor(inst){
 }
 function extHTML(inst){
   var e = inst.ext;
-  var h = secT('সোর্স', 'Extensions • Repo') +
-    '<div class="v31-tabs">' +
-    '<button data-v31-exttab="installed" class="' + (e.tab === 'installed' ? 'on' : '') + '">ইনস্টল করা</button>' +
-    '<button data-v31-exttab="add" class="' + (e.tab === 'add' ? 'on' : '') + '">নতুন যোগ করুন</button></div>' +
-    '<div data-v31-extlist>' + extListHTML(inst) + '</div>' +
-    secT('আরও কিছু') +
-    '<div class="v31-card">' +
+  /* (v2.1.3) Providers Big Cards (picked design #2): no Installed/Add
+     tabs — every section is visible at once as its own big card, in
+     order: Zayn Play Repo (extListHTML), auto-download, Add a new repo,
+     Extensions summary LAST (extSummaryHTML). All functions kept: repo
+     install/open/delete, provider ON/OFF + Test (on the repo page),
+     add repo by URL/shortcode, auto-download toggle. The tab state
+     (e.tab) and its click handler stay in place, unused by this layout,
+     so nothing else that reads them breaks. */
+  var h = '<div data-v31-extlist>' + extListHTML(inst) + '</div>' +
+    '<div class="v31-card v31-big">' +
     /* (v0.2.11) Targets 11/14: one page, one job — Test All, health check,
        update check, auto-download picks and the add-site form are OFF this
        page (Test All is dropped entirely — see VERIFY-0.2.11.md; add-site
        lives on its own page). Only the auto-update toggle stays. */
     rTog(inst, 'plugAutoUpd', 'প্লাগিন নিজে থেকে আপডেট', 'রিপো খুললেই প্লাগিন নিজে নিজে হালনাগাদ হয়', IC.refresh, '#d97706') +
     '</div>' +
-    '<div class="v31-card"><div class="v31-form">' +
+    '<div class="v31-card v31-big"><div class="v31-form">' +
     '<label>নতুন রিপো যোগ করুন</label>' +
     '<input type="text" data-v31-addrepo-in placeholder="শর্টকোড বা repo.json URL লিখুন" value="' + esc(e.repoIn || '') + '" autocomplete="off" />' +
     '<button class="v31-btn" data-v31-addrepo-btn>যোগ করুন</button>' +
     (e.repoErr ? '<p class="v31-err">' + esc(e.repoErr) + '</p>' : '') +
     (e.repoOk ? '<p class="v31-okmsg">' + esc(e.repoOk) + '</p>' : '') +
-    '</div></div>'; /* (v0.2.11) add-site form moved off this page (rAddSite). */
+    '</div></div>' + /* (v0.2.11) add-site form moved off this page (rAddSite). */
+    extSummaryHTML(inst);
   return h;
 }
 function siteFormHTML(inst){
@@ -11305,29 +11380,36 @@ function extListHTML(inst){
   var e = inst.ext;
   if (e.tab === 'installed'){
     var list = allRepos(inst).filter(function(r){ return inst.installed[r.id]; });
-    if (!list.length) return '<p class="v31-nores">কোনো রিপো যোগ করা নেই — “নতুন যোগ করুন” ট্যাব থেকে যোগ করুন।</p>';
-    /* (v0.2.11) Screenshot 1: bottom summary — Downloaded / Disabled /
-       Not downloaded, with a progress bar, in his UI. */
-    var _dl2 = 0, _off2 = 0, _tot2 = 0;
-    try{
-      list.forEach(function(_r){
-        var _rows = (typeof ST !== 'undefined' && ST && ST.provList && ST.provList[_r.id]) || [];
-        _rows.forEach(function(_x){
-          _tot2++;
-          if (!_x.notLoaded || _x.noApi){ _dl2++; if (!ST.provOn[_r.id + '|' + _x.name]) _off2++; }
-        });
-      });
-    }catch(e){}
-    var _not2 = _tot2 - _dl2;
-    var _pct2 = _tot2 ? Math.round(_dl2 * 100 / _tot2) : 0;
-    return list.map(function(r){ return repoCard(inst, r, false); }).join('') +
-      '<div class="v31-card" style="margin-top:12px;padding:12px 14px"><b>Extensions</b>' +
-      '<div style="height:8px;border-radius:4px;background:rgba(128,128,128,.25);margin:8px 0;overflow:hidden"><div style="height:100%;width:' + _pct2 + '%;background:#059669;border-radius:4px"></div></div>' +
-      '<p style="margin:0;font-size:13px">Downloaded: ' + _dl2 + ' • Disabled: ' + _off2 + ' • Not downloaded: ' + _not2 + '</p></div>';
+    if (!list.length) return '<p class="v31-nores">কোনো রিপো যোগ করা নেই — নিচের কার্ডে শর্টকোড বা repo.json URL লিখে যোগ করুন।</p>';
+    /* (v2.1.3) Repo cards only now: the Extensions summary moved to
+       extSummaryHTML, rendered LAST at the very bottom of the page. */
+    return list.map(function(r){ return repoCard(inst, r, false); }).join('');
   }
   /* (v0.2.11) Targets 11/14/15: no catalogue to browse, search or filter —
      the Add tab is just the add-repo form below (shortcode / repo.json URL). */
   return '<p class="v31-nores">নিচে শর্টকোড বা repo.json URL লিখে আরও রিপো যোগ করুন — Zayn Play Repo আগে থেকেই ইন্সটল করা আছে।</p>';
+}
+function extSummaryHTML(inst){
+  /* (v2.1.3) Extensions summary — the LAST card on the Providers page
+     (after Add a new repo, before the dock). Same counts and green
+     progress bar as before, only the position changed: the computation
+     is verbatim the one extListHTML used to inline. */
+  var list = allRepos(inst).filter(function(r){ return inst.installed[r.id]; });
+  var _dl2 = 0, _off2 = 0, _tot2 = 0;
+  try{
+    list.forEach(function(_r){
+      var _rows = (typeof ST !== 'undefined' && ST && ST.provList && ST.provList[_r.id]) || [];
+      _rows.forEach(function(_x){
+        _tot2++;
+        if (!_x.notLoaded || _x.noApi){ _dl2++; if (!ST.provOn[_r.id + '|' + _x.name]) _off2++; }
+      });
+    });
+  }catch(e){}
+  var _not2 = _tot2 - _dl2;
+  var _pct2 = _tot2 ? Math.round(_dl2 * 100 / _tot2) : 0;
+  return '<div class="v31-card v31-big" data-v31-extsummary><b style="font-size:16px">Extensions</b>' +
+    '<div style="height:8px;border-radius:4px;background:rgba(128,128,128,.25);margin:12px 0;overflow:hidden"><div style="height:100%;width:' + _pct2 + '%;background:#059669;border-radius:4px"></div></div>' +
+    '<p style="margin:0;font-size:13px">Downloaded: ' + _dl2 + ' • Disabled: ' + _off2 + ' • Not downloaded: ' + _not2 + '</p></div>';
 }
 function repoProvNames(inst, r, id){
   /* Bridge first: after a notLoaded plugin loads, rebuildCatalog returns
@@ -11710,11 +11792,20 @@ function buildSearchIndex(inst){
   SEARCH_INDEX = [];
   pages.forEach(function(p){
     holder.innerHTML = renderPage(inst, { p: p });
-    holder.querySelectorAll('.v31-row').forEach(function(row){
+    /* (v2.1.3) The Language page lists its options as .v31-opt rows
+       now (direct picker, no intermediate row) — index those too, and
+       each page's head title, so hub search still finds the Language
+       page ("ভাষা" / a language name) exactly as before. */
+    var _hd = holder.querySelector('.v31-head h2'), _sb = holder.querySelector('.v31-head .v31-psub');
+    if (_hd){ var _lb = _hd.textContent.trim(), _ds = _sb ? _sb.textContent.trim() : '';
+      SEARCH_INDEX.push({ label: _lb, desc: _ds, labelEn: v31ToEn(_lb), descEn: v31ToEn(_ds), page: p }); }
+    var _pushRow = function(row){
       var t = row.querySelector('.v31-row-t'), d = row.querySelector('.v31-row-d');
-      if (t){ var _lb = t.textContent.trim(), _ds = d ? d.textContent.trim() : '';
-        SEARCH_INDEX.push({ label: _lb, desc: _ds, labelEn: v31ToEn(_lb), descEn: v31ToEn(_ds), page: p }); }
-    });
+      if (t){ var _lb2 = t.textContent.trim(), _ds2 = d ? d.textContent.trim() : '';
+        SEARCH_INDEX.push({ label: _lb2, desc: _ds2, labelEn: v31ToEn(_lb2), descEn: v31ToEn(_ds2), page: p }); }
+    };
+    holder.querySelectorAll('.v31-row').forEach(_pushRow);
+    holder.querySelectorAll('.v31-opt').forEach(_pushRow);
   });
 }
 function hubSearch(inst, q){
@@ -12077,6 +12168,9 @@ function bindInstance(inst){
       inst.ext.chip = el.getAttribute('data-v31-chip');
       var wrap = root.querySelector('[data-v31-extlist]');
       if (wrap){ wrap.innerHTML = extListHTML(inst); v31ApplyLang(inst); }
+      /* (v2.1.3) The summary lives outside the list now — refresh it too, or its counts go stale after a filter change. */
+      var _sum = root.querySelector('[data-v31-extsummary]');
+      if (_sum){ var _st = document.createElement('div'); _st.innerHTML = extSummaryHTML(inst); if (_st.firstChild) _sum.replaceWith(_st.firstChild); }
       return;
     }
     if ((el = ev.target.closest('[data-v31-rtype]'))){ inst.ext.repoType = el.getAttribute('data-v31-rtype'); render(inst, true); return; }
