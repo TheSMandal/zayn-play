@@ -4528,7 +4528,13 @@ class ZaynEngine(
     // manual save and the scheduled worker write the identical file.
     private fun backupExport(): JSONObject {
         val json = ZaynBackup.exportJson(activity, store)
-        return JSONObject().put("json", json.toString(2)).put("fileName", ZaynBackup.FILE_NAME)
+        // (v2.1.8) Cloud auto-sync fix: compact JSON, not pretty. Pretty is
+        // 1.44x compact, so a ~728 KB compact snapshot already trips the
+        // Worker 1 MB cap (MAX_SNAPSHOT_BYTES) with a silent 413. The
+        // "json" string is parsed by the JS/Drive paths either way — only
+        // the size changes. Local file (ZaynBackup.kt) and Drive upload
+        // (ZaynDrive.kt) keep their pretty form: no cap there, out of scope.
+        return JSONObject().put("json", json.toString()).put("fileName", ZaynBackup.FILE_NAME)
     }
 
     /**
