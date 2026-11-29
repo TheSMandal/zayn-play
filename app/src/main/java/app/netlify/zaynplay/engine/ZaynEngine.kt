@@ -948,7 +948,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.9")
+        .put("version", "2.1.10")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -1267,12 +1267,18 @@ class ZaynEngine(
             }
             EngineLogger.log("bridge", "providerSetOn ON $providerName")
         } else {
-            // One .cs3 can host several MainAPIs (NetMirror: 4). Unloading
-            // it for one API would kill its siblings, so unload only when
-            // no sibling API of the same plugin is still ON.
-            val siblingsOn = apisForPlugin(repo, p)
-                .any { it.name != providerName && store.isProviderOn(repoId, it.name) }
-            if (!siblingsOn) {
+            // (v2.1.10) Plugin-name OFF expands like the ON branch: the
+            // Settings -> Provider row is keyed to the PLUGIN, so turning
+            // it OFF must turn ALL its MainAPIs OFF. Before this, only
+            // the (cleared) plugin-name key was set OFF and every API
+            // stayed ON, so a multi-API provider could never be turned
+            // OFF from the Provider page (see DIAGNOSIS-provider-toggle).
+            // A single API name still turns off just that API; the plugin
+            // unloads only when no sibling API is still ON.
+            val apis = apisForPlugin(repo, p)
+            if (apis.isNotEmpty() && providerName !in apis.map { it.name }) {
+                for (api in apis) store.setProviderOn(repoId, api.name, false)
+                store.setProviderOn(repoId, providerName, false)
                 val data = storedPluginData(repo, p.internalName)
                 if (data != null) {
                     try {
@@ -1281,16 +1287,31 @@ class ZaynEngine(
                         EngineLogger.log("bridge", "providerSetOn unload threw")
                     }
                 }
+                EngineLogger.log("bridge", "providerSetOn OFF $providerName expanded to ${apis.map { it.name }}")
+            } else {
+                val siblingsOn = apis
+                    .any { it.name != providerName && store.isProviderOn(repoId, it.name) }
+                if (!siblingsOn) {
+                    val data = storedPluginData(repo, p.internalName)
+                    if (data != null) {
+                        try {
+                            PluginManager.unloadPlugin(data.filePath)
+                        } catch (e: Exception) {
+                            EngineLogger.log("bridge", "providerSetOn unload threw")
+                        }
+                    }
+                }
+                store.setProviderOn(repoId, providerName, false)
+                EngineLogger.log("bridge", "providerSetOn OFF $providerName")
             }
-            store.setProviderOn(repoId, providerName, false)
-            EngineLogger.log("bridge", "providerSetOn OFF $providerName")
         }
         // (v1.0.19 BUG 6) Effective ON for the toggled row: ON-ing a
         // multi-API plugin-name row ONs each real API and clears the
         // plugin-name key, so re-reading that cleared key would report
         // false while the provider is genuinely ON. The reply must
-        // reflect whether any expanded API is ON. (The OFF branch has
-        // no expansion, so the plain re-read stays correct there.)
+        // reflect whether any expanded API is ON. (v2.1.10: the OFF
+        // branch now expands the same way, and the plain re-read of
+        // the cleared plugin-name key stays correct there — false.)
         val apisNow = apisForPlugin(repo, p)
         val effectiveOn = if (on && apisNow.isNotEmpty() && providerName !in apisNow.map { it.name }) {
             apisNow.any { store.isProviderOn(repoId, it.name) }
