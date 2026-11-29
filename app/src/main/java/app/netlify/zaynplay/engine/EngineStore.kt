@@ -182,6 +182,19 @@ class EngineStore(private val context: Context) {
             "profilePhotoSource" to "",
             "driveLastBackup" to "",
             "driveLastRestore" to "",
+            // (v2.1.7) Zayn Play cloud account (OTP sign-in, TRACE-2.1.7):
+            // cloudEmail = the account email ("" = signed out); cloudName /
+            // cloudMobile / cloudSex / cloudBirthDate = the five account
+            // details, shown read-only on the Settings Profile page;
+            // cloudLastBackup = ISO time of the last successful cloud
+            // upload. The session token is NEVER a setting — it lives in
+            // ZaynSecureStore under provider "cloud" (ZaynCloud).
+            "cloudEmail" to "",
+            "cloudName" to "",
+            "cloudMobile" to "",
+            "cloudSex" to "",
+            "cloudBirthDate" to "",
+            "cloudLastBackup" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
@@ -293,6 +306,16 @@ class EngineStore(private val context: Context) {
             "profilePhotoSource" to { v -> isPick(v, "", "manual", "google") },
             "driveLastBackup" to { v -> v is String },
             "driveLastRestore" to { v -> v is String },
+            // (v2.1.7) Cloud account keys: name ≤ 100 chars (the Worker
+            // allows 100); email ≤ 320; mobile ≤ 32 (7–15 digits plus
+            // formatting); sex is the closed set "" | "male" | "female";
+            // birth date is a YYYY-MM-DD string (≤ 10 chars).
+            "cloudEmail" to { v -> v is String && v.length <= 320 },
+            "cloudName" to { v -> v is String && v.length <= 100 },
+            "cloudMobile" to { v -> v is String && v.length <= 32 },
+            "cloudSex" to { v -> isPick(v, "", "male", "female") },
+            "cloudBirthDate" to { v -> v is String && v.length <= 10 },
+            "cloudLastBackup" to { v -> v is String },
             "providerOrder" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
