@@ -7052,6 +7052,23 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
         setupDone = false;
         try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
         hideSplashInstant();
+        /* (v2.1.3 ITEM 4) Seed the setup draft from the STORED profile,
+           so re-running setup ("Redo setup" / replay) and finishing it
+           cannot wipe a photo or name set in the Settings editor:
+           finishSetup persists this draft verbatim, and before this
+           fix it always started empty. First setup is unchanged
+           (stored values are the defaults there; guarded when the
+           instances do not exist yet). */
+        try{
+          var _si = (typeof window !== 'undefined' && window.__v31Instances && window.__v31Instances[0]) || null;
+          if (_si && _si.set){
+            profileState.name = _si.set.profileName || '';
+            profileState.bg = _si.set.profileBg || profileState.bg;
+            profileState.img = _si.set.profilePhoto || '';
+            profileState.label = (profileState.name.trim().charAt(0) || 'Z').toUpperCase();
+            updateProfPreview();
+          }
+        }catch(e){}
         /* (v1.0.21) Pre-select the STORED layout, so re-running setup
            never silently reverts a Tablet/TV pick to Phone: the static
            markup defaults to Phone .on. 'auto' resolves to the
@@ -11822,6 +11839,50 @@ function hubSearch(inst, q){
   v31ApplyLang(inst);
 }
 /* ---------- actions ---------- */
+/* (v2.1.3 ITEM 4) Commit a profile save: name + photo ONLY — the
+   Save body, in one place, so the Save tap and the deferred save
+   (completed from the crop-render callback) can never disagree about
+   what is stored. */
+function commitProfileSave(inst, name){
+  var _np = (typeof inst._profilePhotoDraft === 'string') ? inst._profilePhotoDraft : (inst.set.profilePhoto || '');
+  /* The native store rejects profilePhoto over 200_000 chars
+     (EngineStore SETTING_VALIDATORS) — a cropped 256px JPEG is ~15KB,
+     so an over-long value can only be the undecodable-original
+     fallback. Persisting it would fail silently ("Profile saved"
+     while nothing stuck); re-downscale once, and if it is still too
+     long say so honestly and stay on the editor with the draft kept. */
+  if (_np.length > 200000){
+    zpDownscalePhoto(_np, function(small){
+      if (typeof small === 'string' && small.length <= 200000){ inst._profilePhotoDraft = small; commitProfileSave(inst, name); return; }
+      toast(inst, 'Photo too large to save — pick a smaller photo');
+    });
+    return;
+  }
+  enginePersistSetting('profileName', name);
+  enginePersistSetting('profilePhoto', _np);
+  inst.set.profileName = name; inst.set.profilePhoto = _np;
+  inst._profilePhotoDraft = null; inst._profileSavePending = null;
+  if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
+  toast(inst, 'Profile saved');
+  goBack(inst);
+}
+/* (v2.1.3 ITEM 4) Render the open crop to a 256px JPEG and stage it
+   as the draft. The ONE place that does it — shared by Crop Set and
+   by Save-when-a-crop-is-open. Async (the image must decode first);
+   inst._profileCropPending is true until the draft lands, so Save
+   can wait for it instead of persisting the old photo. */
+function zpProfileCropStage(inst, done){
+  var _cc = inst._profileCrop;
+  if (!_cc){ if (typeof done === 'function') done(null); return; }
+  var _box = zpCropBox({ x: _cc.x, y: _cc.y, w: _cc.dw, h: _cc.dh }, zpCropFrameXY(), { w: _cc.natW, h: _cc.natH });
+  var _src = _cc.src;
+  inst._profileCrop = null; inst._profileCropPending = true;
+  zpCropPhoto(_src, _box, function(small){
+    inst._profileCropPending = null;
+    inst._profilePhotoDraft = small;
+    if (typeof done === 'function') done(small);
+  });
+}
 function doAct(inst, act, el){
   var root = inst.root;
   if (act === 'clearCache'){
@@ -11939,38 +12000,49 @@ function doAct(inst, act, el){
     if (url){ window.location.href = url; return; }
     var t = el.querySelector('.v31-row-t');
     toast(inst, (t ? t.textContent.trim() : 'লিংক') + ' — ব্রাউজারে খুলবে');
-  } else if (act === 'profileSave'){
+    } else if (act === 'profileSave'){
     /* (v2.1.1) Profile editor Save: name + photo ONLY — no other
        setting is touched (unlike "Redo setup"). Empty name falls
        back to 'Zayn', same as setup. */
     var _ni = root.querySelector('[data-profile-edit-name]');
     var _nn = _ni ? _ni.value.trim() : '';
     if (!_nn) _nn = 'Zayn';
-    var _np = (typeof inst._profilePhotoDraft === 'string') ? inst._profilePhotoDraft : (inst.set.profilePhoto || '');
-    enginePersistSetting('profileName', _nn);
-    enginePersistSetting('profilePhoto', _np);
-    inst.set.profileName = _nn; inst.set.profilePhoto = _np;
-    inst._profilePhotoDraft = null;
-    if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
-    toast(inst, 'Profile saved');
-    goBack(inst);
-  } else if (act === 'profileCropSet'){
+    /* (v2.1.3 ITEM 4) The crop is a separate step from Save: its
+       result only exists once Set has rendered (async). Saving while
+       the crop is still open (Set never tapped) would persist the OLD
+       photo and silently discard the framed photo — so stage the open
+       crop first and finish the save from its callback. Saving while
+       a render is already in flight waits for it the same way: the
+       callback completes the save. */
+    if (inst._profileCrop){
+      inst._profileSavePending = _nn;
+      zpProfileCropStage(inst, function(){
+        var _pn = inst._profileSavePending;
+        if (typeof _pn === 'string'){ inst._profileSavePending = null; commitProfileSave(inst, _pn); }
+      });
+      return;
+    }
+    if (inst._profileCropPending){
+      inst._profileSavePending = _nn;
+      return;
+    }
+    commitProfileSave(inst, _nn);
+    } else if (act === 'profileCropSet'){
     /* (v2.1.2) Crop Set: render the framed square to a 256px JPEG
        (same size safety as the whole-photo downscale) and stage it
        as the draft — nothing is persisted until Save. */
-    var _cc = inst._profileCrop;
-    if (_cc){
-      var _box = zpCropBox({ x: _cc.x, y: _cc.y, w: _cc.dw, h: _cc.dh }, zpCropFrameXY(), { w: _cc.natW, h: _cc.natH });
-      var _src2 = _cc.src;
-      inst._profileCrop = null;
-      zpCropPhoto(_src2, _box, function(small){
-        inst._profilePhotoDraft = small;
+    if (inst._profileCrop){
+      zpProfileCropStage(inst, function(){
+        /* (v2.1.3 ITEM 4) A save tapped while this render was in
+           flight waits here: finish it now that the draft has landed. */
+        var _pn = inst._profileSavePending;
+        if (typeof _pn === 'string'){ inst._profileSavePending = null; commitProfileSave(inst, _pn); return; }
         render(inst, true);
         toast(inst, 'Profile photo set');
       });
     }
-  } else if (act === 'profileCropCancel'){
-    inst._profileCrop = null;
+    } else if (act === 'profileCropCancel'){
+    inst._profileCrop = null; inst._profileSavePending = null;
     render(inst, true);
   } else if (act === 'profilePhotoRemove'){
     enginePersistSetting('profilePhoto', '');
