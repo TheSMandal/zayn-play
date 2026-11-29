@@ -138,6 +138,10 @@ class ZaynEngine(
     // auth live in ZaynDrive; the snapshot stays ZaynBackup.exportJson
     // and restore reuses backupImport below.
     private val drive = ZaynDrive(activity, store, onEvent, launchGoogleIntent)
+    // (v2.1.7) Zayn Play cloud — OTP auth + sync (TRACE-2.1.7):
+    // transport + token storage live in ZaynCloud; the token never
+    // leaves native code (see ZaynCloud.kt).
+    private val cloud = ZaynCloud(store)
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
             "updateDownloadProgress",
@@ -840,6 +844,12 @@ class ZaynEngine(
                 "driveBackupUpload" -> drive.uploadBackup(params.optString("json", ""))
                 "driveBackupDownload" -> driveBackupDownload()
                 "drivePhotoFetch" -> drive.fetchPhoto(params.optString("url", ""))
+                // ---- (v2.1.7) Zayn Play cloud — OTP auth + sync (TRACE-2.1.7) ----
+                // The token never leaves native code (ZaynCloud captures it
+                // from the verify reply into the encrypted store).
+                "cloudHttp" -> cloud.http(params)
+                "cloudStatus" -> ok(cloud.status())
+                "cloudSignOut" -> ok(cloud.signOut())
                 // (v2.1.1) PIN lock REMOVED — no lock bridge case here.
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> ok(backupExport())
@@ -929,7 +939,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.6")
+        .put("version", "2.1.7")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
