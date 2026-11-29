@@ -73,11 +73,6 @@ const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_SNAPSHOT_BYTES = 1024 * 1024; // 1 MB guard for the sync snapshot
 
-// Owner provider ON/OFF control (V2.1.9): the curated official repo the
-// tables auto-seed from on first use, plus fetch guards for repo loading.
-const CURATED_REPO_URL = "https://raw.githubusercontent.com/TheSMandal/zayn-play-repo/main/repo.json";
-const REPO_FETCH_TIMEOUT_MS = 15000; // 15 s per repo file fetch
-const MAX_REPO_BYTES = 1024 * 1024; // 1 MB cap per fetched repo file
 
 const PHOTO_EXT_BY_MIME = {
   "image/jpeg": "jpg",
@@ -721,8 +716,9 @@ async function handleOtpRequest(request, env) {
 
   // Strict-login existence check first: no OTP and no otp_codes row when
   // the purpose does not match the account's existence.
+  await ensureBannedColumn(env);
   const existingUser = await env.DB.prepare(
-    "SELECT id FROM users WHERE email = ?",
+    "SELECT id, banned FROM users WHERE email = ?",
   )
     .bind(email)
     .first();
@@ -731,6 +727,11 @@ async function handleOtpRequest(request, env) {
   }
   if (purpose === "signup" && existingUser) {
     return errorResponse(409, "account_exists", "An account already exists for this email — please log in instead.");
+  }
+  // Email ban (V2.1.11): a banned account gets no OTP, ever — 403, and
+  // no otp_codes row is written or touched.
+  if (existingUser && existingUser.banned) {
+    return errorResponse(403, "account_banned", "This account has been banned.");
   }
 
   const now = nowSeconds();
@@ -821,6 +822,18 @@ async function handleOtpVerify(request, env) {
   }
   if (!env.SESSION_SECRET) {
     return errorResponse(500, "server_misconfigured", "Session secret is not configured.");
+  }
+
+  // Email ban (V2.1.11): a banned account cannot verify — 403 before any
+  // OTP row is read or any attempt counted, so no session is ever issued.
+  await ensureBannedColumn(env);
+  const bannedUser = await env.DB.prepare(
+    "SELECT banned FROM users WHERE email = ?",
+  )
+    .bind(email)
+    .first();
+  if (bannedUser && bannedUser.banned) {
+    return errorResponse(403, "account_banned", "This account has been banned.");
   }
 
   const now = nowSeconds();
@@ -1117,7 +1130,8 @@ async function handlePhoto(request, env) {
 }
 
 // ---------------------------------------------------------------------------
-// Admin page — GET /admin (HTML) + GET /admin/stats (JSON).
+// Admin page — GET /admin (HTML) + GET /admin/stats (JSON) +
+// POST /admin/user/ban + GET /admin/my-backup.
 // Owner-only: the caller signs in with a Zayn Play account (email OTP,
 // the same flow as the app) and the Worker allows only the owner's own
 // account emails. No extra secret, no password in code (this file is
@@ -1130,549 +1144,189 @@ const OWNER_EMAILS = new Set([
 ]);
 
 async function handleAdminStats(request, env) {
-  const { session, response } = await requireAuth(request, env);
+  const { session, response } = await requireOwner(request, env);
   if (!session) return response;
-  const user = await env.DB.prepare(
-    "SELECT email FROM users WHERE id = ?",
-  )
-    .bind(session.userId)
-    .first();
-  if (!user || !OWNER_EMAILS.has(String(user.email).toLowerCase())) {
-    return errorResponse(403, "forbidden", "This account cannot view admin stats.");
-  }
-  const count = async (sql) => {
-    const row = await env.DB.prepare(sql).first();
+  await ensureBannedColumn(env);
+  await dropProviderTables(env);
+  const now = nowSeconds();
+  const day = now - 86400;
+  const week = now - 7 * 86400;
+  const month = now - 30 * 86400;
+  const count = async (sql, ...params) => {
+    const row = await env.DB.prepare(sql).bind(...params).first();
     return row ? row.c : 0;
   };
-  const [totalUsers, signups24h, logins24h, syncedUsers] = await Promise.all([
+  // Active = a session created OR a backup updated within the window.
+  const activeCount = async (since) => count(
+    `SELECT COUNT(DISTINCT user_id) AS c FROM (
+       SELECT user_id FROM sessions WHERE created_at >= ?
+       UNION
+       SELECT user_id FROM backups WHERE updated_at >= ?
+     )`,
+    since, since,
+  );
+  const [totalUsers, signups24h, logins24h, syncedUsers, activeToday, active7d, active30d] = await Promise.all([
     count("SELECT COUNT(*) AS c FROM users"),
-    count("SELECT COUNT(*) AS c FROM users WHERE created_at >= strftime('%s','now','-1 day')"),
-    count("SELECT COUNT(*) AS c FROM sessions WHERE created_at >= strftime('%s','now','-1 day')"),
+    count("SELECT COUNT(*) AS c FROM users WHERE created_at >= ?", day),
+    count("SELECT COUNT(*) AS c FROM sessions WHERE created_at >= ?", day),
     count("SELECT COUNT(*) AS c FROM backups"),
+    activeCount(day),
+    activeCount(week),
+    activeCount(month),
   ]);
   const latest = await env.DB.prepare(
-    `SELECT u.email, u.name, u.mobile_number, u.created_at, b.updated_at AS last_sync
+    `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
+            u.banned, b.updated_at AS last_sync,
+            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
      ORDER BY u.created_at DESC LIMIT 50`,
   ).all();
   const recentLogins = await env.DB.prepare(
-    `SELECT s.created_at, u.email FROM sessions s
+    `SELECT s.created_at, u.email, u.name FROM sessions s
      JOIN users u ON u.id = s.user_id
      ORDER BY s.created_at DESC LIMIT 20`,
   ).all();
+  const myBackup = await env.DB.prepare(
+    "SELECT LENGTH(snapshot) AS size, updated_at FROM backups WHERE user_id = ?",
+  ).bind(session.userId).first();
   return jsonResponse(200, {
     ok: true,
     total_users: totalUsers,
     signups_24h: signups24h,
     logins_24h: logins24h,
     synced_users: syncedUsers,
+    active_today: activeToday,
+    active_users_7d: active7d,
+    active_users_30d: active30d,
     latest_users: (latest.results || []).map((r) => ({
       email: r.email,
       name: r.name,
       mobile_number: r.mobile_number,
+      sex: r.sex,
+      birth_date: r.birth_date,
       created_at: r.created_at,
+      last_login: r.last_login,
       last_sync: r.last_sync,
+      banned: r.banned ? 1 : 0,
     })),
     recent_logins: (recentLogins.results || []).map((r) => ({
       email: r.email,
+      name: r.name,
       created_at: r.created_at,
     })),
+    my_backup: myBackup ? { size_bytes: myBackup.size, updated_at: myBackup.updated_at } : null,
   });
 }
 
 // ---------------------------------------------------------------------------
-// Owner provider ON/OFF control (V2.1.9).
-// The owner toggles providers ON/OFF from the admin panel; the app fetches
-// GET /providers on launch and shows only the ON ones. A provider is one
-// extension from one repo:
-//   provider_key  = <repo slug>::<extension internalName>
-//                   (e.g. "zayn-play-repo::CastleTvProvider"). The app
-//                   matches a provider by internalName, not by key.
-//   repo_url      = the final repo.json URL it came from (NULL when the
-//                   owner added the provider manually — no repo gate).
-// A provider counts as ON for users only when its own row is enabled AND
-// its repo is enabled (repos table); a repo OFF hides ALL of its
-// providers even when individually ON.
-// The tables live in schema.sql, but this Worker also ensures them itself
-// on first use (CREATE TABLE IF NOT EXISTS is idempotent) and auto-seeds
-// the curated official repo ON when the tables are found empty — so the
-// live database gets the tables + seed without a manual console step.
-// A failed seed leaves the tables empty and the next provider call
-// retries; nothing is half-seeded.
+// Admin helpers — email ban (V2.1.11) + provider-table removal (V2.1.11).
+// The provider ON/OFF control (V2.1.9) is GONE in V2.1.11: the app no
+// longer fetches a provider list from this Worker, so GET /providers,
+// GET/POST /admin/providers, GET /admin/repos, POST /admin/repo/load,
+// POST /admin/repo/toggle and POST /admin/repo/delete are removed, the
+// provider_controls + repos tables are dropped (they held only
+// re-derivable provider metadata), and the admin panel has no repo UI.
 // ---------------------------------------------------------------------------
 
-let providerSchemaEnsured = false;
-
-async function ensureProviderSchema(env) {
-  if (!providerSchemaEnsured) {
-    await env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS provider_controls (
-        provider_key TEXT PRIMARY KEY,
-        name         TEXT NOT NULL,
-        internal_name TEXT NOT NULL,
-        repo_url     TEXT,
-        repo_name    TEXT,
-        enabled      INTEGER NOT NULL DEFAULT 0,
-        sort_order   INTEGER NOT NULL DEFAULT 0,
-        updated_at   INTEGER NOT NULL
-      )`,
-    ).run();
-    await env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS repos (
-        repo_url   TEXT PRIMARY KEY,
-        repo_name  TEXT NOT NULL,
-        enabled    INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
-      )`,
-    ).run();
-    providerSchemaEnsured = true;
-  }
-  // Fresh install: seed the curated official repo ON (preserves today's
-  // behaviour — those are the providers users have now). Only when BOTH
-  // tables are empty, so a later call never re-seeds over owner choices.
-  const repoCount = await env.DB.prepare("SELECT COUNT(*) AS c FROM repos").first();
-  if (repoCount && repoCount.c === 0) {
-    const provCount = await env.DB.prepare("SELECT COUNT(*) AS c FROM provider_controls").first();
-    if (provCount && provCount.c === 0) {
-      try {
-        await loadRepoFromUrl(env, CURATED_REPO_URL, { defaultProviderEnabled: 1, defaultRepoEnabled: 1 });
-      } catch {
-        // Seed fetch failed (network / repo down) — tables stay empty and
-        // the next provider call retries. Never surfaces as a 500.
-      }
-    }
-  }
-}
-
-// Fetches a URL as text with a timeout and a 1 MB body cap.
-// Returns { ok: true, status, text } or { ok: false, error } where error
-// is one of: fetch_failed, timeout, too_large, http_<status>.
-async function fetchTextCapped(url, { timeoutMs = REPO_FETCH_TIMEOUT_MS, redirect = "follow" } = {}) {
-  let res;
-  try {
-    res = await fetch(url, { redirect, signal: AbortSignal.timeout(timeoutMs) });
-  } catch (e) {
-    return { ok: false, error: e && e.name === "TimeoutError" ? "timeout" : "fetch_failed" };
-  }
-  if (!res.ok) return { ok: false, error: "http_" + res.status, status: res.status };
-  const reader = res.body ? res.body.getReader() : null;
-  if (!reader) {
-    const text = await res.text();
-    if (new TextEncoder().encode(text).length > MAX_REPO_BYTES) return { ok: false, error: "too_large" };
-    return { ok: true, status: res.status, text };
-  }
-  const chunks = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_REPO_BYTES) {
-        try { await reader.cancel(); } catch { /* already closed */ }
-        return { ok: false, error: "too_large" };
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return { ok: false, error: "fetch_failed" };
-  }
-  const bytes = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
-  return { ok: true, status: res.status, text: new TextDecoder().decode(bytes) };
-}
-
-// Resolves one bare shortcode the way the app does (RepositoryManager.kt
-// parseRepoUrl): "!"-prefixed codes go through py.md, the rest through
-// cutt.ly, reading the Location header WITHOUT following it.
-// Returns { url } or { error } ("shortcode_not_found" / "fetch_failed").
-async function resolveShortcode(code) {
-  const shortUrl = code.startsWith("!")
-    ? "https://py.md/" + code.slice(1)
-    : "https://cutt.ly/" + code;
-  let res;
-  try {
-    res = await fetch(shortUrl, { redirect: "manual", signal: AbortSignal.timeout(REPO_FETCH_TIMEOUT_MS) });
-  } catch {
-    return { error: "fetch_failed" };
-  }
-  const loc = res.headers.get("Location") || "";
-  if (!loc) return { error: "shortcode_not_found" };
-  if (loc.startsWith("https://py.md/404") || loc.startsWith("https://cutt.ly/404")) return { error: "shortcode_not_found" };
-  if (loc.replace(/\/$/, "") === "https://py.md" || loc.replace(/\/$/, "") === "https://cutt.ly") return { error: "shortcode_not_found" };
-  try {
-    const resolved = new URL(loc, shortUrl).toString();
-    if (!/^https?:\/\//.test(resolved)) return { error: "shortcode_not_found" };
-    return { url: resolved };
-  } catch {
-    return { error: "shortcode_not_found" };
-  }
-}
-
-// Resolves the admin's repo input to a repo.json URL:
-//   - "https://..." / "http://..." -> used as-is.
-//   - "cloudstreamrepo://..." / "https://cs.repo/??..." -> prefix
-//     stripped, "https://" added when the rest has no scheme (same as
-//     the app's parseRepoUrl).
-//   - bare shortcode ([A-Za-z0-9!_-]+) -> cutt.ly / py.md Location header.
-// Anything else -> { error: "invalid_url" }.
-async function resolveRepoInput(input) {
-  const v = typeof input === "string" ? input.trim() : "";
-  if (!v || v.length > 2048) return { error: "invalid_url" };
-  if (/^https?:\/\//i.test(v)) return { url: v };
-  let stripped = null;
-  if (/^cloudstreamrepo:\/\//i.test(v)) stripped = v.replace(/^cloudstreamrepo:\/\//i, "");
-  else if (/^https:\/\/cs\.repo\/\??/i.test(v)) stripped = v.replace(/^https:\/\/cs\.repo\/\??/i, "");
-  if (stripped !== null) {
-    return { url: /^https?:\/\//i.test(stripped) ? stripped : "https://" + stripped };
-  }
-  if (/^[a-zA-Z0-9!_-]+$/.test(v)) return await resolveShortcode(v);
-  return { error: "invalid_url" };
-}
-
-// Stable repo slug for provider keys, derived from the final repo.json URL:
-// raw.githubusercontent.com/<user>/<repo>/... -> <repo>;
-// github.com/<user>/<repo> -> <repo>; anything else -> host+path slug.
-function repoSlugFromUrl(repoUrl) {
-  try {
-    const u = new URL(repoUrl);
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (u.hostname === "raw.githubusercontent.com" && parts.length >= 2) return parts[1].toLowerCase();
-    if (u.hostname === "github.com" && parts.length >= 2) return parts[1].toLowerCase();
-    const slug = (u.hostname + "-" + parts.join("-")).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-    return (slug.slice(0, 48) || "repo");
-  } catch {
-    return "repo";
-  }
-}
-
-// Pulls the plugin array out of a parsed repo file:
-//   - a bare array -> itself (a plugins.json served directly);
-//   - { plugins: [...] } / { extensions: [...] } -> that array;
-//   - anything else -> null (the caller then looks for pluginLists).
-function extractPluginArray(doc) {
-  if (Array.isArray(doc)) return doc;
-  if (doc && typeof doc === "object") {
-    if (Array.isArray(doc.plugins)) return doc.plugins;
-    if (Array.isArray(doc.extensions)) return doc.extensions;
-  }
-  return null;
-}
-
-// Loads one repo.json URL (already resolved): fetches the manifest, then
-// every URL in its pluginLists (each must parse to a plugin array), and
-// upserts every extension as a provider row.
-//   options.defaultProviderEnabled (0/1): enabled for NEW provider rows.
-//   options.defaultRepoEnabled (0/1): enabled for a NEW repos row.
-// Existing rows keep their enabled state — a reload never flips a toggle
-// the owner already set, and extensions that vanished from the repo are
-// left untouched (never deleted).
-// Returns { repoUrl, repoName, enabled, added, updated, total, providers }.
-// Throws { error } on any load failure — the caller maps it to a 400
-// (nothing is written when the manifest itself cannot be read; a repo
-// whose manifest parsed but whose plugin list failed writes nothing
-// either, because the upserts run only after all lists are fetched).
-async function loadRepoFromUrl(env, repoUrl, options) {
-  const now = nowSeconds();
-  const manifest = await fetchTextCapped(repoUrl);
-  if (!manifest.ok) throw { error: "repo_fetch_failed", detail: manifest.error };
-  let doc;
-  try { doc = JSON.parse(manifest.text); } catch { throw { error: "repo_not_json" }; }
-  const repoName = (doc && typeof doc === "object" && typeof doc.name === "string" && doc.name.trim())
-    ? doc.name.trim()
-    : repoSlugFromUrl(repoUrl);
-  let plugins = extractPluginArray(doc);
-  if (!plugins && doc && typeof doc === "object" && Array.isArray(doc.pluginLists)) {
-    plugins = [];
-    for (const listUrl of doc.pluginLists) {
-      if (typeof listUrl !== "string" || !listUrl) continue;
-      let abs;
-      try { abs = new URL(listUrl, repoUrl).toString(); } catch { continue; }
-      const listRes = await fetchTextCapped(abs);
-      if (!listRes.ok) throw { error: "plugin_list_fetch_failed", detail: listRes.error };
-      let listDoc;
-      try { listDoc = JSON.parse(listRes.text); } catch { throw { error: "plugin_list_not_json" }; }
-      const arr = extractPluginArray(listDoc);
-      if (!arr) throw { error: "plugin_list_no_extensions" };
-      plugins.push(...arr);
-    }
-  }
-  if (!plugins) throw { error: "repo_no_extensions" };
-  // Dedupe by internalName, first occurrence wins.
-  const seen = new Set();
-  const items = [];
-  for (const p of plugins) {
-    if (!p || typeof p !== "object") continue;
-    const internalName = (typeof p.internalName === "string" && p.internalName.trim())
-      || (typeof p.name === "string" && p.name.trim())
-      || "";
-    if (!internalName) continue;
-    if (seen.has(internalName)) continue;
-    seen.add(internalName);
-    items.push({ internalName, name: (typeof p.name === "string" && p.name.trim()) || internalName });
-  }
-  if (items.length === 0) throw { error: "repo_no_extensions" };
-  const slug = repoSlugFromUrl(repoUrl);
-  // Repos row: a new repo gets options.defaultRepoEnabled; an existing
-  // repo keeps its enabled state (only its name is refreshed).
-  const existingRepo = await env.DB.prepare("SELECT enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
-  let repoEnabled;
-  if (existingRepo) {
-    repoEnabled = existingRepo.enabled ? 1 : 0;
-    await env.DB.prepare("UPDATE repos SET repo_name = ?, updated_at = ? WHERE repo_url = ?").bind(repoName, now, repoUrl).run();
-  } else {
-    repoEnabled = options.defaultRepoEnabled ? 1 : 0;
-    await env.DB.prepare("INSERT INTO repos (repo_url, repo_name, enabled, updated_at) VALUES (?, ?, ?, ?)").bind(repoUrl, repoName, repoEnabled, now).run();
-  }
-  const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM provider_controls").first();
-  let nextOrder = (maxRow ? maxRow.m : -1) + 1;
-  let added = 0;
-  let updated = 0;
-  const out = [];
-  for (const it of items) {
-    const key = slug + "::" + it.internalName;
-    const existing = await env.DB.prepare("SELECT provider_key FROM provider_controls WHERE provider_key = ?").bind(key).first();
-    if (existing) {
-      await env.DB.prepare(
-        "UPDATE provider_controls SET name = ?, internal_name = ?, repo_url = ?, repo_name = ?, updated_at = ? WHERE provider_key = ?",
-      ).bind(it.name, it.internalName, repoUrl, repoName, now, key).run();
-      updated++;
-      const row = await env.DB.prepare("SELECT enabled FROM provider_controls WHERE provider_key = ?").bind(key).first();
-      out.push({ key, name: it.name, internalName: it.internalName, enabled: row && row.enabled ? 1 : 0 });
-    } else {
-      await env.DB.prepare(
-        "INSERT INTO provider_controls (provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ).bind(key, it.name, it.internalName, repoUrl, repoName, options.defaultProviderEnabled ? 1 : 0, nextOrder++, now).run();
-      added++;
-      out.push({ key, name: it.name, internalName: it.internalName, enabled: options.defaultProviderEnabled ? 1 : 0 });
-    }
-  }
-  return { repoUrl, repoName, enabled: repoEnabled, added, updated, total: items.length, providers: out };
-}
-
-// Owner gate shared by the admin provider JSON endpoints: valid session +
-// email in OWNER_EMAILS. Returns { session, response } — response is
-// non-null (401/403) when the caller is not the owner.
+// Owner gate shared by the admin JSON endpoints: valid session + email
+// in OWNER_EMAILS. Returns { session, response } — response is non-null
+// (401/403) when the caller is not the owner.
 async function requireOwner(request, env) {
   const { session, response } = await requireAuth(request, env);
   if (!session) return { session: null, response };
   const user = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(session.userId).first();
   if (!user || !OWNER_EMAILS.has(String(user.email).toLowerCase())) {
-    return { session: null, response: errorResponse(403, "forbidden", "This account cannot manage providers.") };
+    return { session: null, response: errorResponse(403, "forbidden", "This account cannot use admin features.") };
   }
   return { session, response: null };
 }
 
-function providerRowJson(r) {
-  return {
-    key: r.provider_key, name: r.name, internalName: r.internal_name,
-    repo_url: r.repo_url, repo_name: r.repo_name,
-    enabled: r.enabled ? 1 : 0, sort_order: r.sort_order,
-  };
-}
+// Email ban (V2.1.11) — lazy migration, mirroring the idempotent-ensure
+// pattern this file already used (CREATE TABLE IF NOT EXISTS + a
+// module-level flag): the column is added on first use when missing.
+// ALTER TABLE ... ADD COLUMN raises "duplicate column name" when the
+// column already exists, so that expected error is swallowed; if the
+// column is genuinely missing the SELECTs that follow fail honestly.
+let bannedColumnEnsured = false;
 
-// GET /providers — public, no auth. THE contract the app fetches on
-// launch: ONLY the providers that are ON, in display order.
-// A provider counts as ON only when its own row is enabled AND its repo
-// is enabled (a repo OFF hides all of its providers); a manually added
-// provider (repo_url NULL) has no repo row and is gated by its own flag
-// alone. Shape: {"ok":true,"providers":[{"key","name","internalName"}]}.
-async function handleProvidersPublic(request, env) {
-  await ensureProviderSchema(env);
-  const rows = await env.DB.prepare(
-    `SELECT p.provider_key AS k, p.name AS n, p.internal_name AS i
-     FROM provider_controls p LEFT JOIN repos r ON r.repo_url = p.repo_url
-     WHERE p.enabled = 1 AND (r.enabled = 1 OR r.enabled IS NULL)
-     ORDER BY p.sort_order ASC, p.provider_key ASC`,
-  ).all();
-  return jsonResponse(200, {
-    ok: true,
-    providers: (rows.results || []).map((r) => ({ key: r.k, name: r.n, internalName: r.i })),
-  });
-}
-
-// GET /admin/providers — owner-only. Every provider row with its state.
-async function handleAdminProvidersGet(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureProviderSchema(env);
-  const rows = await env.DB.prepare(
-    `SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order
-     FROM provider_controls ORDER BY sort_order ASC, provider_key ASC`,
-  ).all();
-  return jsonResponse(200, {
-    ok: true,
-    providers: (rows.results || []).map(providerRowJson),
-  });
-}
-
-// POST /admin/providers — owner-only. Two uses:
-//   - { key, enabled } on an existing row: flips that provider's toggle.
-//   - { key, name, enabled?, internalName? } with an unknown key: creates
-//     a manual provider (no repo) — default OFF when enabled is omitted.
-// enabled, when present, must be 0 or 1; anything else -> 400. Unknown
-// key + missing name -> 400. Returns the updated/created row.
-async function handleAdminProvidersPost(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureProviderSchema(env);
-  const body = await readJsonBody(request);
-  const key = body && typeof body.key === "string" ? body.key.trim() : "";
-  if (!key || key.length > 200) {
-    return errorResponse(400, "invalid_key", "A provider key is required (max 200 characters).");
-  }
-  const hasEnabled = body && ("enabled" in body);
-  const enabled = hasEnabled ? body.enabled : null;
-  if (hasEnabled && enabled !== 0 && enabled !== 1) {
-    return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
-  }
-  const now = nowSeconds();
-  const existing = await env.DB.prepare(
-    "SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order FROM provider_controls WHERE provider_key = ?",
-  ).bind(key).first();
-  if (existing) {
-    if (!hasEnabled) {
-      return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
-    }
-    await env.DB.prepare("UPDATE provider_controls SET enabled = ?, updated_at = ? WHERE provider_key = ?")
-      .bind(enabled, now, key).run();
-    return jsonResponse(200, {
-      ok: true,
-      provider: {
-        key, name: existing.name, internalName: existing.internal_name,
-        repo_url: existing.repo_url, repo_name: existing.repo_name,
-        enabled, sort_order: existing.sort_order,
-      },
-    });
-  }
-  const name = body && typeof body.name === "string" ? body.name.trim() : "";
-  if (!name || name.length > 200) {
-    return errorResponse(400, "invalid_name", "A name is required to add a provider.");
-  }
-  const internalName = body && typeof body.internalName === "string" && body.internalName.trim()
-    ? body.internalName.trim()
-    : key;
-  const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM provider_controls").first();
-  const sortOrder = (maxRow ? maxRow.m : -1) + 1;
-  await env.DB.prepare(
-    "INSERT INTO provider_controls (provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order, updated_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)",
-  ).bind(key, name, internalName, hasEnabled ? enabled : 0, sortOrder, now).run();
-  return jsonResponse(200, {
-    ok: true,
-    provider: { key, name, internalName, repo_url: null, repo_name: null, enabled: hasEnabled ? enabled : 0, sort_order: sortOrder },
-  });
-}
-
-// GET /admin/repos — owner-only. Every loaded repo with its enabled state
-// and its providers, plus a "Manual" group for manually added providers
-// (repo_url NULL) when any exist.
-async function handleAdminRepos(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureProviderSchema(env);
-  const repos = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos ORDER BY repo_url ASC").all();
-  const all = await env.DB.prepare(
-    "SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order FROM provider_controls ORDER BY sort_order ASC, provider_key ASC",
-  ).all();
-  const rows = all.results || [];
-  const byRepo = new Map();
-  for (const r of rows) {
-    if (!r.repo_url) continue;
-    if (!byRepo.has(r.repo_url)) byRepo.set(r.repo_url, []);
-    byRepo.get(r.repo_url).push(r);
-  }
-  const out = (repos.results || []).map((r) => ({
-    repo_url: r.repo_url, repo_name: r.repo_name, enabled: r.enabled ? 1 : 0,
-    providers: (byRepo.get(r.repo_url) || []).map(providerRowJson),
-  }));
-  const manual = rows.filter((r) => !r.repo_url);
-  if (manual.length) {
-    out.push({ repo_url: null, repo_name: "Manual", enabled: 1, providers: manual.map(providerRowJson) });
-  }
-  return jsonResponse(200, { ok: true, repos: out });
-}
-
-// POST /admin/repo/load — owner-only. Body { url }: a repo.json URL or a
-// shortcode (e.g. "zaynplay"). Resolves shortcodes the way the app does,
-// fetches the manifest + its plugin lists server-side (15 s per fetch,
-// 1 MB cap per file), and upserts every extension as a provider row.
-// New providers default OFF and a new repo defaults OFF — the owner
-// reviews, turns the repo ON, then picks providers. A reload never flips
-// an existing toggle and never deletes rows.
-// Invalid URL / unreachable / non-JSON / no extensions -> 400, and a
-// manifest that cannot be read writes nothing at all.
-async function handleRepoLoad(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureProviderSchema(env);
-  const body = await readJsonBody(request);
-  const input = body && typeof body.url === "string" ? body.url : "";
-  const resolved = await resolveRepoInput(input);
-  if (resolved.error) {
-    if (resolved.error === "invalid_url") {
-      return errorResponse(400, "invalid_url", "Give a repo.json URL or a shortcode.");
-    }
-    return errorResponse(400, resolved.error, "That shortcode did not resolve to a repo.");
-  }
-  let result;
+async function ensureBannedColumn(env) {
+  if (bannedColumnEnsured) return;
+  bannedColumnEnsured = true;
   try {
-    result = await loadRepoFromUrl(env, resolved.url, { defaultProviderEnabled: 0, defaultRepoEnabled: 0 });
-  } catch (e) {
-    const code = (e && e.error) || "repo_load_failed";
-    const messages = {
-      repo_fetch_failed: "Could not fetch that repo link.",
-      repo_not_json: "That link did not return JSON.",
-      repo_no_extensions: "No providers found in that repo.",
-      plugin_list_fetch_failed: "Could not fetch the repo's provider list.",
-      plugin_list_not_json: "The repo's provider list did not return JSON.",
-      plugin_list_no_extensions: "The repo's provider list has no providers.",
-    };
-    return errorResponse(400, code, messages[code] || "Could not load that repo.");
+    await env.DB.prepare(
+      "ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0",
+    ).run();
+  } catch {
+    // Column already exists — nothing to do.
   }
-  return jsonResponse(200, { ok: true, repo_url: result.repoUrl, repo_name: result.repoName, enabled: result.enabled, added: result.added, updated: result.updated, total: result.total, providers: result.providers });
 }
 
-// POST /admin/repo/toggle — owner-only. Body { repo_url, enabled }:
-// flips a whole repo. Repo OFF hides ALL of its providers from
-// GET /providers even when individually ON; repo ON leaves the decision
-// to the per-provider toggles. Unknown repo_url -> 404.
-async function handleRepoToggle(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureProviderSchema(env);
-  const body = await readJsonBody(request);
-  const repoUrl = body && typeof body.repo_url === "string" ? body.repo_url.trim() : "";
-  const enabled = body && body.enabled;
-  if (!repoUrl) return errorResponse(400, "invalid_repo_url", "A repo URL is required.");
-  if (enabled !== 0 && enabled !== 1) return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
-  const existing = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
-  if (!existing) return errorResponse(404, "repo_not_found", "That repo is not loaded.");
-  await env.DB.prepare("UPDATE repos SET enabled = ?, updated_at = ? WHERE repo_url = ?").bind(enabled, nowSeconds(), repoUrl).run();
-  return jsonResponse(200, { ok: true, repo_url: repoUrl, repo_name: existing.repo_name, enabled });
+// V2.1.11: drop the provider tables. They held only re-derivable
+// provider metadata, and no code in this file reads them any more
+// (verified by grep: zero remaining references to provider_controls or
+// repos outside this function). Runs once per isolate, from the
+// owner-only stats handler, so it never fires on a public request.
+let providerTablesDropped = false;
+
+async function dropProviderTables(env) {
+  if (providerTablesDropped) return;
+  providerTablesDropped = true;
+  for (const table of ["provider_controls", "repos"]) {
+    try {
+      await env.DB.prepare(`DROP TABLE IF EXISTS ${table}`).run();
+    } catch {
+      // Already gone, or the live DB never had them — nothing to do.
+    }
+  }
 }
 
-// POST /admin/repo/delete — owner-only. Body { repo_url }:
-// deletes the repo row AND all of its providers from provider_controls
-// (the app then stops seeing them on the next GET /providers fetch).
-// Unknown repo_url -> 404 (nothing deleted). A repo with no providers
-// deletes cleanly as an empty row. The "Manual" group is not a repo —
-// it has no repo_url, so a missing/null repo_url is a 400 and manual
-// rows are never touched.
-async function handleRepoDelete(request, env) {
+// POST /admin/user/ban { email, banned } — owner-only. banned must be
+// 0 or 1. Banning also revokes every session of that user, so a banned
+// account is signed out everywhere at once. Unknown email -> 404.
+async function handleAdminUserBan(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
-  await ensureProviderSchema(env);
+  await ensureBannedColumn(env);
   const body = await readJsonBody(request);
-  const repoUrl = body && typeof body.repo_url === "string" ? body.repo_url.trim() : "";
-  if (!repoUrl) return errorResponse(400, "invalid_repo_url", "A repo URL is required.");
-  const existing = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
-  if (!existing) return errorResponse(404, "repo_not_found", "That repo is not loaded.");
-  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM provider_controls WHERE repo_url = ?").bind(repoUrl).first();
-  const deletedProviders = count ? Number(count.n) || 0 : 0;
-  await env.DB.prepare("DELETE FROM provider_controls WHERE repo_url = ?").bind(repoUrl).run();
-  await env.DB.prepare("DELETE FROM repos WHERE repo_url = ?").bind(repoUrl).run();
-  return jsonResponse(200, { ok: true, repo_url: repoUrl, repo_name: existing.repo_name, deleted_providers: deletedProviders });
+  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const banned = body && body.banned;
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  if (banned !== 0 && banned !== 1) {
+    return errorResponse(400, "invalid_banned", "banned must be 0 or 1.");
+  }
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  await env.DB.prepare("UPDATE users SET banned = ? WHERE email = ?").bind(banned, email).run();
+  if (banned === 1) {
+    await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE user_id = ?").bind(user.id).run();
+  }
+  return jsonResponse(200, { ok: true, email: user.email, banned });
+}
+
+// GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
+// snapshot as a file download. Honest 404 when the owner has no backup.
+async function handleAdminMyBackup(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const row = await env.DB.prepare(
+    "SELECT snapshot, updated_at FROM backups WHERE user_id = ?",
+  ).bind(session.userId).first();
+  if (!row) {
+    return errorResponse(404, "no_backup", "You have no cloud backup yet.");
+  }
+  const d = new Date(row.updated_at * 1000);
+  const date = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  return new Response(row.snapshot, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Disposition": `attachment; filename="zaynplay-backup-${date}.json"`,
+    },
+  });
 }
 
 // Small self-contained admin page (no external resources). The login is
@@ -1711,6 +1365,9 @@ body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe 
 .btn-glass{padding:7px 12px;border:1px solid rgba(255,255,255,.2);border-radius:8px;background:rgba(255,255,255,.06);font-size:13px;color:#F4F6F9;cursor:pointer}
 .btn{background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;border:0;border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
 .btn2{background:rgba(255,255,255,.06);color:#F4F6F9;border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+.badge-banned{display:inline-block;background:#b3000c;color:#fff;font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px;margin-left:6px;vertical-align:middle}
+.btn-danger{background:#b3000c;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;flex-shrink:0}
+.chip{display:inline-block;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 12px;font-size:13px;margin:0 8px 8px 0}
 /* --- stats: chart cards --- */
 .stat-charts{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .chart-card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:14px}
@@ -1732,9 +1389,7 @@ body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe 
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;color:#9AA5B5;font-weight:600;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.14)}
 td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;word-break:break-word}
-/* --- provider control --- */
-input{width:100%;box-sizing:border-box;background:#0A0A0F;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px;margin:8px 0}
-@media (max-width:640px){.stat-charts{grid-template-columns:1fr 1fr}}
+
 </style>
 </head>
 <body>
@@ -1771,41 +1426,23 @@ input{width:100%;box-sizing:border-box;background:#0A0A0F;color:#F4F6F9;border:1
 <div class="chart-card"><div class="stat-num" id="logins24">—</div><div class="stat-label">Logins (24h)</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="14" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="28" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="42" y="13" width="9" height="21" rx="2" fill="#E8261C"/><rect x="56" y="7" width="9" height="27" rx="2" fill="#E8261C"/><rect x="70" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="84" y="4" width="9" height="30" rx="2" fill="#E8261C"/></svg></div>
 <div class="chart-card"><div class="stat-num" id="syncedUsers">—</div><div class="stat-label">Synced Users</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="32" width="9" height="2" rx="2" fill="#E8261C"/><rect x="14" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="28" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="42" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="56" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="19" width="9" height="15" rx="2" fill="#E8261C"/></svg></div>
 </div>
+<div class="panel">
+<h3>My Backup</h3>
+<p class="muted" id="backupInfo">Loading…</p>
+<button class="btn" id="backupDownloadBtn" style="display:none">Download My Backup</button>
+</div>
+<div class="panel">
+<h3>Active Users</h3>
+<div id="activeCounts"></div>
+<div id="activeBody"></div>
+</div>
 <div class="panel users-list">
-<h3>Latest Users</h3>
+<h3>Registered Users</h3>
 <div id="usersBody"></div>
 </div>
 <div class="panel logins-table">
 <h3>Recent Logins</h3>
-<table><thead><tr><th>Email</th><th>Time</th></tr></thead><tbody id="loginsList"></tbody></table>
-</div>
-<!-- ==================== PROVIDER CONTROL BLOCK (V2.1.9) ====================
-     Owner provider ON/OFF control. SELF-CONTAINED: a dashboard redesign
-     must carry this whole block (HTML + the provider JS below) into the
-     new design unchanged — only the styling may change.
-     - GET /admin/repos lists repos (each with an enabled flag) + providers.
-     - POST /admin/repo/load {url} loads a repo (URL or shortcode).
-     - POST /admin/repo/toggle {repo_url, enabled} flips a whole repo.
-     - POST /admin/repo/delete {repo_url} deletes a repo + its providers.
-     - POST /admin/providers {key, enabled} flips one provider, or
-       {key, name} adds a manual provider (default OFF).
-     Repo OFF hides ALL of its providers from GET /providers even when
-     individually ON; repo ON leaves it to the per-provider toggles. -->
-<div class="panel">
-<h3>Providers</h3>
-<p class="muted">Turn providers ON/OFF from your admin panel — every user's app follows automatically. If a repo is OFF, all of its providers stay off, even if individually ON.</p>
-<div class="card">
-<input id="repoUrl" type="text" placeholder="Repo link or shortcode — e.g. zaynplay">
-<button class="btn" id="repoLoadBtn">Load Repo</button>
-<p id="repoMsg" class="muted"></p>
-</div>
-<div class="card" style="margin-top:12px">
-<input id="manualKey" type="text" placeholder="Provider key — e.g. dailymotion">
-<input id="manualName" type="text" placeholder="Provider name — e.g. Dailymotion">
-<button class="btn" id="manualAddBtn">Add Provider</button>
-<p id="manualMsg" class="muted"></p>
-</div>
-<div id="reposList"></div>
+<table><thead><tr><th>Name</th><th>Email</th><th>Time</th></tr></thead><tbody id="loginsList"></tbody></table>
 </div>
 <p id="statsMsg" class="muted"></p>
 </div>
@@ -1851,20 +1488,32 @@ async function loadStats(){
   $('signups24').textContent = d.signups_24h;
   $('logins24').textContent = d.logins_24h;
   $('syncedUsers').textContent = d.synced_users + ' / ' + d.total_users;
+  var dl = $('backupDownloadBtn');
+  if(d.my_backup){ $('backupInfo').textContent = 'Last backup ' + fmt(d.my_backup.updated_at) + ' — ' + d.my_backup.size_bytes + ' bytes.'; dl.style.display = 'inline-block'; }
+  else { $('backupInfo').textContent = 'No cloud backup yet.'; dl.style.display = 'none'; }
+  var active = d.latest_users.map(function(u){
+    var last = Math.max(u.last_login || 0, u.last_sync || 0);
+    return {u: u, last: last};
+  }).filter(function(a){ return a.last > 0; }).sort(function(a,b){ return b.last - a.last; });
+  $('activeCounts').innerHTML = '<span class="chip">Today: <b>' + d.active_today + '</b></span> <span class="chip">7 days: <b>' + d.active_users_7d + '</b></span> <span class="chip">30 days: <b>' + d.active_users_30d + '</b></span>';
+  var arows = '';
+  active.forEach(function(a){
+    arows += '<div class="user-row"><div class="avatar">' + esc(initial(a.u)) + '</div><div class="grow"><b>' + esc(a.u.name) + '</b><div class="muted">' + esc(a.u.email) + '</div></div><div class="muted">Last active ' + fmt(a.last) + '</div></div>';
+  });
+  $('activeBody').innerHTML = arows || '<p class="muted">No active users yet.</p>';
   var rows = '';
   d.latest_users.forEach(function(u){
-    var initial = ((u.name || u.email || '?').trim().charAt(0) || '?').toUpperCase();
-    rows += '<div class="user-row"><div class="avatar">' + esc(initial) + '</div>'
-      + '<div class="grow"><b>' + esc(u.name) + '</b><div class="muted">' + esc(u.email) + '</div>'
-      + '<div class="muted small">' + esc(u.mobile_number) + ' &middot; ' + (u.last_sync ? 'Last sync ' + fmt(u.last_sync) : 'Not synced yet') + '</div></div>'
-      + '<div class="muted">' + fmt(u.created_at) + '</div></div>';
+    rows += '<div class="user-row"><div class="avatar">' + esc(initial(u)) + '</div>'
+      + '<div class="grow"><b>' + esc(u.name) + '</b>' + (u.banned ? ' <span class="badge-banned">Banned</span>' : '') + '<div class="muted">' + esc(u.email) + '</div>'
+      + '<div class="muted small">' + esc(u.mobile_number) + ' &middot; ' + esc(u.sex) + ' &middot; Born ' + esc(u.birth_date) + '</div>'
+      + '<div class="muted small">Signed up ' + fmt(u.created_at) + ' &middot; ' + (u.last_login ? 'Last login ' + fmt(u.last_login) : 'Never logged in') + ' &middot; ' + (u.last_sync ? 'Last sync ' + fmt(u.last_sync) : 'Not synced yet') + '</div></div>'
+      + '<button class="' + (u.banned ? 'btn2' : 'btn-danger') + '" data-ban-email="' + esc(u.email) + '" data-ban-to="' + (u.banned ? 0 : 1) + '">' + (u.banned ? 'Unban' : 'Ban') + '</button></div>';
   });
   $('usersBody').innerHTML = rows || '<p class="muted">No users yet.</p>';
   var logs = '';
-  d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
-  $('loginsList').innerHTML = logs || '<tr><td colspan="2">No logins in the last 24 hours.</td></tr>';
+  d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.name) + '</td><td>' + esc(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
+  $('loginsList').innerHTML = logs || '<tr><td colspan="3">No logins yet.</td></tr>';
   showStats(true);
-  loadRepos();
   msg('statsMsg','', false);
 }
 $('refreshBtn').onclick = loadStats;
@@ -1872,69 +1521,32 @@ $('signoutBtn').onclick = async function(){
   await post('/auth/signout', {}, true);
   token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false);
 };
-/* ---- Provider control (V2.1.9) — part of the PROVIDER CONTROL BLOCK ---- */
-function provRow(p){
-  var state = p.enabled ? 'ON' : 'OFF';
-  return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)">'
-    + '<div><div>' + esc(p.name) + '</div><div class="muted" style="font-size:12px">' + esc(p.internalName) + ' &middot; ' + esc(p.key) + '</div></div>'
-    + '<button class="' + (p.enabled ? 'btn' : 'btn2') + '" data-prov-key="' + esc(p.key) + '" data-prov-on="' + (p.enabled ? 0 : 1) + '">' + state + '</button></div>';
-}
-async function loadRepos(){
-  var r = await fetch('/admin/repos', {headers: {'Authorization': 'Bearer ' + token}});
-  if(!r.ok){ $('reposList').innerHTML = '<p class="muted">Provider list did not load.</p>'; return; }
-  var d = await r.json();
-  var html = '';
-  d.repos.forEach(function(g){
-    var repoState = g.enabled ? 'ON' : 'OFF';
-    html += '<h2>' + esc(g.repo_name) + '</h2>';
-    if(g.repo_url){
-      html += '<p><button class="' + (g.enabled ? 'btn' : 'btn2') + '" data-repo-url="' + esc(g.repo_url) + '" data-repo-on="' + (g.enabled ? 0 : 1) + '">Repo: ' + repoState + '</button> <button class="btn2" data-repo-delete="' + esc(g.repo_url) + '" data-repo-name="' + esc(g.repo_name) + '" data-repo-count="' + g.providers.length + '">Delete</button> <span class="muted" style="font-size:12px">' + esc(g.repo_url) + '</span></p>';
-    }
-    html += '<div class="card">';
-    if(!g.providers.length) html += '<p class="muted">No providers in this repo.</p>';
-    g.providers.forEach(function(p){ html += provRow(p); });
-    html += '</div>';
-  });
-  $('reposList').innerHTML = html || '<p class="muted">No repo loaded yet.</p>';
-}
-async function provPost(path, body){
+function initial(u){ return ((u.name || u.email || '?').trim().charAt(0) || '?').toUpperCase(); }
+async function authedPost(path, body){
   var h = {'Content-Type':'application/json', 'Authorization': 'Bearer ' + token};
   var r = await fetch(path, {method:'POST', headers:h, body: JSON.stringify(body)});
   var d = await r.json().catch(function(){ return {}; });
   return {ok: r.ok, status: r.status, data: d};
 }
-$('reposList').addEventListener('click', async function(ev){
-  var b = ev.target.closest('button'); if(!b) return;
-  if(b.hasAttribute('data-prov-key')){
-    var res = await provPost('/admin/providers', {key: b.getAttribute('data-prov-key'), enabled: Number(b.getAttribute('data-prov-on'))});
-    if(!res.ok) msg('repoMsg', res.data.message || res.data.error || 'Could not change it.', true); else loadRepos();
-  } else if(b.hasAttribute('data-repo-url')){
-    var res2 = await provPost('/admin/repo/toggle', {repo_url: b.getAttribute('data-repo-url'), enabled: Number(b.getAttribute('data-repo-on'))});
-    if(!res2.ok) msg('repoMsg', res2.data.message || res2.data.error || 'Could not change it.', true); else loadRepos();
-  } else if(b.hasAttribute('data-repo-delete')){
-    var delUrl = b.getAttribute('data-repo-delete');
-    var delName = b.getAttribute('data-repo-name');
-    var delN = Number(b.getAttribute('data-repo-count') || 0);
-    if(!window.confirm('Delete repo \u201c' + delName + '\u201d? ' + delN + ' provider' + (delN === 1 ? '' : 's') + ' will be removed too.')) return;
-    var res3 = await provPost('/admin/repo/delete', {repo_url: delUrl});
-    if(!res3.ok) msg('repoMsg', res3.data.message || res3.data.error || 'Could not delete the repo.', true);
-    else { msg('repoMsg', '\u201c' + delName + '\u201d deleted — ' + res3.data.deleted_providers + ' provider' + (res3.data.deleted_providers === 1 ? '' : 's') + ' removed.', false); loadRepos(); }
-  }
+$('usersBody').addEventListener('click', async function(ev){
+  var b = ev.target.closest('button'); if(!b || !b.hasAttribute('data-ban-email')) return;
+  var em = b.getAttribute('data-ban-email');
+  var to = Number(b.getAttribute('data-ban-to'));
+  if(to === 1 && !window.confirm('Ban ' + em + '? They will be signed out everywhere and cannot log in again until unbanned.')) return;
+  var res = await authedPost('/admin/user/ban', {email: em, banned: to});
+  if(!res.ok) msg('statsMsg', res.data.message || res.data.error || 'Could not change it.', true);
+  else loadStats();
 });
-$('repoLoadBtn').onclick = async function(){
-  var url = $('repoUrl').value.trim();
-  if(!url){ msg('repoMsg','Enter a repo link or shortcode.', true); return; }
-  msg('repoMsg','Loading repo…', false);
-  var res = await provPost('/admin/repo/load', {url: url});
-  if(res.ok){ msg('repoMsg','\u201c' + res.data.repo_name + '\u201d loaded — ' + res.data.added + ' new, ' + res.data.updated + ' updated. New providers start OFF — turn them ON.', false); $('repoUrl').value=''; loadRepos(); }
-  else { msg('repoMsg', res.data.message || res.data.error || 'Could not load the repo.', true); }
-};
-$('manualAddBtn').onclick = async function(){
-  var key = $('manualKey').value.trim(), name = $('manualName').value.trim();
-  if(!key || !name){ msg('manualMsg','Enter both the key and the name.', true); return; }
-  var res = await provPost('/admin/providers', {key: key, name: name});
-  if(res.ok){ msg('manualMsg','\u201c' + name + '\u201d added (OFF).', false); $('manualKey').value=''; $('manualName').value=''; loadRepos(); }
-  else { msg('manualMsg', res.data.message || res.data.error || 'Could not add it.', true); }
+$('backupDownloadBtn').onclick = async function(){
+  var r = await fetch('/admin/my-backup', {headers: {'Authorization': 'Bearer ' + token}});
+  if(!r.ok){ msg('statsMsg','Could not download the backup.', true); return; }
+  var blob = await r.blob();
+  var cd = r.headers.get('Content-Disposition') || '';
+  var mm = /filename="([^"]+)"/.exec(cd);
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = mm ? mm[1] : 'zaynplay-backup.json';
+  document.body.appendChild(a); a.click(); a.remove();
 };
 if(token){ loadStats(); }
 </script>
@@ -1974,13 +1586,8 @@ export default {
         });
       }
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
-      if (method === "GET" && path === "/providers") return await handleProvidersPublic(request, env);
-      if (method === "GET" && path === "/admin/providers") return await handleAdminProvidersGet(request, env);
-      if (method === "POST" && path === "/admin/providers") return await handleAdminProvidersPost(request, env);
-      if (method === "GET" && path === "/admin/repos") return await handleAdminRepos(request, env);
-      if (method === "POST" && path === "/admin/repo/load") return await handleRepoLoad(request, env);
-      if (method === "POST" && path === "/admin/repo/toggle") return await handleRepoToggle(request, env);
-      if (method === "POST" && path === "/admin/repo/delete") return await handleRepoDelete(request, env);
+      if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
+      if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
     } catch (err) {
