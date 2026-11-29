@@ -397,9 +397,15 @@ class ZaynDrive(
         } catch (e: UserRecoverableAuthException) {
             // The user must grant the Drive scope once: launch Google's
             // consent screen, then retry the token exactly once.
+            // (v2.1.4 fix) UserRecoverableAuthException.intent is Intent?
+            // in play-services-auth 20.7.0 — the launcher needs a
+            // non-null Intent, so a missing consent intent fails
+            // honestly with the same auth_required error as a refusal.
+            val consentIntent = e.intent
+                ?: return err("auth_required", "Google Drive access was not granted")
             val granted = suspendCancellableCoroutine<Boolean> { cont ->
                 try {
-                    launcher(e.intent, "recover") { result ->
+                    launcher(consentIntent, "recover") { result ->
                         if (cont.isActive) cont.resume(result.optBoolean("ok", false))
                     }
                 } catch (ex: Exception) {
