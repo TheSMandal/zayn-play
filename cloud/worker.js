@@ -1652,6 +1652,29 @@ async function handleRepoToggle(request, env) {
   return jsonResponse(200, { ok: true, repo_url: repoUrl, repo_name: existing.repo_name, enabled });
 }
 
+// POST /admin/repo/delete — owner-only. Body { repo_url }:
+// deletes the repo row AND all of its providers from provider_controls
+// (the app then stops seeing them on the next GET /providers fetch).
+// Unknown repo_url -> 404 (nothing deleted). A repo with no providers
+// deletes cleanly as an empty row. The "Manual" group is not a repo —
+// it has no repo_url, so a missing/null repo_url is a 400 and manual
+// rows are never touched.
+async function handleRepoDelete(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const body = await readJsonBody(request);
+  const repoUrl = body && typeof body.repo_url === "string" ? body.repo_url.trim() : "";
+  if (!repoUrl) return errorResponse(400, "invalid_repo_url", "A repo URL is required.");
+  const existing = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
+  if (!existing) return errorResponse(404, "repo_not_found", "That repo is not loaded.");
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM provider_controls WHERE repo_url = ?").bind(repoUrl).first();
+  const deletedProviders = count ? Number(count.n) || 0 : 0;
+  await env.DB.prepare("DELETE FROM provider_controls WHERE repo_url = ?").bind(repoUrl).run();
+  await env.DB.prepare("DELETE FROM repos WHERE repo_url = ?").bind(repoUrl).run();
+  return jsonResponse(200, { ok: true, repo_url: repoUrl, repo_name: existing.repo_name, deleted_providers: deletedProviders });
+}
+
 // Small self-contained admin page (no external resources). The login is
 // the same email-OTP flow as the app; the token lives in sessionStorage.
 export function adminPageHtml() {
@@ -1763,6 +1786,7 @@ input{width:100%;box-sizing:border-box;background:#0A0A0F;color:#F4F6F9;border:1
      - GET /admin/repos lists repos (each with an enabled flag) + providers.
      - POST /admin/repo/load {url} loads a repo (URL or shortcode).
      - POST /admin/repo/toggle {repo_url, enabled} flips a whole repo.
+     - POST /admin/repo/delete {repo_url} deletes a repo + its providers.
      - POST /admin/providers {key, enabled} flips one provider, or
        {key, name} adds a manual provider (default OFF).
      Repo OFF hides ALL of its providers from GET /providers even when
@@ -1864,7 +1888,7 @@ async function loadRepos(){
     var repoState = g.enabled ? 'ON' : 'OFF';
     html += '<h2>' + esc(g.repo_name) + '</h2>';
     if(g.repo_url){
-      html += '<p><button class="' + (g.enabled ? 'btn' : 'btn2') + '" data-repo-url="' + esc(g.repo_url) + '" data-repo-on="' + (g.enabled ? 0 : 1) + '">Repo: ' + repoState + '</button> <span class="muted" style="font-size:12px">' + esc(g.repo_url) + '</span></p>';
+      html += '<p><button class="' + (g.enabled ? 'btn' : 'btn2') + '" data-repo-url="' + esc(g.repo_url) + '" data-repo-on="' + (g.enabled ? 0 : 1) + '">Repo: ' + repoState + '</button> <button class="btn2" data-repo-delete="' + esc(g.repo_url) + '" data-repo-name="' + esc(g.repo_name) + '" data-repo-count="' + g.providers.length + '">Delete</button> <span class="muted" style="font-size:12px">' + esc(g.repo_url) + '</span></p>';
     }
     html += '<div class="card">';
     if(!g.providers.length) html += '<p class="muted">No providers in this repo.</p>';
@@ -1887,6 +1911,14 @@ $('reposList').addEventListener('click', async function(ev){
   } else if(b.hasAttribute('data-repo-url')){
     var res2 = await provPost('/admin/repo/toggle', {repo_url: b.getAttribute('data-repo-url'), enabled: Number(b.getAttribute('data-repo-on'))});
     if(!res2.ok) msg('repoMsg', res2.data.message || res2.data.error || 'Could not change it.', true); else loadRepos();
+  } else if(b.hasAttribute('data-repo-delete')){
+    var delUrl = b.getAttribute('data-repo-delete');
+    var delName = b.getAttribute('data-repo-name');
+    var delN = Number(b.getAttribute('data-repo-count') || 0);
+    if(!window.confirm('Delete repo \u201c' + delName + '\u201d? ' + delN + ' provider' + (delN === 1 ? '' : 's') + ' will be removed too.')) return;
+    var res3 = await provPost('/admin/repo/delete', {repo_url: delUrl});
+    if(!res3.ok) msg('repoMsg', res3.data.message || res3.data.error || 'Could not delete the repo.', true);
+    else { msg('repoMsg', '\u201c' + delName + '\u201d deleted — ' + res3.data.deleted_providers + ' provider' + (res3.data.deleted_providers === 1 ? '' : 's') + ' removed.', false); loadRepos(); }
   }
 });
 $('repoLoadBtn').onclick = async function(){
@@ -1948,6 +1980,7 @@ export default {
       if (method === "GET" && path === "/admin/repos") return await handleAdminRepos(request, env);
       if (method === "POST" && path === "/admin/repo/load") return await handleRepoLoad(request, env);
       if (method === "POST" && path === "/admin/repo/toggle") return await handleRepoToggle(request, env);
+      if (method === "POST" && path === "/admin/repo/delete") return await handleRepoDelete(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
     } catch (err) {
