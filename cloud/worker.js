@@ -1266,7 +1266,8 @@ $('verifyBtn').onclick = async function(){
 async function loadStats(){
   msg('statsMsg','লোড হচ্ছে…', false);
   var r = await fetch('/admin/stats', {headers: {'Authorization': 'Bearer ' + token}});
-  if(r.status === 401 || r.status === 403){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','আবার লগইন করো।', true); return; }
+  if(r.status === 401){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','আবার লগইন করো।', true); return; }
+  if(r.status === 403){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','এই অ্যাকাউন্টে admin দেখা যাবে না। শুধু owner-এর অ্যাকাউন্ট দিয়ে দেখা যায়।', true); return; }
   var d = await r.json();
   $('totalUsers').textContent = d.total_users;
   $('signups24').textContent = d.signups_24h;
