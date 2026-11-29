@@ -1121,8 +1121,6 @@ async function handlePhoto(request, env) {
 // ---------------------------------------------------------------------------
 const OWNER_EMAILS = new Set([
   "zaynplayofficial@gmail.com",
-  "thesamimmandal@gmail.com",
-  "boatwinner.info@gmail.com",
 ]);
 
 async function handleAdminStats(request, env) {
