@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.util.Log
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -15,7 +16,6 @@ import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -31,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -107,6 +108,21 @@ class ZaynDrive(
         JSONObject().put("ok", false).put("code", code).put("message", message)
 
     // ---- progress (500 ms throttle, same pattern as the updater) ----
+
+    /**
+     * (v2.1.5) Drive diagnostics: EngineLogger feeds ONLY the in-app
+     * Logcat page (bridge `logcat`, ZaynEngine.kt) — it never reaches
+     * device logcat, which is why the user's pasted Logcat had NO
+     * drive: lines at all. Every drive failure below goes through
+     * here so it lands in BOTH places (in-app ring + device logcat
+     * under tag "ZaynPlay", message prefixed "drive: "). No token,
+     * email, file id or file content is ever logged — HTTP codes and
+     * exception class names only.
+     */
+    private fun driveLog(msg: String) {
+        EngineLogger.log("drive", msg)
+        Log.w("ZaynPlay", "drive: $msg")
+    }
 
     @Volatile
     private var lastProgressEmitMs = 0L
@@ -191,6 +207,11 @@ class ZaynDrive(
         return try {
             GoogleAuthUtil.getToken(context, email, "oauth2:$DRIVE_SCOPE")
         } catch (e: Exception) {
+            // (v2.1.5) Log the real class before collapsing it into a
+            // DriveAuthException: without this line the callers can only
+            // log "DriveAuthException" and the root cause (token refresh
+            // vs network vs recoverable-auth) is invisible.
+            driveLog("freshToken failed: ${e.javaClass.simpleName}")
             throw DriveAuthException()
         }
     }
@@ -236,15 +257,62 @@ class ZaynDrive(
                 .build()
         }
         executeWithAuth(request).use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string() ?: return null
+            if (!resp.isSuccessful) {
+                // (v2.1.5) Previously silent: a failed list returned
+                // null, so downloadBackupJson answered ok(found:false)
+                // — indistinguishable from "no backup exists" — and
+                // uploadBackup silently fell through to a create
+                // attempt. The log is now the discriminator.
+                driveLog("list $name failed HTTP ${resp.code}")
+                return null
+            }
+            val body = resp.body?.string() ?: run {
+                driveLog("list $name: empty response")
+                return null
+            }
             val files = try {
                 JSONObject(body).optJSONArray("files")
             } catch (e: Exception) {
+                driveLog("list $name: bad response: ${e.javaClass.simpleName}")
                 return null
             } ?: return null
             if (files.length() == 0) return null
             return files.optJSONObject(0)?.optString("id", null)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    /**
+     * (v2.1.5) Build a multipart/related body per Google's upload
+     * docs (developers.google.com/workspace/drive/api/guides/
+     * manage-uploads, "Perform a multipart upload"): top-level
+     * Content-Type multipart/related with an explicit boundary,
+     * metadata part FIRST (application/json; charset=UTF-8), media
+     * part SECOND (its real MIME type), CRLF delimiters, closing
+     * --boundary--. The v2.1.4 code sent MultipartBody.FORM
+     * (multipart/form-data with form-data dispositions) — off-spec
+     * for this endpoint. This does NOT explain the download error
+     * (download is two GETs, no body); it only brings the create
+     * path into spec. Built as bytes so binary media is never
+     * corrupted by string encoding; contentLength is exact so
+     * OkHttp sends Content-Length and CountingRequestBody progress
+     * keeps working.
+     */
+    private fun multipartRelatedBody(metadata: JSONObject, bytes: ByteArray, mime: String): RequestBody {
+        val boundary = "zaynplay-" + UUID.randomUUID().toString()
+        val out = ByteArrayOutputStream()
+        val head = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+            metadata.toString() + "\r\n--$boundary\r\nContent-Type: $mime\r\n\r\n"
+        out.write(head.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.write("\r\n--$boundary--".toByteArray(Charsets.UTF_8))
+        val bodyBytes = out.toByteArray()
+        val contentType = "multipart/related; boundary=$boundary".toMediaType()
+        return object : RequestBody() {
+            override fun contentType() = contentType
+            override fun contentLength() = bodyBytes.size.toLong()
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(bodyBytes)
+            }
         }
     }
 
@@ -253,11 +321,7 @@ class ZaynDrive(
         val metadata = JSONObject()
             .put("name", name)
             .put("parents", JSONArray().put("appDataFolder"))
-        val multipart = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("metadata", null, metadata.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
-            .addFormDataPart("media", name, bytes.toRequestBody(mime.toMediaType()))
-            .build()
+        val multipart = multipartRelatedBody(metadata, bytes, mime)
         lastProgressEmitMs = 0L
         val phase = if (mime == "image/jpeg") "photo-upload" else "upload"
         val request = { token: String ->
@@ -269,7 +333,7 @@ class ZaynDrive(
         }
         executeWithAuth(request).use { resp ->
             if (!resp.isSuccessful) {
-                EngineLogger.log("drive", "create $name failed HTTP ${resp.code}")
+                driveLog("create $name failed HTTP ${resp.code}")
                 return null
             }
             val body = resp.body?.string() ?: return null
@@ -294,7 +358,7 @@ class ZaynDrive(
         }
         executeWithAuth(request).use { resp ->
             if (!resp.isSuccessful) {
-                EngineLogger.log("drive", "update $fileId failed HTTP ${resp.code}")
+                driveLog("update $fileId failed HTTP ${resp.code}")
                 return null
             }
             val body = resp.body?.string() ?: return null
@@ -418,11 +482,11 @@ class ZaynDrive(
             try {
                 GoogleAuthUtil.getToken(context, email, "oauth2:$DRIVE_SCOPE")
             } catch (e2: Exception) {
-                EngineLogger.log("drive", "sign-in token retry failed: ${e2.javaClass.simpleName}")
+                driveLog("sign-in token retry failed: ${e2.javaClass.simpleName}")
                 return err("sign_in_failed", "Could not get a Google access token — try again")
             }
         } catch (e: Exception) {
-            EngineLogger.log("drive", "sign-in token failed: ${e.javaClass.simpleName}")
+            driveLog("sign-in token failed: ${e.javaClass.simpleName}")
             return err("sign_in_failed", "Could not get a Google access token — try again")
         }
         store.putAccount(
@@ -435,6 +499,22 @@ class ZaynDrive(
                 .put("obtainedAt", System.currentTimeMillis()),
         )
         store.setSetting("syncEmail", email)
+        // (v2.1.5) Read-back verification: ZaynSecureStore is
+        // fail-closed — if EncryptedSharedPreferences creation threw,
+        // prefs is null and putAccount is a silent no-op
+        // (ZaynSecureStore.kt), so sign-in must not report success
+        // when the account cannot be stored. A null/mismatched
+        // read-back fails the sign-in honestly with a distinct code
+        // instead of leaving every later Drive call failing with
+        // not_signed_in and no backup ever uploading. No keystore
+        // recovery is attempted here — that needs separate design.
+        // (SharedPreferences apply() updates the in-memory map
+        // synchronously, so an immediate read-back is valid.)
+        val stored = store.accountEntry("google")
+        if (stored == null || stored.optString("email", "") != email) {
+            driveLog("sign-in account read-back failed (stored entry missing or email mismatch)")
+            return err("account_store_failed", "Google sign-in could not be saved on this device — try again")
+        }
         val out = JSONObject()
             .put("email", email)
             .put("name", name)
@@ -499,10 +579,10 @@ class ZaynDrive(
         } catch (e: DriveAuthException) {
             err("auth_required", "Google sign-in expired — sign in again to continue syncing")
         } catch (e: IOException) {
-            EngineLogger.log("drive", "upload failed: ${e.javaClass.simpleName}")
+            driveLog("upload failed: ${e.javaClass.simpleName}")
             err("drive_network", "Could not reach Google Drive — check your connection and try again")
         } catch (e: Exception) {
-            EngineLogger.log("drive", "upload failed: ${e.javaClass.simpleName}: ${e.message}")
+            driveLog("upload failed: ${e.javaClass.simpleName}: ${e.message}")
             err("drive_failed", "Google Drive backup failed")
         }
     }
@@ -530,11 +610,13 @@ class ZaynDrive(
             }
             val text = executeWithAuth(request).use { resp ->
                 if (!resp.isSuccessful) {
-                    EngineLogger.log("drive", "download $fileId failed HTTP ${resp.code}")
+                    driveLog("download $fileId failed HTTP ${resp.code}")
                     return err("drive_failed", "Google Drive did not return the backup")
                 }
-                val body = resp.body
-                    ?: return err("drive_failed", "Google Drive returned an empty backup")
+                val body = resp.body ?: run {
+                    driveLog("download $fileId: empty body")
+                    return err("drive_failed", "Google Drive returned an empty backup")
+                }
                 val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                 countingSource(body.source(), total, "download").buffer().readUtf8()
             }
@@ -542,10 +624,10 @@ class ZaynDrive(
         } catch (e: DriveAuthException) {
             err("auth_required", "Google sign-in expired — sign in again to continue syncing")
         } catch (e: IOException) {
-            EngineLogger.log("drive", "download failed: ${e.javaClass.simpleName}")
+            driveLog("download failed: ${e.javaClass.simpleName}")
             err("drive_network", "Could not reach Google Drive — check your connection and try again")
         } catch (e: Exception) {
-            EngineLogger.log("drive", "download failed: ${e.javaClass.simpleName}: ${e.message}")
+            driveLog("download failed: ${e.javaClass.simpleName}: ${e.message}")
             err("drive_failed", "Google Drive restore failed")
         }
     }
@@ -564,13 +646,19 @@ class ZaynDrive(
                     .build()
             }
             executeWithAuth(request).use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) {
+                    // (v2.1.5) Previously silent: a failed photo fetch
+                    // just set photoSkipped=true in the restore with no
+                    // reason anywhere.
+                    driveLog("photo download $fileId failed HTTP ${resp.code}")
+                    return null
+                }
                 val body = resp.body ?: return null
                 val total = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                 countingSource(body.source(), total, "photo-download").buffer().readByteArray()
             }
         } catch (e: Exception) {
-            EngineLogger.log("drive", "photo download failed: ${e.javaClass.simpleName}")
+            driveLog("photo download failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -597,7 +685,7 @@ class ZaynDrive(
                 ?: return err("photo_fetch_failed", "Could not read the Google profile photo")
             ok(JSONObject().put("dataUrl", dataUrl))
         } catch (e: Exception) {
-            EngineLogger.log("drive", "photo fetch failed: ${e.javaClass.simpleName}")
+            driveLog("photo fetch failed: ${e.javaClass.simpleName}")
             err("photo_fetch_failed", "Could not download the Google profile photo")
         }
     }
@@ -605,7 +693,12 @@ class ZaynDrive(
     private fun downloadUrlBytes(url: String): ByteArray? {
         val req = Request.Builder().url(url).get().build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful) {
+                // (v2.1.5) Previously silent: fetchPhoto could only
+                // report photo_fetch_failed with no HTTP code.
+                driveLog("photo fetch failed HTTP ${resp.code}")
+                return null
+            }
             return resp.body?.bytes()
         }
     }
