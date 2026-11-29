@@ -170,6 +170,18 @@ class EngineStore(private val context: Context) {
             // (v1.0.18 F-7/F-8) Were in-memory only (reset every restart).
             "lastBackup" to "",
             "benene" to 0,
+            // (v2.1.4) Google Drive backup + sync (TRACE-2.1.4 §7):
+            // syncEmail = the Google account the backup syncs with
+            // ("" = signed out); profilePhotoSource records where the
+            // stored profile photo came from ("" unset | "manual" |
+            // "google") so a manual photo is never overwritten by a
+            // later Google-photo fetch (§9); driveLastBackup /
+            // driveLastRestore = ISO times of the last successful
+            // Drive upload / restore.
+            "syncEmail" to "",
+            "profilePhotoSource" to "",
+            "driveLastBackup" to "",
+            "driveLastRestore" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
@@ -273,6 +285,14 @@ class EngineStore(private val context: Context) {
             "primaryColor" to { v -> v is String && Regex("^#[0-9a-fA-F]{6}$").matches(v) },
             "lastBackup" to { v -> v is String },
             "benene" to { v -> v is Number && v.toInt() >= 0 },
+            // (v2.1.4) Drive backup keys (§7): syncEmail is a plain
+            // email string (≤ 320 chars); profilePhotoSource is the
+            // closed set "" | "manual" | "google"; the Drive
+            // timestamps are ISO strings written by the Drive layer.
+            "syncEmail" to { v -> v is String && v.length <= 320 },
+            "profilePhotoSource" to { v -> isPick(v, "", "manual", "google") },
+            "driveLastBackup" to { v -> v is String },
+            "driveLastRestore" to { v -> v is String },
             "providerOrder" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
