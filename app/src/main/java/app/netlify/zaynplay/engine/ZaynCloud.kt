@@ -31,9 +31,10 @@ class ZaynCloud(
     }
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .build()
 
     private fun ok(data: JSONObject): JSONObject =
@@ -137,6 +138,6 @@ class ZaynCloud(
     private fun isAllowedPath(path: String): Boolean {
         if (!path.startsWith("/")) return false
         if (path.contains("..")) return false
-        return path == "/sync" || path == "/me" || path.startsWith("/auth/")
+        return path == "/sync" || path == "/me" || path == "/providers" || path.startsWith("/auth/")
     }
 }
