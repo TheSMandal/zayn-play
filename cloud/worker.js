@@ -1111,6 +1111,190 @@ async function handlePhoto(request, env) {
 }
 
 // ---------------------------------------------------------------------------
+// Admin page — GET /admin (HTML) + GET /admin/stats (JSON).
+// Owner-only: the caller signs in with a Zayn Play account (email OTP,
+// the same flow as the app) and the Worker allows only the owner's own
+// account emails. No extra secret, no password in code (this file is
+// public on GitHub), no new Cloudflare secret to set.
+// The server only knows sign-ups, logins and last-sync times — never
+// what a user watches (playback is local in the app and is never sent).
+// ---------------------------------------------------------------------------
+const OWNER_EMAILS = new Set([
+  "zaynplayofficial@gmail.com",
+  "thesamimmandal@gmail.com",
+  "boatwinner.info@gmail.com",
+]);
+
+async function handleAdminStats(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  const user = await env.DB.prepare(
+    "SELECT email FROM users WHERE id = ?",
+  )
+    .bind(session.userId)
+    .first();
+  if (!user || !OWNER_EMAILS.has(String(user.email).toLowerCase())) {
+    return errorResponse(403, "forbidden", "This account cannot view admin stats.");
+  }
+  const count = async (sql) => {
+    const row = await env.DB.prepare(sql).first();
+    return row ? row.c : 0;
+  };
+  const [totalUsers, signups24h, logins24h, syncedUsers] = await Promise.all([
+    count("SELECT COUNT(*) AS c FROM users"),
+    count("SELECT COUNT(*) AS c FROM users WHERE created_at >= strftime('%s','now','-1 day')"),
+    count("SELECT COUNT(*) AS c FROM sessions WHERE created_at >= strftime('%s','now','-1 day')"),
+    count("SELECT COUNT(*) AS c FROM backups"),
+  ]);
+  const latest = await env.DB.prepare(
+    `SELECT u.email, u.name, u.mobile_number, u.created_at, b.updated_at AS last_sync
+     FROM users u LEFT JOIN backups b ON b.user_id = u.id
+     ORDER BY u.created_at DESC LIMIT 50`,
+  ).all();
+  const recentLogins = await env.DB.prepare(
+    `SELECT s.created_at, u.email FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     ORDER BY s.created_at DESC LIMIT 20`,
+  ).all();
+  return jsonResponse(200, {
+    ok: true,
+    total_users: totalUsers,
+    signups_24h: signups24h,
+    logins_24h: logins24h,
+    synced_users: syncedUsers,
+    latest_users: (latest.results || []).map((r) => ({
+      email: r.email,
+      name: r.name,
+      mobile_number: r.mobile_number,
+      created_at: r.created_at,
+      last_sync: r.last_sync,
+    })),
+    recent_logins: (recentLogins.results || []).map((r) => ({
+      email: r.email,
+      created_at: r.created_at,
+    })),
+  });
+}
+
+// Small self-contained admin page (no external resources). The login is
+// the same email-OTP flow as the app; the token lives in sessionStorage.
+export function adminPageHtml() {
+  return `<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zayn Play — Admin</title>
+<style>
+body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:system-ui,-apple-system,sans-serif}
+.wrap{max-width:920px;margin:0 auto;padding:20px}
+h1{font-size:24px;margin:8px 0}
+h2{font-size:18px;margin:24px 0 8px}
+.muted{color:#9AA5B5}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.card{background:#14161D;border-radius:14px;padding:16px}
+.num{font-size:30px;font-weight:800}
+.lbl{color:#9AA5B5;font-size:14px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px;border-bottom:1px solid #222;text-align:left;font-size:14px;word-break:break-word}
+input{width:100%;box-sizing:border-box;background:#1D2029;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px;margin:8px 0}
+.btn{background:#E8261C;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+.btn2{background:#1D2029;color:#F4F6F9;border:1px solid #333;border-radius:10px;padding:12px 18px;font-weight:700;cursor:pointer;margin:4px 4px 4px 0}
+ul{padding-left:20px}
+li{margin:4px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Zayn Play — Admin</h1>
+<p class="muted">শুধু তোমার অ্যাকাউন্ট দিয়ে দেখা যায়। সার্ভার শুধু sign up, login আর শেষ sync-এর সময় জানে — কে কী দেখছে সেটা নয়।</p>
+<div id="login">
+<input id="email" type="email" placeholder="তোমার ইমেইল" autocomplete="email">
+<button class="btn" id="sendBtn">কোড পাঠাও</button>
+<div id="otpBox" style="display:none">
+<input id="code" type="text" inputmode="numeric" placeholder="৬ সংখ্যার কোড" maxlength="6">
+<button class="btn" id="verifyBtn">Stats দেখাও</button>
+</div>
+<p id="loginMsg" class="muted"></p>
+</div>
+<div id="stats" style="display:none">
+<div class="cards">
+<div class="card"><div class="num" id="totalUsers">—</div><div class="lbl">মোট User</div></div>
+<div class="card"><div class="num" id="signups24">—</div><div class="lbl">গত ২৪ ঘণ্টায় Sign Up</div></div>
+<div class="card"><div class="num" id="logins24">—</div><div class="lbl">গত ২৪ ঘণ্টায় Login</div></div>
+<div class="card"><div class="num" id="syncedUsers">—</div><div class="lbl">Sync করেছে (মোটের মধ্যে)</div></div>
+</div>
+<h2>নতুন User-রা</h2>
+<table><thead><tr><th>নাম</th><th>ইমেইল</th><th>মোবাইল</th><th>Sign Up</th><th>শেষ Sync</th></tr></thead><tbody id="usersBody"></tbody></table>
+<h2>সাম্প্রতিক Login</h2>
+<ul id="loginsList"></ul>
+<button class="btn" id="refreshBtn">Refresh</button>
+<button class="btn2" id="signoutBtn">Sign out</button>
+<p id="statsMsg" class="muted"></p>
+</div>
+</div>
+<script>
+var token = sessionStorage.getItem('zp_admin_token') || '';
+var email = '';
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function fmt(ts){ if(!ts) return '—'; return new Date(ts*1000).toLocaleString(); }
+function msg(id, text, bad){ var el = $(id); el.textContent = text; el.style.color = bad ? '#ff6b61' : '#9AA5B5'; }
+function showStats(show){ $('login').style.display = show ? 'none' : 'block'; $('stats').style.display = show ? 'block' : 'none'; }
+async function post(path, body, auth){
+  var h = {'Content-Type':'application/json'};
+  if(auth) h['Authorization'] = 'Bearer ' + token;
+  var r = await fetch(path, {method:'POST', headers:h, body: JSON.stringify(body)});
+  var d = await r.json().catch(function(){ return {}; });
+  return {ok: r.ok, status: r.status, data: d};
+}
+$('sendBtn').onclick = async function(){
+  email = $('email').value.trim();
+  if(!email){ msg('loginMsg','ইমেইল লেখো।', true); return; }
+  msg('loginMsg','কোড পাঠানো হচ্ছে…', false);
+  var res = await post('/auth/otp/request', {email: email, purpose: 'login'});
+  if(res.ok){ $('otpBox').style.display = 'block'; msg('loginMsg','কোড গেছে — ইমেইলে দেখো।', false); }
+  else { msg('loginMsg', res.data.message || res.data.error || 'কোড পাঠানো যায়নি।', true); }
+};
+$('verifyBtn').onclick = async function(){
+  var code = $('code').value.trim();
+  if(code.length !== 6){ msg('loginMsg','৬ সংখ্যার কোড লেখো।', true); return; }
+  var res = await post('/auth/otp/verify', {email: email, purpose: 'login', code: code});
+  if(res.ok && res.data.token){ token = res.data.token; sessionStorage.setItem('zp_admin_token', token); loadStats(); }
+  else { msg('loginMsg', res.data.message || res.data.error || 'কোড ভুল।', true); }
+};
+async function loadStats(){
+  msg('statsMsg','লোড হচ্ছে…', false);
+  var r = await fetch('/admin/stats', {headers: {'Authorization': 'Bearer ' + token}});
+  if(r.status === 401 || r.status === 403){ token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false); msg('loginMsg','আবার লগইন করো।', true); return; }
+  var d = await r.json();
+  $('totalUsers').textContent = d.total_users;
+  $('signups24').textContent = d.signups_24h;
+  $('logins24').textContent = d.logins_24h;
+  $('syncedUsers').textContent = d.synced_users + ' / ' + d.total_users;
+  var rows = '';
+  d.latest_users.forEach(function(u){
+    rows += '<tr><td>' + esc(u.name) + '</td><td>' + esc(u.email) + '</td><td>' + esc(u.mobile_number) + '</td><td>' + fmt(u.created_at) + '</td><td>' + (u.last_sync ? fmt(u.last_sync) : 'এখনো sync হয়নি') + '</td></tr>';
+  });
+  $('usersBody').innerHTML = rows || '<tr><td colspan="5">এখনো কোনো user নেই।</td></tr>';
+  var logs = '';
+  d.recent_logins.forEach(function(l){ logs += '<li>' + esc(l.email) + ' — ' + fmt(l.created_at) + '</li>'; });
+  $('loginsList').innerHTML = logs || '<li>গত ২৪ ঘণ্টায় কোনো login নেই।</li>';
+  showStats(true);
+  msg('statsMsg','', false);
+}
+$('refreshBtn').onclick = loadStats;
+$('signoutBtn').onclick = async function(){
+  await post('/auth/signout', {}, true);
+  token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false);
+};
+if(token){ loadStats(); }
+</script>
+</body>
+</html>`;
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
@@ -1136,6 +1320,12 @@ export default {
       if (method === "GET" && path === "/me") return await handleMe(request, env);
       if (method === "PATCH" && path === "/me") return await handleMePatch(request, env);
       if (method === "POST" && path === "/photo") return await handlePhoto(request, env);
+      if (method === "GET" && path === "/admin") {
+        return new Response(adminPageHtml(), {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+      }
+      if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
     } catch (err) {
