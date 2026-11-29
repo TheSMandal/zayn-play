@@ -710,6 +710,15 @@ class ZaynEngine(
                     params.optString("providerName", ""),
                     params.optBoolean("on", false),
                 )
+                // (v2.1.9) Owner provider control: does this provider have an
+                // explicit on/off row yet? The first-sight rule flips a listed
+                // provider ON only when it has NO row (never toggled); a row
+                // (user-turned-ON/OFF, or a restore wrote it) is respected.
+                // Absence of a row is not OFF (v1.0.26 item 6).
+                "providerHasRow" -> ok(JSONObject().put("exists", store.hasProviderRow(
+                    params.optString("repoId", ""),
+                    params.optString("providerName", ""),
+                )))
                 "providerTest" -> providerTest(
                     params.optString("repoId", ""),
                     params.optString("providerName", ""),
@@ -939,7 +948,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.8")
+        .put("version", "2.1.9")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -4626,7 +4635,7 @@ class ZaynEngine(
             // an older backup has no built-in keys, and
             // writeJsonMap would reset those rows to OFF.
             // mergeProviderMap keeps keys the backup lacks.
-            if (legacyProvOn != null) mergeProviderMap("zayn/provOn", legacyProvOn)
+            if (legacyProvOn != null) mergeProviderMapKeepLocal("zayn/provOn", legacyProvOn)
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
         var settingsApplied = 0
@@ -4637,7 +4646,7 @@ class ZaynEngine(
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
-        val provOnMerged = mergeProviderMap("zayn/provOn", json.optJSONObject("provOn"))
+        val provOnMerged = mergeProviderMapKeepLocal("zayn/provOn", json.optJSONObject("provOn"))
         val provAutoOffMerged = mergeProviderMap("zayn/provAutoOff", json.optJSONObject("provAutoOff"))
         val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
         val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
@@ -4775,6 +4784,32 @@ class ZaynEngine(
             val k = keys.next()
             merged.put(k, incoming.opt(k))
             count++
+        }
+        store.writeJsonMap(key, merged)
+        return count
+    }
+
+    /**
+     * (v2.1.9) Merge a provider map with LOCAL values winning: keys the
+     * device already has keep the device's value; only keys the device
+     * lacks are taken from the backup. Used for provOn only: a restore
+     * (cloud / Drive / backup file) must never override the user's saved
+     * provider toggle — a provider the user hid stays hidden, and a
+     * provider the admin turned OFF never comes back through a stale
+     * snapshot (the catalog filter hides admin-OFF providers regardless).
+     * The other provider maps keep the overlay merge above.
+     */
+    private fun mergeProviderMapKeepLocal(key: String, incoming: JSONObject?): Int {
+        if (incoming == null) return 0
+        val merged = JSONObject(store.readJsonMap(key).toString())
+        var count = 0
+        val keys = incoming.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (!merged.has(k)) {
+                merged.put(k, incoming.opt(k))
+                count++
+            }
         }
         store.writeJsonMap(key, merged)
         return count
