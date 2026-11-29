@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.util.Base64
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
@@ -121,6 +122,11 @@ class ZaynEngine(
     // MainActivity (WebView.clearCache must be called there); the engine
     // only invokes it. Null in tests / when the host does not provide it.
     private val clearWebViewCache: (() -> Unit)? = null,
+    // (v2.1.4) Google sign-in intent launcher (MainActivity): the Drive
+    // sign-in flow needs an ActivityResultLauncher, which only the
+    // activity can own. Null in tests / when the host provides none —
+    // driveSignIn then reports sign_in_unavailable, never a crash.
+    private val launchGoogleIntent: ((Intent, String, (JSONObject) -> Unit) -> Unit)? = null,
 ) {
     // (v1.0.18 P16-07) Bounded poster prefetch cache (OkHttp disk cache,
     // 100 MB cap — see ZaynPosterCache).
@@ -128,6 +134,10 @@ class ZaynEngine(
     private val library = ZaynLibrary(store)
     private val subtitles = ZaynSubtitles()
     private val accounts = ZaynAccounts(store)
+    // (v2.1.4) Google Drive backup & sync (TRACE-2.1.4): transport +
+    // auth live in ZaynDrive; the snapshot stays ZaynBackup.exportJson
+    // and restore reuses backupImport below.
+    private val drive = ZaynDrive(activity, store, onEvent, launchGoogleIntent)
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
             "updateDownloadProgress",
@@ -819,6 +829,17 @@ class ZaynEngine(
                 )
                 "accountStatus" -> ok(accounts.status())
                 "accountLogout" -> ok(accounts.logout(params.optString("provider", "")))
+                // ---- (v2.1.4) Google Drive backup & sync (TRACE-2.1.4) ----
+                // No new data model: upload takes a backupExport JSON
+                // string, download applies through backupImport (with
+                // the Drive-only adjustments in driveBackupDownload).
+                // All fail soft when signed out — never a throw.
+                "driveStatus" -> ok(drive.status())
+                "driveSignIn" -> drive.signIn()
+                "driveSignOut" -> ok(drive.signOut())
+                "driveBackupUpload" -> drive.uploadBackup(params.optString("json", ""))
+                "driveBackupDownload" -> driveBackupDownload()
+                "drivePhotoFetch" -> drive.fetchPhoto(params.optString("url", ""))
                 // (v2.1.1) PIN lock REMOVED — no lock bridge case here.
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> ok(backupExport())
@@ -908,7 +929,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.3")
+        .put("version", "2.1.4")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -4620,6 +4641,84 @@ class ZaynEngine(
                 .put("libraryMerged", libraryMerged)
                 .put("progressMerged", progressMerged)
                 .put("downloadsMerged", downloadsMerged),
+        )
+    }
+
+    /**
+     * (v2.1.4) Drive restore: download the snapshot JSON, then apply it
+     * through backupImport with the Drive-only adjustments (trace §7b/§9):
+     * - downloads section stripped (§7b-3: files are device-local, the
+     *   paths are meaningless on another device);
+     * - customSites applied via setCustomSites AFTER a successful import
+     *   (§7b-1: custom sites ride in the Drive snapshot only, never in
+     *   the local 0.3.0 format);
+     * - §9 photo rule: a stored MANUAL photo is never overwritten by a
+     *   restore — the snapshot's profilePhoto + profilePhotoSource are
+     *   dropped before import, so the local manual photo survives;
+     * - photoFileId: when the snapshot references the second photo file,
+     *   it is downloaded and injected into settings.profilePhoto (only
+     *   when the §9 rule allows the write, and only when the data URL
+     *   fits the 200,000-char store validator).
+     * Returns the backupImport merge counts + found/fileId/
+     * customSitesApplied/downloadsSkipped/photoSkipped, or an honest err.
+     */
+    private suspend fun driveBackupDownload(): JSONObject {
+        val dl = drive.downloadBackupJson()
+        if (!dl.optBoolean("ok", false)) return dl
+        val data = dl.optJSONObject("data")
+            ?: return err("invalid_backup", "The Drive backup could not be read")
+        if (!data.optBoolean("found", false)) return ok(JSONObject().put("found", false))
+        val json = try {
+            JSONObject(data.optString("json", ""))
+        } catch (e: Exception) {
+            return err("invalid_backup", "The Drive backup could not be read")
+        }
+        // §7b-3: downloads are device-local files — never restore them.
+        json.remove("downloads")
+        // §9 photo rule: a stored manual photo wins over the snapshot.
+        val localPhoto = store.getSettingString("profilePhoto", "")
+        val localSource = store.getSettingString("profilePhotoSource", "")
+        val snapshotSettings = json.optJSONObject("settings")
+        var photoSkipped = false
+        if (localSource == "manual" && localPhoto.isNotBlank()) {
+            snapshotSettings?.remove("profilePhoto")
+            snapshotSettings?.remove("profilePhotoSource")
+            photoSkipped = true
+        } else if (json.has("photoFileId")) {
+            // The photo lives in the second Drive file — fetch it and
+            // inject it into the snapshot before import.
+            val photoBytes = drive.downloadPhotoBytes(json.optString("photoFileId", ""))
+            if (photoBytes != null) {
+                val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(photoBytes, Base64.NO_WRAP)
+                if (dataUrl.length <= 200_000 && snapshotSettings != null) {
+                    snapshotSettings.put("profilePhoto", dataUrl)
+                    snapshotSettings.put("profilePhotoSource", "google")
+                } else {
+                    photoSkipped = true
+                }
+            } else {
+                photoSkipped = true
+            }
+        }
+        val imported = backupImport(json.toString())
+        if (!imported.optBoolean("ok", false)) return imported
+        // §7b-1: custom sites apply only after the import succeeded —
+        // a failed import must not have half-applied the snapshot.
+        val sites = json.optJSONObject("customSites")
+        var customSitesApplied = false
+        if (sites != null) {
+            store.setCustomSites(sites)
+            customSitesApplied = true
+        }
+        store.setSetting("driveLastRestore", java.time.Instant.now().toString())
+        val counts = imported.optJSONObject("data") ?: JSONObject()
+        return ok(
+            counts
+                .put("found", true)
+                .put("fileId", data.optString("fileId", ""))
+                .put("customSitesApplied", customSitesApplied)
+                .put("downloadsSkipped", true)
+                .put("photoSkipped", photoSkipped),
         )
     }
 
