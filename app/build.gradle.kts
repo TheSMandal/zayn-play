@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2103
-        versionName = "2.1.3"
+        versionCode = 2104
+        versionName = "2.1.4"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -356,6 +356,13 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // (v2.1.4) Google Drive backup: play-services-auth for the
+    // GoogleSignInClient sign-in flow (DEFAULT_SIGN_IN + the
+    // drive.appdata scope). 20.7.0 is the long-stable release for the
+    // frozen AGP 8.5.2 / Kotlin 1.9.24 / compileSdk 36 toolchain;
+    // CI is the verification. The Drive calls themselves are raw
+    // OkHttp REST (ZaynDrive.kt) — do NOT add google-api-services-drive.
+    implementation("com.google.android.gms:play-services-auth:20.7.0")
     // (v2.1.1) RESIDUAL: the PIN lock (v1.0.29 item 5) is removed
     // and no code uses this dependency any more. It stays in place
     // on purpose — removing a dependency risks build churn for zero
