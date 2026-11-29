@@ -73,6 +73,12 @@ const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_SNAPSHOT_BYTES = 1024 * 1024; // 1 MB guard for the sync snapshot
 
+// Owner provider ON/OFF control (V2.1.9): the curated official repo the
+// tables auto-seed from on first use, plus fetch guards for repo loading.
+const CURATED_REPO_URL = "https://raw.githubusercontent.com/TheSMandal/zayn-play-repo/main/repo.json";
+const REPO_FETCH_TIMEOUT_MS = 15000; // 15 s per repo file fetch
+const MAX_REPO_BYTES = 1024 * 1024; // 1 MB cap per fetched repo file
+
 const PHOTO_EXT_BY_MIME = {
   "image/jpeg": "jpg",
   "image/png": "png",
@@ -1174,6 +1180,478 @@ async function handleAdminStats(request, env) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Owner provider ON/OFF control (V2.1.9).
+// The owner toggles providers ON/OFF from the admin panel; the app fetches
+// GET /providers on launch and shows only the ON ones. A provider is one
+// extension from one repo:
+//   provider_key  = <repo slug>::<extension internalName>
+//                   (e.g. "zayn-play-repo::CastleTvProvider"). The app
+//                   matches a provider by internalName, not by key.
+//   repo_url      = the final repo.json URL it came from (NULL when the
+//                   owner added the provider manually — no repo gate).
+// A provider counts as ON for users only when its own row is enabled AND
+// its repo is enabled (repos table); a repo OFF hides ALL of its
+// providers even when individually ON.
+// The tables live in schema.sql, but this Worker also ensures them itself
+// on first use (CREATE TABLE IF NOT EXISTS is idempotent) and auto-seeds
+// the curated official repo ON when the tables are found empty — so the
+// live database gets the tables + seed without a manual console step.
+// A failed seed leaves the tables empty and the next provider call
+// retries; nothing is half-seeded.
+// ---------------------------------------------------------------------------
+
+let providerSchemaEnsured = false;
+
+async function ensureProviderSchema(env) {
+  if (!providerSchemaEnsured) {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS provider_controls (
+        provider_key TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        internal_name TEXT NOT NULL,
+        repo_url     TEXT,
+        repo_name    TEXT,
+        enabled      INTEGER NOT NULL DEFAULT 0,
+        sort_order   INTEGER NOT NULL DEFAULT 0,
+        updated_at   INTEGER NOT NULL
+      )`,
+    ).run();
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS repos (
+        repo_url   TEXT PRIMARY KEY,
+        repo_name  TEXT NOT NULL,
+        enabled    INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`,
+    ).run();
+    providerSchemaEnsured = true;
+  }
+  // Fresh install: seed the curated official repo ON (preserves today's
+  // behaviour — those are the providers users have now). Only when BOTH
+  // tables are empty, so a later call never re-seeds over owner choices.
+  const repoCount = await env.DB.prepare("SELECT COUNT(*) AS c FROM repos").first();
+  if (repoCount && repoCount.c === 0) {
+    const provCount = await env.DB.prepare("SELECT COUNT(*) AS c FROM provider_controls").first();
+    if (provCount && provCount.c === 0) {
+      try {
+        await loadRepoFromUrl(env, CURATED_REPO_URL, { defaultProviderEnabled: 1, defaultRepoEnabled: 1 });
+      } catch {
+        // Seed fetch failed (network / repo down) — tables stay empty and
+        // the next provider call retries. Never surfaces as a 500.
+      }
+    }
+  }
+}
+
+// Fetches a URL as text with a timeout and a 1 MB body cap.
+// Returns { ok: true, status, text } or { ok: false, error } where error
+// is one of: fetch_failed, timeout, too_large, http_<status>.
+async function fetchTextCapped(url, { timeoutMs = REPO_FETCH_TIMEOUT_MS, redirect = "follow" } = {}) {
+  let res;
+  try {
+    res = await fetch(url, { redirect, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    return { ok: false, error: e && e.name === "TimeoutError" ? "timeout" : "fetch_failed" };
+  }
+  if (!res.ok) return { ok: false, error: "http_" + res.status, status: res.status };
+  const reader = res.body ? res.body.getReader() : null;
+  if (!reader) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).length > MAX_REPO_BYTES) return { ok: false, error: "too_large" };
+    return { ok: true, status: res.status, text };
+  }
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REPO_BYTES) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        return { ok: false, error: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, error: "fetch_failed" };
+  }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+  return { ok: true, status: res.status, text: new TextDecoder().decode(bytes) };
+}
+
+// Resolves one bare shortcode the way the app does (RepositoryManager.kt
+// parseRepoUrl): "!"-prefixed codes go through py.md, the rest through
+// cutt.ly, reading the Location header WITHOUT following it.
+// Returns { url } or { error } ("shortcode_not_found" / "fetch_failed").
+async function resolveShortcode(code) {
+  const shortUrl = code.startsWith("!")
+    ? "https://py.md/" + code.slice(1)
+    : "https://cutt.ly/" + code;
+  let res;
+  try {
+    res = await fetch(shortUrl, { redirect: "manual", signal: AbortSignal.timeout(REPO_FETCH_TIMEOUT_MS) });
+  } catch {
+    return { error: "fetch_failed" };
+  }
+  const loc = res.headers.get("Location") || "";
+  if (!loc) return { error: "shortcode_not_found" };
+  if (loc.startsWith("https://py.md/404") || loc.startsWith("https://cutt.ly/404")) return { error: "shortcode_not_found" };
+  if (loc.replace(/\/$/, "") === "https://py.md" || loc.replace(/\/$/, "") === "https://cutt.ly") return { error: "shortcode_not_found" };
+  try {
+    const resolved = new URL(loc, shortUrl).toString();
+    if (!/^https?:\/\//.test(resolved)) return { error: "shortcode_not_found" };
+    return { url: resolved };
+  } catch {
+    return { error: "shortcode_not_found" };
+  }
+}
+
+// Resolves the admin's repo input to a repo.json URL:
+//   - "https://..." / "http://..." -> used as-is.
+//   - "cloudstreamrepo://..." / "https://cs.repo/??..." -> prefix
+//     stripped, "https://" added when the rest has no scheme (same as
+//     the app's parseRepoUrl).
+//   - bare shortcode ([A-Za-z0-9!_-]+) -> cutt.ly / py.md Location header.
+// Anything else -> { error: "invalid_url" }.
+async function resolveRepoInput(input) {
+  const v = typeof input === "string" ? input.trim() : "";
+  if (!v || v.length > 2048) return { error: "invalid_url" };
+  if (/^https?:\/\//i.test(v)) return { url: v };
+  let stripped = null;
+  if (/^cloudstreamrepo:\/\//i.test(v)) stripped = v.replace(/^cloudstreamrepo:\/\//i, "");
+  else if (/^https:\/\/cs\.repo\/\??/i.test(v)) stripped = v.replace(/^https:\/\/cs\.repo\/\??/i, "");
+  if (stripped !== null) {
+    return { url: /^https?:\/\//i.test(stripped) ? stripped : "https://" + stripped };
+  }
+  if (/^[a-zA-Z0-9!_-]+$/.test(v)) return await resolveShortcode(v);
+  return { error: "invalid_url" };
+}
+
+// Stable repo slug for provider keys, derived from the final repo.json URL:
+// raw.githubusercontent.com/<user>/<repo>/... -> <repo>;
+// github.com/<user>/<repo> -> <repo>; anything else -> host+path slug.
+function repoSlugFromUrl(repoUrl) {
+  try {
+    const u = new URL(repoUrl);
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (u.hostname === "raw.githubusercontent.com" && parts.length >= 2) return parts[1].toLowerCase();
+    if (u.hostname === "github.com" && parts.length >= 2) return parts[1].toLowerCase();
+    const slug = (u.hostname + "-" + parts.join("-")).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return (slug.slice(0, 48) || "repo");
+  } catch {
+    return "repo";
+  }
+}
+
+// Pulls the plugin array out of a parsed repo file:
+//   - a bare array -> itself (a plugins.json served directly);
+//   - { plugins: [...] } / { extensions: [...] } -> that array;
+//   - anything else -> null (the caller then looks for pluginLists).
+function extractPluginArray(doc) {
+  if (Array.isArray(doc)) return doc;
+  if (doc && typeof doc === "object") {
+    if (Array.isArray(doc.plugins)) return doc.plugins;
+    if (Array.isArray(doc.extensions)) return doc.extensions;
+  }
+  return null;
+}
+
+// Loads one repo.json URL (already resolved): fetches the manifest, then
+// every URL in its pluginLists (each must parse to a plugin array), and
+// upserts every extension as a provider row.
+//   options.defaultProviderEnabled (0/1): enabled for NEW provider rows.
+//   options.defaultRepoEnabled (0/1): enabled for a NEW repos row.
+// Existing rows keep their enabled state — a reload never flips a toggle
+// the owner already set, and extensions that vanished from the repo are
+// left untouched (never deleted).
+// Returns { repoUrl, repoName, enabled, added, updated, total, providers }.
+// Throws { error } on any load failure — the caller maps it to a 400
+// (nothing is written when the manifest itself cannot be read; a repo
+// whose manifest parsed but whose plugin list failed writes nothing
+// either, because the upserts run only after all lists are fetched).
+async function loadRepoFromUrl(env, repoUrl, options) {
+  const now = nowSeconds();
+  const manifest = await fetchTextCapped(repoUrl);
+  if (!manifest.ok) throw { error: "repo_fetch_failed", detail: manifest.error };
+  let doc;
+  try { doc = JSON.parse(manifest.text); } catch { throw { error: "repo_not_json" }; }
+  const repoName = (doc && typeof doc === "object" && typeof doc.name === "string" && doc.name.trim())
+    ? doc.name.trim()
+    : repoSlugFromUrl(repoUrl);
+  let plugins = extractPluginArray(doc);
+  if (!plugins && doc && typeof doc === "object" && Array.isArray(doc.pluginLists)) {
+    plugins = [];
+    for (const listUrl of doc.pluginLists) {
+      if (typeof listUrl !== "string" || !listUrl) continue;
+      let abs;
+      try { abs = new URL(listUrl, repoUrl).toString(); } catch { continue; }
+      const listRes = await fetchTextCapped(abs);
+      if (!listRes.ok) throw { error: "plugin_list_fetch_failed", detail: listRes.error };
+      let listDoc;
+      try { listDoc = JSON.parse(listRes.text); } catch { throw { error: "plugin_list_not_json" }; }
+      const arr = extractPluginArray(listDoc);
+      if (!arr) throw { error: "plugin_list_no_extensions" };
+      plugins.push(...arr);
+    }
+  }
+  if (!plugins) throw { error: "repo_no_extensions" };
+  // Dedupe by internalName, first occurrence wins.
+  const seen = new Set();
+  const items = [];
+  for (const p of plugins) {
+    if (!p || typeof p !== "object") continue;
+    const internalName = (typeof p.internalName === "string" && p.internalName.trim())
+      || (typeof p.name === "string" && p.name.trim())
+      || "";
+    if (!internalName) continue;
+    if (seen.has(internalName)) continue;
+    seen.add(internalName);
+    items.push({ internalName, name: (typeof p.name === "string" && p.name.trim()) || internalName });
+  }
+  if (items.length === 0) throw { error: "repo_no_extensions" };
+  const slug = repoSlugFromUrl(repoUrl);
+  // Repos row: a new repo gets options.defaultRepoEnabled; an existing
+  // repo keeps its enabled state (only its name is refreshed).
+  const existingRepo = await env.DB.prepare("SELECT enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
+  let repoEnabled;
+  if (existingRepo) {
+    repoEnabled = existingRepo.enabled ? 1 : 0;
+    await env.DB.prepare("UPDATE repos SET repo_name = ?, updated_at = ? WHERE repo_url = ?").bind(repoName, now, repoUrl).run();
+  } else {
+    repoEnabled = options.defaultRepoEnabled ? 1 : 0;
+    await env.DB.prepare("INSERT INTO repos (repo_url, repo_name, enabled, updated_at) VALUES (?, ?, ?, ?)").bind(repoUrl, repoName, repoEnabled, now).run();
+  }
+  const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM provider_controls").first();
+  let nextOrder = (maxRow ? maxRow.m : -1) + 1;
+  let added = 0;
+  let updated = 0;
+  const out = [];
+  for (const it of items) {
+    const key = slug + "::" + it.internalName;
+    const existing = await env.DB.prepare("SELECT provider_key FROM provider_controls WHERE provider_key = ?").bind(key).first();
+    if (existing) {
+      await env.DB.prepare(
+        "UPDATE provider_controls SET name = ?, internal_name = ?, repo_url = ?, repo_name = ?, updated_at = ? WHERE provider_key = ?",
+      ).bind(it.name, it.internalName, repoUrl, repoName, now, key).run();
+      updated++;
+      const row = await env.DB.prepare("SELECT enabled FROM provider_controls WHERE provider_key = ?").bind(key).first();
+      out.push({ key, name: it.name, internalName: it.internalName, enabled: row && row.enabled ? 1 : 0 });
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO provider_controls (provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).bind(key, it.name, it.internalName, repoUrl, repoName, options.defaultProviderEnabled ? 1 : 0, nextOrder++, now).run();
+      added++;
+      out.push({ key, name: it.name, internalName: it.internalName, enabled: options.defaultProviderEnabled ? 1 : 0 });
+    }
+  }
+  return { repoUrl, repoName, enabled: repoEnabled, added, updated, total: items.length, providers: out };
+}
+
+// Owner gate shared by the admin provider JSON endpoints: valid session +
+// email in OWNER_EMAILS. Returns { session, response } — response is
+// non-null (401/403) when the caller is not the owner.
+async function requireOwner(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return { session: null, response };
+  const user = await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(session.userId).first();
+  if (!user || !OWNER_EMAILS.has(String(user.email).toLowerCase())) {
+    return { session: null, response: errorResponse(403, "forbidden", "This account cannot manage providers.") };
+  }
+  return { session, response: null };
+}
+
+function providerRowJson(r) {
+  return {
+    key: r.provider_key, name: r.name, internalName: r.internal_name,
+    repo_url: r.repo_url, repo_name: r.repo_name,
+    enabled: r.enabled ? 1 : 0, sort_order: r.sort_order,
+  };
+}
+
+// GET /providers — public, no auth. THE contract the app fetches on
+// launch: ONLY the providers that are ON, in display order.
+// A provider counts as ON only when its own row is enabled AND its repo
+// is enabled (a repo OFF hides all of its providers); a manually added
+// provider (repo_url NULL) has no repo row and is gated by its own flag
+// alone. Shape: {"ok":true,"providers":[{"key","name","internalName"}]}.
+async function handleProvidersPublic(request, env) {
+  await ensureProviderSchema(env);
+  const rows = await env.DB.prepare(
+    `SELECT p.provider_key AS k, p.name AS n, p.internal_name AS i
+     FROM provider_controls p LEFT JOIN repos r ON r.repo_url = p.repo_url
+     WHERE p.enabled = 1 AND (r.enabled = 1 OR r.enabled IS NULL)
+     ORDER BY p.sort_order ASC, p.provider_key ASC`,
+  ).all();
+  return jsonResponse(200, {
+    ok: true,
+    providers: (rows.results || []).map((r) => ({ key: r.k, name: r.n, internalName: r.i })),
+  });
+}
+
+// GET /admin/providers — owner-only. Every provider row with its state.
+async function handleAdminProvidersGet(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const rows = await env.DB.prepare(
+    `SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order
+     FROM provider_controls ORDER BY sort_order ASC, provider_key ASC`,
+  ).all();
+  return jsonResponse(200, {
+    ok: true,
+    providers: (rows.results || []).map(providerRowJson),
+  });
+}
+
+// POST /admin/providers — owner-only. Two uses:
+//   - { key, enabled } on an existing row: flips that provider's toggle.
+//   - { key, name, enabled?, internalName? } with an unknown key: creates
+//     a manual provider (no repo) — default OFF when enabled is omitted.
+// enabled, when present, must be 0 or 1; anything else -> 400. Unknown
+// key + missing name -> 400. Returns the updated/created row.
+async function handleAdminProvidersPost(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const body = await readJsonBody(request);
+  const key = body && typeof body.key === "string" ? body.key.trim() : "";
+  if (!key || key.length > 200) {
+    return errorResponse(400, "invalid_key", "A provider key is required (max 200 characters).");
+  }
+  const hasEnabled = body && ("enabled" in body);
+  const enabled = hasEnabled ? body.enabled : null;
+  if (hasEnabled && enabled !== 0 && enabled !== 1) {
+    return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
+  }
+  const now = nowSeconds();
+  const existing = await env.DB.prepare(
+    "SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order FROM provider_controls WHERE provider_key = ?",
+  ).bind(key).first();
+  if (existing) {
+    if (!hasEnabled) {
+      return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
+    }
+    await env.DB.prepare("UPDATE provider_controls SET enabled = ?, updated_at = ? WHERE provider_key = ?")
+      .bind(enabled, now, key).run();
+    return jsonResponse(200, {
+      ok: true,
+      provider: {
+        key, name: existing.name, internalName: existing.internal_name,
+        repo_url: existing.repo_url, repo_name: existing.repo_name,
+        enabled, sort_order: existing.sort_order,
+      },
+    });
+  }
+  const name = body && typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 200) {
+    return errorResponse(400, "invalid_name", "A name is required to add a provider.");
+  }
+  const internalName = body && typeof body.internalName === "string" && body.internalName.trim()
+    ? body.internalName.trim()
+    : key;
+  const maxRow = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM provider_controls").first();
+  const sortOrder = (maxRow ? maxRow.m : -1) + 1;
+  await env.DB.prepare(
+    "INSERT INTO provider_controls (provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order, updated_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)",
+  ).bind(key, name, internalName, hasEnabled ? enabled : 0, sortOrder, now).run();
+  return jsonResponse(200, {
+    ok: true,
+    provider: { key, name, internalName, repo_url: null, repo_name: null, enabled: hasEnabled ? enabled : 0, sort_order: sortOrder },
+  });
+}
+
+// GET /admin/repos — owner-only. Every loaded repo with its enabled state
+// and its providers, plus a "Manual" group for manually added providers
+// (repo_url NULL) when any exist.
+async function handleAdminRepos(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const repos = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos ORDER BY repo_url ASC").all();
+  const all = await env.DB.prepare(
+    "SELECT provider_key, name, internal_name, repo_url, repo_name, enabled, sort_order FROM provider_controls ORDER BY sort_order ASC, provider_key ASC",
+  ).all();
+  const rows = all.results || [];
+  const byRepo = new Map();
+  for (const r of rows) {
+    if (!r.repo_url) continue;
+    if (!byRepo.has(r.repo_url)) byRepo.set(r.repo_url, []);
+    byRepo.get(r.repo_url).push(r);
+  }
+  const out = (repos.results || []).map((r) => ({
+    repo_url: r.repo_url, repo_name: r.repo_name, enabled: r.enabled ? 1 : 0,
+    providers: (byRepo.get(r.repo_url) || []).map(providerRowJson),
+  }));
+  const manual = rows.filter((r) => !r.repo_url);
+  if (manual.length) {
+    out.push({ repo_url: null, repo_name: "Manual", enabled: 1, providers: manual.map(providerRowJson) });
+  }
+  return jsonResponse(200, { ok: true, repos: out });
+}
+
+// POST /admin/repo/load — owner-only. Body { url }: a repo.json URL or a
+// shortcode (e.g. "zaynplay"). Resolves shortcodes the way the app does,
+// fetches the manifest + its plugin lists server-side (15 s per fetch,
+// 1 MB cap per file), and upserts every extension as a provider row.
+// New providers default OFF and a new repo defaults OFF — the owner
+// reviews, turns the repo ON, then picks providers. A reload never flips
+// an existing toggle and never deletes rows.
+// Invalid URL / unreachable / non-JSON / no extensions -> 400, and a
+// manifest that cannot be read writes nothing at all.
+async function handleRepoLoad(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const body = await readJsonBody(request);
+  const input = body && typeof body.url === "string" ? body.url : "";
+  const resolved = await resolveRepoInput(input);
+  if (resolved.error) {
+    if (resolved.error === "invalid_url") {
+      return errorResponse(400, "invalid_url", "Give a repo.json URL or a shortcode.");
+    }
+    return errorResponse(400, resolved.error, "That shortcode did not resolve to a repo.");
+  }
+  let result;
+  try {
+    result = await loadRepoFromUrl(env, resolved.url, { defaultProviderEnabled: 0, defaultRepoEnabled: 0 });
+  } catch (e) {
+    const code = (e && e.error) || "repo_load_failed";
+    const messages = {
+      repo_fetch_failed: "Could not fetch that repo link.",
+      repo_not_json: "That link did not return JSON.",
+      repo_no_extensions: "No providers found in that repo.",
+      plugin_list_fetch_failed: "Could not fetch the repo's provider list.",
+      plugin_list_not_json: "The repo's provider list did not return JSON.",
+      plugin_list_no_extensions: "The repo's provider list has no providers.",
+    };
+    return errorResponse(400, code, messages[code] || "Could not load that repo.");
+  }
+  return jsonResponse(200, { ok: true, repo_url: result.repoUrl, repo_name: result.repoName, enabled: result.enabled, added: result.added, updated: result.updated, total: result.total, providers: result.providers });
+}
+
+// POST /admin/repo/toggle — owner-only. Body { repo_url, enabled }:
+// flips a whole repo. Repo OFF hides ALL of its providers from
+// GET /providers even when individually ON; repo ON leaves the decision
+// to the per-provider toggles. Unknown repo_url -> 404.
+async function handleRepoToggle(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureProviderSchema(env);
+  const body = await readJsonBody(request);
+  const repoUrl = body && typeof body.repo_url === "string" ? body.repo_url.trim() : "";
+  const enabled = body && body.enabled;
+  if (!repoUrl) return errorResponse(400, "invalid_repo_url", "A repo URL is required.");
+  if (enabled !== 0 && enabled !== 1) return errorResponse(400, "invalid_enabled", "enabled must be 0 or 1.");
+  const existing = await env.DB.prepare("SELECT repo_url, repo_name, enabled FROM repos WHERE repo_url = ?").bind(repoUrl).first();
+  if (!existing) return errorResponse(404, "repo_not_found", "That repo is not loaded.");
+  await env.DB.prepare("UPDATE repos SET enabled = ?, updated_at = ? WHERE repo_url = ?").bind(enabled, nowSeconds(), repoUrl).run();
+  return jsonResponse(200, { ok: true, repo_url: repoUrl, repo_name: existing.repo_name, enabled });
+}
+
 // Small self-contained admin page (no external resources). The login is
 // the same email-OTP flow as the app; the token lives in sessionStorage.
 export function adminPageHtml() {
@@ -1226,6 +1704,31 @@ li{margin:4px 0}
 <table><thead><tr><th>নাম</th><th>ইমেইল</th><th>মোবাইল</th><th>Sign Up</th><th>শেষ Sync</th></tr></thead><tbody id="usersBody"></tbody></table>
 <h2>সাম্প্রতিক Login</h2>
 <ul id="loginsList"></ul>
+<!-- ==================== PROVIDER CONTROL BLOCK (V2.1.9) ====================
+     Owner provider ON/OFF control. SELF-CONTAINED: a dashboard redesign
+     must carry this whole block (HTML + the provider JS below) into the
+     new design unchanged — only the styling may change.
+     - GET /admin/repos lists repos (each with an enabled flag) + providers.
+     - POST /admin/repo/load {url} loads a repo (URL or shortcode).
+     - POST /admin/repo/toggle {repo_url, enabled} flips a whole repo.
+     - POST /admin/providers {key, enabled} flips one provider, or
+       {key, name} adds a manual provider (default OFF).
+     Repo OFF hides ALL of its providers from GET /providers even when
+     individually ON; repo ON leaves it to the per-provider toggles. -->
+<h2>Providers</h2>
+<p class="muted">তোমার admin panel থেকে provider ON/OFF করো — সবার অ্যাপে আপনাআপনি তাই হবে। Repo OFF থাকলে তার সব provider বন্ধ থাকে, যতই আলাদা করে ON থাকুক।</p>
+<div class="card">
+<input id="repoUrl" type="text" placeholder="Repo link বা shortcode — যেমন zaynplay">
+<button class="btn" id="repoLoadBtn">Repo Load করো</button>
+<p id="repoMsg" class="muted"></p>
+</div>
+<div class="card" style="margin-top:12px">
+<input id="manualKey" type="text" placeholder="Provider key — যেমন dailymotion">
+<input id="manualName" type="text" placeholder="Provider নাম — যেমন Dailymotion">
+<button class="btn" id="manualAddBtn">Provider যোগ করো</button>
+<p id="manualMsg" class="muted"></p>
+</div>
+<div id="reposList"></div>
 <button class="btn" id="refreshBtn">Refresh</button>
 <button class="btn2" id="signoutBtn">Sign out</button>
 <p id="statsMsg" class="muted"></p>
@@ -1280,12 +1783,69 @@ async function loadStats(){
   d.recent_logins.forEach(function(l){ logs += '<li>' + esc(l.email) + ' — ' + fmt(l.created_at) + '</li>'; });
   $('loginsList').innerHTML = logs || '<li>গত ২৪ ঘণ্টায় কোনো login নেই।</li>';
   showStats(true);
+  loadRepos();
   msg('statsMsg','', false);
 }
 $('refreshBtn').onclick = loadStats;
 $('signoutBtn').onclick = async function(){
   await post('/auth/signout', {}, true);
   token=''; sessionStorage.removeItem('zp_admin_token'); showStats(false);
+};
+/* ---- Provider control (V2.1.9) — part of the PROVIDER CONTROL BLOCK ---- */
+function provRow(p){
+  var state = p.enabled ? 'ON' : 'OFF';
+  return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #222">'
+    + '<div><div>' + esc(p.name) + '</div><div class="muted" style="font-size:12px">' + esc(p.internalName) + ' · ' + esc(p.key) + '</div></div>'
+    + '<button class="' + (p.enabled ? 'btn' : 'btn2') + '" data-prov-key="' + esc(p.key) + '" data-prov-on="' + (p.enabled ? 0 : 1) + '">' + state + '</button></div>';
+}
+async function loadRepos(){
+  var r = await fetch('/admin/repos', {headers: {'Authorization': 'Bearer ' + token}});
+  if(!r.ok){ $('reposList').innerHTML = '<p class="muted">Provider list লোড হয়নি।</p>'; return; }
+  var d = await r.json();
+  var html = '';
+  d.repos.forEach(function(g){
+    var repoState = g.enabled ? 'ON' : 'OFF';
+    html += '<h2>' + esc(g.repo_name) + '</h2>';
+    if(g.repo_url){
+      html += '<p><button class="' + (g.enabled ? 'btn' : 'btn2') + '" data-repo-url="' + esc(g.repo_url) + '" data-repo-on="' + (g.enabled ? 0 : 1) + '">Repo: ' + repoState + '</button> <span class="muted" style="font-size:12px">' + esc(g.repo_url) + '</span></p>';
+    }
+    html += '<div class="card">';
+    if(!g.providers.length) html += '<p class="muted">এই repo-তে কোনো provider নেই।</p>';
+    g.providers.forEach(function(p){ html += provRow(p); });
+    html += '</div>';
+  });
+  $('reposList').innerHTML = html || '<p class="muted">এখনো কোনো repo load হয়নি।</p>';
+}
+async function provPost(path, body){
+  var h = {'Content-Type':'application/json', 'Authorization': 'Bearer ' + token};
+  var r = await fetch(path, {method:'POST', headers:h, body: JSON.stringify(body)});
+  var d = await r.json().catch(function(){ return {}; });
+  return {ok: r.ok, status: r.status, data: d};
+}
+$('reposList').addEventListener('click', async function(ev){
+  var b = ev.target.closest('button'); if(!b) return;
+  if(b.hasAttribute('data-prov-key')){
+    var res = await provPost('/admin/providers', {key: b.getAttribute('data-prov-key'), enabled: Number(b.getAttribute('data-prov-on'))});
+    if(!res.ok) msg('repoMsg', res.data.message || res.data.error || 'বদলানো যায়নি।', true); else loadRepos();
+  } else if(b.hasAttribute('data-repo-url')){
+    var res2 = await provPost('/admin/repo/toggle', {repo_url: b.getAttribute('data-repo-url'), enabled: Number(b.getAttribute('data-repo-on'))});
+    if(!res2.ok) msg('repoMsg', res2.data.message || res2.data.error || 'বদলানো যায়নি।', true); else loadRepos();
+  }
+});
+$('repoLoadBtn').onclick = async function(){
+  var url = $('repoUrl').value.trim();
+  if(!url){ msg('repoMsg','Repo link বা shortcode লেখো।', true); return; }
+  msg('repoMsg','Repo load হচ্ছে…', false);
+  var res = await provPost('/admin/repo/load', {url: url});
+  if(res.ok){ msg('repoMsg','“' + res.data.repo_name + '” load হয়েছে — ' + res.data.added + ' নতুন, ' + res.data.updated + ' আপডেট। নতুন provider OFF থাকে — ON করে দাও।', false); $('repoUrl').value=''; loadRepos(); }
+  else { msg('repoMsg', res.data.message || res.data.error || 'Repo load হয়নি।', true); }
+};
+$('manualAddBtn').onclick = async function(){
+  var key = $('manualKey').value.trim(), name = $('manualName').value.trim();
+  if(!key || !name){ msg('manualMsg','Key আর নাম দুটোই লেখো।', true); return; }
+  var res = await provPost('/admin/providers', {key: key, name: name});
+  if(res.ok){ msg('manualMsg','“' + name + '” যোগ হয়েছে (OFF)।', false); $('manualKey').value=''; $('manualName').value=''; loadRepos(); }
+  else { msg('manualMsg', res.data.message || res.data.error || 'যোগ করা যায়নি।', true); }
 };
 if(token){ loadStats(); }
 </script>
@@ -1325,6 +1885,12 @@ export default {
         });
       }
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
+      if (method === "GET" && path === "/providers") return await handleProvidersPublic(request, env);
+      if (method === "GET" && path === "/admin/providers") return await handleAdminProvidersGet(request, env);
+      if (method === "POST" && path === "/admin/providers") return await handleAdminProvidersPost(request, env);
+      if (method === "GET" && path === "/admin/repos") return await handleAdminRepos(request, env);
+      if (method === "POST" && path === "/admin/repo/load") return await handleRepoLoad(request, env);
+      if (method === "POST" && path === "/admin/repo/toggle") return await handleRepoToggle(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
     } catch (err) {
