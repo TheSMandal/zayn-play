@@ -55,5 +55,16 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- (Phase 4 native Providers) Compose Providers host: sixth child of
+         the FrameLayout, AFTER compose_account, never reordering the
+         TextureView/WebView pair. GONE by default; shown only when the
+         composeProviders flag is on and a Providers destination is active.
+         Providers keeps its own view/ViewModel/back stack. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_providers"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 
 </FrameLayout>
