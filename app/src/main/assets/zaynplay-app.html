@@ -3389,6 +3389,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            so Compose Browse can be restored after a detour. Guarded: no-op when the
            interface/method is absent (WebView mode). */
         if (name === 'search' || name === 'psearch' || name === 'list' || name === 'details' || name === 'library'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewBrowse) ZaynAppNative.onWebViewBrowse(name); }catch(e){} }
+        /* (Phase 3 native Account & Settings) NEW dedicated hook (coordinator
+           decision D2): tell native when the WebView returns to an Account
+           screen so Compose Account can be restored after a detour. Guarded:
+           no-op when the interface/method is absent (WebView mode).
+           onWebViewBrowse was NOT extended. */
+        if (name === 'settings' || name === 'downloads'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewAccount) ZaynAppNative.onWebViewAccount(name); }catch(e){} }
         if (name === 'settings' && !_isBack && window.ZP_v31resetHub) window.ZP_v31resetHub();
         var tab = TAB_FOR[name] || name;
         var tabs = document.querySelectorAll('#phone .tabbar button[data-go]');
