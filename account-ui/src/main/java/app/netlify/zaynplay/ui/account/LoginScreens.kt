@@ -26,11 +26,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * (Phase 3) Login + Mobile OTP screens.
- *
- * Source: the `#setup` auth overlay (HTML:2420-2504, panels welcome /
- * login / signup / OTP; Split Screen design #7). No Guest anywhere;
- * Google login REMOVED 2026-11-29 — OTP-only sign-in (audit §2.1).
+ * (Phase 3) Login + Mobile OTP screens; (Phase 5A) the ONLY boot-time
+ * authentication interface — the legacy WebView auth overlay was
+ * removed and MainActivity shows this Login (Welcome mode) at boot for
+ * a signed-out user. Welcome / Login / Signup / OTP, OTP-only sign-in.
+ * No Guest anywhere; Google login REMOVED 2026-11-29.
  * The OTP code lives only in the OTP text-field state (audit §3.5).
  */
 @Composable
@@ -118,6 +118,22 @@ private fun SignupForm(pal: AccountPalette, vm: AccountViewModel) {
         Column {
             Text("Sign up", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
+            // (Phase 5A) Optional signup photo (the HTML signup panel had
+            // it first, top): staged in the ViewModel, persisted
+            // locally-only at OTP verify — never sent to the server.
+            if (state.photo.isBlank()) {
+                AccountSecondaryButton(pal, "Add photo (optional)") { vm.requestSignupPhoto() }
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Photo added ✓", color = pal.text, fontSize = 15.sp)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { vm.clearSignupPhoto() }) {
+                        Text("Remove", color = pal.accentText)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
