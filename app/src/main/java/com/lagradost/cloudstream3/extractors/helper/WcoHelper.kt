@@ -24,25 +24,39 @@ class WcoHelper {
 
         private var keys: ExternalKeys? = null
         private var newKeys: NewExternalKeys? = null
-        private suspend fun getKeys() {
+        // (Phase 1 native Home) Renamed from getKeys()/getNewKeys():
+        // kotlinc 1.9.24's JVM-declaration check (active once the Compose
+        // compiler plugin is enabled) falsely reports a
+        // CONFLICTING_JVM_DECLARATIONS clash between the private `keys` /
+        // `newKeys` properties' getters (getKeys()/getNewKeys()) and these
+        // private suspend funs of the same name — the check does not account
+        // for the suspend functions' implicit Continuation parameter, so it
+        // sees two getKeys() with no params. The compiler then crashes
+        // while rendering that diagnostic (IrBasedFieldDescriptor.
+        // getContextReceiverParameters: NotImplementedError), hiding the
+        // pair. K1 baseline builds never flagged it. Renaming these two
+        // PRIVATE funs (no ABI change: they are private to this companion
+        // object) is the minimal fix; the properties and behaviour are
+        // untouched.
+        private suspend fun loadKeys() {
             keys = keys
                 ?: app.get("https://raw.githubusercontent.com/reduplicated/Cloudstream/master/docs/keys.json")
                     .parsedSafe<ExternalKeys>()
         }
 
         suspend fun getWcoKey(): ExternalKeys? {
-            getKeys()
+            loadKeys()
             return keys
         }
 
-        private suspend fun getNewKeys() {
+        private suspend fun loadNewKeys() {
             newKeys = newKeys
                 ?: app.get("https://raw.githubusercontent.com/chekaslowakiya/BruhFlow/main/keys.json")
                     .parsedSafe<NewExternalKeys>()
         }
 
         suspend fun getNewWcoKey(): NewExternalKeys? {
-            getNewKeys()
+            loadNewKeys()
             return newKeys
         }
     }
