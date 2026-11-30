@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.netlify.zaynplay.ui.home.HomeEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -122,7 +123,7 @@ class ZaynEngine(
     // MainActivity (WebView.clearCache must be called there); the engine
     // only invokes it. Null in tests / when the host does not provide it.
     private val clearWebViewCache: (() -> Unit)? = null,
-) {
+) : HomeEngine {
     // (v1.0.18 P16-07) Bounded poster prefetch cache (OkHttp disk cache,
     // 100 MB cap — see ZaynPosterCache).
     private val posterCache = ZaynPosterCache(activity)
