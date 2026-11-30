@@ -482,6 +482,24 @@ class ZaynPlayer(
         // (v1.0.22 B) Track inventory: ExoPlayer reports the manifest's real audio/text tracks here. Cached (never invented) for the bridge's playerTracks reply.
         override fun onTracksChanged(tracks: Tracks) {
             lastTracksJson = tracksSnapshotFrom(tracks)
+            // (v2.1.12) Late-inventory re-sync: push an event so the JS
+            // Audio pill follows the real track whenever the inventory
+            // lands, not only at play start / the +600 ms one-shot.
+            // One inventory log line (count + lang/label/codec/selected
+            // per audio track) so the next diagnosis is provable.
+            try {
+                val snap = lastTracksJson
+                val audioArr = snap?.optJSONArray("audio")
+                val desc = StringBuilder("tracks changed audio=${audioArr?.length() ?: 0}")
+                if (audioArr != null) {
+                    for (i in 0 until audioArr.length()) {
+                        val e = audioArr.optJSONObject(i) ?: continue
+                        desc.append(" [lang=${e.optString("lang")} label=${e.optString("label")} codec=${e.optString("codec")} sel=${e.optBoolean("selected")}]")
+                    }
+                }
+                EngineLogger.log("player", desc.toString())
+            } catch (e: Exception) {}
+            onEvent("playerTracksChanged", JSONObject())
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -1259,6 +1277,24 @@ class ZaynPlayer(
     }
 
     /** (v1.0.22 B) Audio/subtitle inventories + in-play track selection. */
+    // (v2.1.12) Short codec name for the Audio pill fallback chain:
+    // a nameless audio track still has a codec, and "AAC" says more
+    // than "—". sampleMimeType values look like "audio/mp4a-latm".
+    // eac3 is checked before ac3 (it contains "ac3").
+    private fun codecShortName(mime: String?): String? {
+        if (mime.isNullOrBlank()) return null
+        val m = mime.lowercase()
+        return when {
+            m.contains("eac3") -> "E-AC-3"
+            m.contains("ac3") -> "AC-3"
+            m.contains("mp4a") -> "AAC"
+            m.contains("vorbis") -> "Vorbis"
+            m.contains("opus") -> "Opus"
+            m.contains("mpeg") -> "MP3"
+            else -> null
+        }
+    }
+
     private fun tracksSnapshotFrom(tracks: Tracks): JSONObject {
         val audio = JSONArray()
         val subs = JSONArray()
@@ -1274,7 +1310,10 @@ class ZaynPlayer(
                     .put("lang", f.language ?: JSONObject.NULL)
                     .put("label", f.label ?: JSONObject.NULL)
                     .put("selected", group.isTrackSelected(t))
-                if (isAudio) audio.put(entry) else subs.put(entry)
+                if (isAudio) {
+                    codecShortName(f.sampleMimeType)?.let { entry.put("codec", it) }
+                    audio.put(entry)
+                } else subs.put(entry)
             }
         }
         return JSONObject().put("ready", true).put("audio", audio).put("subtitles", subs)
