@@ -43,13 +43,17 @@ class SplashActivity : AppCompatActivity() {
         // (v1.0.28 item 8) Fatal-only crash handler: earliest app
         // entry point (also installed from MainActivity.onCreate).
         ZaynCrashHandler.install(this)
-        // Same form-factor rule as MainActivity: TV / tablet open in
-        // landscape by default, phone stays portrait.
+        // Same form-factor rule as MainActivity (v2.1.14): TV opens in
+        // fixed landscape, tablet follows the sensor through all four
+        // orientations, phone stays portrait.
         val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
-        val isLarge = uiMode == Configuration.UI_MODE_TYPE_TELEVISION ||
-            resources.configuration.smallestScreenWidthDp >= 600
-        requestedOrientation = if (isLarge) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val isTv = uiMode == Configuration.UI_MODE_TYPE_TELEVISION
+        val isTablet = !isTv && resources.configuration.smallestScreenWidthDp >= 600
+        requestedOrientation = when {
+            isTablet -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            isTv -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         setContentView(R.layout.activity_splash)
         startDotPulse()
         findViewById<android.view.View>(R.id.splash_root).setOnClickListener { openApp.run() }
