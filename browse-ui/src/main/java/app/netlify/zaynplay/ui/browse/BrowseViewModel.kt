@@ -1,0 +1,1583 @@
+package app.netlify.zaynplay.ui.browse
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.netlify.zaynplay.ui.home.CwEntry
+import app.netlify.zaynplay.ui.home.HomeEngine
+import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.HomeProvider
+import app.netlify.zaynplay.ui.home.HomeSection
+import app.netlify.zaynplay.ui.home.HomeSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.Dispatchers
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * (Phase 2 native Browse) One ViewModel with per-screen state slices,
+ * mirroring HomeViewModel's single-VM shape (audit §13.1).
+ *
+ * Engine arms used: repos, repoProviders, homeFeedSections, homeFeed,
+ * homeFeedSection, search, details, warmLinks, links, library, librarySet,
+ * progressAll, progressGet, progressSet, clearProgress. Play goes ONLY via
+ * BrowseNav.Play → MainActivity → the existing openComposePlayer seam
+ * (audit §8); the `play` arm is never called from here.
+ *
+ * Q4 decisions: (i) healed titles bridged via evaluateJavascript through
+ * [HealedTitlesBridge] (reads + writes, no schema change); (A) per-ViewModel
+ * engine loads — List page 1 comes from a homeFeed call when shell slices
+ * are absent. No prefetch in Browse v1. Double-fetch rule (§9.5): while
+ * composeBrowse is ON, Browse Details is the only details opener — this VM
+ * never calls `details` AND the seam for the same open.
+ */
+
+data class SearchUiState(
+    val query: String = "",
+    val results: List<HomeItem> = emptyList(),
+    val loading: Boolean = false,
+    val status: String? = null,
+    val noResult: Boolean = false,
+    /** First 4 provider names — Popular Searches is NOT history (audit §3.2). */
+    val popular: List<String> = emptyList(),
+)
+
+data class ListUiState(
+    val kind: String = "",
+    val providerKey: String = "",
+    val sectionIndex: Int = -1,
+    val sectionName: String = "",
+    val title: String = "",
+    val items: List<HomeItem> = emptyList(),
+    val page: Int = 1,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val exhausted: Boolean = false,
+    val endReason: String = "",
+    val hasNext: Boolean? = null,
+    val error: String? = null,
+    /** True once a per-section page attempt failed with invalid_input and we fell back to whole-feed. */
+    val sectionFallbackWhole: Boolean = false,
+)
+
+data class LibraryUiState(
+    val entries: List<LibraryEntry> = emptyList(),
+    val filter: String = "all",
+    val history: List<HistoryEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class BrowseUiState(
+    val providers: List<HomeProvider> = emptyList(),
+    val selectedKey: String? = null,
+    val providersLoading: Boolean = true,
+    val backStack: List<BrowseDestination> = emptyList(),
+    val search: SearchUiState = SearchUiState(),
+    val psearch: SearchUiState = SearchUiState(),
+    val details: DetailsData? = null,
+    val detailsLoading: Boolean = false,
+    val list: ListUiState? = null,
+    val library: LibraryUiState = LibraryUiState(),
+    val toast: String? = null,
+    val bottomTitles: Boolean = true,
+    val resumeEnabled: Boolean = true,
+)
+
+class BrowseViewModel(
+    private var engine: HomeEngine,
+    private val store: HomeSettings,
+    var formFactor: String,
+    var onNavigate: (BrowseNav) -> Unit,
+) : ViewModel() {
+
+    companion object {
+        private val TRENDING_NAMES = setOf(
+            "trending", "trending now", "popular", "most popular", "top 10", "top10",
+        )
+        private const val FEED_FRESH_MS = 5L * 60L * 1000L
+        private const val SEARCH_DEBOUNCE_MS = 300L
+        private const val MAX_LIST_PAGES = 10
+        private const val MAX_LIST_ITEMS = 500
+        private const val MAX_BACK_STACK = 50
+        private const val TITLES_MAX = 800
+        private const val HEALED_MAX = 500
+        private val LIB_FILTERS = listOf("all", "watching", "plantowatch", "completed", "onhold", "dropped")
+    }
+
+    private val _uiState = MutableStateFlow(BrowseUiState())
+    val uiState: StateFlow<BrowseUiState> = _uiState.asStateFlow()
+
+    private val callCounter = AtomicLong(0)
+    private var providerJob: Job? = null
+    private var feedJob: Job? = null
+    private var searchJob: Job? = null
+    private var psearchJob: Job? = null
+    private var detailsJob: Job? = null
+    private var listJob: Job? = null
+    private var libraryJob: Job? = null
+    private var searchToken = 0L
+    private var psearchToken = 0L
+    private var listToken = 0L
+
+    /** MainActivity sets this (evaluateJavascript bridge); null = healing unavailable. */
+    var healedBridge: HealedTitlesBridge? = null
+    private var healedLoaded = false
+    private val healed = mutableMapOf<String, HealedEntry>()
+
+    /** In-memory title store (JS TITLES equivalent), fed by feeds + search results. */
+    private val titles = LinkedHashMap<String, HomeItem>()
+
+    /** In-memory feed cache: provider key → parsed sections + fetch time. */
+    private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
+    private val feedMem = mutableMapOf<String, CachedFeed>()
+
+    /** Raw progress rows (for resume + CW + history). */
+    private var progressRows: List<JSONObject> = emptyList()
+    private var progressLoaded = false
+
+    /** Details cache by item id (re-open re-renders from cache; re-fetch only on refresh). */
+    private val detailsCache = mutableMapOf<String, DetailsData>()
+
+    private var savedProviderKey: String? = null
+
+    fun updateEngine(e: HomeEngine) {
+        engine = e
+    }
+
+    init {
+        _uiState.update {
+            it.copy(
+                resumeEnabled = readBoolSetting("resume", true),
+                bottomTitles = readBoolSetting("bottomTitles", true),
+            )
+        }
+        loadProviders()
+    }
+
+    private fun readBoolSetting(key: String, def: Boolean): Boolean =
+        try { store.getSettingBoolean(key, def) } catch (e: Exception) { def }
+
+    private fun nsfwOn(): Boolean =
+        try { store.getSettingStringList("media", emptyList()).contains("NSFW") } catch (e: Exception) { false }
+
+    private fun providerOrder(): List<String> =
+        try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
+
+    // ---- engine plumbing (copied from HomeViewModel, incl. nested-error check) ----
+
+    private fun nextRequestId(method: String): String =
+        "$method:${System.currentTimeMillis()}:${callCounter.incrementAndGet()}"
+
+    private suspend fun callData(method: String, params: JSONObject): JSONObject {
+        val resp = engine.call(method, params, nextRequestId(method))
+        if (!resp.optBoolean("ok", false)) {
+            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+        }
+        val data = resp.optJSONObject("data") ?: JSONObject()
+        if (data.has("ok") && !data.optBoolean("ok", true)) {
+            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+        }
+        return data
+    }
+
+    class EngineError(val code: String, message: String) : Exception(message)
+
+    // ---- providers (same fetch as HomeViewModel) ----
+
+    fun loadProviders() {
+        providerJob?.cancel()
+        providerJob = viewModelScope.launch(Dispatchers.IO) {
+            var attempt = 0
+            while (true) {
+                try {
+                    val providers = fetchProviders()
+                    applyProviders(providers)
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    attempt++
+                    if (attempt > 3) {
+                        _uiState.update { it.copy(providersLoading = false) }
+                        return@launch
+                    }
+                    delay(3_000L)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchProviders(): List<HomeProvider> {
+        val reposData = callData("repos", JSONObject())
+        val repos = reposData.optJSONArray("repos") ?: return emptyList()
+        val nsfw = nsfwOn()
+        val out = mutableListOf<HomeProvider>()
+        coroutineScope {
+            val sem = Semaphore(4)
+            val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
+                val repo = repos.optJSONObject(i) ?: return@mapNotNull null
+                val repoId = repo.optString("id", "")
+                val repoName = repo.optString("name", "")
+                async {
+                    sem.withPermit {
+                        try {
+                            val data = callData("repoProviders", JSONObject().put("repoId", repoId))
+                            val rows = data.optJSONArray("providers") ?: return@withPermit emptyList<HomeProvider>()
+                            val list = mutableListOf<HomeProvider>()
+                            for (j in 0 until rows.length()) {
+                                val r = rows.optJSONObject(j) ?: continue
+                                if (!r.optBoolean("on", false)) continue
+                                if (r.optBoolean("autoOff", false)) continue
+                                if (r.optBoolean("noApi", false)) continue
+                                val types = (0 until (r.optJSONArray("types")?.length() ?: 0)).map { k ->
+                                    r.optJSONArray("types")!!.optString(k, "")
+                                }
+                                if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
+                                val name = r.optString("name", "")
+                                if (name.isBlank()) continue
+                                list.add(
+                                    HomeProvider(
+                                        key = "$repoId|$name",
+                                        repoId = repoId,
+                                        name = name,
+                                        parent = repoName,
+                                        mainUrl = r.optString("mainUrl", ""),
+                                        lang = r.optString("lang", ""),
+                                        healthBad = r.optString("health", "") == "bad",
+                                    ),
+                                )
+                            }
+                            list
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                    }
+                }
+            }
+            for (job in jobs) out.addAll(job.await())
+        }
+        val order = providerOrder()
+        return out.sortedWith(
+            compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    private fun applyProviders(providers: List<HomeProvider>) {
+        val current = _uiState.value
+        val selected = when {
+            savedProviderKey != null && providers.any { it.key == savedProviderKey } -> savedProviderKey
+            current.selectedKey != null && providers.any { it.key == current.selectedKey } -> current.selectedKey
+            else -> providers.firstOrNull()?.key
+        }
+        _uiState.update {
+            it.copy(
+                providers = providers,
+                providersLoading = false,
+                selectedKey = selected,
+                search = it.search.copy(popular = providers.take(4).map { p -> p.name }),
+                psearch = it.psearch.copy(popular = providers.take(4).map { p -> p.name }),
+            )
+        }
+    }
+
+    /** Saved provider from WebView localStorage (`zayn-provider`), via MainActivity. */
+    fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
+        if (key.isNullOrBlank()) return
+        savedProviderKey = key
+        val state = _uiState.value
+        if (state.providers.any { it.key == key } && state.selectedKey != key) {
+            _uiState.update { it.copy(selectedKey = key) }
+        }
+    }
+
+    fun selectedProvider(): HomeProvider? =
+        _uiState.value.providers.firstOrNull { it.key == _uiState.value.selectedKey }
+
+    // ---- feed (same algorithm as HomeViewModel) ----
+
+    /** Loads the provider feed (cached 5 min); returns parsed sections. */
+    private suspend fun ensureFeed(provider: HomeProvider): List<HomeSection> {
+        val cached = feedMem[provider.key]
+        if (cached != null && System.currentTimeMillis() - cached.at < FEED_FRESH_MS) return cached.sections
+        val sections = fetchFeed(provider)
+        if (sections.isNotEmpty()) {
+            feedMem[provider.key] = CachedFeed(sections, System.currentTimeMillis())
+            registerItems(sections.flatMap { it.items })
+        }
+        return sections
+    }
+
+    private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
+        val params = JSONObject().put("providerName", provider.name)
+        val listData = try {
+            callData("homeFeedSections", params)
+        } catch (e: Exception) {
+            null
+        }
+        val sectionCount = listData?.optInt("sectionCount", 0) ?: 0
+        if (listData == null || sectionCount <= 1) {
+            return parseFeedSections(
+                callData("homeFeed", JSONObject().put("providerName", provider.name).put("page", 1)),
+                provider,
+            )
+        }
+        val sequential = listData.optBoolean("sequential", false)
+        val delayMs = listData.optLong("sequentialDelayMs", 0L)
+        val byIndex = mutableMapOf<Int, HomeSection>()
+        if (sequential) {
+            for (i in 0 until sectionCount) {
+                if (i > 0 && delayMs > 0) delay(delayMs)
+                try {
+                    val data = callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name).put("page", 1).put("sectionIndex", i),
+                    )
+                    parseFeedSections(data, provider).forEach { byIndex[i] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                }
+            }
+        } else {
+            coroutineScope {
+                val sem = Semaphore(4)
+                val jobs = (0 until sectionCount).map { i ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                val data = callData(
+                                    "homeFeedSection",
+                                    JSONObject().put("providerName", provider.name).put("page", 1)
+                                        .put("sectionIndex", i),
+                                )
+                                i to parseFeedSections(data, provider)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                i to emptyList<HomeSection>()
+                            }
+                        }
+                    }
+                }
+                for (job in jobs) {
+                    val (i, secs) = job.await()
+                    secs.forEach { byIndex[i] = it }
+                }
+            }
+        }
+        return (0 until sectionCount).mapNotNull { byIndex[it] }
+    }
+
+    private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
+        val arr = data.optJSONArray("sections") ?: return emptyList()
+        val out = mutableListOf<HomeSection>()
+        for (i in 0 until arr.length()) {
+            val sec = arr.optJSONObject(i) ?: continue
+            val name = sec.optString("name", "")
+            val itemsArr = sec.optJSONArray("items") ?: continue
+            val items = mutableListOf<HomeItem>()
+            for (j in 0 until itemsArr.length()) {
+                parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
+            }
+            out.add(HomeSection(name, items))
+        }
+        return out
+    }
+
+    fun parseItem(o: JSONObject?, provider: HomeProvider): HomeItem? {
+        if (o == null) return null
+        val url = o.optString("url", "")
+        val apiName = o.optString("apiName", provider.name)
+        val id = o.optString("id", "").ifBlank { "$apiName|$url" }
+        val rawType = if (o.isNull("type")) "" else o.optString("type", "")
+        val item = HomeItem(
+            id = id,
+            title = o.optString("title", ""),
+            type = mapBrowseType(rawType),
+            poster = if (o.isNull("poster")) "" else o.optString("poster", ""),
+            year = if (o.isNull("year")) "" else o.optString("year", ""),
+            rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
+            url = url,
+            apiName = apiName,
+            providerName = provider.name,
+            mainUrl = provider.mainUrl,
+        )
+        return applyHealed(item)
+    }
+
+    // ---- healed titles (Q4(i): bridged localStorage store) ----
+
+    private fun loadHealedIfNeeded() {
+        if (healedLoaded) return
+        healedLoaded = true
+        val bridge = healedBridge ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val all = bridge.readAll() ?: return@launch
+                val keys = all.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = all.optJSONObject(k) ?: continue
+                    healed[k] = HealedEntry(
+                        v.optString("t", ""),
+                        v.optString("s", ""),
+                        v.optString("ty", ""),
+                        v.optLong("at", 0),
+                    )
+                }
+                if (healed.size > HEALED_MAX) {
+                    healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
+                        .forEach { healed.remove(it.key) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** Fills a blank title/synopsis from the healed store; applies a persisted type correction. */
+    fun applyHealed(item: HomeItem): HomeItem {
+        loadHealedIfNeeded()
+        val key = "${item.providerName}|${item.url}"
+        val h = healed[key] ?: return item
+        var out = item
+        if (out.title.isBlank() && h.title.isNotBlank()) out = out.copy(title = h.title)
+        if (h.type.isNotBlank() && (h.type == "series" || h.type == "movie")) out = out.copy(type = h.type)
+        return out
+    }
+
+    fun healedSyn(item: HomeItem): String {
+        val h = healed["${item.providerName}|${item.url}"] ?: return ""
+        return h.syn
+    }
+
+    /** Persists a heal (never stores a blank over a real value — the JS merge enforces it too). */
+    fun saveHealed(item: HomeItem, syn: String = "", type: String = "") {
+        val key = "${item.providerName}|${item.url}"
+        val prev = healed[key]
+        val title = item.title.ifBlank { prev?.title ?: "" }
+        val newSyn = syn.ifBlank { prev?.syn ?: "" }
+        val newType = type.ifBlank { prev?.type ?: "" }
+        if (title.isBlank() && newSyn.isBlank() && newType.isBlank()) return
+        if (prev != null && prev.title == title && prev.syn == newSyn && prev.type == newType) return
+        healed[key] = HealedEntry(title, newSyn, newType, System.currentTimeMillis())
+        if (healed.size > HEALED_MAX) {
+            healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
+                .forEach { healed.remove(it.key) }
+        }
+        try {
+            healedBridge?.write(item.providerName, item.url, title, newSyn, newType)
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---- title store ----
+
+    private fun registerItems(items: List<HomeItem>) {
+        for (item in items) {
+            if (item.id.isBlank()) continue
+            val healedItem = applyHealed(item)
+            titles[healedItem.id] = healedItem
+            if (titles.size > TITLES_MAX) {
+                val oldest = titles.keys.firstOrNull { it != _uiState.value.details?.item?.id }
+                if (oldest != null) titles.remove(oldest)
+            }
+        }
+    }
+
+    private fun localTitlesFor(providerKey: String?): List<HomeItem> {
+        val provider = _uiState.value.providers.firstOrNull { it.key == providerKey }
+        return titles.values.filter { provider == null || it.providerName == provider.name }
+    }
+
+    // ---- navigation (hand-rolled back stack, max 50, clean pop) ----
+
+    val currentDestination: BrowseDestination?
+        get() = _uiState.value.backStack.lastOrNull()
+
+    fun navigateTo(dest: BrowseDestination) {
+        _uiState.update { state ->
+            if (state.backStack.lastOrNull() == dest) return@update state
+            val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
+            state.copy(backStack = stack)
+        }
+        when (dest) {
+            is BrowseDestination.Search -> ensureLocalTitles()
+            is BrowseDestination.ProviderSearch -> ensureLocalTitles()
+            is BrowseDestination.Details -> openDetailsData(dest.item)
+            is BrowseDestination.List -> openListData(dest)
+            is BrowseDestination.Library -> loadLibrary()
+        }
+    }
+
+    /** Pops one step; returns false when already at the root (caller exits). */
+    fun popBack(): Boolean {
+        val stack = _uiState.value.backStack
+        if (stack.size <= 1) return false
+        _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
+        val now = _uiState.value.backStack.lastOrNull()
+        if (now is BrowseDestination.Details) {
+            detailsCache[now.item.id]?.let { _uiState.update { s -> s.copy(details = it) } }
+        }
+        if (now is BrowseDestination.Library) loadLibrary()
+        return true
+    }
+
+    /** Restores a saved stack (process death); re-opens the top destination's data. */
+    fun restoreStack(stack: List<BrowseDestination>) {
+        if (stack.isEmpty()) return
+        _uiState.update { it.copy(backStack = stack.takeLast(MAX_BACK_STACK)) }
+        when (val top = stack.last()) {
+            is BrowseDestination.Search -> ensureLocalTitles()
+            is BrowseDestination.ProviderSearch -> ensureLocalTitles()
+            is BrowseDestination.Details -> openDetailsData(top.item)
+            is BrowseDestination.List -> openListData(top)
+            is BrowseDestination.Library -> loadLibrary()
+        }
+    }
+
+    fun showToast(msg: String) {
+        _uiState.update { it.copy(toast = msg) }
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toast = null) }
+    }
+
+    fun goHome() = onNavigate(BrowseNav.Go("home"))
+    fun goSettings() = onNavigate(BrowseNav.Go("settings"))
+    fun goDownloads() = onNavigate(BrowseNav.Go("downloads"))
+
+    // ---- search (global + provider; 300 ms dual debounce, token guards) ----
+
+    fun onSearchQueryChanged(query: String, providerScope: Boolean) {
+        if (providerScope) {
+            _uiState.update { it.copy(psearch = it.psearch.copy(query = query)) }
+        } else {
+            _uiState.update { it.copy(search = it.search.copy(query = query)) }
+        }
+        val job = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            runSearch(query, providerScope)
+        }
+        if (providerScope) {
+            psearchJob?.cancel()
+            psearchJob = job
+        } else {
+            searchJob?.cancel()
+            searchJob = job
+        }
+    }
+
+    /** Local grid = the title store (feed titles + previously searched titles). */
+    private fun applyLocalSearch(query: String, providerScope: Boolean): List<HomeItem> {
+        val providerKey = if (providerScope) _uiState.value.selectedKey else null
+        val pool = localTitlesFor(providerKey)
+        if (query.isBlank()) return pool
+        return pool.filter { searchMatch(query, "${it.title} ${it.providerName}") }
+    }
+
+    private fun ensureLocalTitles() {
+        val provider = selectedProvider() ?: return
+        if (titles.isNotEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                ensureFeed(provider)
+                val state = _uiState.value
+                refreshSearchGrids(state.search.query, state.psearch.query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun refreshSearchGrids(globalQ: String, psearchQ: String) {
+        val globalLocal = applyLocalSearch(globalQ, false)
+        val pLocal = applyLocalSearch(psearchQ, true)
+        _uiState.update {
+            it.copy(
+                search = it.search.copy(results = mergeSearchResults(globalLocal, it.search.results, globalQ, false)),
+                psearch = it.psearch.copy(results = mergeSearchResults(pLocal, it.psearch.results, psearchQ, true)),
+            )
+        }
+    }
+
+    /** Merges engine results (never smart-match filtered) with smart-match-filtered local titles. */
+    private fun mergeSearchResults(local: List<HomeItem>, engine: List<HomeItem>, query: String, providerScope: Boolean): List<HomeItem> {
+        if (query.isBlank()) return (engine + local).distinctBy { it.id }
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<HomeItem>()
+        for (item in engine + local) {
+            if (seen.add(item.id)) out.add(item)
+        }
+        return out
+    }
+
+    private fun runSearch(query: String, providerScope: Boolean) {
+        if (providerScope) {
+            psearchJob?.cancel()
+            psearchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, true) }
+        } else {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, false) }
+        }
+    }
+
+    private suspend fun runSearchInner(query: String, providerScope: Boolean) {
+        val tok = if (providerScope) ++psearchToken else ++searchToken
+        val provider = selectedProvider()
+        val providerKeyAtStart = _uiState.value.selectedKey
+        // Empty query restores instantly, status cleared (HTML :7839-7862).
+        if (query.isBlank()) {
+            val local = applyLocalSearch("", providerScope)
+            _uiState.update {
+                if (providerScope) it.copy(psearch = it.psearch.copy(results = local, status = null, noResult = false, loading = false))
+                else it.copy(search = it.search.copy(results = local, status = null, noResult = false, loading = false))
+            }
+            return
+        }
+        _uiState.update {
+            if (providerScope) it.copy(psearch = it.psearch.copy(loading = true))
+            else it.copy(search = it.search.copy(loading = true))
+        }
+        val local = applyLocalSearch(query, providerScope)
+        // Paint the local grid while the engine fan-out runs (no spinner over the grid).
+        _uiState.update {
+            if (providerScope) it.copy(psearch = it.psearch.copy(results = local, noResult = local.isEmpty()))
+            else it.copy(search = it.search.copy(results = local, noResult = local.isEmpty()))
+        }
+        try {
+            val params = JSONObject().put("query", query).put("page", 1)
+            if (providerScope && provider != null) params.put("providerName", provider.name)
+            val data = callData("search", params)
+            // Token guard + input guard + currentProvider !== key guard (HTML :7525-7554).
+            val curTok = if (providerScope) psearchToken else searchToken
+            if (tok != curTok) return
+            val curState = _uiState.value
+            val curQuery = if (providerScope) curState.psearch.query else curState.search.query
+            if (curQuery != query) return
+            if (providerScope && _uiState.value.selectedKey != providerKeyAtStart) return
+            val providerNames = _uiState.value.providers.map { it.name }.toSet()
+            val engineItems = mutableListOf<HomeItem>()
+            val arr = data.optJSONArray("results")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val prov = selectedProviderFor(o, provider)
+                    val item = parseItem(o, prov ?: provider ?: continue) ?: continue
+                    // OFF-provider results dropped (v2.1.11) — global scope only.
+                    if (!providerScope && providerNames.isNotEmpty() && item.apiName !in providerNames) continue
+                    engineItems.add(item)
+                }
+            }
+            registerItems(engineItems)
+            val merged = mergeSearchResults(local, engineItems, query, providerScope)
+            val partial = data.optBoolean("partial", false)
+            val failures = mutableListOf<Pair<String, String>>()
+            val failArr = data.optJSONArray("failures")
+            if (failArr != null) {
+                for (i in 0 until failArr.length()) {
+                    val o = failArr.optJSONObject(i) ?: continue
+                    failures.add(o.optString("provider", "") to o.optString("reason", ""))
+                }
+            }
+            val status = searchStatusText(data, partial, failures)
+            _uiState.update {
+                if (providerScope) {
+                    it.copy(
+                        psearch = it.psearch.copy(
+                            results = merged, loading = false, status = status,
+                            noResult = merged.isEmpty() && status == null,
+                        ),
+                    )
+                } else {
+                    it.copy(
+                        search = it.search.copy(
+                            results = merged, loading = false, status = status,
+                            noResult = merged.isEmpty() && status == null,
+                        ),
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Timeout / transport failure surfaces as the timeout status, never as "nothing found".
+            val curTok = if (providerScope) psearchToken else searchToken
+            if (tok != curTok) return
+            _uiState.update {
+                if (providerScope) it.copy(psearch = it.psearch.copy(loading = false, status = BrowseStrings.SEARCH_TIMEOUT))
+                else it.copy(search = it.search.copy(loading = false, status = BrowseStrings.SEARCH_TIMEOUT))
+            }
+        }
+    }
+
+    private fun selectedProviderFor(o: JSONObject, fallback: HomeProvider?): HomeProvider? {
+        val apiName = o.optString("apiName", "")
+        return _uiState.value.providers.firstOrNull { it.name == apiName } ?: fallback
+    }
+
+    /** Honest partial states (v1.0.17 P14-05): never show a timeout as "nothing found". */
+    private fun searchStatusText(data: JSONObject, partial: Boolean, failures: List<Pair<String, String>>): String? {
+        val perArr = data.optJSONArray("perProvider")
+        val notAttempted = mutableListOf<String>()
+        if (perArr != null) {
+            for (i in 0 until perArr.length()) {
+                val o = perArr.optJSONObject(i) ?: continue
+                if (o.optString("status", "") == "not_attempted") notAttempted.add(o.optString("provider", ""))
+            }
+        }
+        val parts = mutableListOf<String>()
+        if (notAttempted.isNotEmpty()) {
+            parts.add(BrowseStrings.notAttempted(notAttempted.size, notAttempted.joinToString(", ")))
+        }
+        val other = failures.filter { it.second != "not_attempted" }
+        if (other.isNotEmpty()) parts.add(BrowseStrings.failuresText(other))
+        if (parts.isEmpty()) return null
+        val text = parts.joinToString("; ")
+        return if (partial) BrowseStrings.PARTIAL_PREFIX + text else text
+    }
+
+    fun openPopularSearch(name: String) {
+        onSearchQueryChanged(name, providerScope = false)
+        navigateTo(BrowseDestination.Search)
+    }
+
+    // ---- details (movie + series in one screen) ----
+
+    private fun openDetailsData(item: HomeItem) {
+        val cached = detailsCache[item.id]
+        if (cached != null) {
+            _uiState.update { it.copy(details = cached, detailsLoading = false) }
+            return
+        }
+        // Instant paint from the feed item; enrich in the background.
+        val healedItem = applyHealed(item)
+        val initial = DetailsData(
+            item = healedItem,
+            syn = healedSyn(healedItem),
+            cast = emptyList(),
+            episodes = emptyList(),
+            seasonNames = emptyMap(),
+            recommendations = emptyList(),
+            genres = emptyList(),
+            trailer = null,
+            data = "",
+            // Loading label only when title or synopsis is still blank (HTML :4653-4726).
+            loading = healedItem.title.isBlank(),
+            fingerprint = fingerprintFor(healedItem, "", emptyList(), emptyList(), emptyList(), null, false),
+        )
+        _uiState.update { it.copy(details = initial, detailsLoading = healedItem.url.isNotBlank()) }
+        if (healedItem.url.isBlank()) return
+        // Resume labels need the progress rows; load them best-effort.
+        viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
+        detailsJob?.cancel()
+        detailsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData(
+                    "details",
+                    JSONObject().put("url", healedItem.url).put("providerName", healedItem.providerName),
+                )
+                if (_uiState.value.details?.item?.id != healedItem.id) return@launch
+                val parsed = parseDetails(healedItem, data)
+                // Fingerprint-skip equivalent (v1.0.28 C-F14): identical data = no re-render.
+                val prev = detailsCache[healedItem.id]
+                if (prev != null && prev.fingerprint == parsed.fingerprint) return@launch
+                detailsCache[healedItem.id] = parsed
+                _uiState.update { it.copy(details = parsed, detailsLoading = false) }
+                // Mirror warming, fire-and-forget, never blocks details (HTML :4720).
+                launch {
+                    try {
+                        val firstEpData = parsed.episodes.firstOrNull()?.data ?: ""
+                        val warmData = if (parsed.item.type == "series") firstEpData else parsed.data
+                        callData(
+                            "warmLinks",
+                            JSONObject().put("providerName", parsed.item.providerName)
+                                .put("data", warmData).put("url", parsed.item.url)
+                                .put("title", parsed.item.title),
+                        )
+                    } catch (e: Exception) {
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Honest empty state, never a loading label (HTML :4653-4726).
+                if (_uiState.value.details?.item?.id == healedItem.id) {
+                    _uiState.update { it.copy(details = initial.copy(loading = false), detailsLoading = false) }
+                }
+            }
+        }
+    }
+
+    private fun fingerprintFor(
+        item: HomeItem, syn: String, cast: List<CastMember>, episodes: List<EpisodeRow>,
+        recs: List<HomeItem>, trailer: String?, loading: Boolean,
+    ): String = listOf(
+        item.title, syn, item.rating?.toString() ?: "", item.year, item.type.uppercase(),
+        item.poster, item.mainUrl, if (trailer != null) "1" else "0",
+        cast.size.toString(), episodes.size.toString(), recs.size.toString(), loading.toString(),
+    ).joinToString("|")
+
+    private fun parseDetails(base: HomeItem, d: JSONObject): DetailsData {
+        val provider = _uiState.value.providers.firstOrNull { it.name == base.providerName }
+            ?: HomeProvider(base.providerName, "", base.providerName, "", base.mainUrl, "", false)
+        var item = base
+        val plot = d.optString("plot", "")
+        val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
+        val year = if (d.isNull("year")) base.year else d.optString("year", base.year)
+        var title = base.title
+        if (title.isBlank() && d.optString("title", "").isNotBlank()) title = d.optString("title", "")
+        item = item.copy(title = title, rating = rating, year = year)
+        val episodes = mutableListOf<EpisodeRow>()
+        val epArr = d.optJSONArray("episodes")
+        if (epArr != null) {
+            for (i in 0 until epArr.length()) {
+                val e = epArr.optJSONObject(i) ?: continue
+                episodes.add(
+                    EpisodeRow(
+                        data = e.optString("data", ""),
+                        name = e.optString("name", ""),
+                        season = if (e.isNull("season")) null else e.optInt("season"),
+                        episode = if (e.isNull("episode")) null else e.optInt("episode"),
+                        posterUrl = e.optString("posterUrl", ""),
+                        score = if (e.isNull("score")) null else e.optDouble("score").takeIf { !it.isNaN() },
+                        description = e.optString("description", ""),
+                        dub = e.optString("dub", "").ifBlank { null },
+                    ),
+                )
+            }
+        }
+        val seasonNames = mutableMapOf<Int, String>()
+        val snArr = d.optJSONArray("seasonNames")
+        if (snArr != null) {
+            for (i in 0 until snArr.length()) {
+                val s = snArr.optJSONObject(i) ?: continue
+                seasonNames[s.optInt("season", 0)] = s.optString("name", "")
+            }
+        }
+        // Type correction (v2.1.12): truth = the details episode list.
+        var correctedType = item.type
+        if (item.type == "series" && episodes.size == 1 && !hasRealEpisodes(episodes, item.title)) {
+            correctedType = "movie"
+        } else if (item.type == "movie" && hasRealEpisodes(episodes, item.title)) {
+            correctedType = "series"
+        }
+        if (correctedType != item.type) item = item.copy(type = correctedType)
+        val cast = mutableListOf<CastMember>()
+        val castArr = d.optJSONArray("cast")
+        if (castArr != null) {
+            for (i in 0 until castArr.length()) {
+                val c = castArr.optJSONObject(i) ?: continue
+                val name = c.optString("name", "")
+                if (name.isBlank()) continue
+                cast.add(CastMember(name, c.optString("image", ""), c.optString("role", "")))
+            }
+        }
+        val recs = mutableListOf<HomeItem>()
+        val recArr = d.optJSONArray("recommendations")
+        if (recArr != null) {
+            for (i in 0 until recArr.length()) {
+                parseItem(recArr.optJSONObject(i), provider)?.let { recs.add(it) }
+            }
+        }
+        registerItems(recs)
+        val genres = mutableListOf<String>()
+        val tagArr = d.optJSONArray("tags")
+        if (tagArr != null) {
+            for (i in 0 until tagArr.length()) {
+                val g = tagArr.optString(i, "").trim()
+                if (g.isNotBlank() && genres.none { it.equals(g, ignoreCase = true) }) genres.add(g)
+            }
+        }
+        val trailer = if (d.isNull("trailer")) null else d.optString("trailer", "").ifBlank { null }
+        val data = d.optString("data", "")
+        // Persist the heal + type correction the same way the WebView does.
+        saveHealed(item, plot, correctedType)
+        if (correctedType != base.type || title != base.title) {
+            titles[item.id] = item
+        }
+        val fp = fingerprintFor(item, plot, cast, episodes, recs, trailer, false)
+        return DetailsData(
+            item = item, syn = plot, cast = cast, episodes = episodes,
+            seasonNames = seasonNames, recommendations = recs, genres = genres,
+            trailer = trailer, data = data, loading = false, fingerprint = fp,
+        )
+    }
+
+    fun setDetailsSeason(sel: String) {
+        val cur = _uiState.value.details ?: return
+        _uiState.update { it.copy(details = cur.copy(seasonSel = sel)) }
+    }
+
+    /** Episodes visible for the current season filter. */
+    fun episodesForSeason(details: DetailsData): List<EpisodeRow> {
+        val sel = details.seasonSel
+        if (sel == "all") return details.episodes
+        if (sel == "other") return details.episodes.filter { it.season == null }
+        val n = sel.toIntOrNull() ?: return details.episodes
+        return details.episodes.filter { it.season == n }
+    }
+
+    /** Seasons present in the episode list (sorted numeric) + whether null-season rows exist. */
+    fun seasonOptions(details: DetailsData): List<String> {
+        val seasons = details.episodes.mapNotNull { it.season }.distinct().sorted()
+        val opts = mutableListOf<String>()
+        opts.add("all")
+        seasons.forEach { opts.add(it.toString()) }
+        if (details.episodes.any { it.season == null }) opts.add("other")
+        return opts
+    }
+
+    /** Trailer → synthetic title via the Play seam (progress never pollutes the real title). */
+    fun playTrailer() {
+        val details = _uiState.value.details ?: return
+        val trailer = details.trailer ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData(
+                    "links",
+                    JSONObject().put("url", trailer).put("providerName", details.item.providerName)
+                        .put("title", details.item.title),
+                )
+                val links = data.optJSONArray("links")
+                if (links == null || links.length() == 0) {
+                    showToast(BrowseStrings.TRAILER_FAILED)
+                    return@launch
+                }
+                val synthetic = HomeItem(
+                    id = "trailer-${details.item.id}",
+                    title = "Trailer — ${details.item.title}",
+                    type = "movie",
+                    poster = details.item.poster,
+                    year = details.item.year,
+                    rating = null,
+                    url = trailer,
+                    apiName = details.item.apiName,
+                    providerName = details.item.providerName,
+                    mainUrl = details.item.mainUrl,
+                )
+                onNavigate(BrowseNav.Play(synthetic, 0))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(BrowseStrings.TRAILER_FAILED)
+            }
+        }
+    }
+
+    /** Details Play: series pre-seeds the FIRST episode's data (HTML :8190). */
+    fun playDetails() {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        if (item.type == "series" && details.episodes.isNotEmpty()) {
+            val first = details.episodes.first()
+            val epKey = if (first.episode != null) "E${first.episode}" else ""
+            onNavigate(BrowseNav.Play(item, resumeSecFor(item, epKey), first.data.ifBlank { null }, epKey))
+        } else {
+            onNavigate(BrowseNav.Play(item, resumeSecFor(item, "")))
+        }
+    }
+
+    fun playEpisode(ep: EpisodeRow) {
+        val details = _uiState.value.details ?: return
+        val epKey = if (ep.episode != null) "E${ep.episode}" else ""
+        onNavigate(BrowseNav.Play(details.item, resumeSecFor(details.item, epKey), ep.data.ifBlank { null }, epKey))
+    }
+
+    fun playItem(item: HomeItem) {
+        onNavigate(BrowseNav.Play(item, resumeSecFor(item, "")))
+    }
+
+    fun playCw(entry: CwEntry) {
+        onNavigate(BrowseNav.PlayCw(entry))
+    }
+
+    fun playHistory(entry: HistoryEntry) {
+        val item = HomeItem(
+            id = "cw-${entry.base}",
+            title = entry.title,
+            type = if (entry.ep.isNotBlank()) "series" else "movie",
+            poster = entry.poster,
+            year = "",
+            rating = null,
+            url = entry.url,
+            apiName = entry.providerName,
+            providerName = entry.providerName,
+            mainUrl = "",
+        )
+        onNavigate(BrowseNav.Play(item, resumeSecFor(item, entry.ep)))
+    }
+
+    /** Plan-to-Watch toggle — toggleLibrary semantics (HTML :5212-5243):
+     * plantowatch → remove; any other status → plantowatch; absent → create plantowatch. */
+    fun togglePlanToWatch(item: HomeItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val entry = _uiState.value.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                } ?: findLibraryEntry(item)
+                if (entry != null) {
+                    if (entry.status == "plantowatch") {
+                        callData("librarySet", JSONObject().put("id", entry.id).put("status", "remove"))
+                        showToast(BrowseStrings.LIBRARY_REMOVED)
+                    } else {
+                        callData("librarySet", JSONObject().put("id", entry.id).put("status", "plantowatch"))
+                        showToast(BrowseStrings.LIBRARY_ADDED)
+                    }
+                } else {
+                    val data = callData(
+                        "librarySet",
+                        JSONObject().put("url", item.url).put("providerName", item.providerName)
+                            .put("status", "plantowatch").put("title", item.title)
+                            .put("type", item.type).put("poster", item.poster)
+                            .put("year", item.year).put("syn", _uiState.value.details?.syn ?: ""),
+                    )
+                    if (data.optString("status", "").isBlank()) {
+                        showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                        return@launch
+                    }
+                    showToast(BrowseStrings.LIBRARY_ADDED)
+                }
+                loadLibrary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+            }
+        }
+    }
+
+    fun isPlanToWatch(item: HomeItem): Boolean =
+        _uiState.value.library.entries.any {
+            it.url == item.url && it.providerName == item.providerName && it.status == "plantowatch"
+        }
+
+    private suspend fun findLibraryEntry(item: HomeItem): LibraryEntry? {
+        return try {
+            val data = callData("library", JSONObject())
+            parseLibrary(data).firstOrNull { it.url == item.url && it.providerName == item.providerName }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // ---- list (Movies/Series fixed + whole/section paging) ----
+
+    private fun openListData(dest: BrowseDestination.List) {
+        listJob?.cancel()
+        listJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    list = ListUiState(
+                        kind = dest.kind, providerKey = dest.providerKey,
+                        sectionIndex = dest.sectionIndex, sectionName = dest.sectionName,
+                        title = listTitleFor(dest), loading = true,
+                    ),
+                )
+            }
+            try {
+                val provider = _uiState.value.providers.firstOrNull { it.key == dest.providerKey }
+                    ?: selectedProvider()
+                if (provider == null) {
+                    _uiState.update { it.copy(list = it.list?.copy(loading = false, error = "No provider selected")) }
+                    return@launch
+                }
+                val items: List<HomeItem>
+                val isFixed: Boolean
+                when (dest.kind) {
+                    "series", "movies" -> {
+                        val sections = ensureFeed(provider)
+                        val flat = sections.flatMap { it.items }
+                        items = flat.filter { it.type == if (dest.kind == "series") "series" else "movie" }
+                        isFixed = true
+                    }
+                    "cw" -> {
+                        loadProgressRows()
+                        items = buildCwItems()
+                        isFixed = true
+                    }
+                    "trending" -> {
+                        val sections = ensureFeed(provider)
+                        val named = sections.filter { it.name.isNotBlank() }
+                        val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
+                        items = trendSec?.items ?: sections.flatMap { it.items }
+                        isFixed = false
+                    }
+                    else -> {
+                        // Numeric dynamic section index.
+                        val idx = dest.kind.toIntOrNull() ?: dest.sectionIndex
+                        val sections = ensureFeed(provider)
+                        val secName = if (idx >= 0 && idx < sections.size) sections[idx].name else ""
+                        if (secName.isNotBlank()) {
+                            _uiState.update { it.copy(list = it.list?.copy(title = secName)) }
+                        }
+                        items = if (idx >= 0 && idx < sections.size) sections[idx].items else emptyList()
+                        isFixed = false
+                    }
+                }
+                val seen = items.map { it.id }.toSet()
+                val kindIsFixed = dest.kind == "series" || dest.kind == "movies" || dest.kind == "cw"
+                _uiState.update {
+                    it.copy(
+                        list = it.list?.copy(
+                            items = items, page = 1, loading = false,
+                            exhausted = kindIsFixed || items.isEmpty(),
+                            endReason = if (kindIsFixed) "done" else "",
+                            hasNext = if (kindIsFixed) false else null,
+                        ),
+                    )
+                }
+                // Keep the seen set for the zero-new probe: store via a field, not state.
+                listSeen.clear()
+                listSeen.addAll(seen)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(list = it.list?.copy(loading = false, error = e.message ?: "Could not load list")) }
+            }
+        }
+    }
+
+    private val listSeen = mutableSetOf<String>()
+
+    private fun listTitleFor(dest: BrowseDestination.List): String = when (dest.kind) {
+        "series" -> BrowseStrings.SERIES
+        "movies" -> BrowseStrings.MOVIES
+        "cw" -> BrowseStrings.CONTINUE_WATCHING
+        "trending" -> BrowseStrings.FEATURED // real section name unknown until the feed loads
+        else -> dest.sectionName.ifBlank { BrowseStrings.FEATURED }
+    }
+
+    fun loadNextListPage() {
+        val state = _uiState.value.list ?: return
+        if (state.loading || state.loadingMore || state.exhausted) return
+        if (state.kind == "series" || state.kind == "movies" || state.kind == "cw") return
+        val nextPage = state.page + 1
+        if (nextPage > MAX_LIST_PAGES) {
+            _uiState.update { it.copy(list = state.copy(exhausted = true, endReason = "cap-pages")) }
+            return
+        }
+        val provider = _uiState.value.providers.firstOrNull { it.key == state.providerKey } ?: selectedProvider() ?: return
+        val tok = ++listToken
+        listJob?.cancel()
+        listJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(list = state.copy(loadingMore = true, error = null)) }
+            try {
+                val isSection = state.sectionIndex >= 0 && !state.sectionFallbackWhole
+                val data: JSONObject
+                var usedWholeFallback = false
+                if (isSection) {
+                    try {
+                        data = callData(
+                            "homeFeedSection",
+                            JSONObject().put("providerName", provider.name).put("page", nextPage)
+                                .put("sectionIndex", state.sectionIndex),
+                        )
+                    } catch (e: EngineError) {
+                        if (e.code != "invalid_input") throw e
+                        // Whole-feed provider: fall back to homeFeed filtered by section name.
+                        usedWholeFallback = true
+                        data = callData(
+                            "homeFeed",
+                            JSONObject().put("providerName", provider.name).put("page", nextPage),
+                        )
+                    }
+                } else {
+                    data = callData(
+                        "homeFeed",
+                        JSONObject().put("providerName", provider.name).put("page", nextPage),
+                    )
+                }
+                if (tok != listToken) return@launch
+                if (_uiState.value.list?.kind != state.kind) return@launch
+                val sections = parseFeedSections(data, provider)
+                var pageItems = sections.flatMap { it.items }
+                if (!isSection || usedWholeFallback) {
+                    if (state.kind == "trending") {
+                        // Trending takes all sections (HTML :3815-3838).
+                    } else if (state.sectionName.isNotBlank()) {
+                        pageItems = sections.filter { it.name == state.sectionName }.flatMap { it.items }
+                    }
+                }
+                registerItems(pageItems)
+                val newIds = pageItems.map { it.id }.filter { it !in listSeen }
+                val cur = _uiState.value.list ?: return@launch
+                // Stop rules, in order (HTML :3839-3932).
+                if (newIds.isEmpty()) {
+                    _uiState.update { it.copy(list = cur.copy(loadingMore = false, exhausted = true, endReason = "zero-new")) }
+                    return@launch
+                }
+                listSeen.addAll(newIds)
+                val merged = (cur.items + pageItems.filter { it.id in newIds }).distinctBy { it.id }
+                val truncated = merged.take(MAX_LIST_ITEMS)
+                val hasNext = data.optBoolean("hasNext", false)
+                val exhausted: String? = when {
+                    truncated.size >= MAX_LIST_ITEMS -> "cap-items"
+                    !hasNext -> "done"
+                    nextPage >= MAX_LIST_PAGES -> "cap-pages"
+                    else -> null
+                }
+                _uiState.update {
+                    it.copy(
+                        list = cur.copy(
+                            items = truncated, page = nextPage, loadingMore = false,
+                            hasNext = hasNext, exhausted = exhausted != null,
+                            endReason = exhausted ?: "", sectionFallbackWhole = usedWholeFallback,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (tok != listToken) return@launch
+                val code = (e as? EngineError)?.code ?: ""
+                val cur = _uiState.value.list ?: return@launch
+                if (code == "no_content") {
+                    // Provider saying "no more" — end of list, never an error loop.
+                    _uiState.update { it.copy(list = cur.copy(loadingMore = false, exhausted = true, endReason = "done")) }
+                } else {
+                    _uiState.update { it.copy(list = cur.copy(loadingMore = false, error = e.message ?: "Could not load more")) }
+                    showToast("Could not load more — try again")
+                }
+            }
+        }
+    }
+
+    fun cancelListLoad() {
+        listJob?.cancel()
+    }
+
+    // ---- library / watchlist ----
+
+    fun loadLibrary() {
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(library = it.library.copy(loading = true, error = null)) }
+            try {
+                val data = callData("library", JSONObject())
+                val entries = parseLibrary(data)
+                loadProgressRows()
+                val history = buildHistory()
+                _uiState.update {
+                    it.copy(library = it.library.copy(entries = entries, history = history, loading = false))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(library = it.library.copy(loading = false, error = e.message ?: "Could not load library")) }
+            }
+        }
+    }
+
+    private fun parseLibrary(data: JSONObject): List<LibraryEntry> {
+        val arr = data.optJSONArray("items") ?: return emptyList()
+        val out = mutableListOf<LibraryEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                LibraryEntry(
+                    id = o.optString("id", ""),
+                    title = o.optString("title", ""),
+                    type = o.optString("type", "movie"),
+                    poster = o.optString("poster", ""),
+                    year = o.optString("year", ""),
+                    syn = o.optString("syn", ""),
+                    status = o.optString("status", ""),
+                    providerName = o.optString("providerName", ""),
+                    url = o.optString("url", ""),
+                    addedAt = o.optLong("addedAt", 0),
+                    updatedAt = o.optLong("updatedAt", 0),
+                    progressSec = o.optInt("progressSec", 0),
+                    durationSec = o.optInt("durationSec", 0),
+                    progressEp = o.optString("progressEp", ""),
+                ),
+            )
+        }
+        return out
+    }
+
+    fun setLibraryFilter(filter: String) {
+        if (filter !in LIB_FILTERS) return
+        _uiState.update { it.copy(library = it.library.copy(filter = filter)) }
+    }
+
+    fun filteredLibraryEntries(): List<LibraryEntry> {
+        val filter = _uiState.value.library.filter
+        return _uiState.value.library.entries.filter { filter == "all" || it.status == filter }
+    }
+
+    /** Long-press menu membership toggle — deliberately different from togglePlanToWatch:
+     * in library under ANY status → REMOVE entirely; not in library → add as plantowatch. */
+    fun toggleLibraryMembership(entry: LibraryEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData("librarySet", JSONObject().put("id", entry.id).put("status", "remove"))
+                showToast(BrowseStrings.LIBRARY_REMOVED)
+                loadLibrary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+            }
+        }
+    }
+
+    fun addToLibraryAsPlanToWatch(item: HomeItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData(
+                    "librarySet",
+                    JSONObject().put("url", item.url).put("providerName", item.providerName)
+                        .put("status", "plantowatch").put("title", item.title)
+                        .put("type", item.type).put("poster", item.poster).put("year", item.year),
+                )
+                if (data.optString("status", "").isBlank()) {
+                    showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                    return@launch
+                }
+                showToast(BrowseStrings.LIBRARY_ADDED)
+                loadLibrary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+            }
+        }
+    }
+
+    /** Mark as watched: library → completed + completed progress markers (or row delete
+     * when no duration is known — a fabricated duration is forbidden, HTML :11599-11632). */
+    fun markWatched(entry: LibraryEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData("librarySet", JSONObject().put("id", entry.id).put("status", "completed"))
+                loadProgressRows()
+                val rows = rowsForUrl(entry.url)
+                for (row in rows) {
+                    val pos = row.optInt("posSec", 0)
+                    val dur = row.optInt("durSec", 0)
+                    if (pos <= 0) continue
+                    if (dur > 0) {
+                        callData(
+                            "progressSet",
+                            JSONObject().put("title", entry.title).put("posSec", dur).put("durSec", dur)
+                                .put("url", entry.url).put("providerName", entry.providerName)
+                                .put("ep", row.optString("ep", "")),
+                        )
+                    } else {
+                        callData(
+                            "clearProgress",
+                            JSONObject().put("title", entry.title).put("url", entry.url)
+                                .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                        )
+                    }
+                }
+                loadLibrary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("Could not mark as watched")
+            }
+        }
+    }
+
+    /** Remove from Continue Watching: deletes EVERY progress row for the item.
+     * Library is deliberately untouched (coordinator decision, HTML :11643-11652). */
+    fun removeFromContinueWatching(entry: HistoryEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadProgressRows()
+                val rows = rowsForUrl(entry.url)
+                for (row in rows) {
+                    callData(
+                        "clearProgress",
+                        JSONObject().put("title", entry.title).put("url", entry.url)
+                            .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                    )
+                }
+                // Also clear the bare base key (no ep) if no row carried it.
+                callData(
+                    "clearProgress",
+                    JSONObject().put("title", entry.title).put("url", entry.url)
+                        .put("providerName", entry.providerName).put("ep", ""),
+                )
+                loadLibrary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("Could not remove")
+            }
+        }
+    }
+
+    /** Start from beginning: awaits the clear first, then plays at 0 (HTML :11676-11700). */
+    fun playFromBeginning(entry: HistoryEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadProgressRows()
+                val rows = rowsForUrl(entry.url)
+                for (row in rows) {
+                    callData(
+                        "clearProgress",
+                        JSONObject().put("title", entry.title).put("url", entry.url)
+                            .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                    )
+                }
+                progressRows = emptyList()
+                progressLoaded = false
+            } catch (e: Exception) {
+            }
+            val item = HomeItem(
+                id = "cw-${entry.base}", title = entry.title,
+                type = if (entry.ep.isNotBlank()) "series" else "movie",
+                poster = entry.poster, year = "", rating = null, url = entry.url,
+                apiName = entry.providerName, providerName = entry.providerName, mainUrl = "",
+            )
+            onNavigate(BrowseNav.Play(item, 0))
+        }
+    }
+
+    // ---- progress / resume / CW / history ----
+
+    private suspend fun loadProgressRows() {
+        if (progressLoaded) return
+        try {
+            val data = callData("progressAll", JSONObject())
+            val rows = mutableListOf<JSONObject>()
+            val keys = data.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                data.optJSONObject(k)?.let { rows.add(it) }
+            }
+            progressRows = rows
+            progressLoaded = true
+        } catch (e: Exception) {
+            progressRows = emptyList()
+        }
+    }
+
+    fun refreshProgress() {
+        progressLoaded = false
+        viewModelScope.launch(Dispatchers.IO) {
+            loadProgressRows()
+            val history = buildHistory()
+            _uiState.update { it.copy(library = it.library.copy(history = history)) }
+        }
+    }
+
+    private fun rowsForUrl(url: String): List<JSONObject> =
+        progressRows.filter { it.optString("url", "") == url }
+
+    /** Resume rules (v1.0.4 leak): resume OFF → 0; pos ≤ 10 → 0; pos ≥ dur−30 → 0;
+     * content-keyed (url + providerName + ep), never title-keyed. */
+    fun resumeSecFor(item: HomeItem, epKey: String): Int {
+        if (!_uiState.value.resumeEnabled) return 0
+        var best = 0
+        for (p in progressRows) {
+            if (p.optString("title", "") != item.title) continue
+            if (p.optString("url", "").isNotBlank() && item.url.isNotBlank() && p.optString("url", "") != item.url) continue
+            if (p.optString("providerName", "").isNotBlank() && p.optString("providerName", "") != item.providerName) continue
+            if (epKey.isNotBlank() && p.optString("ep", "") != epKey) continue
+            val pos = p.optInt("posSec", 0)
+            val dur = p.optInt("durSec", 0)
+            if (pos <= 10) continue
+            if (dur > 0 && pos >= dur - 30) continue
+            best = maxOf(best, pos)
+        }
+        return best
+    }
+
+    /** JS cwEntries (HTML :10664-10693): furthest episode wins, most-recent first, finished excluded. */
+    private fun buildCwEntries(rows: List<JSONObject>, includeFinished: Boolean): List<CwEntry> {
+        data class Group(
+            var title: String, var url: String, var providerName: String, var poster: String,
+            var posSec: Int, var durSec: Int, var ep: String, var updatedAt: Long,
+        )
+        val groups = linkedMapOf<String, Group>()
+        for (p in rows) {
+            val title = p.optString("title", "")
+            if (title.isBlank()) continue
+            val pos = p.optInt("posSec", 0)
+            if (pos <= 0) continue
+            if (!includeFinished) {
+                if (p.optBoolean("completed", false)) continue
+                val dur = p.optInt("durSec", 0)
+                if (dur > 0 && pos >= dur - 30) continue
+            }
+            val dur = p.optInt("durSec", 0)
+            val base = p.optString("url", title)
+            val g = groups.getOrPut(base) {
+                Group(title, p.optString("url", ""), p.optString("providerName", ""), p.optString("poster", ""), 0, 0, "", 0)
+            }
+            if (pos > g.posSec) {
+                g.posSec = pos
+                g.durSec = dur
+                g.ep = p.optString("ep", "")
+                if (p.optString("poster", "").isNotBlank()) g.poster = p.optString("poster", "")
+            } else if (g.poster.isBlank()) {
+                g.poster = p.optString("poster", "")
+            }
+            g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
+            if (g.title.isBlank()) g.title = title
+        }
+        return groups.values.sortedByDescending { it.updatedAt }
+            .map {
+                CwEntry(
+                    base = it.url.ifBlank { it.title }, title = it.title, url = it.url,
+                    providerName = it.providerName, poster = it.poster, posSec = it.posSec,
+                    durSec = it.durSec, ep = it.ep, updatedAt = it.updatedAt,
+                )
+            }
+    }
+
+    private fun buildCwItems(): List<HomeItem> {
+        return buildCwEntries(progressRows, includeFinished = false).map { entry ->
+            HomeItem(
+                id = "cw-${entry.base}", title = entry.title,
+                type = if (entry.ep.isNotBlank()) "series" else "movie",
+                poster = entry.poster, year = "", rating = null, url = entry.url,
+                apiName = entry.providerName, providerName = entry.providerName, mainUrl = "",
+            )
+        }
+    }
+
+    /** Watch History: finished titles included (v1.0.19 P18-05). */
+    private fun buildHistory(): List<HistoryEntry> {
+        return buildCwEntries(progressRows, includeFinished = true).map {
+            HistoryEntry(
+                base = it.base, title = it.title, url = it.url, providerName = it.providerName,
+                poster = it.poster, posSec = it.posSec, durSec = it.durSec, ep = it.ep,
+                updatedAt = it.updatedAt,
+            )
+        }
+    }
+
+    override fun onCleared() {
+        providerJob?.cancel()
+        feedJob?.cancel()
+        searchJob?.cancel()
+        psearchJob?.cancel()
+        detailsJob?.cancel()
+        listJob?.cancel()
+        libraryJob?.cancel()
+        super.onCleared()
+    }
+}
