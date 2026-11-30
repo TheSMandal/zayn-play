@@ -821,158 +821,6 @@ body.native-video #phone{ background:transparent; }
          on the light-mode phone (.theme-light overrides). Same bokeh, tagline
          and credit in both; only the colours follow the mode. */
 
-      /* ---------- first-run setup (Zayn Play steps + Profile first) ---------- */
-      .setup{
-        position:absolute; inset:0; z-index:85; display:flex; flex-direction:column;
-        background:var(--app-bg); color:var(--app-ink);
-        transition:opacity .45s ease, visibility .45s ease;
-      }
-      .setup.hide{ opacity:0; visibility:hidden; pointer-events:none; }
-      .setup-top{ padding:46px 20px 0; flex:none; }
-      .setup-brand{ display:flex; align-items:center; gap:9px; }
-      .setup-brand .logo-mark{ width:30px; height:30px; flex:none; display:block; }
-      .setup-brand .logo-mark svg{ width:100%; height:100%; display:block; }
-      .setup-brand b{ font-family:"Montserrat","Sora",sans-serif; font-weight:900; font-size:15.5px; letter-spacing:.02em; }
-      .setup-brand b span{ color:#ff5147; }
-      .setup-brand .setup-count{ margin-left:auto; font-size:12px; font-weight:700; color:var(--app-ink-2); white-space:nowrap; }
-      .setup-bar{ height:5px; border-radius:99px; background:var(--app-panel-2); margin-top:14px; overflow:hidden; }
-      .setup-bar i{ display:block; height:100%; border-radius:99px; background:linear-gradient(90deg,var(--app-accent),var(--app-accent-2)); transition:width .3s ease; }
-      .setup-dots{ display:flex; gap:5px; margin-top:10px; }
-      .setup-dots i{ flex:1; height:3px; border-radius:99px; background:var(--app-line); display:block; }
-      .setup-dots i.done{ background:var(--app-accent); }
-      .setup-body{ flex:1; overflow-y:auto; overflow-x:hidden; scrollbar-width:none; padding:18px 20px 10px; }
-      .setup-body::-webkit-scrollbar{ display:none; }
-      .setup-step{ display:none; }
-      .setup-step.on{ display:block; }
-      /* (v2.1.7) Auth screens — design #7 "Split Screen" (user pick
-         2026-11-29, cloud/auth-pages-20.html DESIGNS[6]): brand panel
-         left (38%, red gradient #ff5147 -> #E8261C -> #b3000c, real
-         app icon app-icon.png, name + tagline), form right. Tokens
-         from the pick: --bg #14141C, --text #FFFFFF, --muted #A7A7B3,
-         --input-bg #0A0A0F, --input-bd #26262F, --btn #E8261C,
-         --btn-r / --in-r 12px, --otp-bg #0A0A0F, --otp-bd #26262F,
-         --link #E8261C; light mode flips the form side to the app's
-         light tokens (white cards, dark text) while the brand
-         gradient stays (white text on gradient, contrast 4.5+).
-         Shown only while choosing (setupEl carries .setup-choosing,
-         which hides the step counter/bar/dots and the foot: the auth
-         pages have no Next — Log in / Sign up / Verify are the only
-         way forward). No Guest anywhere (user 2026-11-29). */
-      .setup-choosing .setup-top, .setup-choosing .setup-foot{ display:none; }
-      /* (v2.1.9) Auth card vertical centering (user 2026-11-29, "eta majhe
-         thakle valo hoi"): the Split Screen card sat stuck at the top of
-         the login page with empty space below, because .setup-body was a
-         plain block container — .setup-signin's flex:1 was inert, so the
-         card was only as tall as its content. Choosing mode only (the
-         setup steps are untouched): the body becomes a flex column and
-         the card gets margin:auto 0, which centers it when it is shorter
-         than the viewport AND collapses to 0 with normal scroll when the
-         tall signup form overflows (the flex justify-content:center
-         top-clipping bug is avoided). flex:none is REQUIRED here: the
-         base .setup-signin rule carries flex:1, and a growing item eats
-         the free space before the auto margins can — proven by real
-         Chromium layout 2026-11-29 (with flex:1 the card stayed at
-         top=18px, margin 0). All four auth views, phones and desktop;
-         nothing inside the card changes. */
-      .setup-choosing .setup-body{ display:flex; flex-direction:column; }
-      .setup-choosing .setup-signin{ flex:none; margin:auto 0; }
-      .setup-signin{ position:relative; flex:1; display:flex; flex-direction:column; min-height:0; }
-      .setup-signin[hidden]{ display:none; }
-      .zp-auth-panel{ flex:1; display:flex; min-height:0; }
-      .zp-auth-panel[hidden]{ display:none; }
-      .zp-auth-split{ flex:1; display:flex; min-height:0; overflow:hidden; background:#14141C; color:#FFFFFF; border-radius:16px; border:1px solid rgba(255,255,255,.08); }
-      .zp-auth-brand{ flex:0 0 38%; background:linear-gradient(135deg,#ff5147 0%,#E8261C 50%,#b3000c 100%); color:#FFFFFF; padding:20px 12px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
-      .zp-auth-logo{ width:56px; height:56px; border-radius:15px; object-fit:cover; display:block; margin:0 auto 10px auto; }
-      .zp-auth-name{ font-size:18px; font-weight:800; line-height:1.15; }
-      .zp-auth-tag{ font-size:9px; letter-spacing:1.6px; font-weight:700; margin-top:4px; opacity:.92; }
-      .zp-auth-form{ flex:1; min-width:0; padding:20px 16px; overflow-y:auto; scrollbar-width:none; }
-      .zp-auth-form::-webkit-scrollbar{ display:none; }
-      .zp-auth-title{ font-size:17px; font-weight:800; margin:0 0 14px 0; color:#FFFFFF; text-align:left; }
-      .zp-auth-btn{ display:block; width:100%; padding:12px; border:none; border-radius:12px; font-size:15px; font-weight:700; cursor:pointer; font-family:inherit; margin-top:14px; background:#E8261C; color:#FFFFFF; }
-      .zp-auth-btn.ghost{ background:transparent; border:1px solid #26262F; color:#FFFFFF; }
-      .zp-auth-btn:disabled{ opacity:.55; cursor:default; }
-      @keyframes zp-spin{ to{ transform:rotate(360deg); } }
-      /* (v2.1.9) Immediate loading state: the Log in / Send OTP button
-         shows a spinner the instant it is tapped (the tap is acknowledged
-         in the same frame, before the OTP page opens). The OTP page's
-         "Sending code…" hint carries the same spinner while the request
-         is in flight. */
-      .zp-auth-btn.zp-auth-loading::after{ content:''; display:inline-block; width:13px; height:13px; margin-left:8px; vertical-align:-2px; border:2px solid rgba(255,255,255,.35); border-top-color:#fff; border-radius:50%; animation:zp-spin .7s linear infinite; }
-      .zp-auth-hint.sending::before{ content:''; display:inline-block; width:11px; height:11px; margin-right:6px; vertical-align:-1px; border:2px solid rgba(167,167,179,.4); border-top-color:#E8261C; border-radius:50%; animation:zp-spin .7s linear infinite; }
-      .zp-auth-switch b.disabled{ opacity:.45; pointer-events:none; }
-      .zp-auth-div{ display:flex; align-items:center; gap:10px; margin:16px 0 0 0; color:#A7A7B3; font-size:11.5px; }
-      .zp-auth-div:before, .zp-auth-div:after{ content:''; flex:1; height:1px; background:#26262F; }
-      .zp-auth-label{ display:block; font-size:13px; font-weight:700; margin:13px 0 6px 0; text-align:left; color:#FFFFFF; }
-      .zp-auth-input{ width:100%; padding:11px 13px; border-radius:12px; border:1px solid #26262F; background:#0A0A0F; color:#FFFFFF; font-size:15px; font-family:inherit; outline:none; min-width:0; }
-      .zp-auth-input:focus{ border-color:#E8261C; }
-      .zp-auth-hint{ font-size:12px; line-height:18px; color:#A7A7B3; margin:10px 0 0 0; text-align:center; }
-      .zp-auth-hint.left{ text-align:left; margin:6px 0 0 0; }
-      .zp-auth-switch{ font-size:13px; color:#A7A7B3; margin:16px 0 0 0; text-align:center; }
-      .zp-auth-switch b{ color:#E8261C; cursor:pointer; }
-      .zp-auth-err{ display:none; font-size:12.5px; line-height:1.5; color:#ff8a80; background:rgba(232,38,28,.12); border:1px solid rgba(232,38,28,.35); border-radius:10px; padding:9px 11px; margin:12px 0 0 0; text-align:left; }
-      .zp-auth-err.show{ display:block; }
-      .zp-auth-photo{ display:flex; align-items:center; gap:12px; margin-top:14px; text-align:left; width:100%; background:none; border:none; padding:0; font-family:inherit; cursor:pointer; }
-      .zp-auth-tile{ width:56px; height:56px; border-radius:50%; border:2px dashed #26262F; display:flex; align-items:center; justify-content:center; font-size:26px; color:#A7A7B3; flex:0 0 56px; background-size:cover; background-position:center; overflow:hidden; }
-      .zp-auth-tile.has-photo{ border-style:solid; border-color:#E8261C; color:transparent; }
-      .zp-auth-ptext{ font-size:14px; font-weight:600; color:#FFFFFF; }
-      .zp-auth-opt{ display:inline-block; font-size:11px; font-weight:700; color:#16A34A; border:1px solid #16A34A; border-radius:20px; padding:2px 8px; margin-left:6px; vertical-align:middle; }
-      .zp-auth-psub{ display:block; font-size:12px; font-weight:400; color:#A7A7B3; margin-top:2px; }
-      .zp-auth-premove{ display:block; font-size:12px; color:#E8261C; cursor:pointer; margin-top:6px; text-align:left; }
-      .zp-auth-sex{ display:flex; gap:8px; }
-      .zp-auth-sex span{ flex:1; text-align:center; padding:11px 0; border-radius:10px; border:1px solid #26262F; font-size:14px; font-weight:700; cursor:pointer; }
-      .zp-auth-sex span.sel{ background:#E8261C; border-color:#E8261C; color:#FFFFFF; }
-      .zp-auth-otp{ display:flex; gap:6px; margin-top:6px; }
-      .zp-auth-otp input{ flex:1; min-width:0; text-align:center; padding:10px 0; font-size:20px; font-weight:700; border-radius:10px; border:1px solid #26262F; background:#0A0A0F; color:#FFFFFF; font-family:inherit; outline:none; }
-      .zp-auth-otp input:focus{ border-color:#E8261C; }
-      .zp-auth-capbn{ font-size:12.5px; line-height:19px; color:#A7A7B3; margin:14px 0 0 0; text-align:center; }
-      /* Light mode: form side follows the app's light tokens; the
-         brand gradient is unchanged (white text on the darkened
-         gradient keeps contrast). */
-      .phone-screen.theme-light .zp-auth-split{ background:#FFFFFF; color:#14161D; border-color:#E0E2E8; }
-      .phone-screen.theme-light .zp-auth-title, .phone-screen.theme-light .zp-auth-label, .phone-screen.theme-light .zp-auth-ptext{ color:#14161D; }
-      .phone-screen.theme-light .zp-auth-form{ background:#FFFFFF; }
-      .phone-screen.theme-light .zp-auth-input{ background:#F2F3F5; border-color:#E0E2E8; color:#14161D; }
-      .phone-screen.theme-light .zp-auth-btn.ghost{ border-color:#E0E2E8; color:#14161D; }
-      .phone-screen.theme-light .zp-auth-div{ color:#6B7280; }
-      .phone-screen.theme-light .zp-auth-div:before, .phone-screen.theme-light .zp-auth-div:after{ background:#E0E2E8; }
-      .phone-screen.theme-light .zp-auth-hint, .phone-screen.theme-light .zp-auth-switch, .phone-screen.theme-light .zp-auth-psub, .phone-screen.theme-light .zp-auth-capbn{ color:#6B7280; }
-      .phone-screen.theme-light .zp-auth-tile{ border-color:#D1D5DB; color:#6B7280; }
-      .phone-screen.theme-light .zp-auth-sex span{ border-color:#E0E2E8; color:#14161D; }
-      .phone-screen.theme-light .zp-auth-otp input{ background:#F2F3F5; border-color:#E0E2E8; color:#14161D; }
-      .phone-screen.theme-light .zp-auth-err{ color:#B3261E; background:rgba(232,38,28,.08); }
-      .setup-step h2{ margin:0 0 5px; font-family:"Sora",sans-serif; font-size:21px; line-height:1.2; }
-      .setup-step .setup-sub{ margin:0 0 16px; color:var(--app-ink-2); font-size:13.5px; line-height:1.6; }
-      .prof-preview-wrap{ display:flex; flex-direction:column; align-items:center; gap:8px; margin:4px 0 16px; }
-      .prof-preview{
-        width:86px; height:86px; border-radius:50%; display:grid; place-items:center;
-        font-family:"Sora",sans-serif; font-weight:800; font-size:34px; color:#fff; line-height:1;
-        background:linear-gradient(135deg,#ff5147,#b3000c); background-size:cover; background-position:center;
-        box-shadow:0 16px 30px -10px rgba(232,38,28,.5), inset 0 1px 0 rgba(255,255,255,.4);
-        border:2.5px solid rgba(255,255,255,.25); overflow:hidden; text-align:center;
-      }
-      .prof-preview-name{ font-size:15px; font-weight:700; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .avatar-grid{ display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-bottom:14px; }
-      .avatar-opt{
-        width:48px; height:48px; min-height:48px; border-radius:50%; border:2.5px solid transparent;
-        display:grid; place-items:center; color:#fff; font-family:"Sora",sans-serif; font-weight:800; font-size:19px; line-height:1;
-        padding:0; overflow:hidden; text-align:center; background-size:cover; background-position:center;
-      }
-      .avatar-opt.on{ border-color:#fff; box-shadow:0 0 0 2.5px var(--app-accent), 0 8px 16px -6px rgba(0,0,0,.5); }
-      .upload-btn{
-        display:flex; align-items:center; justify-content:center; gap:8px; width:100%;
-        border:1.5px dashed var(--app-line); background:var(--app-panel); color:var(--app-ink);
-        border-radius:13px; padding:11px 12px; font-size:13.5px; font-weight:600; cursor:pointer; min-height:46px;
-        text-align:center; margin-bottom:14px;
-      }
-      .upload-btn svg{ width:17px; height:17px; flex:none; }
-      .upload-btn input{ display:none; }
-      .name-field label{ display:block; font-size:12.5px; font-weight:700; color:var(--app-ink-2); margin-bottom:6px; }
-      .name-field input{
-        width:100%; background:var(--app-panel-2); border:1px solid var(--app-line); border-radius:13px;
-        color:var(--app-ink); font-family:inherit; font-size:15.5px; padding:12px 14px; outline:0; min-height:48px;
-      }
-      .name-field input:focus{ border-color:var(--app-accent); }
-      .opt-list{ display:flex; flex-direction:column; gap:8px; }
       .opt-row{
         display:flex; align-items:center; gap:11px; width:100%; text-align:left;
         background:var(--app-panel); border:1.5px solid var(--app-line); color:var(--app-ink);
@@ -1002,35 +850,6 @@ body.native-video #phone{ background:transparent; }
       }
       .opt-row .install.done{ background:rgba(61,220,132,.16); color:#2fbf71; border-color:transparent; }
       .phone-screen.theme-light .opt-row .install.done{ color:#0a7a44; }
-      .layout-grid{ display:grid; grid-template-columns:repeat(3,1fr); gap:9px; }
-      .layout-opt{
-        background:var(--app-panel); border:1.5px solid var(--app-line); color:var(--app-ink);
-        border-radius:14px; padding:12px 6px 10px; font-size:13px; font-weight:700;
-        display:flex; flex-direction:column; align-items:center; gap:8px; min-height:96px;
-      }
-      .layout-opt.on{ border-color:var(--app-accent); }
-      .layout-opt .mock{ width:44px; height:58px; border-radius:7px; border:2px solid var(--app-ink-2); display:block; position:relative; flex:none; }
-      .layout-opt .mock::after{ content:""; position:absolute; left:5px; right:5px; top:7px; height:12px; border-radius:3px; background:var(--app-ink-2); opacity:.55; display:block; }
-      .layout-opt.wide .mock{ width:58px; height:40px; margin-top:9px; }
-      /* (v1.0.21) Tablet uses the same landscape mock as TV (tablets are landscape). */
-      .layout-opt.tablet .mock{ width:58px; height:40px; margin-top:9px; }
-      .setup-foot{
-        flex:none; display:flex; align-items:center; gap:9px;
-        padding:12px 16px calc(16px + env(safe-area-inset-bottom));
-        border-top:1px solid var(--app-line); background:var(--app-panel);
-      }
-      .setup-foot .sf-skip, .setup-foot .sf-back{
-        background:none; border:0; color:var(--app-ink-2); font-size:14px; font-weight:700;
-        padding:10px 8px; min-height:46px; white-space:nowrap;
-      }
-      .setup-foot .sf-back{ visibility:hidden; }
-      .setup-foot .sf-back.show{ visibility:visible; }
-      .setup-foot .sf-next{
-        flex:1; border:0; border-radius:13px; min-height:48px;
-        background:linear-gradient(90deg,var(--app-accent),var(--app-accent-2));
-        color:#fff; font-size:15.5px; font-weight:700;
-        box-shadow:0 12px 24px -10px rgba(232,38,28,.55);
-      }
 
       /* player watermark #2 (Soft Shadow) — logo wordmark in the logo's two
          colours (ZAYN white, PLAY red #ff5147), seated in the video's
@@ -1459,9 +1278,6 @@ body.native-video #phone{ background:transparent; }
       }
       .phone-screen.theme-dark .hero{ box-shadow:0 26px 44px -16px rgba(232,38,28,.22), 0 22px 38px -14px rgba(0,0,0,.65); }
       .phone-screen.theme-dark .card .poster{ box-shadow:0 14px 26px -10px rgba(0,0,0,.75); }
-      .phone-screen.theme-dark .setup{
-        background:radial-gradient(620px 280px at 85% -4%, rgba(232,38,28,.16), rgba(232,38,28,0) 60%), var(--app-bg);
-      }
       .phone-screen.theme-light{
         background:
           radial-gradient(720px 320px at 90% -6%, rgba(232,38,28,.07), rgba(232,38,28,0) 60%),
@@ -1477,17 +1293,12 @@ body.native-video #phone{ background:transparent; }
         box-shadow:0 14px 28px -14px rgba(20,25,40,.18), inset 0 1px 0 #ffffff;
       }
       .phone-screen.theme-light .hero{ box-shadow:0 22px 38px -16px rgba(20,25,40,.30); }
-      .phone-screen.theme-light .setup{
-        background:radial-gradient(620px 280px at 85% -4%, rgba(232,38,28,.07), rgba(232,38,28,0) 60%), var(--app-bg);
-      }
       .phone-screen.theme-light .player-info .meta{ color:#5d6774; }
       .phone-screen.theme-light .player-info .meta .match{ color:#0a7a44; }
       .phone-screen.theme-light .player-info .meta .star{ color:#a87400; }
       .phone-screen.theme-light .player-info .synopsis{ color:#3c4450; }
       .row-head h3{ letter-spacing:.01em; }
       .btn-play:active{ transform:scale(.985); }
-      .avatar-opt{ transition:transform .15s ease, box-shadow .15s ease; }
-      .avatar-opt.on{ transform:scale(1.07); }
       .opt-row{ transition:border-color .15s ease; }
 
       /* ---------- player beauty pass + details under the video ---------- */
@@ -1615,9 +1426,6 @@ body.native-video #phone{ background:transparent; }
     .repo-search svg{width:17px;height:17px;flex:none;opacity:.6}
     .repo-search input{flex:1;background:none;border:0;outline:0;color:inherit;font:inherit;font-size:13.5px;padding:11px 0;min-width:0}
     .repo-list{display:flex;flex-direction:column;gap:10px;padding:10px 16px 4px}
-    .setup-step .repo-list{padding:10px 0 4px;max-height:290px;overflow:auto}
-    .setup-step .repo-search{margin:12px 0 4px}
-    .setup-step .repo-add{margin:12px 0 4px}
     .repo-card{background:rgba(127,127,127,.07);border:1px solid rgba(127,127,127,.14);border-radius:14px;padding:12px}
     .repo-top{display:flex;gap:10px;align-items:flex-start}
     .repo-ava{width:38px;height:38px;border-radius:11px;color:#fff;font-weight:800;font-size:17px;display:flex;align-items:center;justify-content:center;flex:none}
@@ -2094,8 +1902,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
     .v31-prof-edit .v31-btn{ margin-top:12px; }
   /* photo crop (v2.1.2): upload -> move/zoom the frame -> live circle
      preview -> Set stages the cropped photo (saved only on Save).
-     --app-* vars (not --p-*) so the same rules work in setup, which
-     lives outside .v31-root. */
+     --app-* vars (not --p-*) so the same rules work outside .v31-root, which
+     lives. */
     .zp-crop{ margin-top:12px; }
     .zp-crop-stage{ position:relative; width:280px; height:280px; margin:0 auto; overflow:hidden; background:#000; border-radius:14px; touch-action:none; }
     .zp-crop-stage img{ position:absolute; max-width:none; -webkit-user-drag:none; user-select:none; touch-action:none; }
@@ -2336,11 +2144,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
   /* server rows */
   .v31-srv-badge{ font-size:10.5px; font-weight:800; padding:2px 8px; border-radius:999px; background:rgba(255,170,0,.18); color:#e8a100; }
   .v31-srv-badge.fast{ background:rgba(34,176,90,.16); color:#22b05a; }
-  /* setup chrome */
-    .v31-setup-bar{ height:5px; border-radius:99px; background:var(--p-panel2); overflow:hidden; margin:8px 4px 0; }
-  .v31-setup-bar i{ display:block; height:100%; width:33%; background:var(--app-accent); border-radius:99px; }
-    .v31-setup-foot{ display:flex; gap:8px; margin-top:12px; }
-  .v31-setup-foot .v31-btn{ flex:1; }
     .v31-x{
     margin-left:auto; width:32px; height:32px; border-radius:50%; flex:none; border:1px solid var(--p-line);
     background:var(--p-panel); color:var(--p-ink); display:grid; place-items:center; cursor:pointer; padding:0;
@@ -2397,223 +2200,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
 
-              <!-- first-run setup: Profile (new) + Zayn Play's 4 steps, plays after the splash -->
-              <div class="setup hide" id="setup" aria-label="First-run setup">
-                <div class="setup-top">
-                  <div class="setup-brand">
-                    <span class="logo-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="lg-setup" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5147"/><stop offset="1" stop-color="#b3000c"/></linearGradient></defs><rect x="4" y="4" width="56" height="56" rx="15" fill="url(#lg-setup)"/><g fill="#fff"><polygon points="19,13 47,13 31,41 49,41 49,53 17,53 33,25 19,25"/></g><polygon points="28.5,27.5 40,33 28.5,38.5" fill="#c4000b"/></svg></span>
-                    <b>ZAYN <span>PLAY</span></b>
-                    <span class="setup-count" data-setup-count>Step 1 of 4</span>
-                  </div>
-                  <div class="setup-bar"><i data-setup-bar style="width:25%"></i></div>
-                  <div class="setup-dots" aria-hidden="true"><i class="done"></i><i></i><i></i><i></i><i></i></div>
-                </div>
-                <div class="setup-body">
-                  <!-- (v2.1.7) Auth screens — design #7 "Split Screen"
-                       (user pick 2026-11-29, cloud/auth-pages-20.html):
-                       Welcome (Log in / Sign up) -> Login (email ->
-                       OTP) / Sign Up (form -> OTP) -> OTP (6 boxes).
-                       NO Guest anywhere (user 2026-11-29). Google
-                       sign-in stays as a secondary option on the Login
-                       panel (the Drive-sync path). Brand panel: the
-                       real app icon (app-icon.png), never a CSS tile. -->
-                  <div class="setup-signin" data-setup-signin hidden>
-                    <!-- Welcome -->
-                    <div class="zp-auth-panel" data-auth-panel="welcome">
-                      <div class="zp-auth-split">
-                        <div class="zp-auth-brand"><img class="zp-auth-logo" src="app-icon.png" alt="Zayn Play logo" /><div class="zp-auth-name">Zayn Play</div><div class="zp-auth-tag">ONE APPS EVERY UNIVERSE</div></div>
-                        <div class="zp-auth-form">
-                          <div class="zp-auth-title">Welcome to Zayn Play</div>
-                          <button class="zp-auth-btn" type="button" data-auth-go="login">Log in</button>
-                          <button class="zp-auth-btn ghost" type="button" data-auth-go="signup">Sign up</button>
-                          <p class="zp-auth-hint">Log in takes you to the login screen.<br />Sign up creates a new account.</p>
-                          <div class="zp-auth-err" data-auth-err></div>
-                        </div>
-                      </div>
-                    </div>
-                    <!-- Login -->
-                    <div class="zp-auth-panel" data-auth-panel="login" hidden>
-                      <div class="zp-auth-split">
-                        <div class="zp-auth-brand"><img class="zp-auth-logo" src="app-icon.png" alt="Zayn Play logo" /><div class="zp-auth-name">Zayn Play</div><div class="zp-auth-tag">ONE APPS EVERY UNIVERSE</div></div>
-                        <div class="zp-auth-form">
-                          <div class="zp-auth-title">Welcome back</div>
-                          <label class="zp-auth-label" for="zp-auth-login-email">Email</label>
-                          <input class="zp-auth-input" id="zp-auth-login-email" data-auth-login-email type="email" placeholder="you@example.com" autocomplete="email" />
-                          <button class="zp-auth-btn" type="button" data-auth-login-submit>Log in</button>
-                          <p class="zp-auth-switch">New here? <b data-auth-go="signup">Sign up</b></p>
-                          <p class="zp-auth-capbn">Those who haven't signed up cannot log in — no OTP will be sent to them.</p>
-                          <div class="zp-auth-err" data-auth-err></div>
-                        </div>
-                      </div>
-                    </div>
-                    <!-- Sign Up: fields in the user's exact order —
-                         photo (optional, top), name, email, mobile,
-                         sex (Male / Female only), date of birth. -->
-                    <div class="zp-auth-panel" data-auth-panel="signup" hidden>
-                      <div class="zp-auth-split">
-                        <div class="zp-auth-brand"><img class="zp-auth-logo" src="app-icon.png" alt="Zayn Play logo" /><div class="zp-auth-name">Zayn Play</div><div class="zp-auth-tag">ONE APPS EVERY UNIVERSE</div></div>
-                        <div class="zp-auth-form">
-                          <div class="zp-auth-title">Create your account</div>
-                          <button class="zp-auth-photo" type="button" data-auth-photo>
-                            <span class="zp-auth-tile" data-auth-photo-tile>+</span>
-                            <span class="zp-auth-ptext">Add photo <span class="zp-auth-opt">Optional</span><span class="zp-auth-psub">Add a photo or leave it empty</span></span>
-                          </button>
-                          <span class="zp-auth-premove" data-auth-photo-remove style="display:none">Remove photo</span>
-                          <input type="file" accept="image/*" data-auth-photo-input hidden />
-                          <label class="zp-auth-label" for="zp-auth-signup-name">Name</label>
-                          <input class="zp-auth-input" id="zp-auth-signup-name" data-auth-signup-name type="text" placeholder="Your name" autocomplete="name" maxlength="100" />
-                          <label class="zp-auth-label" for="zp-auth-signup-email">Email</label>
-                          <input class="zp-auth-input" id="zp-auth-signup-email" data-auth-signup-email type="email" placeholder="you@example.com" autocomplete="email" />
-                          <p class="zp-auth-hint left">OTP will verify this email</p>
-                          <label class="zp-auth-label" for="zp-auth-signup-mobile">Mobile number</label>
-                          <input class="zp-auth-input" id="zp-auth-signup-mobile" data-auth-signup-mobile type="tel" placeholder="+91 98765 43210" autocomplete="tel" />
-                          <label class="zp-auth-label">Sex</label>
-                          <div class="zp-auth-sex"><span class="sel" data-auth-sex="male">Male</span><span data-auth-sex="female">Female</span></div>
-                          <label class="zp-auth-label" for="zp-auth-signup-dob">Date of birth</label>
-                          <input class="zp-auth-input" id="zp-auth-signup-dob" data-auth-signup-dob type="text" placeholder="DD / MM / YYYY" inputmode="numeric" autocomplete="bday" />
-                          <button class="zp-auth-btn" type="button" data-auth-signup-submit>Send OTP</button>
-                          <p class="zp-auth-switch">Already have an account? <b data-auth-go="login">Log in</b></p>
-                          <p class="zp-auth-capbn">These details — and your photo, if you add one — will show on the Settings Profile page.</p>
-                          <div class="zp-auth-err" data-auth-err></div>
-                        </div>
-                      </div>
-                    </div>
-                    <!-- OTP -->
-                    <div class="zp-auth-panel" data-auth-panel="otp" hidden>
-                      <div class="zp-auth-split">
-                        <div class="zp-auth-brand"><img class="zp-auth-logo" src="app-icon.png" alt="Zayn Play logo" /><div class="zp-auth-name">Zayn Play</div><div class="zp-auth-tag">ONE APPS EVERY UNIVERSE</div></div>
-                        <div class="zp-auth-form">
-                          <div class="zp-auth-title">Enter verification code</div>
-                          <p class="zp-auth-hint left" data-auth-otp-hint>Code sent to you@example.com • Expires in 10 minutes</p>
-                          <div class="zp-auth-otp">
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="0" autocomplete="one-time-code" />
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="1" />
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="2" />
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="3" />
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="4" />
-                            <input type="text" inputmode="numeric" maxlength="1" data-auth-otp-digit="5" />
-                          </div>
-                          <!-- (v2.1.8) Spam-folder hint: the OTP mail lands in spam for new senders — one muted line under the code boxes. -->
-                          <p class="zp-auth-hint left" data-auth-spam-hint>No mail? Check your spam folder</p>
-                          <button class="zp-auth-btn" type="button" data-auth-verify>Verify</button>
-                          <p class="zp-auth-switch">Did not get the code? <b data-auth-resend>Resend code</b></p>
-                          <p class="zp-auth-switch"><b data-auth-go-back>&larr; Change email</b></p>
-                          <div class="zp-auth-err" data-auth-err></div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-<!-- Step 1: Profile (user's own step — Zayn Play has none) -->
-                  <div class="setup-step on" data-step-panel="0">
-                    <h2>Create your profile</h2>
-                    <p class="setup-sub">নিজের একটা প্রোফাইল বানান — নাম আর ছবি দিন। এই নাম-ছবিই হোমের উপরে আর Settings-এ দেখাবে।</p>
-                    <div class="prof-preview-wrap">
-                      <span class="prof-preview" data-prof-preview>Z</span>
-                      <span class="prof-preview-name" data-prof-preview-name>Your name</span>
-                    </div>
-                    <div class="avatar-grid" role="group" aria-label="Choose a profile picture">
-                      <button class="avatar-opt on" data-avatar data-label="Z" data-bg="linear-gradient(135deg,#ff5147,#b3000c)" style="background:linear-gradient(135deg,#ff5147,#b3000c)" aria-label="Red Z avatar">Z</button>
-                      <button class="avatar-opt" data-avatar data-label="R" data-bg="linear-gradient(135deg,#3b82f6,#1e3a8a)" style="background:linear-gradient(135deg,#3b82f6,#1e3a8a)" aria-label="Blue R avatar">R</button>
-                      <button class="avatar-opt" data-avatar data-label="A" data-bg="linear-gradient(135deg,#a855f7,#5b21b6)" style="background:linear-gradient(135deg,#a855f7,#5b21b6)" aria-label="Purple A avatar">A</button>
-                      <button class="avatar-opt" data-avatar data-label="S" data-bg="linear-gradient(135deg,#22c55e,#14532d)" style="background:linear-gradient(135deg,#22c55e,#14532d)" aria-label="Green S avatar">S</button>
-                      <button class="avatar-opt" data-avatar data-label="M" data-bg="linear-gradient(135deg,#f59e0b,#b45309)" style="background:linear-gradient(135deg,#f59e0b,#b45309)" aria-label="Amber M avatar">M</button>
-                      <button class="avatar-opt" data-avatar data-label="N" data-bg="linear-gradient(135deg,#06b6d4,#155e75)" style="background:linear-gradient(135deg,#06b6d4,#155e75)" aria-label="Cyan N avatar">N</button>
-                      <button class="avatar-opt" data-avatar data-label="K" data-bg="linear-gradient(135deg,#ec4899,#831843)" style="background:linear-gradient(135deg,#ec4899,#831843)" aria-label="Pink K avatar">K</button>
-                      <button class="avatar-opt" data-avatar data-label="T" data-bg="linear-gradient(135deg,#64748b,#0f172a)" style="background:linear-gradient(135deg,#64748b,#0f172a)" aria-label="Slate T avatar">T</button>
-                    </div>
-                    <label class="upload-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M8.5 5 10 3h4l1.5 2"/></svg>Upload your own photo<input type="file" accept="image/*" data-avatar-upload /></label>
-                    <div data-setup-crop hidden><div data-setup-crop-slot></div></div>
-                    <div class="name-field">
-                      <label for="setup-name">Your name</label>
-                      <input id="setup-name" data-profile-name type="text" placeholder="e.g. Samim" maxlength="30" autocomplete="off" />
-                    </div>
-                  </div>
-                  <!-- Step 2: Language (Zayn Play setup step 1) -->
-                  <div class="setup-step" data-step-panel="1">
-                    <h2>Language</h2>
-                    <p class="setup-sub">অ্যাপের ভাষা বাছুন — পরে Settings → General থেকে বদলানো যাবে।</p>
-                    <div class="opt-list" data-single-group>
-                      <button class="opt-row on" data-opt><span class="flag">🇬🇧</span><span>English<small>English</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇧🇩</span><span>বাংলা<small>Bengali</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>हिन्दी<small>Hindi</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>मराठी<small>Marathi</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>తెలుగు<small>Telugu</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>தமிழ்<small>Tamil</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>ગુજરાતી<small>Gujarati</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>اردو<small>Urdu</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>ಕನ್ನಡ<small>Kannada</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>ଓଡ଼ିଆ<small>Odia</small></span><span class="radio"></span></button>
-                      <button class="opt-row" data-opt><span class="flag">🇮🇳</span><span>മലയാളം<small>Malayalam</small></span><span class="radio"></span></button>
-                    </div>
-                  </div>
-                  <!-- Step 3: Extensions (Zayn Play setup step 2) -->
-                  <div class="setup-step" data-step-panel="2">
-                    <h2>Extensions</h2>
-                    <p class="setup-sub">Zayn Play Repo আগে থেকেই ইন্সটল করা আছে — এর প্রোভাইডারগুলো বাই ডিফল্ট ON থাকবে, শুধু সেগুলোই হোমে ট্যাব হয়ে আসবে। আরও থার্ড-পার্টি রিপো চাইলে নিচে যোগ করুন।</p>
-                    <div class="repo-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg><input type="search" data-repo-q="setup" placeholder="রিপো খুঁজুন… (নাম, ভাষা, প্রোভাইডার)" autocomplete="off" /></div>
-                    <div class="repo-list" data-repo-list="setup"></div>
-                    <div class="repo-add">
-                      <p class="repo-add-t">Add Repository — থার্ড-পার্টি রিপো</p>
-                      <div class="repo-add-row"><input data-repo-add="setup" type="text" placeholder="repo.json URL বা শর্টকোড" autocomplete="off" /><button data-repo-add-btn="setup">Add</button></div>
-                      <p class="repo-err" data-repo-err="setup" hidden></p>
-                    </div>
-                    <div class="repo-add site-add">
-                      <p class="repo-add-t">Add Site — কাস্টম সাইট</p>
-                      <p class="site-add-sub">Zayn Play-এর মতো: একটি প্রোভাইডার বেছে সাইটের নাম + URL দিন — নতুন সাইটটি আলাদা নামে প্রোভাইডার লিস্টে আর হোমের ট্যাবে নিজের ফিডসহ আসবে।</p>
-                      <label class="site-lab">Provider</label>
-                      <select data-site-prov></select>
-                      <label class="site-lab">Site name</label>
-                      <input data-site-name type="text" placeholder="যেমন: MovieBox Pro" autocomplete="off" />
-                      <label class="site-lab">Site URL</label>
-                      <input data-site-url type="url" placeholder="https://example.com" autocomplete="off" />
-                      <label class="site-lab">Language</label>
-                      <select data-site-lang><option>English</option><option>Bengali</option><option>Hindi</option><option>Marathi</option><option>Telugu</option><option>Tamil</option><option>Gujarati</option><option>Urdu</option><option>Kannada</option><option>Odia</option><option>Malayalam</option></select>
-                      <button class="site-add-btn" data-site-add>Add Site</button>
-                      <p class="repo-err" data-site-err hidden></p>
-                    </div>
-                  </div>
-                  <!-- Step 4: Media (Zayn Play setup step 3) -->
-                  <div class="setup-step" data-step-panel="3" data-media-panel>
-                    <h2>Preferred Media</h2>
-                    <p class="setup-sub">কী ধরনের কনটেন্ট বেশি দেখতে চান — NSFW ছাড়া বাকি সব ডিফল্টে অন থাকে (Zayn Play-এ যেমন)।</p>
-                                        <div class="opt-list">
-                      <button class="opt-row on" data-opt data-media="Movie"><span>Movie</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="AnimeMovie"><span>Anime Movie</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="TvSeries"><span>TV Series</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Cartoon"><span>Cartoon</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Anime"><span>Anime</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="OVA"><span>OVA</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Torrent"><span>Torrent</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Documentary"><span>Documentary</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="AsianDrama"><span>Asian Drama</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Live"><span>Live TV</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row" data-opt data-media="NSFW"><span>NSFW<small>শুধু সাপোর্টেড এক্সটেনশনে</small></span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Others"><span>Others</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Music"><span>Music</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="AudioBook"><span>Audio Book</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="CustomMedia"><span>Custom Media</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Audio"><span>Audio</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Podcast"><span>Podcast</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                      <button class="opt-row on" data-opt data-media="Video"><span>Video</span><span class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="m5 13 4.5 4.5L19 8"/></svg></span></button>
-                    </div>
-                  </div>
-                  <!-- Step 5: Layout (Zayn Play setup step 4) -->
-                  <div class="setup-step" data-step-panel="4">
-                    <h2>App Layout</h2>
-                    <p class="setup-sub">অ্যাপের লেআউট বাছুন — Next চাপলেই সেটআপ শেষ, সোজা হোমে।</p>
-                    <div class="layout-grid" data-single-group>
-                      <button class="layout-opt on" data-opt data-layout="phone"><span class="mock"></span>Phone</button>
-                      <button class="layout-opt tablet" data-opt data-layout="tablet"><span class="mock"></span>Tablet</button>
-                      <button class="layout-opt wide" data-opt data-layout="tv"><span class="mock"></span>TV</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="setup-foot">
-                  <button class="sf-skip" data-setup-skip>Skip</button>
-                  <button class="sf-back" data-setup-back>Back</button>
-                  <button class="sf-next" data-setup-next>Next</button>
-                </div>
-              </div>
+
               <div class="statusbar">
                 <span>9:41</span>
                 <span class="sicons">
@@ -2627,35 +2214,18 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                 <!-- ============ HOME ============ -->
                 <section class="screen" id="scr-home" aria-label="Home">
                   <script>
-                    /* FIX 7 — first-paint setup gate: the boot JS at the end of
-                       this file runs ~1s after first paint on a phone, so Home
-                       (the markup default) flashed before Setup on fresh
-                       installs. This tiny script runs during parsing, before
-                       any paint, and shows the right first screen: Setup on
-                       a fresh install, Home once setup is done. The boot code
-                       re-runs the same decision, so this only fixes timing. */
+                    /* FIX 7 — first-paint gate (Phase 5A): the boot JS at the end of
+                       this file runs ~1s after first paint on a phone, so
+                       this tiny script runs during parsing, before any
+                       paint. The legacy overlay is gone: the WebView
+                       always boots to Home underneath, and MainActivity
+                       shows the native Compose Login on top when the user
+                       is signed out. Signed-in or not, Home is the first
+                       paint — no login flash, no blank screen. */
                     (function(){
                       try{
-                        var done = false;
-                        try { done = localStorage.getItem('zayn-setup-done') === '1'; } catch (e) {}
                         var home = document.getElementById('scr-home');
-                        var setup = document.getElementById('setup');
-                        if (/[?&]bootsplash=0/.test(location.search)) {
-                          /* (v2.1.5) Login first, pre-paint: a signed-out
-                             user gets the setup overlay (the login page)
-                             instead of Home flashing first — the boot JS
-                             below then picks the sign-in panel. Signed-in
-                             + setup done goes straight Home. */
-                          /* (v2.1.12) Cloud hint: a cloud-OTP user never
-                             has the Drive-era flags, so the gate also reads
-                             zayn-cloud-signed-in (persisted on cloud
-                             sign-in / restore / boot confirm, cleared on
-                             sign-out / 401). */
-                          var _signedInPP = false;
-                          try { _signedInPP = localStorage.getItem('zayn-cloud-signed-in') === '1'; } catch (e) {}
-                          if (_signedInPP) { if (home) home.classList.add('on'); }
-                          else if (setup) { setup.classList.remove('hide'); }
-                        } else if (home) { home.classList.add('on'); }
+                        if (home) home.classList.add('on');
                       }catch(e){}
                     })();
                   </script>
@@ -5899,30 +5469,53 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
               if (_pcn) setPrimaryColor(_pcn);
             }
             if (set && set.appLang && typeof window.ZP_setAppLang === 'function') window.ZP_setAppLang(set.appLang);
-            /* (v2.1.8) Setup Language step removed: a fresh user never
-               picks a language, so default it from the device locale
-               when supported, else English. Runs ONCE per boot and
-               only while setup was never completed — an existing
-               user's stored language is never overridden, and a
-               cloud restore (which re-runs this function) wins: it
-               applies the backup's own appLang above, and the
-               signed-in check below blocks re-applying the device
-               default over it. */
+            /* (Phase 5A, D-9/D-3) Device-locale default: applies ONLY when
+               (i) the user is not signed in, (ii) the legacy first-run
+               flag is absent or not '1' (an upgrade user who completed
+               the old first-run flow never re-runs this), and (iii) the
+               one-time marker below is absent. After the decision the
+               marker is set, so the gate runs once per first run and
+               never overrides a stored language. The legacy flag is
+               deleted here, once, in the same block that reads it — it
+               is never read again anywhere. */
             try{
               if (!_zpDeviceLangDone){
                 _zpDeviceLangDone = true;
+                /* (Phase 5A fix) The one-time marker MUST be read, not
+                   just written: without this read the gate re-ran on
+                   every signed-out boot and re-applied the device
+                   locale, clobbering a language the user had since
+                   chosen in Settings. Marker present = gate already
+                   ran once = never touch the language again. */
+                var _lm8 = false;
+                try{ _lm8 = localStorage.getItem('zayn-lang-boot-applied') === '1'; }catch(e){}
+                if (!_lm8){
                 var _sd8 = false;
                 try{ _sd8 = localStorage.getItem('zayn-setup-done') === '1'; }catch(e){}
                 var _cl8 = false;
                 try{ _cl8 = !!(typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD.status && ZP_CLOUD.status.signedIn); }catch(e){}
-                if (!_sd8 && !_cl8 && typeof window.ZP_setAppLang === 'function'){
+                var _langDecided = false;
+                if (_sd8){
+                  /* Legacy first-run completed: keep the stored language
+                     forever. Decided, so this never re-runs after the
+                     flag below is deleted. */
+                  _langDecided = true;
+                } else if (!_cl8 && typeof window.ZP_setAppLang === 'function'){
                   var _dl = '';
                   try{ _dl = String((typeof navigator !== 'undefined' && (navigator.language || (navigator.languages && navigator.languages[0]))) || ''); }catch(e){}
                   var _dc = _dl ? _dl.toLowerCase().split(/[-_]/)[0] : '';
                   var _dm = {en:'English',bn:'Bengali',hi:'Hindi',mr:'Marathi',te:'Telugu',ta:'Tamil',gu:'Gujarati',ur:'Urdu',kn:'Kannada',or:'Odia',ml:'Malayalam'};
                   var _dn = _dm[_dc] || 'English';
                   if (_dn !== 'English') window.ZP_setAppLang(_dn);
+                  _langDecided = true;
                 }
+                /* Signed in and never completed: decide on a later
+                   (signed-out) boot — the marker stays unset. */
+                if (_langDecided){
+                  try{ localStorage.setItem('zayn-lang-boot-applied', '1'); }catch(e){}
+                  try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
+                }
+                } /* !_lm8 */
               }
             }catch(e){}
           }catch(e){}
@@ -5965,7 +5558,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           /* render() lives inside the v31 IIFE — re-render through its hook. */
           if (typeof window !== 'undefined' && typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
           /* (v2.1.2) The stored photo lands on the home avatar on every
-             settings overlay (boot, restore, reopen) — not just setup. */
+             settings overlay (boot, restore, reopen). */
           if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
           syncPBFromSettings(set);
         }catch(e){}
@@ -5996,20 +5589,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         try{ if (typeof zpCloudIsSignedIn === 'function' && zpCloudIsSignedIn()) return true; }catch(e){}
         return false;
       }
-      /* After a restore, skip the setup flow when it has not run yet:
-         flag set, overlay hidden, straight to Home. A no-op when setup
-         is already done. */
-      function zpApplyRestoredAndSkipSetup(){
-        try{
-          if (typeof setupDone !== 'undefined' && setupDone) return;
-          try{ if (localStorage.getItem('zayn-setup-done') === '1') return; }catch(e){}
-          setupDone = true;
-          try{ localStorage.setItem('zayn-setup-done', '1'); }catch(e){}
-          if (typeof setupEl !== 'undefined' && setupEl) setupEl.classList.add('hide');
-          if (typeof hideSplashInstant === 'function') hideSplashInstant();
-          go('home');
-        }catch(e){}
-      }
 
       /* ---- (v2.1.7) Zayn Play cloud — OTP auth + sync (Cloudflare
          Worker + D1). The token NEVER enters JS: native cloudHttp
@@ -6032,11 +5611,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            a restored-or-uploaded-after-404 outcome. _lastRestore records
            the last successful restore (empty snapshot? had a sync?). */
         _restoreFailed: false, _restoreResolved: false, _lastRestore: null, _bootSettingsLanded: false, _bootSettingsFailed: false,
-        /* Auth UI state: which panel the OTP came from (login/signup),
-           the email the code went to, and the signup form (kept for
-           Resend — the Worker re-validates the five fields on every
-           signup OTP request). photo = downscaled data URL or ''. */
-        auth: { panel: 'welcome', from: 'login', purpose: '', email: '', signup: null, photo: '' }
       };
       /* (v2.1.12) Cloud sign-in hint: the synchronous, parse-time
          signal for "cloud signed in" (mirrors the Drive hint). Set on
@@ -6228,7 +5802,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             }).catch(function(){}).then(function(){
               if (typeof rebuildCatalog === 'function') rebuildCatalog();
               if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-              if (typeof zpApplyRestoredAndSkipSetup === 'function') zpApplyRestoredAndSkipSetup();
+              /* (Phase 5A, R-11.4) Restore lands on Home directly — this
+                 is the navigation the deleted helper used to perform. */
+              if (typeof go === 'function') go('home');
               ZP_CLOUD._restoreFailed = false; ZP_CLOUD._restoreResolved = true;
               ZP_CLOUD._lastRestore = { empty: _snapEmpty, hadSync: _hadSync, provCount: _snapProv, repoCount: _snapRepos };
               try{ if (typeof zpCloudSetHint === 'function') zpCloudSetHint(); }catch(e){}
@@ -6611,306 +6187,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       window.zpProvKeyFor = zpProvKeyFor;
       window.zpProvKeysFor = zpProvKeysFor;
 
-      /* ---- (v2.1.7) Auth screens (Split Screen) ---- */
-      function zpAuthPanelEl(name){
-        try{ return setupEl.querySelector('[data-auth-panel="' + name + '"]'); }catch(e){ return null; }
-      }
-      function zpAuthShow(panel){
-        try{
-          var panels = setupEl.querySelectorAll('[data-auth-panel]');
-          for (var i = 0; i < panels.length; i++) panels[i].hidden = (panels[i].getAttribute('data-auth-panel') !== panel);
-          ZP_CLOUD.auth.panel = panel;
-          zpAuthErr('');
-        }catch(e){}
-      }
-      function zpAuthErr(msg){
-        try{
-          var cur = zpAuthPanelEl(ZP_CLOUD.auth.panel);
-          var el = cur ? cur.querySelector('[data-auth-err]') : null;
-          if (!el) return;
-          el.textContent = msg || '';
-          el.classList.toggle('show', !!msg);
-        }catch(e){}
-      }
-      function zpAuthBusy(b){
-        try{
-          var cur = zpAuthPanelEl(ZP_CLOUD.auth.panel);
-          if (!cur) return;
-          var btns = cur.querySelectorAll('button');
-          for (var i = 0; i < btns.length; i++) btns[i].disabled = !!b;
-        }catch(e){}
-      }
-      function zpAuthVal(sel){
-        try{ var el = setupEl.querySelector(sel); return el ? String(el.value || '').trim() : ''; }catch(e){ return ''; }
-      }
-      /* Client-side validation mirrors the Worker exactly
-         (worker.js isValidEmail / isValidMobileNumber /
-         isValidBirthDate / validateSignupProfile), so a bad field is
-         caught before any OTP is requested — the server re-validates
-         anyway; the messages below are the honest client wording. */
-      function zpAuthValidEmail(e){ return e.length > 0 && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e); }
-      function zpAuthValidMobile(m){
-        if (!/^\+?[0-9][0-9\s-]*$/.test(m)) return false;
-        var d = m.replace(/\D/g, '');
-        return d.length >= 7 && d.length <= 15;
-      }
-      function zpAuthDobToIso(raw){
-        var m = /^(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})$/.exec(raw || '');
-        if (!m) return '';
-        var dd = ('0' + m[1]).slice(-2), mm = ('0' + m[2]).slice(-2), yy = m[3];
-        var iso = yy + '-' + mm + '-' + dd;
-        var y = +yy, mo = +mm, d = +dd;
-        if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
-        var dt = new Date(Date.UTC(y, mo - 1, d));
-        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return '';
-        var now = new Date();
-        var today = now.getUTCFullYear() + '-' + ('0' + (now.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + now.getUTCDate()).slice(-2);
-        if (iso > today) return '';
-        return iso;
-      }
-      function zpAuthOtpCode(){
-        try{
-          var digits = setupEl.querySelectorAll('[data-auth-otp-digit]');
-          var code = '';
-          for (var i = 0; i < digits.length; i++) code += (digits[i].value || '');
-          return code;
-        }catch(e){ return ''; }
-      }
-      function zpAuthSetOtpHint(){
-        try{
-          var hint = setupEl.querySelector('[data-auth-otp-hint]');
-          if (hint) hint.textContent = 'Code sent to ' + ZP_CLOUD.auth.email + ' • Expires in 10 minutes';
-        }catch(e){}
-      }
-      /* Map a Worker error body to the honest on-screen wording.
-         404 login = account not found (NO OTP was sent); 409 signup
-         = account exists (NO OTP was sent); 429 = too many requests;
-         400 = the named field is invalid; anything else = the
-         server's own message, or a connection error. */
-      function zpAuthReqErr(res, err){
-        if (err) return engineErrText(err);
-        var j = (res && res.json) || {};
-        var code = j.error || '';
-        var msg = j.message || '';
-        if (res && res.status === 404) return 'Account not found — please sign up first.';
-        if (res && res.status === 409) return 'An account already exists for this email — please log in instead.';
-        if (res && res.status === 429) return msg || 'Too many code requests. Please try again later.';
-        if (code === 'account_banned' || (res && res.status === 403)) return 'This account has been banned — please contact Zayn Play support.';
-        if (code === 'invalid_name') return 'Please enter your name.';
-        if (code === 'invalid_mobile_number') return 'Please enter a valid mobile number.';
-        if (code === 'invalid_sex') return 'Please choose Male or Female.';
-        if (code === 'invalid_birth_date') return 'Please enter a valid date of birth (DD / MM / YYYY).';
-        if (code === 'invalid_email' || code === 'invalid_input') return msg || 'Please check the email address.';
-        if (msg) return msg;
-        return 'Could not reach the Zayn Play server — check your connection and try again.';
-      }
-      /* (v2.1.9) OTP sending state on the OTP page itself: 'sending'
-         (hint + spinner, Verify disabled, Resend disabled), 'sent' (the
-         "Code sent to …" hint, Verify + Resend enabled, spam hint shown),
-         'failed' (muted "Code could not be sent" hint + the honest
-         per-cause error + Retry via Resend, Verify stays disabled —
-         no code was sent). The spam hint shows only once a code was
-         actually sent. */
-      function zpAuthOtpState(state, msg){
-        try{
-          var hint = setupEl.querySelector('[data-auth-otp-hint]');
-          var spam = setupEl.querySelector('[data-auth-spam-hint]');
-          var verify = setupEl.querySelector('[data-auth-verify]');
-          var resend = setupEl.querySelector('[data-auth-resend]');
-          if (state === 'sending'){
-            ZP_CLOUD.auth.otpSending = true;
-            if (hint){ hint.textContent = 'Sending code…'; hint.classList.add('sending'); }
-            if (spam) spam.hidden = true;
-            if (verify) verify.disabled = true;
-            if (resend){ resend.setAttribute('aria-disabled', 'true'); resend.classList.add('disabled'); }
-          } else if (state === 'sent'){
-            ZP_CLOUD.auth.otpSending = false;
-            if (hint) hint.classList.remove('sending');
-            zpAuthSetOtpHint();
-            if (spam) spam.hidden = false;
-            if (verify) verify.disabled = false;
-            if (resend){ resend.removeAttribute('aria-disabled'); resend.classList.remove('disabled'); }
-          } else { /* failed */
-            ZP_CLOUD.auth.otpSending = false;
-            if (hint){ hint.classList.remove('sending'); hint.textContent = 'Code could not be sent'; }
-            if (spam) spam.hidden = true;
-            if (verify) verify.disabled = true;
-            if (resend){ resend.removeAttribute('aria-disabled'); resend.classList.remove('disabled'); }
-            zpAuthErr(msg || '');
-          }
-        }catch(e){}
-      }
-      /* (v2.1.9) Instant OTP page (user 2026-11-29, "otp deyar page to
-         instant khulte hobe"): the OTP page opens the instant the user
-         taps Log in / Send OTP — after client-side validation only — and
-         the OTP request fires in the background. The old flow waited for
-         the round trip before showing the page, so a stalling request
-         (OkHttp read timeout 60 s + silent retry, or a slow Gmail send
-         server-side) left a frozen screen with no feedback for up to
-         ~60 s — measured tap→OTP-page 10,022 ms with a 10 s stubbed
-         response on the old code, and the logout→login cycle showed the
-         same frozen screen (the cycle itself is sound: handler fires,
-         no flag blocks it — see the (v2.1.9) diagnostic). A second tap
-         while a request is in flight is ignored. */
-      function zpAuthRequestOtp(){
-        if (ZP_CLOUD.auth.otpSending) return Promise.resolve(false);
-        var purpose = ZP_CLOUD.auth.purpose;
-        var email = ZP_CLOUD.auth.email;
-        var body = { email: email, purpose: purpose };
-        if (purpose === 'signup' && ZP_CLOUD.auth.signup){
-          var s = ZP_CLOUD.auth.signup;
-          body.name = s.name; body.mobile_number = s.mobile; body.sex = s.sex; body.birth_date = s.birthDate;
-        }
-        ZP_CLOUD.auth.from = purpose;
-        zpAuthShow('otp');
-        zpAuthOtpState('sending');
-        return zpCloudHttp('/auth/otp/request', 'POST', body, false).then(function(res){
-          if (res && res.status === 200){
-            zpAuthOtpState('sent');
-            zpAuthSubmitLoaded('[data-auth-login-submit]'); zpAuthSubmitLoaded('[data-auth-signup-submit]');
-            return true;
-          }
-          zpAuthOtpState('failed', zpAuthReqErr(res, null));
-          zpAuthSubmitLoaded('[data-auth-login-submit]'); zpAuthSubmitLoaded('[data-auth-signup-submit]');
-          return false;
-        }).catch(function(e){
-          zpAuthOtpState('failed', zpAuthReqErr(null, e));
-          zpAuthSubmitLoaded('[data-auth-login-submit]'); zpAuthSubmitLoaded('[data-auth-signup-submit]');
-          return false;
-        });
-      }
-      /* (v2.1.9) Immediate loading state on the tapped submit button:
-         disabled + spinner class in the same frame as the tap, so a
-         double-tap cannot fire twice and the tap is visibly acknowledged
-         even before the OTP page paints. Cleared when the request lands
-         (zpAuthOtpState sent/failed), so going back re-enables it. */
-      function zpAuthSubmitLoading(sel){
-        try{ var b = setupEl.querySelector(sel); if (b){ b.disabled = true; b.classList.add('zp-auth-loading'); } }catch(e){}
-      }
-      function zpAuthSubmitLoaded(sel){
-        try{ var b = setupEl.querySelector(sel); if (b){ b.disabled = false; b.classList.remove('zp-auth-loading'); } }catch(e){}
-      }
-      function zpAuthSubmitLogin(){
-        var email = zpAuthVal('[data-auth-login-email]');
-        if (!zpAuthValidEmail(email)){ zpAuthErr('Please enter a valid email address.'); return; }
-        ZP_CLOUD.auth.purpose = 'login';
-        ZP_CLOUD.auth.email = email.toLowerCase();
-        ZP_CLOUD.auth.signup = null;
-        zpAuthSubmitLoading('[data-auth-login-submit]');
-        zpAuthRequestOtp();
-      }
-      function zpAuthSubmitSignup(){
-        var name = zpAuthVal('[data-auth-signup-name]');
-        var email = zpAuthVal('[data-auth-signup-email]');
-        var mobile = zpAuthVal('[data-auth-signup-mobile]');
-        var dobRaw = zpAuthVal('[data-auth-signup-dob]');
-        var sexEl = null;
-        try{ sexEl = setupEl.querySelector('.zp-auth-sex span.sel'); }catch(e){}
-        var sex = sexEl ? sexEl.getAttribute('data-auth-sex') : 'male';
-        if (!name){ zpAuthErr('Please enter your name.'); return; }
-        if (name.length > 100){ zpAuthErr('Please enter a shorter name (100 characters or fewer).'); return; }
-        if (!zpAuthValidEmail(email)){ zpAuthErr('Please enter a valid email address.'); return; }
-        if (!zpAuthValidMobile(mobile)){ zpAuthErr('Please enter a valid mobile number.'); return; }
-        var dob = zpAuthDobToIso(dobRaw);
-        if (!dob){ zpAuthErr('Please enter a valid date of birth (DD / MM / YYYY).'); return; }
-        ZP_CLOUD.auth.purpose = 'signup';
-        ZP_CLOUD.auth.email = email.toLowerCase();
-        ZP_CLOUD.auth.signup = { name: name, mobile: mobile, sex: (sex === 'female' ? 'female' : 'male'), birthDate: dob };
-        zpAuthSubmitLoading('[data-auth-signup-submit]');
-        zpAuthRequestOtp();
-      }
-      function zpAuthSubmitVerify(){
-        var code = zpAuthOtpCode();
-        if (!/^\d{6}$/.test(code)){ zpAuthErr('Please enter the 6-digit code.'); return; }
-        zpAuthBusy(true);
-        zpAuthErr('');
-        zpCloudHttp('/auth/otp/verify', 'POST', { email: ZP_CLOUD.auth.email, code: code }, false).then(function(res){
-          zpAuthBusy(false);
-          var j = (res && res.json) || {};
-          if (res && res.status === 200 && j.user){
-            zpCloudSignInSuccess(j.user);
-            return;
-          }
-          if (res && res.status === 401) zpAuthErr(j.message || 'The code is incorrect or has expired.');
-          else if (res && res.status === 429) zpAuthErr(j.message || 'Too many incorrect attempts. Please request a new code.');
-          else zpAuthErr(zpAuthReqErr(res, null));
-        }).catch(function(e){
-          zpAuthBusy(false);
-          zpAuthErr(zpAuthReqErr(null, e));
-        });
-      }
-      /* After a successful verify: apply the account profile, persist
-         the signup photo locally (never sent to the server — no R2),
-         then restore-or-upload. Restored backup -> straight home
-         (setup skipped); no backup -> the 4 setup steps (profile
-         skipped — the profile already comes from the account);
-         sync failure -> honest toast, setup still opens for a new
-         user (the account is signed in; sync retries through the
-         auto-backup), home for a returning user. */
-      function zpCloudSignInSuccess(user){
-        if (ZP_CLOUD.signingIn) return;
-        ZP_CLOUD.signingIn = true;
-        zpCloudApplyUser(user);
-        /* Signup photo: local only. A picked photo is stored as the
-           profile photo (manual source, so a later Google-photo fetch
-           never overwrites it); with no photo nothing changes. */
-        try{
-          var _ph = ZP_CLOUD.auth.photo || '';
-          /* (v2.1.12) Signup photo is capped at 200k like every other
-             persist site (EngineStore validator); an over-cap photo is
-             dropped, never staged raw. */
-          if (_ph && _ph.length > 200000){ try{ console.log('[cloud] signup photo over 200k — dropped'); }catch(e){} _ph = ''; }
-          if (_ph && ZP_CLOUD.auth.purpose === 'signup'){
-            enginePersistSetting('profilePhoto', _ph);
-            enginePersistSetting('profilePhotoSource', 'manual');
-            zpApplyToInstances(function(inst){ inst.set.profilePhoto = _ph; inst.set.profilePhotoSource = 'manual'; });
-            if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
-          }
-        }catch(e){}
-        /* (v2.1.12) The cloud sign-in hint stands from here on
-           (until sign-out / 401). */
-        try{ if (typeof zpCloudSetHint === 'function') zpCloudSetHint(); }catch(e){}
-        zpCloudRestoreOrUpload().then(function(r){
-          ZP_CLOUD.signingIn = false;
-          /* (v2.1.11) The sign-in restore just landed (or there was no
-             backup) — apply the LOCAL default-ON rule now. The restore
-             wrote the user's saved toggles to the bridge first, so
-             first-sight ON respects them. */
-          try{ if (typeof zpProvApply === 'function') zpProvApply(); }catch(e){}
-          /* (v2.1.11) The verify payload SHOULD carry the account
-             profile, but re-fetch the authoritative /me so the Profile
-             page's Mobile/Sex/DOB rows actually fill in. */
-          try{ if (typeof zpCloudFetchMe === 'function') zpCloudFetchMe(); }catch(e){}
-          ZP_CLOUD.auth.photo = '';
-          if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-          if (r && r.restored){
-            var _lr2 = (typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD._lastRestore) || {};
-            if (_lr2.empty && _lr2.hadSync){ toast('Signed in as ' + (user.email || ZP_CLOUD.auth.email) + ' — ' + zpTr('ব্যাকআপ ফিরিয়ে আনা হয়েছে, কিন্তু সেটি খালি ছিল')); return; }
-            toast('Signed in as ' + (user.email || ZP_CLOUD.auth.email) + ' — your backup was restored ✓');
-            return;
-          }
-          if (ZP_CLOUD.lastSyncError && ZP_CLOUD.lastSyncError.indexOf('session expired') !== -1){
-            zpCloudSessionExpired();
-            return;
-          }
-          if (r && r.uploaded) toast('Signed in as ' + (user.email || ZP_CLOUD.auth.email) + ' — sync is on ✓');
-          else if (ZP_CLOUD.lastSyncError) toast('Signed in as ' + (user.email || ZP_CLOUD.auth.email) + ' — sync failed: ' + ZP_CLOUD.lastSyncError);
-          else { try{ console.log('[cloud] sign-in restore failed reason=' + (ZP_CLOUD.lastSyncError || 'no-result-no-error')); }catch(e){} toast('Signed in as ' + (user.email || ZP_CLOUD.auth.email) + ' — sync failed: ' + (ZP_CLOUD.lastSyncError || 'restore returned no result and no error (see logcat)')); }
-          /* (v2.1.8) Cloud auto-sync fix: a failed restore-or-upload
-             retries inside the same minute (20 s, 50 s) instead of
-             silently giving up. Session-expired already returned above;
-             a success (restored/uploaded) already returned above. */
-          if (!r && typeof zpCloudRetrySync === 'function') zpCloudRetrySync();
-          /* (v2.1.8) Setup flow REMOVED (user 2026-11-29): after login
-             or signup go straight home — no Language/Extensions/Media/
-             Layout steps for anyone, new or returning. The helper sets
-             the setup-done flag (first run) and hides setup + goes
-             home; the explicit hide+home covers the already-done case
-             (the helper returns early then). */
-          try{ if (typeof zpApplyRestoredAndSkipSetup === 'function') zpApplyRestoredAndSkipSetup(); }catch(e){}
-          setupEl.classList.add('hide'); go('home');
-        });
-      }
 
       /* Phase B: bridge data helpers — the catalogue, home feed, search and
          details now come from the native engine (ZaynEngine). TITLES /
@@ -7570,7 +6846,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          with stale state for a few seconds. Health itself still updates. */
       function markRecentToggle(key){ window.ZP_RECENT_TOGGLE = window.ZP_RECENT_TOGGLE || {}; window.ZP_RECENT_TOGGLE[key] = Date.now(); }
       /* (v1.0.17 P15-03) ONE shared health count, used by checkAll and
-         the setup health screen so they can never disagree again. */
+         the provider health screen so they can never disagree again. */
       function healthCounts(){
         var on = 0, bad = 0;
         Object.keys(ST.provOn || {}).forEach(function(k){ if (ST.provOn[k] && !ST.autoOff[k]){ on++; if (ST.health[k] === 'bad') bad++; } });
@@ -8027,8 +7303,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (typeof lpSuppressClick !== 'undefined' && lpSuppressClick){ lpSuppressClick = false; return; }
         var sp = e.target.closest('[data-splash]');
         if (sp){ playSplash(); return; }
-        var srp = e.target.closest('[data-setup-replay]');
-        if (srp){ playSetup(); return; }
         var dot = e.target.closest('[data-hero-dot]');
         if (dot){ showHero(parseInt(dot.getAttribute('data-hero-dot'), 10)); startHeroTimer(); return; }
         var dl = e.target.closest('[data-list]');
@@ -8148,7 +7422,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         
         var act = e.target.closest('[data-act]');
         if (act){
-          if (act.getAttribute('data-act') === 'Redo setup process'){ playSetup(); return; }
           if (act.getAttribute('data-act') === 'Back up data' || act.getAttribute('data-act') === 'Restore data from backup'){ return; }
           return; /* (v1.0.19 P19-09) Unknown action: do nothing — never toast a page that does not exist. */
         }
@@ -8485,16 +7758,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       function hideSplash(){
         clearTimeout(splashTimer);
         splashEl.classList.add('hide');
-        /* (v2.1.7) Auth first: after the splash, a fresh install
-           opens setup on the auth welcome page (playSetup), and a
-           signed-out user whose setup is done gets the welcome page
-           instead of Home (zpShowLoginPage keeps setupDone).
-           Signed-in users (Google or cloud) go to Home. */
-        /* (v2.1.8) Setup flow removed: a signed-in user goes straight
-           home even when setup was never completed; only a signed-out
-           user gets the auth welcome (playSetup hosts it). */
-        if (typeof zpIsSignedIn === 'function' && zpIsSignedIn()){ setupEl.classList.add('hide'); go('home'); }
-        else if (!setupDone) playSetup();
+        /* (Phase 5A) Post-splash routing: signed-in goes straight Home;
+           signed-out goes to the native Compose Welcome/Login via
+           zpShowLoginPage() — the WebView stays on Home underneath.
+           The deferred boot decision (zpBootDecide) makes the same
+           choice once the boot state lands. */
+        if (typeof zpIsSignedIn === 'function' && zpIsSignedIn()){ go('home'); }
         else zpShowLoginPage();
       }
       function playSplash(){
@@ -8508,69 +7777,11 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       splashEl.addEventListener('click', hideSplash);
 
-      /* ---- first-run setup: Profile + Zayn Play's 4 steps, after the splash, before Home ---- */
-      var setupEl = document.getElementById('setup');
-      var setupDone = false;
-      var setupStep = 0;
-      /* (v2.1.7) Signed-in users (Google OR cloud) SKIP the "Create
-         your profile" step (user rule 2026-11-29): the profile
-         already comes from the account — even when the account has
-         no name/photo, setup is never blocked on it. Single source
-         of truth for the VISIBLE steps: showSetupStep, the counter,
-         the bar, the dots, Back and Next/Finish all derive from
-         zpSetupVisiblePanels(). Signed-in = [1..4], Language first,
-         "Step 1 of 4". The signed-out fallback [0..4] is unreachable
-         in the UI (the auth welcome blocks unsigned users) and is
-         kept only defensively. zpIsSignedIn() is reliable here:
-          after sign-in the cached cloud status / stored cloudEmail /
-          localStorage hint are all set, and a restored
-         backup never reaches setup. setupStep is always a VISIBLE
-         index, never a panel index — so Back from the first visible
-         step can never return to the skipped profile panel. */
-      function zpSetupVisiblePanels(){
-        var signedIn = (typeof zpIsSignedIn === 'function') ? zpIsSignedIn() : false;
-        return signedIn ? [1,2,3,4] : [0,1,2,3,4];
-      }
-      function zpSetupStepCount(){ return zpSetupVisiblePanels().length; }
-      var profileState = { name:'', bg:'linear-gradient(135deg,#ff5147,#b3000c)', label:'Z', img:'' };
-      var setupCrop = null; /* (v2.1.2) crop state for setup's own-photo upload; null when no crop is open */
-      function showSetupStep(n){
-        var vis = zpSetupVisiblePanels();
-        var total = vis.length;
-        setupStep = Math.max(0, Math.min(total - 1, n));
-        var panels = setupEl.querySelectorAll('[data-step-panel]');
-        for (var i=0;i<panels.length;i++) panels[i].classList.toggle('on', i === vis[setupStep]);
-        setupEl.querySelector('[data-setup-count]').textContent = 'Step ' + (setupStep + 1) + ' of ' + total;
-        setupEl.querySelector('[data-setup-bar]').style.width = ((setupStep + 1) / total * 100) + '%';
-        var dots = setupEl.querySelectorAll('.setup-dots i');
-        for (var d=0;d<dots.length;d++){ dots[d].classList.toggle('done', d <= setupStep); dots[d].style.display = (d < total) ? '' : 'none'; }
-        setupEl.querySelector('[data-setup-back]').classList.toggle('show', setupStep > 0);
-        setupEl.querySelector('[data-setup-next]').textContent = setupStep === total - 1 ? 'Finish Setup' : 'Next';
-        setupEl.querySelector('.setup-body').scrollTop = 0;
-      }
-      function applyProfile(){
-        var name = profileState.name.trim();
-        var avatars = document.querySelectorAll('#phone .avatar');
-        for (var i=0;i<avatars.length;i++){
-          var a = avatars[i];
-          if (profileState.img){
-            a.style.background = ''; a.style.backgroundImage = 'url(' + profileState.img + ')';
-            a.style.backgroundSize = 'cover'; a.style.backgroundPosition = 'center'; a.textContent = '';
-          } else {
-            a.style.backgroundImage = ''; a.style.background = profileState.bg; a.textContent = profileState.label;
-          }
-        }
-        if (name){
-          var nm = document.querySelector('#phone .profile-name-display');
-          if (nm) nm.textContent = name;
-        }
-      }
       /* (v2.1.2) Home/search app-bar avatar: the saved profile photo.
          TRACE (verified): the home avatar is static markup ("Z" on a
-         fixed gradient, H:2239 home / H:2301 search) and applyProfile()
-         above only runs from finishSetup() on the setup draft — so a
-         photo saved later in Settings, or loaded on restart, never
-         reached Home. profileAvatarHtml() has exactly one caller
+         fixed gradient, H:2239 home / H:2301 search), so a photo saved
+         later in Settings, or loaded on restart, never reached Home
+         before this fix. profileAvatarHtml() has exactly one caller
          (rHub). This reads the SAME stored source it uses
          (inst.set.profilePhoto / profileName / profileBg) and paints
          every #phone .avatar. Called from profileSave /
@@ -8642,7 +7853,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }catch(e){ cb(null); }
       }
       /* (v2.1.2) Manual photo crop — shared by the Settings profile
-         editor and setup's own-photo option. Pure HTML/CSS/JS, no new
+         editor. Pure HTML/CSS/JS, no new
          dependency. The crop frame is a fixed 200px circle centred in
          a 280px stage; the image is drawn at (x, y) with displayed
          size (dw, dh) from a natural image (natW, natH). zpCropBox
@@ -8716,14 +7927,16 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }catch(e){ cb(null); }
       }
       /* Crop UI markup shared by the profile editor (mode 'profile')
-         and setup (mode 'setup'). Stage image + fixed circle frame +
-         live circle preview + zoom slider; Set/Cancel carry
-         mode-specific actions (v31 doAct vs the setup click
+         Crop UI markup for the profile editor (mode 'profile').
+         Stage image + fixed circle frame + live circle preview +
+         zoom slider; Set/Cancel carry v31 doAct actions. The preview
          delegation). The preview img is pre-positioned from the same
          state, so the first paint already shows the framed result. */
       function zpCropHtml(mode, src, c){
-        var setAct = mode === 'setup' ? 'data-setup-crop-set' : 'data-v31-act="profileCropSet"';
-        var cancelAct = mode === 'setup' ? 'data-setup-crop-cancel' : 'data-v31-act="profileCropCancel"';
+        /* (Phase 5A) The 'setup' crop mode is gone with the wizard;
+           only the Settings profile crop remains. */
+        var setAct = 'data-v31-act="profileCropSet"';
+        var cancelAct = 'data-v31-act="profileCropCancel"';
         var k = 72 / ZP_CROP_FRAME, f = zpCropFrameXY();
         return '<div class="zp-crop"><div class="zp-crop-stage" data-crop-stage>' +
           '<img data-crop-img src="' + esc(src) + '" alt="" draggable="false" style="left:' + c.x + 'px;top:' + c.y + 'px;width:' + c.dw + 'px;height:' + c.dh + 'px;" />' +
@@ -8737,7 +7950,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       /* Pointer drag for the crop stage: moves the image under the
          fixed frame, then repaints the stage + live preview. The
          caller supplies getCrop()/paint() because the state lives in
-         different places (inst._profileCrop vs setupCrop). */
+         different places (the caller's own crop state). */
       function zpCropStartDrag(e, getCrop, paint){
         var c = getCrop(); if (!c) return;
         if (e.preventDefault) e.preventDefault();
@@ -8752,432 +7965,17 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }
         try{ document.addEventListener('pointermove', mv); document.addEventListener('pointerup', up); }catch(err){}
       }
-      /* (v2.1.2) Setup crop fallback: when the uploaded image cannot be
-         measured, stage the whole photo downscaled, as in (v2.1.1) —
-         the upload is never lost because the crop UI could not open. */
-      function setupPhotoFallback(src){
-        zpDownscalePhoto(src, function(small){
-          /* (v2.1.12) Undecodable: keep whatever photo was there, say
-             so honestly — never stage null or the raw original. */
-          if (typeof small !== 'string' || !small){ toast(zpTr('ছবিটি পড়া যায়নি — অন্য ছবি বাছুন')); return; }
-          profileState.img = small;
-          var opts = setupEl.querySelectorAll('[data-avatar]');
-          for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
-          updateProfPreview();
-          toast('প্রোফাইল ছবি সেট হয়েছে');
-        });
+      /* (Phase 5A, D-2) Show the native Compose Welcome/Login for a
+         signed-out user (boot, after splash, after cloud sign-out,
+         on session expiry). Routes to native only — it clears no
+         preferences and touches no other state. */
+      function zpShowLoginPage(){
+        try{ if (window.ZaynAppNative && ZaynAppNative.showNativeLogin) ZaynAppNative.showNativeLogin(); }catch(e){}
       }
-      function updateProfPreview(){
-        var pv = setupEl.querySelector('[data-prof-preview]');
-        var pn = setupEl.querySelector('[data-prof-preview-name]');
-        if (profileState.img){
-          pv.style.background = ''; pv.style.backgroundImage = 'url(' + profileState.img + ')';
-          pv.style.backgroundSize = 'cover'; pv.style.backgroundPosition = 'center'; pv.textContent = '';
-        } else {
-          pv.style.backgroundImage = ''; pv.style.background = profileState.bg; pv.textContent = profileState.label;
-        }
-        pn.textContent = profileState.name.trim() || 'Your name';
-      }
-      function finishSetup(){
-        applyProfile();
-        try{ var _fm = (typeof window.ZP_readSetupMedia === 'function') ? window.ZP_readSetupMedia() : readSetupMedia(); window.ZP_MEDIA = _fm; enginePersistSetting('media', _fm); }catch(e){}
-        /* (v1.0.18 P17-13/14) Setup choices persist to the engine store:
-           app language, theme and the profile card. (v1.0.19 REQ2) The
-           Provider Language step is removed: provider content shows in
-           ALL languages, so there is nothing to persist here. */
-        try{
-          var _alm = {en:'English',bn:'Bengali',hi:'Hindi',mr:'Marathi',te:'Telugu',ta:'Tamil',gu:'Gujarati',ur:'Urdu',kn:'Kannada',or:'Odia',ml:'Malayalam'};
-          enginePersistSetting('appLang', _alm[window.ZP_LANG || 'en'] || 'English');
-        }catch(e){}
-        try{ enginePersistSetting('theme', (typeof ZPTheme !== 'undefined' && ZPTheme.pref) || 'system'); }catch(e){}
-        /* (v1.0.21) Setup layout step: Compact is gone, Tablet is in
-           (data-layout on the buttons). Persist the pick like the other
-           setup choices, and reload ONLY when the effective form
-           changes — this page was loaded with the OLD ?form=, so
-           without the reload a Tablet pick would silently wait until
-           the next cold start. The reload waits on the settingsSet
-           promise, so MainActivity's formFactor() reads the new value
-           (the native store updates its cache synchronously on write).
-           inst.set is updated too, so the Settings row shows the new
-           value at once. */
-        try{
-          var _lo = setupEl.querySelector('.layout-grid .layout-opt.on');
-          var _lv = _lo ? _lo.getAttribute('data-layout') : null;
-          if (_lv === 'phone' || _lv === 'tablet' || _lv === 'tv'){
-            var _finsts2 = (typeof window !== 'undefined' && window.__v31Instances) || [];
-            _finsts2.forEach(function(inst){ inst.set.layout = _lv; });
-            var _curForm = document.body.classList.contains('form-tablet') ? 'tablet' :
-              (document.body.classList.contains('form-tv') ? 'tv' : 'phone');
-            if (typeof engineCall === 'function'){
-              engineCall('settingsSet', { key: 'layout', value: _lv }).then(function(){
-                if (_lv !== _curForm && window.ZaynAppNative && ZaynAppNative.reloadApp) ZaynAppNative.reloadApp();
-              }).catch(function(){});
-            }
-          }
-        }catch(e){}
-        try{
-          var _pn = profileState.name.trim() || 'Zayn';
-          enginePersistSetting('profileName', _pn);
-          enginePersistSetting('profileBg', profileState.bg || 'linear-gradient(135deg,#ff5147,#b3000c)');
-          /* (v2.1.1) The uploaded photo is persisted too — before this
-             fix finishSetup saved only name + bg, so a photo picked in
-             setup was in-memory only and lost on finish.
-             (v2.1.12 F4) Cap at EVERY persist site: an over-200k setup
-             photo is downscaled first; if it cannot fit it is dropped
-             (persist ''), never staged raw. The instance mirror rides
-             the same final value, so Home never shows a photo the
-             store rejected. */
-          var _fimg = profileState.img || '';
-          var _finishPhoto = function(_use){
-            enginePersistSetting('profilePhoto', _use);
-            /* (v2.1.5 §9) Finishing setup WITH a photo is a manual
-               choice — same rule as the profile editor save — but ONLY
-               when a photo was actually picked: setting 'manual' with
-               no photo blocked every later Google-photo auto-fill
-               (the guard src !== 'manual' could never pass). With no
-               photo the source stays '' so a later Google sign-in can
-               fill it. An explicit removal stays 'manual' (set in the
-               editor), so a removed photo is never re-filled. */
-            if (_use) enginePersistSetting('profilePhotoSource', 'manual');
-            var _finsts = (typeof window !== 'undefined' && window.__v31Instances) || [];
-            _finsts.forEach(function(inst){ inst.set.profileName = _pn; inst.set.profileBg = profileState.bg; inst.set.profilePhoto = _use; if (_use) inst.set.profilePhotoSource = 'manual'; });
-            if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
-            if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-          };
-          if (_fimg.length > 200000){
-            zpDownscalePhoto(_fimg, function(_fit){
-              var _use = (typeof _fit === 'string' && _fit.length <= 200000) ? _fit : '';
-              if (!_use){ try{ console.log('[photo] setup photo over 200k and could not be downscaled — dropped'); }catch(e){} }
-              profileState.img = _use;
-              _finishPhoto(_use);
-            });
-          } else _finishPhoto(_fimg);
-        }catch(e){}
-        setupDone = true;
-        try{ localStorage.setItem('zayn-setup-done','1'); }catch(e){}
-        setupEl.classList.add('hide');
-        go('home');
-        toast(profileState.name.trim() ? ('স্বাগতম, ' + profileState.name.trim() + '! সেটআপ শেষ') : 'সেটআপ শেষ — স্বাগতম!');
-      }
-      function playSetup(keepDone){
-        /* (v2.1.7) keepDone: the auth-first boot path re-shows the
-           welcome page for a signed-out user whose setup is already
-           done — that must NOT clear setupDone / the setup flag, or
-           sign-in → home would send the user back into setup. A real
-           replay (no arg) still resets, exactly as before. */
-        if (!keepDone){
-          setupDone = false;
-          try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
-        }
-        hideSplashInstant();
-        /* (v2.1.3 ITEM 4) Seed the setup draft from the STORED profile,
-           so re-running setup ("Redo setup" / replay) and finishing it
-           cannot wipe a photo or name set in the Settings editor:
-           finishSetup persists this draft verbatim, and before this
-           fix it always started empty. First setup is unchanged
-           (stored values are the defaults there; guarded when the
-           instances do not exist yet). */
-        try{
-          var _si = (typeof window !== 'undefined' && window.__v31Instances && window.__v31Instances[0]) || null;
-          if (_si && _si.set){
-            profileState.name = _si.set.profileName || '';
-            profileState.bg = _si.set.profileBg || profileState.bg;
-            profileState.img = _si.set.profilePhoto || '';
-            profileState.label = (profileState.name.trim().charAt(0) || 'Z').toUpperCase();
-            updateProfPreview();
-          }
-        }catch(e){}
-        /* (v1.0.21) Pre-select the STORED layout, so re-running setup
-           never silently reverts a Tablet/TV pick to Phone: the static
-           markup defaults to Phone .on. 'auto' resolves to the
-           effective form this page itself loaded with (body class). */
-        try{
-          var _insts = (typeof window !== 'undefined' && window.__v31Instances) || [];
-          var _stored = (_insts[0] && _insts[0].set && _insts[0].set.layout) || 'auto';
-          var _eff = (_stored === 'phone' || _stored === 'tablet' || _stored === 'tv') ? _stored :
-            (document.body.classList.contains('form-tablet') ? 'tablet' :
-            (document.body.classList.contains('form-tv') ? 'tv' : 'phone'));
-          var _btns = setupEl.querySelectorAll('.layout-grid .layout-opt');
-          for (var _bi = 0; _bi < _btns.length; _bi++)
-            _btns[_bi].classList.toggle('on', _btns[_bi].getAttribute('data-layout') === _eff);
-        }catch(e){}
-        /* (v2.1.7) Split Screen auth: setup opens on the auth
-           welcome page when signed out (Log in / Sign up); signed-in
-           users go straight to the first VISIBLE step — Language
-           (profile skipped, user rule 2026-11-29). showSetupStep(0)
-           runs first so the counter/bar/dots are initialised, then
-           the panels are hidden again while the auth page shows. */
-        var _signedIn = (typeof zpIsSignedIn === 'function') ? zpIsSignedIn() : false;
-        showSetupStep(0);
-        var _signinEl = setupEl.querySelector('[data-setup-signin]');
-        if (_signinEl){
-          if (_signedIn){ _signinEl.hidden = true; setupEl.classList.remove('setup-choosing'); }
-          else {
-            _signinEl.hidden = false; setupEl.classList.add('setup-choosing');
-            /* (v2.1.7) The auth first page always opens on Welcome
-               (Log in / Sign up) — the Split Screen entry point. */
-            if (typeof zpAuthShow === 'function') zpAuthShow('welcome');
-            var _pns = setupEl.querySelectorAll('[data-step-panel]');
-            for (var _pi = 0; _pi < _pns.length; _pi++) _pns[_pi].classList.remove('on');
-          }
-        }
-        setupEl.classList.remove('hide');
-      }
-      /* (v2.1.7) Show the auth welcome page for a signed-out user
-         whose setup is already done (auth-first boot / after splash
-         / after cloud sign-out): the welcome page, without resetting
-         setupDone. */
-      function zpShowLoginPage(){ playSetup(true); }
       function hideSplashInstant(){
         clearTimeout(splashTimer);
         splashEl.classList.add('hide');
       }
-      setupEl.addEventListener('click', function(e){
-        var av = e.target.closest('[data-avatar]');
-        if (av){
-          var opts = setupEl.querySelectorAll('[data-avatar]');
-          for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
-          av.classList.add('on');
-          profileState.bg = av.getAttribute('data-bg'); profileState.label = av.getAttribute('data-label'); profileState.img = '';
-          updateProfPreview(); e.stopPropagation(); return;
-        }
-        var ins = e.target.closest('[data-install]');
-        if (ins){
-          var done = ins.classList.toggle('done');
-          ins.textContent = done ? 'Installed' : 'Install';
-          e.stopPropagation(); return;
-        }
-        var opt = e.target.closest('[data-opt]');
-        if (opt){
-          var panel = opt.closest('[data-step-panel]');
-          if (panel.querySelector('[data-single-group]') || opt.closest('[data-single-group]')){
-            var sibs = opt.parentElement.querySelectorAll('[data-opt]');
-            for (var s=0;s<sibs.length;s++) sibs[s].classList.remove('on');
-            opt.classList.add('on');
-          } else {
-            opt.classList.toggle('on');
-          }
-          e.stopPropagation(); return;
-        }
-        /* (v2.1.8) Google login REMOVED (user 2026-11-29): the
-           the login Google button, its Google-button CSS and
-           this handler branch are gone. The Split Screen cloud
-           OTP login/signup is the only sign-in now. Guest stays
-           REMOVED entirely (user 2026-11-29): no guest entry, no
-           guest setup, no guest fallback anywhere in this file. */
-        /* (v2.1.7) Auth screens (Split Screen): panel switches, sex
-           chips, signup photo tile, Send OTP / Log in / Verify /
-           Resend. */
-        var _ago = e.target.closest('[data-auth-go]');
-        if (_ago){ if (typeof zpAuthShow === 'function') zpAuthShow(_ago.getAttribute('data-auth-go') || 'welcome'); e.stopPropagation(); return; }
-        var _agob = e.target.closest('[data-auth-go-back]');
-        if (_agob){ if (typeof zpAuthShow === 'function') zpAuthShow((typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD.auth.from) || 'login'); e.stopPropagation(); return; }
-        var _sex = e.target.closest('[data-auth-sex]');
-        if (_sex){
-          var _sibs = setupEl.querySelectorAll('.zp-auth-sex span');
-          for (var _si2 = 0; _si2 < _sibs.length; _si2++) _sibs[_si2].classList.remove('sel');
-          _sex.classList.add('sel');
-          e.stopPropagation(); return;
-        }
-        var _aph = e.target.closest('[data-auth-photo]');
-        if (_aph){
-          var _pi2 = setupEl.querySelector('[data-auth-photo-input]');
-          if (_pi2) _pi2.click();
-          e.stopPropagation(); return;
-        }
-        var _aprm = e.target.closest('[data-auth-photo-remove]');
-        if (_aprm){
-          try{
-            ZP_CLOUD.auth.photo = '';
-            var _tile = setupEl.querySelector('[data-auth-photo-tile]');
-            if (_tile){ _tile.style.backgroundImage = ''; _tile.classList.remove('has-photo'); _tile.textContent = '+'; }
-            _aprm.style.display = 'none';
-          }catch(err){}
-          e.stopPropagation(); return;
-        }
-        if (e.target.closest('[data-auth-signup-submit]')){ if (typeof zpAuthSubmitSignup === 'function') zpAuthSubmitSignup(); e.stopPropagation(); return; }
-        if (e.target.closest('[data-auth-login-submit]')){ if (typeof zpAuthSubmitLogin === 'function') zpAuthSubmitLogin(); e.stopPropagation(); return; }
-        if (e.target.closest('[data-auth-verify]')){ if (typeof zpAuthSubmitVerify === 'function') zpAuthSubmitVerify(); e.stopPropagation(); return; }
-        if (e.target.closest('[data-auth-resend]')){
-          /* Resend re-requests with the same purpose + signup fields
-             (the Worker re-validates them on every signup request);
-             the OTP panel stays put — it re-enters the sending state
-             and flips to sent/failed when the request lands. A tap
-             while a request is already in flight is ignored. */
-          if (typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD.auth.otpSending){ e.stopPropagation(); return; }
-          if (typeof zpAuthRequestOtp === 'function') zpAuthRequestOtp();
-          e.stopPropagation(); return;
-        }
-        if (e.target.closest('[data-setup-next]')){
-          if (setupStep === zpSetupStepCount() - 1) finishSetup(); else showSetupStep(setupStep + 1);
-          e.stopPropagation(); return;
-        }
-        if (e.target.closest('[data-setup-back]')){ showSetupStep(setupStep - 1); e.stopPropagation(); return; }
-        if (e.target.closest('[data-setup-skip]')){
-          if (setupStep === zpSetupStepCount() - 1) finishSetup(); else showSetupStep(setupStep + 1);
-          e.stopPropagation(); return;
-        }
-        if (e.target.closest('[data-setup-crop-set]')){
-          /* (v2.1.2) Crop Set in setup: render the framed square to a
-             256px JPEG and stage it on profileState (persisted at
-             Finish, like any picked photo). */
-          if (setupCrop){
-            var _box = zpCropBox({ x: setupCrop.x, y: setupCrop.y, w: setupCrop.dw, h: setupCrop.dh }, zpCropFrameXY(), { w: setupCrop.natW, h: setupCrop.natH });
-            var _src3 = setupCrop.src; setupCrop = null;
-            var _wrap3 = setupEl.querySelector('[data-setup-crop]'); if (_wrap3) _wrap3.hidden = true;
-            zpCropPhoto(_src3, _box, function(small){
-              /* (v2.1.12) Undecodable: keep the previous photo, say so
-                 honestly — never overwrite it with null. */
-              if (typeof small !== 'string' || !small){ toast(zpTr('ছবিটি পড়া যায়নি — অন্য ছবি বাছুন')); return; }
-              profileState.img = small;
-              var opts = setupEl.querySelectorAll('[data-avatar]');
-              for (var i=0;i<opts.length;i++) opts[i].classList.remove('on');
-              updateProfPreview();
-              toast('প্রোফাইল ছবি সেট হয়েছে');
-            });
-          }
-          e.stopPropagation(); return;
-        }
-        if (e.target.closest('[data-setup-crop-cancel]')){
-          setupCrop = null;
-          var _wrap4 = setupEl.querySelector('[data-setup-crop]'); if (_wrap4) _wrap4.hidden = true;
-          e.stopPropagation(); return;
-        }
-        e.stopPropagation();
-      });
-      setupEl.addEventListener('input', function(e){
-        if (e.target.hasAttribute('data-profile-name')){
-          profileState.name = e.target.value;
-          if (!profileState.img && e.target.value.trim()) profileState.label = e.target.value.trim().charAt(0).toUpperCase();
-          updateProfPreview();
-        }
-        if (e.target.hasAttribute('data-crop-zoom') && setupCrop){
-          zpCropZoom(setupCrop, parseFloat(e.target.value) || 1);
-          zpCropPaint(setupEl, setupCrop);
-        }
-      });
-      setupEl.addEventListener('pointerdown', function(e){
-        var st = e.target && e.target.closest ? e.target.closest('[data-crop-stage]') : null;
-        if (!st || !setupCrop) return;
-        zpCropStartDrag(e, function(){ return setupCrop; }, function(){ zpCropPaint(setupEl, setupCrop); });
-      });
-      setupEl.addEventListener('change', function(e){
-        var up = e.target.closest('[data-avatar-upload]');
-        if (up && up.files && up.files[0]){
-          var reader = new FileReader();
-          reader.onload = function(){
-            /* (v2.1.2) Own-photo upload opens the crop UI: the image is
-               measured, then he frames it his way (drag / zoom) with a
-               live circle preview. Set stages the cropped 256px JPEG
-               on profileState (persisted at Finish); Cancel keeps
-               whatever was there before. Unmeasurable image -> the
-               whole-photo downscale fallback, never a lost upload. */
-            var _src = reader.result;
-            try{
-              var _im = new Image();
-              _im.onload = function(){
-                var _nw = _im.naturalWidth || _im.width, _nh = _im.naturalHeight || _im.height;
-                if (!_nw || !_nh){ setupPhotoFallback(_src); return; }
-                var _c = zpCropInit(_nw, _nh); _c.src = _src; setupCrop = _c;
-                var _slot = setupEl.querySelector('[data-setup-crop-slot]');
-                var _wrap = setupEl.querySelector('[data-setup-crop]');
-                if (_slot) _slot.innerHTML = zpCropHtml('setup', _src, _c);
-                if (_wrap) _wrap.hidden = false;
-              };
-              _im.onerror = function(){ setupPhotoFallback(_src); };
-              _im.src = _src;
-            }catch(err){ setupPhotoFallback(_src); }
-          };
-          reader.readAsDataURL(up.files[0]);
-        }
-        var ap = e.target.closest('[data-auth-photo-input]');
-        if (ap && ap.files && ap.files[0]){
-          var _ar = new FileReader();
-          _ar.onload = function(){
-            /* (v2.1.7) Signup photo: downscale-only (256px JPEG via
-               zpDownscalePhoto), no crop UI at signup — the crop
-               stays in the Settings editor. The photo is stored in
-               ZP_CLOUD.auth.photo and persisted locally at verify;
-               it is NEVER sent to the server (no R2). */
-            var _src2 = _ar.result;
-            try{
-              if (typeof zpDownscalePhoto === 'function'){
-                zpDownscalePhoto(_src2, function(out){
-                  ZP_CLOUD.auth.photo = out || '';
-                  var _tile = setupEl.querySelector('[data-auth-photo-tile]');
-                  if (_tile && out){ _tile.style.backgroundImage = 'url(' + out + ')'; _tile.classList.add('has-photo'); _tile.textContent = ''; }
-                  var _rm = setupEl.querySelector('[data-auth-photo-remove]');
-                  if (_rm) _rm.style.display = '';
-                });
-              } else {
-                /* (v2.1.12) No downscaler: stage nothing, never the raw
-                   original (an uncapped photo would fail the store). */
-                ZP_CLOUD.auth.photo = '';
-              }
-            }catch(err){ ZP_CLOUD.auth.photo = ''; }
-          };
-          _ar.readAsDataURL(ap.files[0]);
-        }
-      });
-      /* (v2.1.7) Auth field helpers: DOB auto-format (DD / MM / YYYY),
-         OTP single-digit advance + Backspace-back + full-code paste,
-         Enter submits. Guarded targets: jsdom stubs may pass a
-         target without closest(). */
-      setupEl.addEventListener('input', function(e){
-        var t = e.target;
-        if (!t || !t.closest) return;
-        var dob = t.closest('[data-auth-signup-dob]');
-        if (dob){
-          var d = String(dob.value || '').replace(/\D/g, '').slice(0, 8);
-          var out = d;
-          if (d.length > 4) out = d.slice(0, 2) + ' / ' + d.slice(2, 4) + ' / ' + d.slice(4);
-          else if (d.length > 2) out = d.slice(0, 2) + ' / ' + d.slice(2);
-          if (dob.value !== out) dob.value = out;
-          return;
-        }
-        var otp = t.closest('[data-auth-otp-digit]');
-        if (otp){
-          var v = String(otp.value || '').replace(/\D/g, '').slice(-1);
-          otp.value = v;
-          if (v){
-            var all = setupEl.querySelectorAll('[data-auth-otp-digit]');
-            for (var i = 0; i < all.length; i++){
-              if (all[i] === otp && all[i + 1]){ all[i + 1].focus(); break; }
-            }
-          }
-          return;
-        }
-      });
-      setupEl.addEventListener('keydown', function(e){
-        var t = e.target;
-        if (!t || !t.closest) return;
-        var otp = t.closest('[data-auth-otp-digit]');
-        if (otp && (e.key === 'Backspace' || e.keyCode === 8) && !otp.value){
-          var all = setupEl.querySelectorAll('[data-auth-otp-digit]');
-          for (var i = 0; i < all.length; i++){
-            if (all[i] === otp && all[i - 1]){ all[i - 1].focus(); if (all[i - 1].select) all[i - 1].select(); break; }
-          }
-        }
-        if (otp && e.key === 'Enter'){ if (typeof zpAuthSubmitVerify === 'function') zpAuthSubmitVerify(); }
-        var em = t.closest('[data-auth-login-email]');
-        if (em && e.key === 'Enter'){ if (typeof zpAuthSubmitLogin === 'function') zpAuthSubmitLogin(); }
-      });
-      setupEl.addEventListener('paste', function(e){
-        var t = e.target;
-        if (!t || !t.closest) return;
-        var otp = t.closest('[data-auth-otp-digit]');
-        if (!otp) return;
-        var text = '';
-        try{ text = (e.clipboardData || window.clipboardData).getData('text') || ''; }catch(err){}
-        var digits = String(text).replace(/\D/g, '').slice(0, 6);
-        if (!digits) return;
-        if (e.preventDefault) e.preventDefault();
-        var all = setupEl.querySelectorAll('[data-auth-otp-digit]');
-        for (var i = 0; i < all.length; i++) all[i].value = digits[i] || '';
-        var next = all[Math.min(digits.length, 5)];
-        if (next && next.focus) next.focus();
-      });
-      showSetupStep(0);
 
       /* ---- glass player: real seek + double-tap pill, volume rail, settings sheet, lock ---- */
       var stageEl = document.querySelector('#scr-player .stage-video');
@@ -10601,7 +9399,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         return ST.list.slice();
       }
       var ST = { list: [], installed: {}, provOn: {}, autoOff: {}, health: {}, healthDetail: {}, open: {}, upd: {}, provList: {},
-                 q: { setup: '', settings: '' }, filter: 'all', round: 1, uround: 1, confirmDel: '', testMsg: {}, ptest: {},
+                 q: { settings: '' }, filter: 'all', round: 1, uround: 1, confirmDel: '', testMsg: {}, ptest: {},
                  pin: {}, customSites: {}, provOrder: [] };
       /* Engine phase A: repo/provider state (ST) is in-memory only — it is
          never written to localStorage; the native bridge owns engine state
@@ -10612,7 +9410,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          upstream TvType enum, in enum order (MainAPI.kt:1118), raw names
          exactly as the bridge sends them in provider tvTypes (verified
          live: Phisher plugins.json tvTypes are raw names — Movie,
-         TvSeries, AnimeMovie, ...). Setup, Settings and the provider
+         TvSeries, AnimeMovie, ...). Settings and the provider
          picker all use this list; labels are display-only. */
       var MEDIA_RAW = ['Movie','AnimeMovie','TvSeries','Cartoon','Anime','OVA','Torrent','Documentary','AsianDrama','Live','NSFW','Others','Music','AudioBook','CustomMedia','Audio','Podcast','Video'];
       var MEDIA_LABEL = {Movie:'Movie',AnimeMovie:'Anime Movie',TvSeries:'TV Series',Cartoon:'Cartoon',Anime:'Anime',OVA:'OVA',Torrent:'Torrent',Documentary:'Documentary',AsianDrama:'Asian Drama',Live:'Live TV',NSFW:'NSFW',Others:'Others',Music:'Music',AudioBook:'Audio Book',CustomMedia:'Custom Media',Audio:'Audio',Podcast:'Podcast',Video:'Video'};
@@ -10626,15 +9424,14 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       function nsfwOn(){
         /* (v0.2.11) Target 19: ONE preference — the media list. NSFW is
-           on iff 'NSFW' is in it. The setup NSFW row used to toggle
-           nothing persistent (nsfwOn() hardcoded false, finishSetup
-           never saved media); now it is the same list Settings edits. */
+           on iff 'NSFW' is in it. Read from the stored list only
+           (window.ZP_MEDIA, then the instance settings) — the same
+           list Settings edits. (Phase 5A, D-4) */
         try{
           var m = null;
           if (window.ZP_MEDIA && window.ZP_MEDIA.length) m = window.ZP_MEDIA;
           else if (window.__v31Instances && window.__v31Instances.length && window.__v31Instances[0].set && window.__v31Instances[0].set.media) m = window.__v31Instances[0].set.media;
           if (m) return normMediaList(m).indexOf('NSFW') !== -1;
-          var picked = (typeof window.ZP_readSetupMedia === 'function') ? window.ZP_readSetupMedia() : null; if (picked && picked.length) return picked.indexOf('NSFW') !== -1;
         }catch(e){}
         return false;
       }
@@ -11084,8 +9881,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       /* (v1.0.4) Global copies: bnNum / provCountTxt / provCountTxt2 /
          repoPlugCount / repoCountTxtEn lived ONLY inside the v31 settings
          IIFE, so the global repoCard/renderRepoList below threw
-         "repoCountTxtEn is not defined" on every render (Setup Step 3 +
-         Settings Extensions). Same bodies, global scope now; the IIFE
+         "repoCountTxtEn is not defined" on every render (Settings
+         Extensions). Same bodies, global scope now; the IIFE
          keeps its own copies for its internal use. */
       function bnNum(n){ if (window.ZP_LANG && window.ZP_LANG !== 'bn') return String(n); return String(n).replace(/[0-9]/g, function(d){ return '০১২৩৪৫৬৭৮৯'[+d]; }); }
       function provCountTxt(n){
@@ -11185,7 +9982,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            tags are meaningless, and the page stays simple. */
         var wrap = document.querySelector('#phone [data-repo-chips]'); if (wrap) wrap.innerHTML = '';
       }
-      function renderRepoUI(){ renderRepoList('setup'); renderRepoList('settings'); renderRepoChips(); fillSiteSelects(); }
+      function renderRepoUI(){ renderRepoList('settings'); renderRepoChips(); fillSiteSelects(); }
       /* Add Site (Zayn Play model): provider options listed as "Name (mainUrl)" */
       function fillSiteSelects(){
         var opts = ['<option value="">— প্রোভাইডার বাছুন —</option>'];
@@ -11474,7 +10271,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          are gone with the old Providers & Extensions page: tabs follow the
          server list order, and a user hides a provider from the Settings
          Provider page instead. ===== */
-      var MEDIA_TYPES = ['All'].concat(MEDIA_RAW); /* (v0.2.11) Target 20: same full list as setup + Settings */
+      var MEDIA_TYPES = ['All'].concat(MEDIA_RAW); /* (v0.2.11) Target 20: same full list as Settings */
       var pkFilter = 'All';
       function renderPicker(){
         var chips = document.getElementById('pk-chips');
@@ -12225,8 +11022,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          when local is newer. */
       try{ setTimeout(function(){ if (typeof zpCloudBootSync === 'function') zpCloudBootSync(); }, 10000); }catch(e){}
       /* Zayn Play app boot (UI-only build): the native splash already showed,
-         so ?bootsplash=0 skips the in-WebView splash; setup shows only on
-         first run (persisted), otherwise straight to Home. */
+         so ?bootsplash=0 skips the in-WebView splash; the WebView boots
+         straight to Home (the native login covers it when signed out). */
       /* (v2.1.10) Boot login-vs-home decision, deferred until the boot
          state lands (see the bootsplash=0 branch below). Guarded so a
          late fallback timer and the Promise.all resolution cannot
@@ -12235,35 +11032,31 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       function zpBootDecide(){
         if (_zpBootDecided) return;
         _zpBootDecided = true;
-        /* (v2.1.5) Login first (no-splash build): fresh install opens
-           setup on the sign-in page; signed-out + setup done gets
-           the login page; signed-in goes to Home. */
-        /* (v2.1.8) Setup flow removed: a signed-in user goes straight
-           home even when setup was never completed; only a signed-out
-           user gets the auth welcome (playSetup hosts it). */
-        if (typeof zpIsSignedIn === 'function' && zpIsSignedIn()){ setupEl.classList.add('hide'); go('home'); }
-        else if (!setupDone) playSetup();
+        /* (Phase 5A) Deferred boot decision: signed-in goes straight
+           Home; signed-out goes to the native Compose Welcome/Login
+           via zpShowLoginPage() — the WebView stays on Home
+           underneath, hidden behind the native login. No login flash
+           for a signed-in user: the decide-once guard and the 3 s
+           fallback are unchanged. */
+        if (typeof zpIsSignedIn === 'function' && zpIsSignedIn()){ go('home'); }
         else zpShowLoginPage();
       }
-      /* (v2.1.10) Defensive re-check: if the login overlay is showing
-         while the user is signed in (a timing slip at boot), correct
-         it — hide setup and go home. Called from the boot settingsGet
-         resolution, the v31 second settingsGet, and zpCloudBootSync. */
+      /* (Phase 5A) Defensive re-check: if the signed-in state lands
+         late at boot, consume a pending first-sight provider apply
+         (v2.1.10 F-A1). The native login is owned by MainActivity —
+         there is no overlay left to hide here. Called from the boot
+         settingsGet resolution, the v31 second settingsGet, and
+         zpCloudBootSync. */
       function zpBootRecheck(){
         try{
           if (typeof zpIsSignedIn !== 'function' || !zpIsSignedIn()) return;
           /* (v2.1.10) F-A1: the boot provider apply ran before
              the signed-in state was known, so its first-sight flips
              were skipped — run the pending apply now that signed-in
-             is confirmed. Runs even when the login overlay is
-             already hidden (the provider list is independent of it). */
+             is confirmed. */
           if (typeof window !== 'undefined' && window.ZP_PROV && window.ZP_PROV._pendingApply && typeof zpProvApply === 'function'){ zpProvApply(); }
-          if (!setupEl || setupEl.classList.contains('hide')) return;
-          setupEl.classList.add('hide');
-          if (typeof go === 'function') go('home');
         }catch(e){}
       }
-      try{ if (localStorage.getItem('zayn-setup-done') === '1') setupDone = true; }catch(e){}
       if (/[?&]bootsplash=0/.test(location.search)) {
         hideSplashInstant();
         /* (v2.1.10) DEFERRED boot decision: the synchronous decision
@@ -12280,8 +11073,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
     </script>
     <script>
       /* ===== App-language engine (v2) =====
-         The whole app UI follows the selected app language (setup Language step
-         and Settings -> General -> App Language). Exactly 11 languages, each with
+         The whole app UI follows the selected app language
+         (Settings -> General -> App Language). Exactly 11 languages, each with
          a FULL translation table, so the chosen language is the only language
          shown anywhere — no mixing, no fallback. Switching is dictionary-based
          and idempotent, and a seen-cache stops the observer from ever
@@ -12454,11 +11247,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('on', rows[i].getAttribute('data-lang-name') === name);
           var vals = document.querySelectorAll('#app-lang-val, #L-app-lang-val');
           for (var j = 0; j < vals.length; j++) vals[j].textContent = name;
-          var panels = document.querySelectorAll('.setup [data-step-panel="1"] [data-opt]');
-          for (var k = 0; k < panels.length; k++){
-            var sm = panels[k].querySelector('small');
-            panels[k].classList.toggle('on', !!sm && sm.textContent.replace(/\s+/g, ' ').trim() === name);
-          }
           applyAll();
         };
         /* dynamically rendered content (repo cards, test results, toasts, feeds)
@@ -12485,21 +11273,13 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         for (var si = 0; si < screensNow.length; si++){
           obs.observe(screensNow[si], { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
         }
-        /* language picked in setup (Language step) or in Settings -> App Language,
-           in either phone, switches BOTH phones at once */
+        /* language picked in Settings -> App Language, in either
+           phone, switches BOTH phones at once */
         document.addEventListener('click', function(e){
           var t = e.target;
           if (!t || !t.closest) return;
           var lo = t.closest('[data-lang-opt]');
           if (lo){ window.ZP_setAppLang(lo.getAttribute('data-lang-name')); return; }
-          var so = t.closest('.setup [data-opt]');
-          if (so){
-            var panel = so.closest('[data-step-panel]');
-            if (panel && panel.getAttribute('data-step-panel') === '1'){
-              var sm2 = so.querySelector('small');
-              if (sm2) window.ZP_setAppLang(sm2.textContent.replace(/\s+/g, ' ').trim());
-            }
-          }
         }, true);
         /* default app language is English: clear every hardcoded Bengali string on load */
         applyAll();
@@ -12715,7 +11495,7 @@ function defaults(){
       theme:'system', layout:'auto', bottomTitles:true,
       posterUI:['রেটিং','সাল'], rowTrend:true, rowCW:true,
       appLang:'English',
-      media: readSetupMedia(),
+      media: MEDIA_RAW.filter(function(t){ return t !== 'NSFW'; }), /* (Phase 5A) same default the deleted DOM reader returned when no panel existed */
       profileName:'Zayn', profileBg:'linear-gradient(135deg,#ff5147,#b3000c)', profilePhoto:'', primaryColor:'#e8261c',
       /* profilePhotoSource = where the photo came from
          ('' unset | 'manual' | 'google') — the manual-wins
@@ -14262,7 +13042,7 @@ function doAct(inst, act, el){
     } else if (act === 'profileSave'){
     /* (v2.1.1) Profile editor Save: name + photo ONLY — no other
        setting is touched. Empty name falls
-       back to 'Zayn', same as setup. */
+       back to 'Zayn' (the default). */
     var _ni = root.querySelector('[data-profile-edit-name]');
     var _nn = _ni ? _ni.value.trim() : '';
     if (!_nn) _nn = 'Zayn';
@@ -14395,7 +13175,6 @@ function bindInstance(inst){
       var arr = inst.set[mk] || (inst.set[mk] = []);
       var ix = arr.indexOf(mv);
       if (ix >= 0) arr.splice(ix, 1); else arr.push(mv);
-      if (mk === 'media') mirrorMediaToSetup(inst);
       enginePersistSetting(mk, inst.set[mk]);
       if (mk === 'media'){ try{ window.ZP_MEDIA = normMediaList(inst.set.media); if (typeof rebuildCatalog === 'function') rebuildCatalog(); }catch(e){} }
       render(inst, true);
@@ -14738,37 +13517,6 @@ function bindInstance(inst){
       var cw = document.getElementById('h-cw'), cwh = document.getElementById('h-cw-head');
       if (cw) cw.style.display = inst.set.rowCW ? '' : 'none';
       if (cwh) cwh.style.display = inst.set.rowCW ? '' : 'none';
-    }catch(e){}
-  }
-  function readSetupMedia(){
-    /* (v0.2.11) Targets 19/20: the setup Preferred Media rows, read as
-       raw TvType names (data-media). Default (panel missing / nothing
-       picked): every type except NSFW — upstream's setup default. */
-    var def = MEDIA_RAW.filter(function(t){ return t !== 'NSFW'; });
-    try{
-      var panel = document.querySelector('[data-media-panel]');
-      if (!panel) return def;
-      var picked = [];
-      panel.querySelectorAll('[data-opt]').forEach(function(r){
-        if (!r.classList || !r.classList.contains('on')) return;
-        var v = r.getAttribute('data-media');
-        if (v && MEDIA_RAW.indexOf(v) !== -1) picked.push(v);
-      });
-      if (picked.length) return picked;
-    }catch(e){}
-    return def;
-  }
-  window.ZP_readSetupMedia = readSetupMedia;
-  function mirrorMediaToSetup(inst){
-    try{
-      var panel = document.querySelector('[data-media-panel]');
-      if (!panel) return;
-      var wanted = normMediaList(inst.set.media || []);
-      panel.querySelectorAll('[data-opt]').forEach(function(r){
-        var v = r.getAttribute('data-media');
-        if (!v) return;
-        r.classList.toggle('on', wanted.indexOf(v) !== -1);
-      });
     }catch(e){}
   }
   function v31AfterToggle(inst, k){
