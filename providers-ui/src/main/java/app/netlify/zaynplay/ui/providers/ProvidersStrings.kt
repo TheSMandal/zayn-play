@@ -1,0 +1,152 @@
+package app.netlify.zaynplay.ui.providers
+
+/**
+ * (Phase 4) String literals copied from zaynplay-app.html.
+ * The v31 pages write Bengali FIRST and translate to English when the
+ * app language is not Bengali (v31tr, HTML:13920-13927); the English
+ * forms below are the ones the HTML itself uses (explicit ternaries
+ * such as `v31Lang() === 'bn' ? 'মুছুন' : 'Delete'`, or the i18n maps).
+ * No new wording invented on error paths.
+ *
+ * `testReasonText` (HTML:5781-5806) is string-for-string, including the
+ * leading " — " separators.
+ */
+object ProvidersStrings {
+    fun tr(bn: String, en: String, isBengali: Boolean): String = if (isBengali) bn else en
+
+    // ---- page titles / subtitles (rProviderList HTML:13029-13081) ----
+    fun titleProviders(bn: Boolean) = tr("প্রোভাইডার", "Providers", bn)
+    fun subtitleProviders(bn: Boolean) = tr(
+        "প্রোভাইডার ও এক্সটেনশন — প্রথমে রিপো; প্রোভাইডার দেখতে রিপোতে চাপ দিন।",
+        "Providers & extensions — repos first; tap a repo to see its providers.",
+        bn,
+    )
+    fun noRepos(bn: Boolean) = tr(
+        "কোনো রিপো যোগ করা নেই — উপরে URL বা শর্টকোড দিয়ে যোগ করুন।",
+        "No repos added yet — add one above with a URL or shortcode.",
+        bn,
+    )
+    fun open(bn: Boolean) = tr("খুলুন", "Open", bn)
+    fun delete(bn: Boolean) = tr("মুছুন", "Delete", bn)
+    fun deleteConfirm(bn: Boolean) = tr("আবার চাপুন — মুছে যাবে", "Tap again — it will be deleted", bn)
+    fun repoDeleted(bn: Boolean) = tr("রিপো মুছে ফেলা হয়েছে", "Repo deleted", bn)
+    fun onCountSuffix(bn: Boolean) = tr("চালু", "On", bn)
+
+    // ---- add repo (HTML:13072-13077, 14440-14466) ----
+    fun addRepoPlaceholder(bn: Boolean) = tr("repo.json URL বা শর্টকোড", "Enter a repo link or shortcode…", bn)
+    fun add(bn: Boolean) = tr("যোগ করুন", "Add", bn)
+    fun repoAddFailed(bn: Boolean) = tr("রিপো যোগ করা যায়নি — আবার চেষ্টা করুন", "Could not add the repo — try again", bn)
+
+    // ---- plugin auto-update + update check (HTML:13072, 14501-14522, 11452-11469) ----
+    fun plugAutoUpd(bn: Boolean) = tr("প্লাগিন নিজে থেকে আপডেট", "Plugins update themselves", bn)
+    fun plugAutoUpdDesc(bn: Boolean) = tr(
+        "রিপো খুললেই প্লাগিন নিজে নিজে হালনাগাদ হয়",
+        "Plugins update on their own when a repo is opened",
+        bn,
+    )
+    fun update(bn: Boolean) = tr("আপডেট", "Update", bn)
+    fun updating(bn: Boolean) = tr("আপডেট হচ্ছে…", "Updating…", bn)
+    fun pluginUpdateDone(bn: Boolean, n: Int) = if (bn) {
+        "আপডেট শেষ — ${bnNum(n)}টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓"
+    } else {
+        "Update done — $n repos/plugins updated ✓"
+    }
+    fun pluginUpdateNone(bn: Boolean) = tr("সব আপডেট করা আছে ✓", "Everything is up to date ✓", bn)
+
+    // ---- Test All (HTML:13077-13122, 13421-13470, 14569-14572) ----
+    fun testAll(bn: Boolean) = tr("সব পরীক্ষা করুন", "Test all", bn)
+    fun testing(bn: Boolean) = tr("পরীক্ষা চলছে…", "Testing…", bn)
+    fun testAllDone(bn: Boolean, pass: Int, total: Int) = if (bn) {
+        "পরীক্ষা শেষ — ${bnNum(pass)}/${bnNum(total)} পাস"
+    } else {
+        "Testing done — $pass/$total passed"
+    }
+    fun test(bn: Boolean) = tr("পরীক্ষা", "Test", bn)
+    fun testLoadedPluginOnly(bn: Boolean, name: String) =
+        if (bn) "✓ $name — লোড হয়েছে, সব রিপো যোগ করে" else "✓ $name — loaded, adds repos"
+    fun testFailed(bn: Boolean, name: String) =
+        if (bn) "✗ $name — পরীক্ষা করা যায়নি" else "✗ $name — could not be tested"
+
+    // ---- repo detail (HTML:13237-13334) ----
+    fun repoNotFound(bn: Boolean) = tr("রিপোটি পাওয়া যায়নি।", "Repo not found.", bn)
+    fun loadingProviders(bn: Boolean) = tr("প্রোভাইডার লোড হচ্ছে…", "Loading providers…", bn)
+    fun all(bn: Boolean) = tr("সব", "All", bn)
+    fun dragToArrange(bn: Boolean) = tr("টেনে সাজান", "Drag to arrange", bn)
+    fun autoOff(bn: Boolean) = tr("অটো-অফ", "Auto-off", bn)
+    fun addSite(bn: Boolean) = tr("সাইট যোগ করুন", "Add site", bn)
+    fun removeSite(bn: Boolean) = tr("বাদ দিন", "Remove", bn)
+    fun siteRemoved(bn: Boolean, name: String) =
+        if (bn) "“$name” বাদ দেওয়া হয়েছে" else "“$name” removed"
+
+    // ---- provider test chips (HTML:13278-13300) ----
+    fun chipLoad(bn: Boolean) = tr("লোড", "Load", bn)
+    fun chipContent(bn: Boolean) = tr("কনটেন্ট", "Content", bn)
+    fun chipVideo(bn: Boolean) = tr("ভিডিও", "Video", bn)
+
+    // ---- add site form (HTML:13335-13420) ----
+    fun chooseProvider(bn: Boolean) = tr("— প্রোভাইডার বাছুন —", "— Choose a provider —", bn)
+    fun siteName(bn: Boolean) = tr("সাইটের নাম", "Site name", bn)
+    fun siteUrl(bn: Boolean) = tr("সাইটের URL", "Site URL", bn)
+    fun language(bn: Boolean) = tr("ভাষা", "Language", bn)
+    fun siteAdded(bn: Boolean) = tr("সাইট যোগ হয়েছে ✓", "Site added ✓", bn)
+    fun pickProviderFirst(bn: Boolean) = tr("আগে একটি প্রোভাইডার বাছুন।", "Choose a provider first.", bn)
+    fun enterSiteName(bn: Boolean) = tr("সাইটের নাম লিখুন।", "Enter the site name.", bn)
+    fun enterValidUrl(bn: Boolean) = tr(
+        "ঠিকমতো URL দিন — https:// দিয়ে শুরু হতে হবে।",
+        "Enter a valid URL — it must start with https://.",
+        bn,
+    )
+
+    // ---- extensions summary (HTML:13123-13142) ----
+    fun extensions(bn: Boolean) = tr("এক্সটেনশন", "Extensions", bn)
+    fun downloaded(bn: Boolean) = tr("ডাউনলোড করা", "Downloaded", bn)
+    fun inactive(bn: Boolean) = tr("নিষ্ক্রিয়", "Off", bn)
+
+    // ---- provider toggle toasts (HTML:11208-11224, 14859-14867) ----
+    fun providerAutoOff(bn: Boolean, name: String) =
+        if (bn) "$name কাজ করছে না — অটো-অফ করা হয়েছে" else "$name is not working — auto-turned off"
+    fun providerAutoOn(bn: Boolean, name: String) =
+        if (bn) "$name আবার কাজ করছে — অটো-অন হয়েছে ✓" else "$name is working again — auto-turned on ✓"
+    fun providerDown(bn: Boolean) = tr("That provider is currently down", "That provider is currently down", bn)
+
+    // ---- generic ----
+    fun back(bn: Boolean) = tr("পেছনে", "Back", bn)
+    fun settings(bn: Boolean) = tr("সেটিংস", "Settings", bn)
+    fun home(bn: Boolean) = tr("হোম", "Home", bn)
+    fun loading(bn: Boolean) = tr("লোড হচ্ছে…", "Loading…", bn)
+    fun retry(bn: Boolean) = tr("আবার চেষ্টা করুন", "Try again", bn)
+    fun loadFailed(bn: Boolean) = tr("লোড করা যায়নি — আবার চেষ্টা করুন", "Could not load — try again", bn)
+
+    /** Bengali digits (bnNum in JS). */
+    fun bnNum(n: Int): String {
+        val digits = "০১২৩৪৫৬৭৮৯"
+        return n.toString().map { c -> if (c in '0'..'9') digits[c - '0'] else c }.joinToString("")
+    }
+
+    /** testReasonText (HTML:5781-5806) — string-for-string, leading " — " kept. */
+    fun testReasonText(code: String?): String = when (code) {
+        "offline" -> " — no internet"
+        "download_failed" -> " — download failed"
+        "download_empty" -> " — empty file received"
+        "download_incomplete" -> " — download incomplete"
+        "hash_mismatch" -> " — file check failed"
+        "download_io" -> " — file could not be saved"
+        "dex_writable" -> " — phone would not load the file"
+        "load_class_missing" -> " — file is broken"
+        "load_failed" -> " — load failed"
+        "plugin_only" -> " — adds repos, no video"
+        "load_no_manifest" -> " — file is missing its manifest"
+        "bad_zip" -> " — file is damaged"
+        "file_missing" -> " — file not found"
+        "bad_manifest" -> " — file info is wrong"
+        "timeout" -> " — timed out"
+        "network_error" -> " — network problem"
+        "no_content" -> " — no content found"
+        "no_links" -> " — no video links found"
+        "provider_not_found" -> " — provider not found"
+        "provider_down" -> " — provider is down"
+        "repo_not_found" -> " — repo not found"
+        "engine_not_ready" -> " — engine not ready"
+        else -> if (code.isNullOrBlank()) "" else " — $code"
+    }
+}
