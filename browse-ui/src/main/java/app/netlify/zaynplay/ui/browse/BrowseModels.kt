@@ -77,13 +77,13 @@ sealed class BrowseDestination {
             else -> null
         }
 
-        fun encodeStack(stack: List<BrowseDestination>): String {
+        fun encodeStack(stack: kotlin.collections.List<BrowseDestination>): String {
             val arr = JSONArray()
             stack.forEach { arr.put(it.encode()) }
             return arr.toString()
         }
 
-        fun decodeStack(s: String): List<BrowseDestination> {
+        fun decodeStack(s: String): kotlin.collections.List<BrowseDestination> {
             return try {
                 val arr = JSONArray(s)
                 (0 until arr.length()).mapNotNull { decode(arr.optJSONObject(it) ?: return@mapNotNull null) }
