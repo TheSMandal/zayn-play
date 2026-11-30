@@ -199,14 +199,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             // every install. No Settings row in Phase 1; flipped only by an
             // explicit settingsSet call. Read at startup in MainActivity
             // (useComposeHome), applied once, needs an activity recreate.
-            "composeHome" to false,
+            "composeHome" to true,
             // (Phase 2 native Browse) Opt-in flag for the Compose Browse
             // screens (Search / Details / List / Library). Default FALSE:
             // the working WebView Browse screens stay the default for every
             // install. No Settings row in Phase 2; flipped only by an
             // explicit settingsSet call. Read at startup in MainActivity
             // (useComposeBrowse), applied once, needs an activity recreate.
-            "composeBrowse" to false,
+            "composeBrowse" to true,
             // (Phase 3 native Account & Settings) Opt-in flag for the Compose
             // Account & Settings screens (Login / OTP / Profile / Settings /
             // Backup / Restore / Downloads / Updater). Default FALSE: the
@@ -214,7 +214,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             // No Settings row in Phase 3; flipped only by an explicit
             // settingsSet call. Read at startup in MainActivity
             // (useComposeAccountSettings), applied once, needs an activity recreate.
-            "composeAccountSettings" to false,
+            "composeAccountSettings" to true,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
