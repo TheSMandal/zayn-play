@@ -215,6 +215,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             // settingsSet call. Read at startup in MainActivity
             // (useComposeAccountSettings), applied once, needs an activity recreate.
             "composeAccountSettings" to false,
+            // (Phase 4 native Providers) Opt-in flag for the Compose
+            // Providers screens (Providers list / Repo detail / Test All /
+            // Add Site). Default FALSE: the working WebView Providers pages
+            // stay the default for every install. No Settings row in
+            // Phase 4; flipped only by an explicit settingsSet call. Read
+            // at startup in MainActivity (useComposeProviders), applied
+            // once, needs an activity recreate.
+            "composeProviders" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -339,6 +347,8 @@ class EngineStore(private val context: Context) : HomeSettings {
             "composeBrowse" to { v -> isBool(v) },
             // (Phase 3 native Account & Settings) composeAccountSettings is a plain boolean flag.
             "composeAccountSettings" to { v -> isBool(v) },
+            // (Phase 4 native Providers) composeProviders is a plain boolean flag.
+            "composeProviders" to { v -> isBool(v) },
         )
     }
 
