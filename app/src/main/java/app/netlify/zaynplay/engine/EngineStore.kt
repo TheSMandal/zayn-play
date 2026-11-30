@@ -391,7 +391,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         }
     }
 
-    fun getSettingString(key: String, def: String): String {
+    override fun getSettingString(key: String, def: String): String {
         val v = storedOrDefault(key, def)
         return if (v is String) v else def
     }
