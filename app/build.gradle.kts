@@ -156,18 +156,11 @@ android {
 
     buildFeatures {
         viewBinding = true
-        // (Phase 1 native Home) Jetpack Compose for the Home screen only.
-        // Enabled the AGP 8.5.2 way: composeOptions below pins the compiler.
-        // The Compose Compiler Gradle plugin requires Kotlin 2.0+ and must
-        // NOT be used at frozen Kotlin 1.9.24.
-        compose = true
-    }
-
-    composeOptions {
-        // (Phase 1) Official Compose-to-Kotlin map: compiler 1.5.14 targets
-        // Kotlin 1.9.24. 1.5.15 targets Kotlin 1.9.25 and is INCOMPATIBLE
-        // with this frozen toolchain — never take 1.5.15 here.
-        kotlinCompilerExtensionVersion = "1.5.14"
+        // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui.
+        // the Compose compiler flag is OFF here, so the compiler plugin
+        // never runs on :app and emits no $stable fields for the vendored
+        // com.lagradost.* classes. MainActivity still references the
+        // ComposeView *class* (plain androidx.compose.ui:ui dep below).
     }
 }
 
@@ -248,7 +241,7 @@ dependencies {
     // would put a second BuildersKt next to this jar — the duplicate-class
     // failure the multifile-part shim trial hit (VERIFY-1.0.4 §1). files() deps
     // are not affected by excludes, so the patched jar survives it.
-    implementation(files("libs/kotlinx-coroutines-core-1.8.1-patched.jar"))
+    implementation(files("../libs/kotlinx-coroutines-core-1.8.1-patched.jar"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     // kotlinx-datetime 0.6.2: MainAPI date APIs. 0.5.0 has NO format
     // package (no DateTimeComponents.Format/byUnicodePattern); 0.8.0
@@ -373,25 +366,17 @@ dependencies {
     // on purpose — removing a dependency risks build churn for zero
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
-    // (Phase 1 native Home) Jetpack Compose — Home screen only.
-    // BOM 2024.09.00 (Compose UI 1.7.0 / Material3 1.3.0) + compiler 1.5.14
-    // for frozen Kotlin 1.9.24. Only the artifacts Home needs: no
-    // navigation-compose (Home is state, not routes), no activity-compose
-    // (MainActivity keeps setContentView + a ComposeView), no Coil (poster
-    // loading is a small OkHttp + BitmapFactory loader, see
-    // ui/home/PosterImage.kt), no lifecycle-runtime-compose /
-    // viewmodel-compose (collectAsState comes from the Compose runtime).
-    // lifecycle-viewmodel-ktx 2.8.6 gives viewModelScope. Do NOT add
-    // room-ktx or a Maven kotlinx-coroutines-core (forbidden, see above).
-    // NOTE (2026-11-30): BOM 2024.06.00 was tried as a fallback (run 8)
-    // and crashed identically — the trigger was NOT the BOM but the
-    // WcoHelper keys/getKeys() false positive (see WcoHelper.kt); BOM
-    // restored to the plan-approved 2024.09.00.
-    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui
+    // (BOM 2024.09.00 + ui / ui-graphics / foundation / material3 there).
+    // :app keeps ONLY the plain androidx.compose.ui:ui runtime artifact:
+    // MainActivity references the ComposeView *class* (field, findViewById,
+    // visibility) but never invokes a composable, so no compiler plugin is
+    // needed here. lifecycle-viewmodel-ktx 2.8.6 is kept: MainActivity
+    // constructs HomeViewModel via ViewModelProvider (harmless to keep).
+    // Do NOT add room-ktx or a Maven kotlinx-coroutines-core (forbidden,
+    // see above).
+    implementation(project(":home-ui"))
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
