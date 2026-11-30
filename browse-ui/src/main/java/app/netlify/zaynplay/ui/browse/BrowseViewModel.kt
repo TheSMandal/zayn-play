@@ -1182,7 +1182,7 @@ class BrowseViewModel(
             _uiState.update { it.copy(list = state.copy(loadingMore = true, error = null)) }
             try {
                 val isSection = state.sectionIndex >= 0 && !state.sectionFallbackWhole
-                val data: JSONObject
+                var data: JSONObject
                 var usedWholeFallback = false
                 if (isSection) {
                     try {
