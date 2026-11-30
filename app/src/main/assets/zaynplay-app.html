@@ -14926,6 +14926,13 @@ if (instances.length) buildSearchIndex(instances[0]);
        when order/pins actually changed (BUG 3 guard). */
     try{ if (typeof engineCall === 'function') engineCall('settingsGet', {}).then(function(sd){ var set = (sd && sd.settings) || null; if (set) applyEngineSettings(set); }).catch(function(){}); }catch(e){}
     if (typeof go === 'function') go('settings');
+    /* (Phase 4 native Providers) Tell native when the WebView opens the
+       Providers page so Compose Providers can be restored after a
+       detour. Guarded: no-op when the interface/method is absent
+       (WebView mode). NOT in go() — a plain go('settings') cannot tell
+       the hub from the Providers sub-page, and ZP_openSettings is the
+       one caller that knows. */
+    if (page === 'g-provider'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewProviders) ZaynAppNative.onWebViewProviders(); }catch(e){} }
     var inst = instances[0]; if (!inst) return;
     /* (v1.0.19 BUG 6) Sync the provider snapshot on open: the boot
        snapshot predates the catalogue, so without this the repo page
