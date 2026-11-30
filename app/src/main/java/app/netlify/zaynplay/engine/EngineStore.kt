@@ -200,6 +200,13 @@ class EngineStore(private val context: Context) : HomeSettings {
             // explicit settingsSet call. Read at startup in MainActivity
             // (useComposeHome), applied once, needs an activity recreate.
             "composeHome" to false,
+            // (Phase 2 native Browse) Opt-in flag for the Compose Browse
+            // screens (Search / Details / List / Library). Default FALSE:
+            // the working WebView Browse screens stay the default for every
+            // install. No Settings row in Phase 2; flipped only by an
+            // explicit settingsSet call. Read at startup in MainActivity
+            // (useComposeBrowse), applied once, needs an activity recreate.
+            "composeBrowse" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -320,6 +327,8 @@ class EngineStore(private val context: Context) : HomeSettings {
             "jsdelivrProxy" to { v -> isBool(v) },
             // (Phase 1 native Home) composeHome is a plain boolean flag.
             "composeHome" to { v -> isBool(v) },
+            // (Phase 2 native Browse) composeBrowse is a plain boolean flag.
+            "composeBrowse" to { v -> isBool(v) },
         )
     }
 
