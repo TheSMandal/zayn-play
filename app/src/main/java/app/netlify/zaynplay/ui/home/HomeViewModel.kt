@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -242,8 +243,8 @@ class HomeViewModel(
         val out = mutableListOf<HomeProvider>()
         coroutineScope {
             val sem = Semaphore(4)
-            val jobs = (0 until repos.length()).map { i ->
-                val repo = repos.optJSONObject(i) ?: return@map null
+            val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
+                val repo = repos.optJSONObject(i) ?: return@mapNotNull null
                 val repoId = repo.optString("id", "")
                 val repoName = repo.optString("name", "")
                 async {
@@ -287,7 +288,7 @@ class HomeViewModel(
             }
             // Repo order preserved: await in order.
             for (job in jobs) {
-                job?.let { out.addAll(it.await()) }
+                out.addAll(job.await())
             }
         }
         // Order: stored providerOrder first, then A-Z by name (sortedProvKeys).
