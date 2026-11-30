@@ -49,8 +49,12 @@ fun AccountScreen(viewModel: AccountViewModel) {
 
     val onBack: () -> Unit = {
         if (!viewModel.popBack()) {
-            // At the Account root MainActivity handles double-back-to-exit.
-            viewModel.goHome()
+            // (Phase 5A) At the boot-login root, Back must NEVER take a
+            // signed-out user Home: MainActivity double-backs to exit
+            // (AccountNav.ExitApp). Any other Account root still goes
+            // Home, as before.
+            if (viewModel.bootLoginMode) viewModel.onNavigate(AccountNav.ExitApp)
+            else viewModel.goHome()
         }
     }
 
