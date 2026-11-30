@@ -31,6 +31,7 @@ import android.view.ActionMode
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,6 +100,8 @@ class MainActivity : AppCompatActivity() {
     private var homeViewModel: HomeViewModel? = null
     private var composeHomeEnabled = false
     private var composeDetourActive = false
+    /** D2: native double-back timestamp for Compose Home (JS goBack's "বের হতে আবার Back চাপুন" twin). */
+    private var lastComposeBackPress = 0L
 
     // Engine bridge (phase B): the store behind settingsGet/settingsSet,
     // the real dispatcher (ZaynEngine), an IO coroutine scope for bridge
@@ -273,11 +276,7 @@ class MainActivity : AppCompatActivity() {
                 // so Compose and WebView agree on the current tab.
                 if (composeHomeEnabled) {
                     homeViewModel?.onPageReady()
-                    view?.evaluateJavascript("localStorage.getItem('zayn-provider')") { result ->
-                        val key = result?.trim()?.removeSurrounding("\"")
-                            ?.takeIf { it.isNotBlank() && it != "null" }
-                        if (key != null) homeViewModel?.applySavedProvider(key)
-                    }
+                    readSavedProvider()
                 }
             }
 
@@ -769,13 +768,44 @@ class MainActivity : AppCompatActivity() {
             homeViewModel = vm
             vm.onProviderSelected = ::syncJsProvider
             composeHomeView = findViewById(R.id.compose_home)
-            webView.visibility = View.GONE
-            composeHomeView.visibility = View.VISIBLE
+            // D1: re-point after ViewModel recreation (activity recreation
+            // reuses the retained VM, whose engine/onNavigate/form may be stale).
+            vm.onNavigate = ::onComposeNavigate
+            vm.updateEngine(zaynEngine)
+            vm.formFactor = form
+            // D13: a recreated activity restores the detour (JS Home), not Compose Home.
+            val restoredDetour = savedInstanceState?.getBoolean("composeDetourActive", false) == true
+            if (restoredDetour) {
+                composeDetourActive = true
+                composeHomeView.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+            } else {
+                webView.visibility = View.GONE
+                composeHomeView.visibility = View.VISIBLE
+            }
+            // D13: process-death tab restore (VM retention covers plain recreation).
+            savedInstanceState?.getString("composeSelectedKey")?.let { vm.applySavedProvider(it) }
             HomeUiHost.attach(composeHomeView, vm)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // D2: on Compose Home the WebView is hidden, so its JS
+                // goBack() never sees the press — native double-back here
+                // (same toast as the JS root path).
+                if (composeHomeEnabled && !composeDetourActive &&
+                    ::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE
+                ) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastComposeBackPress < 2000) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        lastComposeBackPress = now
+                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
                 // Let the UI handle Back first (close a sheet, or go Home);
                 // only leave the app when the UI is already on Home.
                 webView.evaluateJavascript("window.ZaynApp ? ZaynApp.goBack() : false") { result ->
@@ -786,6 +816,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+    }
+
+    /** D13: persist the Compose detour + selected tab across recreation / process death. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (composeHomeEnabled) {
+            outState.putBoolean("composeDetourActive", composeDetourActive)
+            homeViewModel?.uiState?.value?.selectedKey?.let { outState.putString("composeSelectedKey", it) }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1570,7 +1609,22 @@ class MainActivity : AppCompatActivity() {
         composeDetourActive = false
         webView.visibility = View.GONE
         composeHomeView.visibility = View.VISIBLE
+        // D5: re-read the saved provider before the refresh (the user may
+        // have switched tabs in the WebView during the detour).
+        readSavedProvider(allowOverride = true)
         homeViewModel?.onReturnedToHome()
+    }
+
+    /** D5: reads the saved provider (`zayn-provider` in WebView localStorage)
+     * and hands it to the ViewModel. `allowOverride` is true only on the
+     * restore path — a user's explicit Compose choice wins otherwise. */
+    private fun readSavedProvider(allowOverride: Boolean = false) {
+        if (!composeHomeEnabled || !::webView.isInitialized) return
+        webView.evaluateJavascript("localStorage.getItem('zayn-provider')") { result ->
+            val key = result?.trim()?.removeSurrounding("\"")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            if (key != null) homeViewModel?.applySavedProvider(key, allowOverride)
+        }
     }
 
     /**
