@@ -748,7 +748,9 @@ class ZaynEngine(
     // silently misread. Absent _bv is allowed (legacy/internal calls).
     private val bridgeVersion = 1
 
-    override suspend fun call(method: String, params: JSONObject, requestId: String? = null): JSONObject {
+    // NOTE: no default value here — an overriding function may not specify
+    // one; the default lives on HomeEngine.call (the interface).
+    override suspend fun call(method: String, params: JSONObject, requestId: String?): JSONObject {
         if (params.has("_bv") && !params.isNull("_bv") && params.optInt("_bv", 1) != bridgeVersion) {
             EngineLogger.log("bridge", "$method bridge_version_mismatch js=${params.optInt("_bv", -1)} native=$bridgeVersion")
             return err("bridge_version_mismatch", "Bridge version mismatch — update the app")
