@@ -171,18 +171,11 @@ class EngineStore(private val context: Context) {
             "lastBackup" to "",
             "lastBackupFolder" to "",
             "benene" to 0,
-            // (v2.1.4) Google Drive backup + sync (TRACE-2.1.4 §7):
-            // syncEmail = the Google account the backup syncs with
-            // ("" = signed out); profilePhotoSource records where the
-            // stored profile photo came from ("" unset | "manual" |
+            // (v2.1.4) profilePhotoSource records where the stored
+            // profile photo came from ("" unset | "manual" |
             // "google") so a manual photo is never overwritten by a
-            // later Google-photo fetch (§9); driveLastBackup /
-            // driveLastRestore = ISO times of the last successful
-            // Drive upload / restore.
-            "syncEmail" to "",
+            // later photo fetch from a restored backup (§9).
             "profilePhotoSource" to "",
-            "driveLastBackup" to "",
-            "driveLastRestore" to "",
             // (v2.1.7) Zayn Play cloud account (OTP sign-in, TRACE-2.1.7):
             // cloudEmail = the account email ("" = signed out); cloudName /
             // cloudMobile / cloudSex / cloudBirthDate = the five account
@@ -300,14 +293,9 @@ class EngineStore(private val context: Context) {
             "lastBackup" to { v -> v is String },
             "lastBackupFolder" to { v -> v is String },
             "benene" to { v -> v is Number && v.toInt() >= 0 },
-            // (v2.1.4) Drive backup keys (§7): syncEmail is a plain
-            // email string (≤ 320 chars); profilePhotoSource is the
-            // closed set "" | "manual" | "google"; the Drive
-            // timestamps are ISO strings written by the Drive layer.
-            "syncEmail" to { v -> v is String && v.length <= 320 },
+            // (v2.1.4) profilePhotoSource is the closed set
+            // "" | "manual" | "google" (§9 manual-wins rule).
             "profilePhotoSource" to { v -> isPick(v, "", "manual", "google") },
-            "driveLastBackup" to { v -> v is String },
-            "driveLastRestore" to { v -> v is String },
             // (v2.1.7) Cloud account keys: name ≤ 100 chars (the Worker
             // allows 100); email ≤ 320; mobile ≤ 32 (7–15 digits plus
             // formatting); sex is the closed set "" | "male" | "female";

@@ -2653,9 +2653,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                              sign-out / 401). */
                           var _signedInPP = false;
                           try { _signedInPP = localStorage.getItem('zayn-cloud-signed-in') === '1'; } catch (e) {}
-                          var _drivePP = false;
-                          try { _drivePP = localStorage.getItem('zayn-drive-signed-in') === '1'; } catch (e) {}
-                          if (_signedInPP || (done && _drivePP)) { if (home) home.classList.add('on'); }
+                          if (_signedInPP) { if (home) home.classList.add('on'); }
                           else if (setup) { setup.classList.remove('hide'); }
                         } else if (home) { home.classList.add('on'); }
                       }catch(e){}
@@ -5570,7 +5568,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           if (name === 'playerEnded'){ onEnginePlayerEnded(data); return; }
           if (name === 'downloadProgress' || name === 'downloadDone' || name === 'downloadFailed'){ onEngineDownload(name, data); return; }
           if (name === 'updateDownloadProgress'){ setUpdProgress(data && data.pct, data && data.downloadedBytes, data && data.totalBytes); return; }
-          if (name === 'driveBackupProgress'){ try{ if (typeof ZP_DRIVE !== 'undefined') ZP_DRIVE.progress = data || {}; }catch(e){} return; }
         }catch(e){}
       }
       /* (v1.0.17 P15-01) Real playback is the only thing that may set a
@@ -5803,21 +5800,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       function engineCall(method, params, timeoutMs, slot){
         try{
           var _p = window.ZaynEngine.call(method, params, timeoutMs, slot);
-          /* (v2.1.5) Auto-backup hook: any settings / library / progress /
-             provider change re-arms the 60 s debounced Drive backup (the
-             driveLastBackup stamp itself is excluded, or the backup would
-             re-arm its own timer forever). Drive calls never trigger it:
-             driveBackupUpload / driveBackupDownload are not in this list.
-             (v2.1.8) repoAdd added: installing a provider changes the
-             repo list (the snapshot includes repos), but it never armed
-             the timer, so a newly installed provider never synced until
-             some other change happened. providerHealthRecord /
-             providerHealthCheck added: playback health is part of the
-             snapshot (provHealth/provHealthDetail), so a health update
-             is a sync-worthy change too. */
           if (method === 'settingsSet' || method === 'librarySet' || method === 'progressSet' || method === 'providerSetOn' || method === 'repoAdd' || method === 'providerHealthRecord' || method === 'providerHealthCheck'){
             var _dk = (params && params.key) || '';
-            if (_dk !== 'driveLastBackup' && _dk !== 'driveLastRestore' && typeof zpDriveAutoBackup === 'function') zpDriveAutoBackup();
             /* (v2.1.7) Same 60 s debounced auto-backup for the cloud
                (the cloudLastBackup stamp itself is excluded, or the
                backup would re-arm its own timer forever). Cloud calls
@@ -5973,244 +5957,35 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }catch(e){}
       }
 
-      /* ================= (v2.1.5) Google Drive backup & sync =================
-         FULLY AUTOMATIC, no manual buttons anywhere (user 2026-11-29
-         ~10:35: "Extra kono option amar setting e add korar dorkar nei").
-         These are INTERNAL operations, called from sign-in / sign-out and
-         from the debounced auto-backup hook in engineCall: sign-in
-         restores when a Drive backup exists and uploads when none does;
-         changes auto-back up 60 s later while signed in; sign-out uploads
-         first, then signs out (local data always stays). No Backup &
-         Sync page, no new Settings menu — the
-         only visible surface is the Sign in / Sign out rows in the
-         existing profile editor (rProfile). Every toast is honest: a
-         silent success stays silent, a failure names itself. */
-      var ZP_DRIVE = { status: null, statusAt: 0, signingIn: false, backingUp: false, restoring: false, autoTimer: null, progress: null, lastSyncError: '' };
-      function zpDriveStatus(force){
-        var now = Date.now();
-        if (!force && ZP_DRIVE.status && now - ZP_DRIVE.statusAt < 60000) return Promise.resolve(ZP_DRIVE.status);
-        return engineCall('driveStatus', {}, 30000).then(function(d){
-          ZP_DRIVE.status = d || { signedIn: false };
-          ZP_DRIVE.statusAt = Date.now();
-          return ZP_DRIVE.status;
-        }).catch(function(){ return ZP_DRIVE.status || { signedIn: false }; });
-      }
-      function zpDriveSetting(k, def){
+      function zpSetting(k, def){
         try{
           if (typeof window !== 'undefined' && typeof window.ZP_v31setting === 'function') return window.ZP_v31setting(k, def);
         }catch(e){}
         return def;
       }
-      function zpDriveApplyToInstances(fn){
+      function zpApplyToInstances(fn){
         try{
           var insts = (typeof window !== 'undefined' && window.__v31Instances) || [];
           insts.forEach(function(inst){ try{ fn(inst); }catch(e){} });
         }catch(e){}
       }
-      /* Sign in, then sync automatically: the Google name/photo are
-         applied to the stored profile FIRST (name only when the
-         stored name is still the default 'Zayn'/empty, so a manual
-         name wins; photo only when the account has one, no photo is
-         stored and no manual photo exists — manual wins once set,
-         an explicit removal stays removed, §9); then a backup on
-         Drive restores itself (setup is skipped when one is applied)
-         or, with no backup yet, the current state — now already
-         carrying the Google name/photo — uploads itself. Every
-         failure names its real error; no retry is ever promised. */
       /* (v2.1.5) Signed-in test for the login-first boot gate: the
-         cached driveStatus wins, then the stored syncEmail setting,
-         then the localStorage hint set on sign-in / cleared on
-         sign-out. A status-call failure alone never counts as signed
-         out — zpDriveStatus falls back to the cached status, and the
-         hint only changes on an explicit sign-in/out. */
+         cloud sign-in state — the localStorage hint set on cloud
+         sign-in / cleared on sign-out, then the cached cloud
+         status via zpCloudIsSignedIn(). */
       function zpIsSignedIn(){
-        try{ if (typeof ZP_DRIVE !== 'undefined' && ZP_DRIVE.status && ZP_DRIVE.status.signedIn) return true; }catch(e){}
-        try{ if (zpDriveSetting('syncEmail', '')) return true; }catch(e){}
-        try{ if (typeof localStorage !== 'undefined' && localStorage.getItem('zayn-drive-signed-in') === '1') return true; }catch(e){}
         /* (v2.1.12) Cloud hint (see zpCloudIsSignedIn): the synchronous
            signal for a cloud-OTP session. */
         try{ if (typeof localStorage !== 'undefined' && localStorage.getItem('zayn-cloud-signed-in') === '1') return true; }catch(e){}
         /* (v2.1.7) Cloud (OTP) sign-in counts too: the cached cloud
-           status wins, then the stored cloudEmail setting — the same
-           shape as the Drive check above. */
+           status wins, then the stored cloudEmail setting. */
         try{ if (typeof zpCloudIsSignedIn === 'function' && zpCloudIsSignedIn()) return true; }catch(e){}
         return false;
-      }
-      /* (v2.1.8) zpDriveSignIn is UNREACHABLE now — both user-visible
-         entry points are gone (login Google button + profile
-         Google sign-in row). Kept defined: it shares
-         the restore/upload + Google-photo paths, and the gate pins its
-         profilePhoto persist sites (profile_photo_persist P-S8). No
-         caller remains. */
-      function zpDriveSignIn(){
-        if (ZP_DRIVE.signingIn) return Promise.resolve(null);
-        ZP_DRIVE.signingIn = true;
-        ZP_DRIVE.lastSyncError = '';
-        return engineCall('driveSignIn', {}, 120000).then(function(d){
-          ZP_DRIVE.signingIn = false;
-          if (!d || !d.email) return null;
-          enginePersistSetting('syncEmail', d.email);
-          try{ localStorage.setItem('zayn-drive-signed-in', '1'); }catch(e){}
-          zpDriveApplyToInstances(function(inst){ inst.set.syncEmail = d.email; });
-          ZP_DRIVE.status = { signedIn: true, email: d.email, driveLastBackup: zpDriveSetting('driveLastBackup', ''), driveLastRestore: zpDriveSetting('driveLastRestore', '') };
-          ZP_DRIVE.statusAt = Date.now();
-          /* (v2.1.5) Google NAME auto-fill, BEFORE any restore/upload:
-             apply d.name when non-blank, guarded so a manually set
-             name wins — fill only when the stored name is still the
-             default 'Zayn' or empty. A restored backup later
-             overwrites this with the backup's own name, which is the
-             source of truth then; with no backup, the upload below
-             carries it. */
-          if (d.name && String(d.name).trim()){
-            var _storedName = zpDriveSetting('profileName', '');
-            if (!_storedName || _storedName === 'Zayn'){
-              var _gName = String(d.name).trim();
-              enginePersistSetting('profileName', _gName);
-              zpDriveApplyToInstances(function(inst){ inst.set.profileName = _gName; });
-            }
-          }
-          /* (v2.1.5) ORDERING: the Google PHOTO fetch runs BEFORE
-             zpDriveRestoreOrUpload, so the first uploaded backup
-             already contains the Google photo/name. Same manual-wins
-             guard as before: only when the account has one, no photo
-             is stored, and no manual photo exists. */
-          var _photoP = Promise.resolve(null);
-          var _src0 = zpDriveSetting('profilePhotoSource', '');
-          var _cur0 = zpDriveSetting('profilePhoto', '');
-          if (d.hasPhoto && d.photoUrl && _src0 !== 'manual' && !_cur0){
-            _photoP = engineCall('drivePhotoFetch', { url: d.photoUrl }, 60000).then(function(p){
-              if (p && p.dataUrl){
-                /* (v2.1.12 F4) Cap at EVERY persist site: a Drive photo
-                   over 200k is downscaled first; if it cannot fit, it is
-                   skipped (never persisted, never staged raw). */
-                var _applyDrivePhoto = function(_u){
-                  enginePersistSetting('profilePhoto', _u);
-                  enginePersistSetting('profilePhotoSource', 'google');
-                  zpDriveApplyToInstances(function(inst){ inst.set.profilePhoto = _u; inst.set.profilePhotoSource = 'google'; });
-                  if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
-                };
-                if (p.dataUrl.length <= 200000) _applyDrivePhoto(p.dataUrl);
-                else zpDownscalePhoto(p.dataUrl, function(_fit){
-                  if (_fit && _fit.length <= 200000) _applyDrivePhoto(_fit);
-                  else { try{ console.log('[photo] drive photo over 200k and could not be downscaled — skipped'); }catch(e){} }
-                });
-              }
-            }).catch(function(){ /* no photo: manual add stays as-is */ });
-          }
-          return _photoP.then(function(){ return zpDriveRestoreOrUpload(); }).then(function(r){
-            if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-            if (r && r.restored) toast('Signed in as ' + d.email + ' — your backup was restored ✓');
-            else if (r && r.uploaded) toast('Signed in as ' + d.email + ' — sync is on ✓');
-            /* (v2.1.5) Honest sync failure: the REAL error recorded by
-               zpDriveRestore / zpDriveBackupNow (e.g. a download
-               error) — never promises an automatic retry: no
-               retry is scheduled anywhere. */
-            else if (ZP_DRIVE.lastSyncError) toast('Signed in as ' + d.email + ' — sync failed: ' + ZP_DRIVE.lastSyncError);
-            else toast('Signed in as ' + d.email + ' — sync failed: no backup was restored or uploaded');
-            return d;
-          });
-        }).catch(function(e){
-          ZP_DRIVE.signingIn = false;
-          /* (v2.1.5) Honest sign-in failure: the real code/message,
-             as-is — including account_store_failed from the native
-             read-back check (ZaynDrive.kt:502-516). Never the retry
-             toast: no retry is scheduled anywhere. */
-          toast(engineErrText(e));
-          return null;
-        });
-      }
-
-      /* Automatic sync after sign-in: restore the Drive backup when one
-         exists, otherwise upload the current state. A restore ERROR
-         returns null and never uploads — overwriting the Drive backup
-         with local state on a transient failure would destroy it. */
-      function zpDriveRestoreOrUpload(){
-        ZP_DRIVE.lastSyncError = '';
-        return zpDriveRestore(true).then(function(r){
-          if (r && r.restored) return { restored: true };
-          if (r === null) return null;
-          return zpDriveBackupNow(true).then(function(u){
-            return (u && u.uploaded) ? { restored: false, uploaded: true } : null;
-          });
-        }).catch(function(){ return null; });
-      }
-      /* Internal auto-restore: download + apply + the same post-restore
-         sequence as the local restore handler (settings re-read,
-         catalogue rebuild, re-render). Resolves {restored:true} when a
-         backup was found and applied, {restored:false} when Drive holds
-         no backup yet, null on error. */
-      function zpDriveRestore(quiet){
-        if (ZP_DRIVE.restoring) return Promise.resolve(null);
-        ZP_DRIVE.restoring = true;
-        return engineCall('driveBackupDownload', {}, 120000).then(function(d){
-          ZP_DRIVE.restoring = false;
-          if (!d || !d.found) return { restored: false };
-          return engineCall('settingsGet', {}).then(function(sd){
-            var set = (sd && sd.settings) || null;
-            if (set) applyEngineSettings(set);
-          }).catch(function(){}).then(function(){
-            if (typeof rebuildCatalog === 'function') rebuildCatalog();
-            if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-            /* A restored backup means the user never sets up again:
-               skip the setup flow when it has not run yet. */
-            if (typeof zpDriveApplyRestoredAndSkipSetup === 'function') zpDriveApplyRestoredAndSkipSetup();
-            if (!quiet) toast('Backup restored ✓ — your data is back');
-            return { restored: true };
-          });
-        }).catch(function(e){
-          ZP_DRIVE.restoring = false;
-          ZP_DRIVE.lastSyncError = engineErrText(e);
-          if (!quiet) toast(engineErrText(e));
-          return null;
-        });
-      }
-      /* Internal auto-backup: collect via backupExport, upload, update
-         driveLastBackup only on a CONFIRMED write. Silent on success
-         (it runs by itself in the background); honest toast only on
-         failure. Never runs twice at once. */
-      function zpDriveBackupNow(quiet){
-        if (ZP_DRIVE.backingUp) return Promise.resolve(null);
-        ZP_DRIVE.backingUp = true;
-        return engineCall('backupExport', {}, 60000).then(function(d){
-          var json = (d && d.json) || '';
-          if (!json) throw { ok: false, code: 'backup_failed', message: 'Could not read the backup' };
-          return engineCall('driveBackupUpload', { json: json }, 120000);
-        }).then(function(r){
-          ZP_DRIVE.backingUp = false;
-          if (r && r.fileId){
-            var iso = new Date().toISOString();
-            enginePersistSetting('driveLastBackup', iso);
-            zpDriveApplyToInstances(function(inst){ inst.set.driveLastBackup = iso; });
-            ZP_DRIVE.statusAt = 0; /* the cached status is stale now */
-            return { uploaded: true, fileId: r.fileId };
-          }
-          return null;
-        }).catch(function(e){
-          ZP_DRIVE.backingUp = false;
-          ZP_DRIVE.lastSyncError = engineErrText(e);
-          if (!quiet) toast(engineErrText(e));
-          return null;
-        });
-      }
-      /* Debounced auto-backup: called from the engineCall hook after any
-         settingsSet / librarySet / progressSet / providerSetOn. Waits
-         60 s after the LAST change, then backs up silently while signed
-         in. Never on every keystroke; never while signed out. */
-      function zpDriveAutoBackup(){
-        try{
-          if (ZP_DRIVE.autoTimer) clearTimeout(ZP_DRIVE.autoTimer);
-          ZP_DRIVE.autoTimer = setTimeout(function(){
-            ZP_DRIVE.autoTimer = null;
-            zpDriveStatus().then(function(st){
-              if (st && st.signedIn) zpDriveBackupNow(true);
-            }).catch(function(){});
-          }, 60000);
-        }catch(e){}
       }
       /* After a restore, skip the setup flow when it has not run yet:
          flag set, overlay hidden, straight to Home. A no-op when setup
          is already done. */
-      function zpDriveApplyRestoredAndSkipSetup(){
+      function zpApplyRestoredAndSkipSetup(){
         try{
           if (typeof setupDone !== 'undefined' && setupDone) return;
           try{ if (localStorage.getItem('zayn-setup-done') === '1') return; }catch(e){}
@@ -6221,36 +5996,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           go('home');
         }catch(e){}
       }
-      /* (v2.1.5) Sign out: upload FIRST, then sign out. The upload is
-         awaited and reported honestly — a failed upload still signs
-         out (the user asked to), but the toast says the backup did
-         not upload, so the next sign-in is not expected to restore
-         it. The erase-everything option is REMOVED entirely (user
-         2026-11-29): no wipe step, no settingsReset, no library /
-         progress wipe, local data always stays. Logout → login
-         returns to exactly the previous state because the state was
-         uploaded before signing out. */
-      function zpDriveSignOut(){
-        ZP_DRIVE.lastSyncError = '';
-        return zpDriveBackupNow(true).then(function(u){
-          var _upOk = !!(u && u.uploaded);
-          var _upErr = _upOk ? '' : (ZP_DRIVE.lastSyncError || '');
-          return engineCall('driveSignOut', {}, 30000).then(function(){
-            ZP_DRIVE.status = { signedIn: false, email: '' };
-            ZP_DRIVE.statusAt = Date.now();
-            try{ localStorage.removeItem('zayn-drive-signed-in'); }catch(e){}
-            if (ZP_DRIVE.autoTimer){ clearTimeout(ZP_DRIVE.autoTimer); ZP_DRIVE.autoTimer = null; }
-            zpDriveApplyToInstances(function(inst){ inst.set.syncEmail = ''; });
-            if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-            if (_upOk) toast('Signed out — your data stays on this phone');
-            else toast('Signed out — but the backup did not upload' + (_upErr ? ': ' + _upErr : '') + ' — your data stays on this phone');
-            return { signedOut: true, wiped: false };
-          });
-        }).catch(function(e){
-          toast(engineErrText(e));
-          return null;
-        });
-      }
 
       /* ---- (v2.1.7) Zayn Play cloud — OTP auth + sync (Cloudflare
          Worker + D1). The token NEVER enters JS: native cloudHttp
@@ -6260,7 +6005,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          sees the user object. Display profile fields live in plain
          settings keys (cloudEmail / cloudName / cloudMobile /
          cloudSex / cloudBirthDate / cloudLastBackup), the same shape
-         as syncEmail. No R2 yet — the signup photo stays local only
+         as the profile fields. No R2 yet — the signup photo stays local only
          (never POST /photo). ---- */
       var ZP_CLOUD = {
         base: 'https://zayn-play-api.zaynplayofficial.workers.dev',
@@ -6288,7 +6033,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       function zpCloudClearHint(){ try{ localStorage.removeItem('zayn-cloud-signed-in'); }catch(e){} }
       function zpCloudIsSignedIn(){
         try{ if (ZP_CLOUD.status && ZP_CLOUD.status.signedIn) return true; }catch(e){}
-        try{ if (zpDriveSetting('cloudEmail', '')) return true; }catch(e){}
+        try{ if (zpSetting('cloudEmail', '')) return true; }catch(e){}
         try{ if (typeof localStorage !== 'undefined' && localStorage.getItem('zayn-cloud-signed-in') === '1') return true; }catch(e){}
         return false;
       }
@@ -6329,14 +6074,14 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           var mobile = user.mobile_number || '';
           var sex = user.sex || '';
           var dob = user.birth_date || '';
-          if (email){ enginePersistSetting('cloudEmail', email); zpDriveApplyToInstances(function(inst){ inst.set.cloudEmail = email; }); }
-          if (name){ enginePersistSetting('cloudName', name); zpDriveApplyToInstances(function(inst){ inst.set.cloudName = name; }); }
+          if (email){ enginePersistSetting('cloudEmail', email); zpApplyToInstances(function(inst){ inst.set.cloudEmail = email; }); }
+          if (name){ enginePersistSetting('cloudName', name); zpApplyToInstances(function(inst){ inst.set.cloudName = name; }); }
           /* (v2.1.11) Only persist a field the user object actually
              carries — an absent key must never wipe a known value
              (the /me fetch below sends only the keys it got). */
-          if (user && ('mobile_number' in user)){ enginePersistSetting('cloudMobile', mobile); zpDriveApplyToInstances(function(inst){ inst.set.cloudMobile = mobile; }); }
-          if (user && ('sex' in user)){ enginePersistSetting('cloudSex', sex); zpDriveApplyToInstances(function(inst){ inst.set.cloudSex = sex; }); }
-          if (user && ('birth_date' in user)){ enginePersistSetting('cloudBirthDate', dob); zpDriveApplyToInstances(function(inst){ inst.set.cloudBirthDate = dob; }); }
+          if (user && ('mobile_number' in user)){ enginePersistSetting('cloudMobile', mobile); zpApplyToInstances(function(inst){ inst.set.cloudMobile = mobile; }); }
+          if (user && ('sex' in user)){ enginePersistSetting('cloudSex', sex); zpApplyToInstances(function(inst){ inst.set.cloudSex = sex; }); }
+          if (user && ('birth_date' in user)){ enginePersistSetting('cloudBirthDate', dob); zpApplyToInstances(function(inst){ inst.set.cloudBirthDate = dob; }); }
           /* (v2.1.7) Cloud NAME fills the profile the same guarded way
              the Google name does (v2.1.5): only when the stored name
              is still the default 'Zayn' or empty, so a manually set
@@ -6344,10 +6089,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              the backup's own name. No cloud photo exists yet (no R2):
              nothing to fill. */
           if (name){
-            var _stored = zpDriveSetting('profileName', '');
+            var _stored = zpSetting('profileName', '');
             if (!_stored || _stored === 'Zayn'){
               enginePersistSetting('profileName', name);
-              zpDriveApplyToInstances(function(inst){ inst.set.profileName = name; });
+              zpApplyToInstances(function(inst){ inst.set.profileName = name; });
             }
           }
           ZP_CLOUD.status = { signedIn: true, email: email };
@@ -6389,7 +6134,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         ['cloudEmail','cloudName','cloudMobile','cloudSex','cloudBirthDate','cloudLastBackup'].forEach(function(k){
           try{ enginePersistSetting(k, ''); }catch(e){}
         });
-        zpDriveApplyToInstances(function(inst){ inst.set.cloudEmail = ''; inst.set.cloudName = ''; inst.set.cloudMobile = ''; inst.set.cloudSex = ''; inst.set.cloudBirthDate = ''; inst.set.cloudLastBackup = ''; });
+        zpApplyToInstances(function(inst){ inst.set.cloudEmail = ''; inst.set.cloudName = ''; inst.set.cloudMobile = ''; inst.set.cloudSex = ''; inst.set.cloudBirthDate = ''; inst.set.cloudLastBackup = ''; });
       }
       /* The 30-day session expired (or was revoked): clear the local
          session and send the user to the welcome page with an honest
@@ -6398,7 +6143,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          (the sign-in-success path and the backup path can both
          observe the same 401). */
       function zpCloudSessionExpired(){
-        try{ if (!ZP_CLOUD.status.signedIn && !zpDriveSetting('cloudEmail', '')) return; }catch(e){}
+        try{ if (!ZP_CLOUD.status.signedIn && !zpSetting('cloudEmail', '')) return; }catch(e){}
         try{ engineCall('cloudSignOut', {}, 10000).catch(function(){}); }catch(e){}
         zpCloudClearLocalKeys();
         toast('Your Zayn Play session expired — please sign in again');
@@ -6449,7 +6194,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              import: an empty snapshot restored for a non-new account
              must toast honestly instead of 'restored ✓'. */
           var _hadSync = false, _snapProv = 0, _snapRepos = 0;
-          try{ _hadSync = !!zpDriveSetting('cloudLastBackup', ''); }catch(e){}
+          try{ _hadSync = !!zpSetting('cloudLastBackup', ''); }catch(e){}
           try{ _snapRepos = (parsed.repos && parsed.repos.length) || 0; var _po = parsed.provOn || {}; Object.keys(_po).forEach(function(k){ if (_po[k]) _snapProv++; }); }catch(e){}
           var _snapEmpty = (_snapRepos === 0 && _snapProv === 0);
           /* Same two adjustments as the native Drive download
@@ -6457,8 +6202,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              and a stored manual photo wins over the snapshot. */
           try{ delete parsed.downloads; }catch(e){}
           try{
-            var _src = zpDriveSetting('profilePhotoSource', '');
-            var _cur = zpDriveSetting('profilePhoto', '');
+            var _src = zpSetting('profilePhotoSource', '');
+            var _cur = zpSetting('profilePhoto', '');
             if (_src === 'manual' && _cur && parsed.settings){ delete parsed.settings.profilePhoto; delete parsed.settings.profilePhotoSource; }
           }catch(e){}
           return engineCall('backupImport', { json: JSON.stringify(parsed) }, 60000).then(function(imp){
@@ -6469,7 +6214,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             }).catch(function(){}).then(function(){
               if (typeof rebuildCatalog === 'function') rebuildCatalog();
               if (typeof window.ZP_v31refresh === 'function') window.ZP_v31refresh();
-              if (typeof zpDriveApplyRestoredAndSkipSetup === 'function') zpDriveApplyRestoredAndSkipSetup();
+              if (typeof zpApplyRestoredAndSkipSetup === 'function') zpApplyRestoredAndSkipSetup();
               ZP_CLOUD._restoreFailed = false; ZP_CLOUD._restoreResolved = true;
               ZP_CLOUD._lastRestore = { empty: _snapEmpty, hadSync: _hadSync, provCount: _snapProv, repoCount: _snapRepos };
               try{ if (typeof zpCloudSetHint === 'function') zpCloudSetHint(); }catch(e){}
@@ -6529,7 +6274,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                show a stale error next to a fresh sync time. */
             ZP_CLOUD.lastSyncError = '';
             enginePersistSetting('cloudLastBackup', iso);
-            zpDriveApplyToInstances(function(inst){ inst.set.cloudLastBackup = iso; });
+            zpApplyToInstances(function(inst){ inst.set.cloudLastBackup = iso; });
             return { uploaded: true };
           }
           ZP_CLOUD.lastSyncError = zpCloudHttpErr(res);
@@ -6669,7 +6414,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
               var cloudSavedAt = 0;
               try{ var _p = JSON.parse(snap); if (_p && typeof _p.savedAt === 'number') cloudSavedAt = _p.savedAt; }catch(e){}
               var localLast = 0;
-              try{ var _lb = zpDriveSetting('cloudLastBackup', ''); if (_lb) localLast = Date.parse(_lb) || 0; }catch(e){}
+              try{ var _lb = zpSetting('cloudLastBackup', ''); if (_lb) localLast = Date.parse(_lb) || 0; }catch(e){}
               if (cloudSavedAt > localLast){
                 /* (v2.1.13 E) Boot settings never landed (failed load): the
                    restore guard would read empty local state and a stale
@@ -7104,7 +6849,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           if (_ph && ZP_CLOUD.auth.purpose === 'signup'){
             enginePersistSetting('profilePhoto', _ph);
             enginePersistSetting('profilePhotoSource', 'manual');
-            zpDriveApplyToInstances(function(inst){ inst.set.profilePhoto = _ph; inst.set.profilePhotoSource = 'manual'; });
+            zpApplyToInstances(function(inst){ inst.set.profilePhoto = _ph; inst.set.profilePhotoSource = 'manual'; });
             if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
           }
         }catch(e){}
@@ -7148,7 +6893,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              the setup-done flag (first run) and hides setup + goes
              home; the explicit hide+home covers the already-done case
              (the helper returns early then). */
-          try{ if (typeof zpDriveApplyRestoredAndSkipSetup === 'function') zpDriveApplyRestoredAndSkipSetup(); }catch(e){}
+          try{ if (typeof zpApplyRestoredAndSkipSetup === 'function') zpApplyRestoredAndSkipSetup(); }catch(e){}
           setupEl.classList.add('hide'); go('home');
         });
       }
@@ -8763,8 +8508,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          "Step 1 of 4". The signed-out fallback [0..4] is unreachable
          in the UI (the auth welcome blocks unsigned users) and is
          kept only defensively. zpIsSignedIn() is reliable here:
-         after sign-in the cached status / stored syncEmail /
-         cloudEmail / localStorage hint are all set, and a restored
+          after sign-in the cached cloud status / stored cloudEmail /
+          localStorage hint are all set, and a restored
          backup never reaches setup. setupStep is always a VISIBLE
          index, never a panel index — so Back from the first visible
          step can never return to the skipped profile panel. */
@@ -9202,12 +8947,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }
         /* (v2.1.8) Google login REMOVED (user 2026-11-29): the
            the login Google button, its Google-button CSS and
-           this handler branch are gone. zpDriveSignIn stays defined
-           but uncalled (dead code — it shares the restore/upload
-           paths); the Split Screen cloud OTP login/signup is the
-           only sign-in now. Guest stays REMOVED entirely (user
-           2026-11-29): no guest entry, no guest setup, no guest
-           fallback anywhere in this file. */
+           this handler branch are gone. The Split Screen cloud
+           OTP login/signup is the only sign-in now. Guest stays
+           REMOVED entirely (user 2026-11-29): no guest entry, no
+           guest setup, no guest fallback anywhere in this file. */
         /* (v2.1.7) Auth screens (Split Screen): panel switches, sex
            chips, signup photo tile, Send OTP / Log in / Verify /
            Resend. */
@@ -12423,11 +12166,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         try{ if (typeof zpBootRecheck === 'function') zpBootRecheck(); }catch(e){}
         return d;
       }).catch(function(){ return null; });
-      /* (v2.1.5) Cache the Drive sign-in state at boot, so the profile
-         editor shows Sign in / Sign out without waiting for a tap. The
-         editor falls back to the stored syncEmail setting until this
-         lands, so a slow call never shows the wrong row. */
-      if (typeof zpDriveStatus === 'function') zpDriveStatus().catch(function(){});
       engineCall('progressAll', {}).then(function(d){
         /* (v1.0.14 G1b) Native keys are CONTENT keys now (bookmarkId, +#ep),
            not titles: store them verbatim under the native key. resumePos
@@ -12965,12 +12703,10 @@ function defaults(){
       appLang:'English',
       media: readSetupMedia(),
       profileName:'Zayn', profileBg:'linear-gradient(135deg,#ff5147,#b3000c)', profilePhoto:'', primaryColor:'#e8261c',
-      /* (v2.1.5) Drive backup + sync: syncEmail = the Google account
-         syncing ('' = signed out); profilePhotoSource = where the photo
-         came from ('' unset | 'manual' | 'google') — the manual-wins
-         rule (§9) reads it before any Google-photo write; driveLast*
-         = ISO times of the last Drive upload / restore. */
-      syncEmail:'', profilePhotoSource:'', driveLastBackup:'', driveLastRestore:'',
+      /* profilePhotoSource = where the photo came from
+         ('' unset | 'manual' | 'google') — the manual-wins
+         rule (§9) reads it before any photo write. */
+      profilePhotoSource:'',
       /* (v2.1.7) Zayn Play cloud account (OTP sign-in): the five
          account details + the last cloud backup time. The session
          token itself is NEVER here — it lives in the encrypted
@@ -13086,10 +12822,9 @@ function profileAvatarHtml(inst, cls){
    string. The old (v2.1.2) hero (white name on the red gradient,
    3.22:1) is gone — see the (v2.1.5) light-name trace. */
 function rHub(inst){
-  /* (v2.1.11) syncEmail is Google-only and empty since Google login
-     was removed (v2.1.8) — fall back to the cloud account email so
-     the address shows under the name when cloud-signed-in. */
-  var email = inst.set.syncEmail || inst.set.cloudEmail || '';
+  /* (v2.1.11) Fall back to the cloud account email so the
+     address shows under the name when cloud-signed-in. */
+  var email = inst.set.cloudEmail || '';
   try{ if (!email && typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD.status) email = ZP_CLOUD.status.email || ''; }catch(e){}
   var h = '<h2 class="v31-ptitle">সেটিংস</h2>' +
     '<div class="v31-float-bar"></div>' +
@@ -13927,20 +13662,6 @@ function rProfile(inst){
      still fires. The crop branch is untouched. */
   var photoRow = inst._profileCrop ? zpCropHtml('profile', inst._profileCrop.src, inst._profileCrop)
     : '<label class="v31-photo-tile" for="zp-prof-photo-file"><span class="v31-photo-cam"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span><span class="v31-photo-t"><b>Change photo</b><i>Tap to choose a new photo</i></span></label><input id="zp-prof-photo-file" type="file" data-profile-photo-upload accept="image/*" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden" />';
-  /* (v2.1.8) Google sign-in REMOVED (user 2026-11-29): the "Sign in
-     with Google" row is gone — signed out, nothing renders here.
-     Signed in (legacy Drive accounts only): the sync email
-     (read-only) + a Sign out row. The state is the cached
-     zpDriveStatus, falling back to the stored syncEmail setting
-     until the status call lands. */
-  var _syncSignedIn = false, _syncEmail = '';
-  try{
-    if (typeof ZP_DRIVE !== 'undefined' && ZP_DRIVE.status && ZP_DRIVE.status.signedIn){ _syncSignedIn = true; _syncEmail = ZP_DRIVE.status.email || ''; }
-    else if (inst.set.syncEmail){ _syncSignedIn = true; _syncEmail = inst.set.syncEmail; }
-  }catch(e){}
-  var syncRow = _syncSignedIn
-    ? '<div class="v31-form"><label>Google sync</label><div style="font-size:13px;color:var(--p-ink2);word-break:break-all;margin:2px 0 8px">' + esc(_syncEmail) + '</div><button class="v31-btn ghost" data-v31-act="driveSignOut">Sign out</button></div>'
-    : ''; /* (v2.1.8) No sign-in row — Google login removed. */
   /* (v2.1.7) Zayn Play cloud account (OTP sign-in): the account
      email + the five details (name is already the profile name
      above), all read-only, with a Sign out row. Shown only when
@@ -14017,7 +13738,7 @@ function rProfile(inst){
     photoRow +
     '<button class="v31-btn" data-v31-act="profileSave">Save</button>' +
     (photo ? '<button class="v31-btn ghost" data-v31-act="profilePhotoRemove">Remove photo</button>' : '') +
-    '</div>' + syncRow) + acctCard + syncCard;
+    '</div>') + acctCard + syncCard;
 }
 function rDisclaimer(){
   return head('আইনি কথা (Disclaimer)', '') +
@@ -14582,23 +14303,6 @@ function doAct(inst, act, el){
     if (typeof zpApplyHomeAvatar === 'function') zpApplyHomeAvatar();
     toast(inst, 'Photo removed');
     render(inst, true);
-  } else if (act === 'driveSignOut'){
-    /* (v2.1.5) Sign out: ONE confirm only — the erase-everything
-       second step is REMOVED entirely (user 2026-11-29). Local data
-       always stays; zpDriveSignOut uploads first, then signs out. */
-    (function(){
-      var email = '';
-      try{ email = (typeof ZP_DRIVE !== 'undefined' && ZP_DRIVE.status && ZP_DRIVE.status.email) || inst.set.syncEmail || ''; }catch(e){}
-      var okBtn = document.getElementById('zp-confirm-ok');
-      function setOkLabel(t){ try{ if (okBtn) okBtn.textContent = t; }catch(e){} }
-      function restoreOkLabel(){ setOkLabel('Delete'); }
-      if (typeof zpConfirm !== 'function'){ if (typeof zpDriveSignOut === 'function') zpDriveSignOut(); return; }
-      setOkLabel('Sign out');
-      zpConfirm('Sign out of Google sync?', (email ? 'Signed in as ' + email + '. ' : '') + 'Your library, progress and settings stay on this phone. A backup uploads first, so signing in again brings everything back.').then(function(ok){
-        restoreOkLabel();
-        if (ok && typeof zpDriveSignOut === 'function') zpDriveSignOut();
-      });
-    })();
   } else if (act === 'cloudSignOut'){
     /* (v2.1.7) Cloud sign out: ONE confirm only — same shape as the
        Drive sign-out (user 2026-11-29). zpCloudSignOut uploads

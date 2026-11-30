@@ -53,9 +53,6 @@ import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
 import com.lagradost.api.setContext
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
-import com.google.android.gms.common.api.ApiException
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
@@ -166,14 +163,6 @@ class MainActivity : AppCompatActivity() {
     private var fileChooserCallback: ValueCallback<Array<android.net.Uri>>? = null
     private lateinit var fileChooserLauncher: ActivityResultLauncher<String>
 
-    // (v2.1.4) Google sign-in result launcher (Drive backup): the
-    // sign-in intent AND the UserRecoverableAuthException consent intent
-    // both come back here. The pending callback + phase belong to the
-    // in-flight ZaynDrive.signIn() call — one at a time by design.
-    private lateinit var googleSignInLauncher: ActivityResultLauncher<Intent>
-    private var pendingGoogleIntentCb: ((JSONObject) -> Unit)? = null
-    private var pendingGoogleIntentPhase = ""
-
     override fun onCreate(savedInstanceState: Bundle?) {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
         // perfFirstPaint bridge call) measures against this.
@@ -192,54 +181,6 @@ class MainActivity : AppCompatActivity() {
         fileChooserLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             fileChooserCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
             fileChooserCallback = null
-        }
-        // (v2.1.4) Google sign-in (Drive backup): register before the
-        // engine can launch the sign-in intent (same rule as the file
-        // chooser above — registerForActivityResult before STARTED).
-        googleSignInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val cb = pendingGoogleIntentCb
-            pendingGoogleIntentCb = null
-            val phase = pendingGoogleIntentPhase
-            pendingGoogleIntentPhase = ""
-            if (cb == null) return@registerForActivityResult
-            if (phase == "recover") {
-                // Consent-screen result: only whether the user granted.
-                cb(JSONObject().put("ok", result.resultCode == Activity.RESULT_OK))
-                return@registerForActivityResult
-            }
-            // Sign-in result: parse the GoogleSignInAccount, or report
-            // the failure honestly — never a crash, never a fake login.
-            try {
-                val account = GoogleSignIn.getSignedInAccountFromIntent(result.data)
-                    .getResult(ApiException::class.java)
-                cb(
-                    JSONObject()
-                        .put("ok", true)
-                        .put("email", account.email ?: "")
-                        .put("name", account.displayName ?: "")
-                        .put("photoUrl", account.photoUrl?.toString() ?: JSONObject.NULL),
-                )
-            } catch (e: ApiException) {
-                val code = when (e.statusCode) {
-                    GoogleSignInStatusCodes.SIGN_IN_CANCELLED -> "sign_in_cancelled"
-                    GoogleSignInStatusCodes.DEVELOPER_ERROR -> "drive_not_configured"
-                    GoogleSignInStatusCodes.NETWORK_ERROR -> "drive_network"
-                    else -> "sign_in_failed"
-                }
-                val message = when (e.statusCode) {
-                    GoogleSignInStatusCodes.SIGN_IN_CANCELLED -> "Sign-in cancelled"
-                    // (trace §14 step 6) DEVELOPER_ERROR means the Cloud
-                    // Console registration does not exist yet — say so
-                    // plainly instead of a generic failure.
-                    GoogleSignInStatusCodes.DEVELOPER_ERROR -> "Google sign-in is not set up yet — the Cloud registration (TRACE-2.1.4 §14) is missing"
-                    GoogleSignInStatusCodes.NETWORK_ERROR -> "Could not reach Google — check your connection and try again"
-                    else -> "Google sign-in failed (${e.statusCode})"
-                }
-                EngineLogger.log("drive", "sign-in ApiException ${e.statusCode}")
-                cb(JSONObject().put("ok", false).put("code", code).put("message", message))
-            } catch (e: Exception) {
-                cb(JSONObject().put("ok", false).put("code", "sign_in_failed").put("message", "Google sign-in failed"))
-            }
         }
         // Edge-to-edge for the whole app (v0.1.5): the page lays out behind
         // the status bar on every screen — content starts at the very top
@@ -665,7 +606,7 @@ class MainActivity : AppCompatActivity() {
             // (v1.0.18 P16-06) WebView.clearCache must run on the UI
             // thread; the engine invokes this from cacheClear.
             runOnUiThread { webView.clearCache(true) }
-        }, launchGoogleIntent = { intent, phase, cb -> launchGoogleIntent(intent, phase, cb) })
+        })
         // (v1.0.18 P17-20) (Re-)schedule the auto-backup once per
         // launch from the stored backupFreq/backupFolder.
         ZaynBackupScheduler.schedule(this)
@@ -1035,25 +976,6 @@ class MainActivity : AppCompatActivity() {
         while (pendingEngineEvents.isNotEmpty()) {
             val (name, data) = pendingEngineEvents.removeFirst()
             deliverEngineEvent(name, data)
-        }
-    }
-
-    /**
-     * (v2.1.4) Launch a Google intent for the Drive sign-in flow and
-     * deliver the outcome to cb. Phase "signin" = the GoogleSignInClient
-     * intent; "recover" = a UserRecoverableAuthException consent intent.
-     * One in-flight request at a time; a launch failure answers the
-     * callback with an honest error instead of leaving it hanging.
-     */
-    private fun launchGoogleIntent(intent: Intent, phase: String, cb: (JSONObject) -> Unit) {
-        pendingGoogleIntentPhase = phase
-        pendingGoogleIntentCb = cb
-        try {
-            runOnUiThread { googleSignInLauncher.launch(intent) }
-        } catch (e: Exception) {
-            pendingGoogleIntentCb = null
-            pendingGoogleIntentPhase = ""
-            cb(JSONObject().put("ok", false).put("code", "sign_in_failed").put("message", "Could not start Google sign-in"))
         }
     }
 
