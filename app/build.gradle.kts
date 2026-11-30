@@ -382,6 +382,9 @@ dependencies {
     // (Phase 3 native Account & Settings) Account/Settings screens live in
     // :account-ui (same split as :home-ui / :browse-ui — Compose compiler stays off :app).
     implementation(project(":account-ui"))
+    // (Phase 4 native Providers) Providers screens live in :providers-ui
+    // (same split as :home-ui / :browse-ui / :account-ui — Compose compiler stays off :app).
+    implementation(project(":providers-ui"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.

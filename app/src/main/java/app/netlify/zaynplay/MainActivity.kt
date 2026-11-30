@@ -68,6 +68,10 @@ import app.netlify.zaynplay.ui.account.AccountDestination
 import app.netlify.zaynplay.ui.account.AccountNav
 import app.netlify.zaynplay.ui.account.AccountUiHost
 import app.netlify.zaynplay.ui.account.AccountViewModel
+import app.netlify.zaynplay.ui.providers.ProvidersDestination
+import app.netlify.zaynplay.ui.providers.ProvidersNav
+import app.netlify.zaynplay.ui.providers.ProvidersUiHost
+import app.netlify.zaynplay.ui.providers.ProvidersViewModel
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
@@ -129,6 +133,18 @@ class MainActivity : AppCompatActivity() {
     private var composeAccountSettingsEnabled = false
     private var composeAccountDetourActive = false
     private var lastAccountBackPress = 0L
+    // (Phase 4 native Providers) Compose Providers host + state. Same
+    // pattern as Home/Browse/Account: the flag is read once in onCreate
+    // (useComposeProviders); the ViewModel exists only when the flag is
+    // on. composeProvidersDetourActive tracks a Providers -> WebView
+    // navigation (Home / Settings when those flags are off); the page
+    // calls onWebViewProviders() from ZP_openSettings('g-provider'),
+    // which restores Compose Providers.
+    private lateinit var composeProvidersView: ComposeView
+    private var providersViewModel: ProvidersViewModel? = null
+    private var composeProvidersEnabled = false
+    private var composeProvidersDetourActive = false
+    private var lastProvidersBackPress = 0L
     private var composeBrowseEnabled = false
     private var composeBrowseDetourActive = false
     private var lastBrowseBackPress = 0L
@@ -295,6 +311,7 @@ class MainActivity : AppCompatActivity() {
         composeHomeEnabled = useComposeHome()
         composeBrowseEnabled = useComposeBrowse()
         composeAccountSettingsEnabled = useComposeAccountSettings()
+        composeProvidersEnabled = useComposeProviders()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -450,6 +467,20 @@ class MainActivity : AppCompatActivity() {
             @JavascriptInterface
             fun onWebViewAccount(route: String) {
                 runOnUiThread { restoreComposeAccount(route) }
+            }
+
+            // (Phase 4 native Providers) NEW dedicated hook: the page
+            // calls this from ZP_openSettings('g-provider') so the
+            // activity knows the WebView opened the Providers page and
+            // can restore Compose Providers after a detour (Home /
+            // Settings when those flags are off). It is NOT called from
+            // go() — a plain go('settings') cannot tell the hub from the
+            // Providers sub-page, and ZP_openSettings is the one caller
+            // that knows. Guarded in the HTML; no-op unless the flag is
+            // on and a Providers detour is active.
+            @JavascriptInterface
+            fun onWebViewProviders() {
+                runOnUiThread { restoreComposeProviders() }
             }
 
             @JavascriptInterface
@@ -950,8 +981,68 @@ class MainActivity : AppCompatActivity() {
             AccountUiHost.attach(composeAccountView, avm)
         }
 
+        // (Phase 4 native Providers) Flag read BEFORE setContentView
+        // (see useComposeProviders); applied here, after zaynEngine
+        // exists. Account shape, not Home shape: the Providers
+        // ComposeView is mounted but stays GONE until a Providers
+        // destination is shown (Settings Providers row, Home "Open
+        // Provider" via ZP_openSettings, or the ZP_openSettings hook).
+        // When off, nothing here runs.
+        if (composeProvidersEnabled) {
+            val pvm = ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
+                        return ProvidersViewModel(zaynEngine, engineStore, form, ::onComposeProvidersNavigate) as T
+                    }
+                },
+            )[ProvidersViewModel::class.java]
+            providersViewModel = pvm
+            pvm.onNavigate = ::onComposeProvidersNavigate
+            pvm.updateEngine(zaynEngine)
+            pvm.formFactor = form
+            composeProvidersView = findViewById(R.id.compose_providers)
+            val restoredProvidersDetour = savedInstanceState?.getBoolean("composeProvidersDetourActive", false) == true
+            val restoredProvidersStack = savedInstanceState?.getString("composeProvidersStack")
+                ?.let { ProvidersDestination.decodeStack(it) }.orEmpty()
+            if (restoredProvidersDetour) {
+                composeProvidersDetourActive = true
+                composeProvidersView.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+            } else if (restoredProvidersStack.isNotEmpty()) {
+                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+                if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+                webView.visibility = View.GONE
+                composeProvidersView.visibility = View.VISIBLE
+                pvm.restoreStack(restoredProvidersStack)
+            }
+            ProvidersUiHost.attach(composeProvidersView, pvm)
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (Phase 4 native Providers) On a Compose Providers screen
+                // the WebView is hidden, so its JS goBack() never sees the
+                // press — pop the Compose Providers back stack (clean pop,
+                // one destination per press); at the Providers root, native
+                // double-back-to-exit (same toast as the JS root path).
+                if (composeProvidersEnabled && !composeProvidersDetourActive &&
+                    ::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE
+                ) {
+                    val pvm = providersViewModel
+                    if (pvm != null && pvm.popBack()) return
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastProvidersBackPress < 2000) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        lastProvidersBackPress = now
+                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
                 // (Phase 3 native Account & Settings) On a Compose Account
                 // screen the WebView is hidden, so its JS goBack() never
                 // sees the press — pop the Compose Account back stack
@@ -1038,6 +1129,12 @@ class MainActivity : AppCompatActivity() {
             outState.putBoolean("composeAccountDetourActive", composeAccountDetourActive)
             accountViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
+            }
+        }
+        if (composeProvidersEnabled) {
+            outState.putBoolean("composeProvidersDetourActive", composeProvidersDetourActive)
+            providersViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) outState.putString("composeProvidersStack", ProvidersDestination.encodeStack(stack))
             }
         }
     }
@@ -1772,6 +1869,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * (Phase 4 native Providers) Compose Providers flag: new EngineStore
+     * schema key `composeProviders`, default FALSE. Same read pattern as
+     * useComposeHome / useComposeBrowse / useComposeAccountSettings.
+     * Absent key -> false, so the working WebView Providers pages stay
+     * the default for every install.
+     */
+    private fun useComposeProviders(): Boolean {
+        return try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeProviders")
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * (Phase 3 native Account & Settings) Navigation seam: Compose
      * Account taps navigate into the EXISTING WebView screens only for
      * Player / Providers page / Home. Play goes through the existing
@@ -1790,12 +1903,19 @@ class MainActivity : AppCompatActivity() {
                 }
                 // D1: Providers page stays WebView — open Settings in the
                 // WebView, then the Providers sub-page (ZP_openSettings).
+                // (Phase 4) With composeProviders ON, the Providers page
+                // opens natively instead (the Phase-3 detour becomes
+                // native-to-native); the WebView path below is unchanged.
                 "providers-webview" -> {
-                    showAccountDetour()
-                    showWebViewGo("settings")
-                    webView.postDelayed({
-                        evalSeam("window.ZP_openSettings ? window.ZP_openSettings('g-provider') : false")
-                    }, 300)
+                    if (composeProvidersEnabled) {
+                        showProvidersView(ProvidersDestination.List)
+                    } else {
+                        showAccountDetour()
+                        showWebViewGo("settings")
+                        webView.postDelayed({
+                            evalSeam("window.ZP_openSettings ? window.ZP_openSettings('g-provider') : false")
+                        }, 300)
+                    }
                 }
                 else -> Unit
             }
@@ -1836,6 +1956,7 @@ class MainActivity : AppCompatActivity() {
         composeAccountDetourActive = false
         if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
         if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
         webView.visibility = View.GONE
         composeAccountView.visibility = View.VISIBLE
         accountViewModel?.navigateTo(dest)
@@ -1855,6 +1976,7 @@ class MainActivity : AppCompatActivity() {
             composeDetourActive = false
             webView.visibility = View.GONE
             if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+            if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
             composeAccountView.visibility = View.GONE
             composeHomeView.visibility = View.VISIBLE
             readSavedProvider(allowOverride = true)
@@ -1875,9 +1997,11 @@ class MainActivity : AppCompatActivity() {
         composeAccountDetourActive = false
         composeDetourActive = false
         composeBrowseDetourActive = false
+        composeProvidersDetourActive = false
         webView.visibility = View.GONE
         if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
         if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
         composeAccountView.visibility = View.VISIBLE
         val dest: AccountDestination? = when (route) {
             "settings" -> accountViewModel?.uiState?.value?.backStack
@@ -1887,6 +2011,93 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
         if (dest != null) accountViewModel?.navigateTo(dest)
+    }
+
+    /**
+     * (Phase 4 native Providers) Navigation seam: Compose Providers taps
+     * navigate only to Home / Settings — both natively when their flags
+     * are on, else through the WebView seam. Providers never launches
+     * the player and never opens a WebView screen directly.
+     */
+    private fun onComposeProvidersNavigate(nav: ProvidersNav) {
+        when (nav) {
+            is ProvidersNav.Go -> when (nav.route) {
+                "home" -> showComposeHomeFromProviders()
+                "settings" -> showComposeSettingsFromProviders()
+                else -> Unit
+            }
+        }
+    }
+
+    /** Shows a Providers destination natively (hides WebView + Home/Browse/Account). */
+    private fun showProvidersView(dest: ProvidersDestination) {
+        if (!composeProvidersEnabled || !::composeProvidersView.isInitialized) return
+        composeProvidersDetourActive = false
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+        webView.visibility = View.GONE
+        composeProvidersView.visibility = View.VISIBLE
+        providersViewModel?.navigateTo(dest)
+    }
+
+    /** Providers -> WebView detour (Home / Settings when those flags are off). */
+    private fun showProvidersDetour() {
+        composeProvidersDetourActive = true
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+    }
+
+    /** Providers dock Home: Compose Home when it is on, else the WebView Home. */
+    private fun showComposeHomeFromProviders() {
+        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
+            composeProvidersDetourActive = false
+            composeDetourActive = false
+            webView.visibility = View.GONE
+            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+            if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+            composeProvidersView.visibility = View.GONE
+            composeHomeView.visibility = View.VISIBLE
+            readSavedProvider(allowOverride = true)
+            homeViewModel?.onReturnedToHome()
+        } else {
+            showProvidersDetour()
+            evalSeam(
+                "window.ZaynApp && window.ZaynApp.goCompose ? " +
+                    "window.ZaynApp.goCompose(\"home\") : false",
+            )
+        }
+    }
+
+    /** Providers back to Settings: native Account hub when it is on, else the WebView Settings. */
+    private fun showComposeSettingsFromProviders() {
+        if (composeAccountSettingsEnabled && ::composeAccountView.isInitialized) {
+            composeProvidersDetourActive = false
+            showAccountView(AccountDestination.SettingsHub)
+        } else {
+            showProvidersDetour()
+            showWebViewGo("settings")
+        }
+    }
+
+    /** Restores Compose Providers after a WebView detour (called from ZP_openSettings('g-provider')). */
+    private fun restoreComposeProviders() {
+        if (!composeProvidersEnabled || !composeProvidersDetourActive) return
+        if (!::composeProvidersView.isInitialized) return
+        composeProvidersDetourActive = false
+        composeDetourActive = false
+        composeBrowseDetourActive = false
+        composeAccountDetourActive = false
+        webView.visibility = View.GONE
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+        composeProvidersView.visibility = View.VISIBLE
+        // The ViewModel back stack already holds the destination; just
+        // re-enter it so a Repo detail re-loads its providers if needed.
+        providersViewModel?.uiState?.value?.backStack?.lastOrNull()?.let { dest ->
+            if (dest is ProvidersDestination.RepoDetail) providersViewModel?.ensureRepoLoaded(dest.repoId)
+        }
     }
 
     /** (Phase 3) Downscale a picked profile photo to the same shape as
@@ -1948,6 +2159,7 @@ class MainActivity : AppCompatActivity() {
         if (!composeBrowseEnabled || !::composeBrowseView.isInitialized) return
         composeBrowseDetourActive = false
         if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
         webView.visibility = View.GONE
         composeBrowseView.visibility = View.VISIBLE
         browseViewModel?.navigateTo(dest)
@@ -1967,6 +2179,7 @@ class MainActivity : AppCompatActivity() {
             composeDetourActive = false
             webView.visibility = View.GONE
             composeBrowseView.visibility = View.GONE
+            if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
             composeHomeView.visibility = View.VISIBLE
             readSavedProvider(allowOverride = true)
             homeViewModel?.onReturnedToHome()
@@ -2014,8 +2227,10 @@ class MainActivity : AppCompatActivity() {
         if (!::composeBrowseView.isInitialized) return
         composeBrowseDetourActive = false
         composeDetourActive = false
+        composeProvidersDetourActive = false
         webView.visibility = View.GONE
         if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
         composeBrowseView.visibility = View.VISIBLE
         // The user may have switched tabs in the WebView during the detour.
         readSavedProvider(allowOverride = true)
@@ -2158,7 +2373,9 @@ class MainActivity : AppCompatActivity() {
         if (!::composeHomeView.isInitialized) return
         composeDetourActive = false
         composeBrowseDetourActive = false
+        composeProvidersDetourActive = false
         webView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
         composeHomeView.visibility = View.VISIBLE
         // D5: re-read the saved provider before the refresh (the user may
         // have switched tabs in the WebView during the detour).

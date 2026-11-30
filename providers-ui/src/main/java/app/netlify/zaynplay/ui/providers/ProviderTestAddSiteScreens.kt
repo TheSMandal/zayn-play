@@ -1,0 +1,196 @@
+package app.netlify.zaynplay.ui.providers
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * (Phase 4) Test All results page (`testall`, rTestAll HTML:13421-13448)
+ * and Add Site page (`addsite`, rAddSite + siteFormHTML HTML:13335-13420).
+ *
+ * The standalone Test All page renders the SAME `testAll` state the
+ * Providers list page shows inline — one run, two views, no second
+ * runner (v31RunTestAll is single-flight in the ViewModel).
+ */
+
+/** Site languages (LANGS, HTML:12584-12590): option values are the English names. */
+private val SITE_LANGS = listOf(
+    "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
+    "Gujarati", "Urdu", "Kannada", "Odia", "Malayalam",
+)
+
+@Composable
+fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel, onBack: () -> Unit) {
+    val state by vm.uiState.collectAsState()
+    val bn = state.isBengali
+    val scroll = rememberScrollState()
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
+        ProvidersHeader(pal, ProvidersStrings.testAll(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        val ta = state.testAll
+        ProvidersCard(pal) {
+            Button(
+                onClick = { vm.runTestAll() },
+                enabled = !ta.running,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+            ) {
+                Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = Color.White)
+            }
+            if (ta.running) {
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { vm.cancelTestAll() }) {
+                    Text(if (bn) "বাতিল" else "Cancel", color = pal.danger, fontSize = 14.sp)
+                }
+            }
+            if (ta.total > 0) {
+                Spacer(Modifier.height(10.dp))
+                val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
+                Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
+                    Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                }
+                Spacer(Modifier.height(8.dp))
+                for ((_, row) in testAllJobs(state)) {
+                    val res = state.testResults[row.key] ?: continue
+                    Text(
+                        "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
+                        color = pal.muted, fontSize = 12.sp,
+                    )
+                }
+                val sum = if (ta.running) {
+                    ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
+                } else {
+                    ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
+                }
+                Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String, onBack: () -> Unit) {
+    val state by vm.uiState.collectAsState()
+    val bn = state.isBengali
+    val scroll = rememberScrollState()
+    var provMenuOpen by remember { mutableStateOf(false) }
+    var langMenuOpen by remember { mutableStateOf(false) }
+    val providers = vm.allProvidersForPicker()
+    // Duplicate-name counts, as the JS picker shows them (siteFormHTML, HTML:13335-13420).
+    val nameCounts = providers.groupingBy { it.second }.eachCount()
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
+        ProvidersHeader(pal, ProvidersStrings.addSite(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        ProvidersCard(pal) {
+            // Provider picker.
+            Box {
+                OutlinedTextField(
+                    value = state.siteProv.ifBlank { ProvidersStrings.chooseProvider(bn) },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(ProvidersStrings.titleProviders(bn)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = { provMenuOpen = true },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text("") }
+                DropdownMenu(expanded = provMenuOpen, onDismissRequest = { provMenuOpen = false }) {
+                    for ((_, name) in providers) {
+                        val count = nameCounts[name] ?: 1
+                        val label = if (count > 1) "$name ($count)" else name
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                vm.setSiteField(prov = name)
+                                provMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = state.siteName,
+                onValueChange = { vm.setSiteField(name = it) },
+                label = { Text(ProvidersStrings.siteName(bn)) },
+                placeholder = { Text("MovieBox P…", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = state.siteUrl,
+                onValueChange = { vm.setSiteField(url = it) },
+                label = { Text(ProvidersStrings.siteUrl(bn)) },
+                placeholder = { Text("https://example.com", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            // Language picker.
+            Box {
+                OutlinedTextField(
+                    value = state.siteLang.ifBlank { ProvidersStrings.language(bn) },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(ProvidersStrings.language(bn)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = { langMenuOpen = true },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) { Text("") }
+                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                    for (lang in SITE_LANGS) {
+                        DropdownMenuItem(
+                            text = { Text(lang) },
+                            onClick = {
+                                vm.setSiteField(lang = lang)
+                                langMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            if (state.siteError != null) {
+                Text(state.siteError!!, color = pal.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { vm.submitSite(repoId) },
+                enabled = !state.siteBusy,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+            ) {
+                Text(ProvidersStrings.addSite(bn), color = Color.White)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
