@@ -134,6 +134,13 @@ class ZaynEngine(
     // transport + token storage live in ZaynCloud; the token never
     // leaves native code (see ZaynCloud.kt).
     private val cloud = ZaynCloud(store)
+
+    /** (Phase 5A) Synchronous signed-in truth for the native boot login:
+     * ZaynCloud.status() reads the encrypted-store token — no HTTP —
+     * so MainActivity can decide the boot entry point as soon as the
+     * engine exists. ZaynCloud itself is untouched. */
+    fun cloudSignedIn(): Boolean =
+        try { cloud.status().optBoolean("signedIn", false) } catch (e: Exception) { false }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
             "updateDownloadProgress",
@@ -3448,7 +3455,7 @@ class ZaynEngine(
                                     it.body?.close()
                                     // (v1.0.4) Server-only TTFB: response-received
                                     // minus request-sent excludes DNS + TCP + TLS
-                                    // setup, which dominated the old wall-clock
+                                    // handshake, which dominated the old wall-clock
                                     // number (~1 s on a fresh mobile connection)
                                     // and made every server look equally slow. A
                                     // genuinely slow server still reports high.
