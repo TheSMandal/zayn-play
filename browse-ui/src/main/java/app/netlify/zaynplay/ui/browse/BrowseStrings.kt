@@ -53,7 +53,7 @@ object BrowseStrings {
     fun seasonLabel(n: Int) = "Season $n"
     fun endOfList(n: Int) = "End of list — $n items"
     fun stoppedAtLimit(n: Int) = "Stopped at the limit — $n items shown"
-    fun notAttempted(n: Int, names: String) = "$nটি প্রোভাইডার খোঁজা হয়নি: $names"
+    fun notAttempted(n: Int, names: String) = "${n}টি প্রোভাইডার খোঁজা হয়নি: $names"
     fun failuresText(failures: List<Pair<String, String>>): String =
         failures.joinToString(", ") { (p, r) -> "$p ($r)" }
 }
