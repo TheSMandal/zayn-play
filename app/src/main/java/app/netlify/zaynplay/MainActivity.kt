@@ -393,7 +393,17 @@ class MainActivity : AppCompatActivity() {
                     // forced the whole app portrait on tablet/TV. Uses
                     // the same formFactor() detection as onCreate, so
                     // phone behaviour is unchanged.
-                    requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    // (v2.1.13 F) While playing, SENSOR_LANDSCAPE — NOT fixed
+                    // LANDSCAPE: fixed landscape locks to ONE landscape
+                    // direction, so a 180° flip to reverse landscape never
+                    // rotated the player. Sensor landscape follows the
+                    // device between landscape and reverse-landscape even
+                    // when the system auto-rotate setting is OFF (the sensor
+                    // is read directly, not the setting) — and it can NEVER
+                    // produce portrait: only the two landscape directions
+                    // are in its allowed set. The exit path below is
+                    // untouched: leaving fullscreen restores portrait.
+                    requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                         else if (formFactor() == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                     // (v1.0.5 A1/A5) Log what was requested AND what the
@@ -401,9 +411,10 @@ class MainActivity : AppCompatActivity() {
                     // landscape request did not take effect on Samim's
                     // vivo (portrait screenshot with .fs applied) and the
                     // log could not say why. If the ROM ignores the
-                    // request, fall back to sensor landscape after 600 ms
-                    // (the sensor variant follows the device's natural
-                    // rotation) and log the outcome either way.
+                    // request, re-assert sensor landscape after 600 ms
+                    // (v2.1.13 F: the primary request is already
+                    // SENSOR_LANDSCAPE, so this only repeats it) and log
+                    // the outcome either way.
                     EngineLogger.log(
                         "player",
                         "orientation landscape=$on requestedOrientation=$requestedOrientation " +
