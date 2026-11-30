@@ -374,16 +374,24 @@ dependencies {
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (Phase 1 native Home) Jetpack Compose — Home screen only.
-    // BOM 2024.09.00 (Compose UI 1.7.0 / Material3 1.3.0) + compiler 1.5.14
-    // for frozen Kotlin 1.9.24. Only the artifacts Home needs: no
-    // navigation-compose (Home is state, not routes), no activity-compose
-    // (MainActivity keeps setContentView + a ComposeView), no Coil (poster
-    // loading is a small OkHttp + BitmapFactory loader, see
-    // ui/home/PosterImage.kt), no lifecycle-runtime-compose /
-    // viewmodel-compose (collectAsState comes from the Compose runtime).
-    // lifecycle-viewmodel-ktx 2.8.6 gives viewModelScope. Do NOT add
-    // room-ktx or a Maven kotlinx-coroutines-core (forbidden, see above).
-    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    // BOM 2024.06.00 (Compose UI 1.6.8 / Material3 1.2.1) + compiler 1.5.14
+    // for frozen Kotlin 1.9.24. DOWNGRADED from BOM 2024.09.00 (Compose UI
+    // 1.7.0 / Material3 1.3.0): with 2024.09.00, :app:compileReleaseKotlin
+    // crashed in kotlinc 1.9.24 FIR with CONFLICTING_JVM_DECLARATIONS while
+    // rendering the diagnostic — and the crash reproduced with ZERO new
+    // Kotlin code on the branch (baseline MainActivity + no ui/home files,
+    // runs 46436451904/46437623797/46438919978), i.e. the 1.7.0/1.3.0
+    // artifacts (or the FIR interaction with them) are the trigger, not
+    // the Home code. 2024.06.00 is the last BOM built for Kotlin 1.9.x.
+    // Only the artifacts Home needs: no navigation-compose (Home is state,
+    // not routes), no activity-compose (MainActivity keeps setContentView +
+    // a ComposeView), no Coil (poster loading is a small OkHttp +
+    // BitmapFactory loader, see ui/home/PosterImage.kt), no
+    // lifecycle-runtime-compose / viewmodel-compose (collectAsState comes
+    // from the Compose runtime). lifecycle-viewmodel-ktx 2.8.6 gives
+    // viewModelScope. Do NOT add room-ktx or a Maven
+    // kotlinx-coroutines-core (forbidden, see above).
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
