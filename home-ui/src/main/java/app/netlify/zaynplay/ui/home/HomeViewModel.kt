@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -47,9 +48,10 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Deliberately NOT ported in Phase 1 (see MIGRATION-PLAN.md §10): title
  * healing / enrichment (blank provider titles stay blank), adjacent-tab
- * prefetch, update banner, `perfFirstPaint`.
+ * prefetch. (Stabilization: update banner + `perfFirstPaint` added.)
  */
 
+@Immutable
 data class HomeItem(
     val id: String,
     val title: String,
@@ -63,6 +65,7 @@ data class HomeItem(
     val mainUrl: String,
 )
 
+@Immutable
 data class HomeProvider(
     val key: String, // "<repoId>|<name>"
     val repoId: String,
@@ -73,6 +76,7 @@ data class HomeProvider(
     val healthBad: Boolean,
 )
 
+@Immutable
 data class HomeSection(val name: String, val items: List<HomeItem>)
 
 data class CwEntry(
@@ -126,13 +130,19 @@ data class HomeUiState(
     val rowTrend: Boolean = true,
     val rowCw: Boolean = true,
     val bottomTitles: Boolean = true,
+    /** L6: update banner (arm `appUpdateCheck`). */
+    val updateAvailable: Boolean = false,
+    val updateVersion: String = "",
+    /** L13: avatar photo (base64 data URL) or first-letter fallback. */
+    val avatarPhoto: String? = null,
+    val avatarLetter: String = "Z",
 )
 
 class HomeViewModel(
-    private val engine: HomeEngine,
+    private var engine: HomeEngine,
     private val store: HomeSettings,
-    val formFactor: String, // "phone" | "tablet" | "tv" — computed once by MainActivity.formFactor()
-    private val onNavigate: (HomeNav) -> Unit,
+    var formFactor: String, // "phone" | "tablet" | "tv" — computed once by MainActivity.formFactor()
+    var onNavigate: (HomeNav) -> Unit,
 ) : ViewModel() {
 
     companion object {
@@ -150,8 +160,19 @@ class HomeViewModel(
     private val callCounter = AtomicLong(0)
     private var feedJob: Job? = null
     private var providerJob: Job? = null
+    /** D7: single-flight BYW library job. */
+    private var bywLibraryJob: Job? = null
     private var userSelectedProvider = false
     private var savedProviderKey: String? = null
+    /** L11: perfFirstPaint fires once, on the first non-empty paint. */
+    private var firstPaintLogged = false
+    /** L6: update check fires once per ViewModel lifetime. */
+    private var updateCheckDone = false
+
+    /** D1: MainActivity re-points the engine after ViewModel recreation. */
+    fun updateEngine(e: HomeEngine) {
+        engine = e
+    }
 
     /** Fired on every provider change so MainActivity can sync the hidden WebView. */
     var onProviderSelected: ((String) -> Unit)? = null
@@ -172,8 +193,18 @@ class HomeViewModel(
                 bottomTitles = readBoolSetting("bottomTitles", true),
             )
         }
+        // L13: avatar photo (base64 data URL, <=20 KB) + first-letter fallback.
+        val photo = try { store.getSettingString("profilePhoto", "") } catch (e: Exception) { "" }
+        val pname = try { store.getSettingString("profileName", "Zayn") } catch (e: Exception) { "Zayn" }
+        _uiState.update {
+            it.copy(
+                avatarPhoto = photo.ifBlank { null },
+                avatarLetter = pname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
+            )
+        }
         loadProviders()
         loadProgress()
+        checkUpdate()
     }
 
     // ---- settings (synchronous reads via the EngineStore cache; IO thread only) ----
@@ -186,6 +217,22 @@ class HomeViewModel(
 
     private fun providerOrder(): List<String> =
         try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
+
+    /** L6: update banner (arm `appUpdateCheck`, `{manual:false}`, 60 s). Best-effort, never surfaces. */
+    private fun checkUpdate() {
+        if (updateCheckDone) return
+        updateCheckDone = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val d = callData("appUpdateCheck", JSONObject().put("manual", false))
+                if (d.optBoolean("updateAvailable", false)) {
+                    _uiState.update { it.copy(updateAvailable = true, updateVersion = d.optString("version", "")) }
+                }
+            } catch (e: Exception) {
+                // No banner is the safe fallback.
+            }
+        }
+    }
 
     // ---- engine call plumbing ----
 
@@ -317,17 +364,24 @@ class HomeViewModel(
         }
     }
 
+    /** D6: once-only page-ready reload. */
+    private var pageReadyReloadDone = false
+
     /** Called by MainActivity once the page is ready (JS first-sight flips may have landed). */
     fun onPageReady() {
+        if (pageReadyReloadDone) return
+        pageReadyReloadDone = true
         loadProviders(force = true)
     }
 
-    /** Saved provider from WebView localStorage (`zayn-provider`), read by MainActivity. */
-    fun applySavedProvider(key: String?) {
+    /** Saved provider from WebView localStorage (`zayn-provider`), read by MainActivity.
+     * D5: `allowOverride` is true only for the restore path (MainActivity reads the
+     * saved key after process death) — a user's explicit Compose choice wins otherwise. */
+    fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
         if (key.isNullOrBlank()) return
         savedProviderKey = key
         val state = _uiState.value
-        if (!userSelectedProvider && state.providers.any { it.key == key } && state.selectedKey != key) {
+        if ((!userSelectedProvider || allowOverride) && state.providers.any { it.key == key } && state.selectedKey != key) {
             selectProvider(key, userInitiated = false)
         }
     }
@@ -335,7 +389,10 @@ class HomeViewModel(
     // ---- feed ----
 
     fun selectProvider(key: String, userInitiated: Boolean = true) {
-        if (userInitiated) userSelectedProvider = true
+        if (userInitiated) {
+            userSelectedProvider = true
+            savedProviderKey = key
+        }
         val state = _uiState.value
         if (state.selectedKey == key && state.heroItems.isNotEmpty() && !state.feedLoading) return
         feedJob?.cancel()
@@ -553,10 +610,18 @@ class HomeViewModel(
                 series = series,
                 movies = movies,
                 heroItems = heroItems,
-                heroIndex = 0,
+                // D3: partial (progressive) paints keep the user's hero position.
+                heroIndex = if (partial) it.heroIndex else 0,
                 feedLoading = if (partial) it.feedLoading else false,
                 feedError = null,
             )
+        }
+        // L11: perfFirstPaint — once, on the first non-empty paint (arm HTML:4202).
+        if (!firstPaintLogged && heroItems.isNotEmpty()) {
+            firstPaintLogged = true
+            viewModelScope.launch(Dispatchers.IO) {
+                try { callData("perfFirstPaint", JSONObject()) } catch (e: Exception) { }
+            }
         }
         deriveByw()
     }
@@ -648,7 +713,9 @@ class HomeViewModel(
         }
         if (signal == null) {
             // Library fallback (standalone BYW call): first library item with type + provider.
-            viewModelScope.launch(Dispatchers.IO) {
+            // D7: single-flight — a fresh derive cancels the previous library job.
+            bywLibraryJob?.cancel()
+            bywLibraryJob = viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val data = callData("library", JSONObject())
                     val items = data.optJSONArray("items")
@@ -783,14 +850,16 @@ class HomeViewModel(
         _uiState.update { it.copy(showPicker = visible) }
     }
 
-    /** Called when the WebView returns to Home — refresh providers (first-sight flips). */
+    /** Called when the WebView returns to Home — refresh providers (first-sight flips) + progress. */
     fun onReturnedToHome() {
         loadProviders(force = true)
+        loadProgress()
     }
 
     override fun onCleared() {
         feedJob?.cancel()
         providerJob?.cancel()
+        bywLibraryJob?.cancel()
         super.onCleared()
     }
 }
