@@ -1,0 +1,882 @@
+package app.netlify.zaynplay.ui.providers
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.netlify.zaynplay.ui.home.HomeEngine
+import app.netlify.zaynplay.ui.home.HomeSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * (Phase 4 native Providers) One ViewModel with per-screen state slices,
+ * mirroring AccountViewModel's shape: constructor (engine, settings,
+ * formFactor, onNavigate), updateEngine(e), callData(method, params) on
+ * Dispatchers.IO with nextRequestId, uiState StateFlow, hand-rolled back
+ * stack, toasts via state.
+ *
+ * Engine arms used (audit §2.6, every seam a real existing arm): repos,
+ * repoProviders, repoAdd, repoRemove, providerSetOn, providerHasRow,
+ * providerTest, providerHealthCheck, providerHealth, pluginUpdateCheck,
+ * customSitesGet, customSitesSet, settingsGet, settingsSet. The `play`
+ * arm is never called; no player launch exists from Providers.
+ *
+ * Parity notes (audit §2):
+ * - Catalog read = `repos()` once + `repoProviders()` per repo in
+ *   parallel chunks of 4 (rebuildCatalog, HTML:10912-11000). The 5 s
+ *   recent-toggle guard (HTML:10987-10995) is a ViewModel field: a
+ *   rebuild never overwrites the on/autoOff of a key toggled <5 s ago.
+ * - Toggle = ONE `providerSetOn` with the row name; the native side
+ *   expands a plugin name to every API (E:1236+). The reply's
+ *   {on, autoOff} is mirrored onto every API key of the plugin locally
+ *   (zpProvKeysFor, HTML:6517-6531) before the reload lands, then the
+ *   catalog reloads, and a just-turned-ON provider gets the 700 ms
+ *   delayed `checkOne` health check (HTML:14859-14867).
+ * - Test All runs `providerTest` SEQUENTIALLY (v31RunTestAll,
+ *   HTML:13449-13470), jobs sorted by providerOrder then name; pass =
+ *   video OR error == 'plugin_only'. Single-flight; cancelled on leave.
+ * - Drag reorder ports zpProvDragEnd (HTML:13216-13232) exactly: the
+ *   repo's keys take their slots in the global order, other repos'
+ *   relative order is preserved, then `settingsSet('providerOrder')`.
+ * - Test results (`ST.ptest`), Test All progress and the two-tap
+ *   delete arm are in-memory only (D5 / audit §2.7).
+ *
+ * SECURITY: this ViewModel never logs a repo URL, a settings snapshot,
+ * or a full repos/repoProviders payload. The bridge already logs only
+ * the method name (MainActivity.kt:736-744); no logging is added here.
+ */
+
+data class ProvidersUiState(
+    val backStack: List<ProvidersDestination> = emptyList(),
+    val settings: JSONObject? = null,
+    val settingsLoaded: Boolean = false,
+    val isBengali: Boolean = true,
+    val catalogLoading: Boolean = false,
+    val catalogError: String? = null,
+    val repos: List<RepoItem> = emptyList(),
+    val providersByRepo: Map<String, List<ProviderRow>> = emptyMap(),
+    val repoDead: Set<String> = emptySet(),
+    val providerOrder: List<String> = emptyList(),
+    val plugAutoUpd: Boolean = true,
+    val customSites: List<CustomSite> = emptyList(),
+    val testResults: Map<String, ProviderTestResult> = emptyMap(),
+    val testAll: TestAllState = TestAllState(),
+    val testingKeys: Set<String> = emptySet(),
+    val togglingKeys: Set<String> = emptySet(),
+    val loadingRepoIds: Set<String> = emptySet(),
+    val confirmDeleteRepoId: String? = null,
+    val addRepoInput: String = "",
+    val addRepoBusy: Boolean = false,
+    val updateChecking: Boolean = false,
+    val repoTypeFilter: String = "all",
+    val siteProv: String = "",
+    val siteName: String = "",
+    val siteUrl: String = "",
+    val siteLang: String = "", // blank until picked (submit stores 'বাংলা' when blank, v31AddSiteToST)
+    val siteError: String? = null,
+    val siteBusy: Boolean = false,
+    val toast: String? = null,
+)
+
+class ProvidersViewModel(
+    private var engine: HomeEngine,
+    private val store: HomeSettings,
+    var formFactor: String,
+    var onNavigate: (ProvidersNav) -> Unit,
+) : ViewModel() {
+
+    companion object {
+        private const val MAX_BACK_STACK = 50
+        private const val RECENT_TOGGLE_MS = 5_000L
+        private const val CHECK_ONE_DELAY_MS = 700L
+        private const val REPO_PROVIDERS_CHUNK = 4
+    }
+
+    private val _uiState = MutableStateFlow(ProvidersUiState())
+    val uiState: StateFlow<ProvidersUiState> = _uiState.asStateFlow()
+
+    private val callCounter = AtomicLong(0)
+    private var catalogJob: Job? = null
+    private var settingsJob: Job? = null
+    private var testAllJob: Job? = null
+    private var toggleJob: Job? = null
+    private var checkOneJob: Job? = null
+
+    /** key -> toggle time ms (ZP_RECENT_TOGGLE, HTML:10987-10995). */
+    private val recentToggle = mutableMapOf<String, Long>()
+
+    fun updateEngine(e: HomeEngine) {
+        engine = e
+    }
+
+    init {
+        loadSettings()
+        loadCatalog()
+        loadCustomSites()
+    }
+
+    // ---- engine plumbing (copied from AccountViewModel) ----
+
+    private fun nextRequestId(method: String): String =
+        "$method:${System.currentTimeMillis()}:${callCounter.incrementAndGet()}"
+
+    private suspend fun callData(method: String, params: JSONObject): JSONObject {
+        val resp = engine.call(method, params, nextRequestId(method))
+        if (!resp.optBoolean("ok", false)) {
+            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+        }
+        val data = resp.optJSONObject("data") ?: JSONObject()
+        if (data.has("ok") && !data.optBoolean("ok", true)) {
+            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+        }
+        return data
+    }
+
+    class EngineError(val code: String, message: String) : Exception(message)
+
+    fun toast(msg: String) {
+        _uiState.update { it.copy(toast = msg) }
+    }
+
+    fun consumeToast() {
+        _uiState.update { it.copy(toast = null) }
+    }
+
+    // ---- navigation (hand-rolled stack, clean pop) ----
+
+    fun navigateTo(dest: ProvidersDestination) {
+        _uiState.update { state ->
+            val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
+            state.copy(backStack = stack)
+        }
+        onDestinationEntered(dest)
+    }
+
+    fun popBack(): Boolean {
+        val stack = _uiState.value.backStack
+        if (stack.size <= 1) return false
+        _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
+        _uiState.value.backStack.lastOrNull()?.let { onDestinationEntered(it) }
+        return true
+    }
+
+    fun goHome() {
+        _uiState.update { it.copy(backStack = emptyList()) }
+        onNavigate(ProvidersNav.Go("home"))
+    }
+
+    fun goSettings() {
+        _uiState.update { it.copy(backStack = emptyList()) }
+        onNavigate(ProvidersNav.Go("settings"))
+    }
+
+    fun restoreStack(stack: List<ProvidersDestination>) {
+        if (stack.isEmpty()) return
+        _uiState.update { it.copy(backStack = stack.takeLast(MAX_BACK_STACK)) }
+        stack.lastOrNull()?.let { onDestinationEntered(it) }
+    }
+
+    private fun onDestinationEntered(dest: ProvidersDestination) {
+        when (dest) {
+            is ProvidersDestination.List -> loadCatalog()
+            is ProvidersDestination.RepoDetail -> {
+                _uiState.update { it.copy(repoTypeFilter = "all") }
+                ensureRepoLoaded(dest.repoId)
+            }
+            is ProvidersDestination.AddSite -> loadCustomSites()
+            is ProvidersDestination.TestAll -> Unit
+        }
+    }
+
+    // ---- settings snapshot ----
+
+    fun settingString(key: String, def: String = ""): String =
+        _uiState.value.settings?.optString(key, def) ?: def
+
+    fun settingBool(key: String, def: Boolean = false): Boolean =
+        _uiState.value.settings?.optBoolean(key, def) ?: def
+
+    fun loadSettings() {
+        settingsJob?.cancel()
+        settingsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("settingsGet", JSONObject())
+                val snap = data.optJSONObject("settings") ?: JSONObject()
+                val order = snap.optJSONArray("providerOrder")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                } ?: emptyList()
+                _uiState.update {
+                    it.copy(
+                        settings = snap,
+                        settingsLoaded = true,
+                        isBengali = snap.optString("appLang", "Bengali") == "Bengali",
+                        plugAutoUpd = snap.optBoolean("plugAutoUpd", true),
+                        providerOrder = order,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(settingsLoaded = true) }
+            }
+        }
+    }
+
+    fun setSetting(key: String, value: Any?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val params = JSONObject().put("key", key)
+                when (value) {
+                    null -> params.put("value", JSONObject.NULL)
+                    is Boolean -> params.put("value", value)
+                    is String -> params.put("value", value)
+                    is JSONArray -> params.put("value", value)
+                    is List<*> -> params.put("value", JSONArray(value))
+                    else -> params.put("value", value.toString())
+                }
+                callData("settingsSet", params)
+                _uiState.update { state ->
+                    val snap = JSONObject(state.settings?.toString() ?: "{}")
+                    if (value == null) snap.remove(key) else snap.put(key, value)
+                    var s = state.copy(settings = snap)
+                    if (key == "plugAutoUpd" && value is Boolean) s = s.copy(plugAutoUpd = value)
+                    if (key == "providerOrder" && value is List<*>) {
+                        s = s.copy(providerOrder = value.filterIsInstance<String>())
+                    }
+                    s
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(if (_uiState.value.isBengali) "সেটিংস সংরক্ষণ করা যায়নি" else "Could not save setting")
+            }
+        }
+    }
+
+    // ---- catalog: repos + per-repo providers ----
+
+    /** All known `repoId|providerName` keys, in current display order. */
+    private fun allKnownKeys(): List<String> {
+        val state = _uiState.value
+        val ordered = state.providerOrder.filter { key ->
+            state.providersByRepo.values.flatten().any { it.key == key }
+        }
+        val rest = state.providersByRepo.values.flatten()
+            .map { it.key }
+            .filter { it !in ordered }
+            .sorted()
+        return ordered + rest
+    }
+
+    /** zpProvKeysFor (HTML:6517-6531): every API key of the plugin with this internalName/name. */
+    fun provKeysFor(internalName: String, name: String): List<String> {
+        val out = mutableListOf<String>()
+        for (rows in _uiState.value.providersByRepo.values) {
+            for (row in rows) {
+                if ((row.internalName.isNotBlank() && row.internalName == internalName) ||
+                    (row.name.isNotBlank() && row.name == internalName) ||
+                    (row.name.isNotBlank() && row.name == name)
+                ) {
+                    if (row.key !in out) out.add(row.key)
+                }
+            }
+        }
+        return out
+    }
+
+    /** orderedProvNames (HTML:13166-13174): providerOrder keys first, unordered A–Z after. */
+    fun orderedNames(repoId: String): List<String> {
+        val rows = _uiState.value.providersByRepo[repoId] ?: return emptyList()
+        val names = rows.map { it.name }.distinct()
+        val order = _uiState.value.providerOrder
+        return names.sortedWith { a, b ->
+            val ia = order.indexOf("$repoId|$a").let { if (it == -1) 1_000_000_000 else it }
+            val ib = order.indexOf("$repoId|$b").let { if (it == -1) 1_000_000_000 else it }
+            if (ia != ib) ia - ib else a.compareTo(b)
+        }
+    }
+
+    fun loadCatalog() {
+        catalogJob?.cancel()
+        catalogJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(catalogLoading = true, catalogError = null) }
+            try {
+                val reposData = callData("repos", JSONObject())
+                val reposArr = reposData.optJSONArray("repos") ?: JSONArray()
+                val repos = (0 until reposArr.length()).mapNotNull { i ->
+                    val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
+                    RepoItem(
+                        id = r.optString("id", ""),
+                        catalogueId = if (r.isNull("catalogueId")) null else r.optString("catalogueId"),
+                        name = r.optString("name", ""),
+                        url = r.optString("url", ""),
+                        iconUrl = if (r.isNull("iconUrl")) null else r.optString("iconUrl"),
+                        description = if (r.isNull("description")) null else r.optString("description"),
+                        providerCount = r.optInt("providerCount", 0),
+                        providersOn = r.optInt("providersOn", 0),
+                    )
+                }.filter { it.id.isNotBlank() }
+                // repoProviders in parallel chunks of 4 (rebuildCatalogInner, HTML:10969-10979).
+                val byRepo = mutableMapOf<String, List<ProviderRow>>()
+                val dead = mutableSetOf<String>()
+                for (chunk in repos.chunked(REPO_PROVIDERS_CHUNK)) {
+                    val results = chunk.map { repo ->
+                        async {
+                            try {
+                                repo.id to parseProviders(repo.id, callData("repoProviders", JSONObject().put("repoId", repo.id)))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                repo.id to null
+                            }
+                        }
+                    }.awaitAll()
+                    for ((id, rows) in results) {
+                        if (rows == null) dead.add(id) else byRepo[id] = rows
+                    }
+                }
+                applyCatalog(repos, byRepo, dead)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(catalogLoading = false, catalogError = (e as? EngineError)?.code ?: "engine_error") }
+            }
+        }
+    }
+
+    /** Applies a catalog read, honouring the 5 s recent-toggle guard. */
+    private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>) {
+        val now = System.currentTimeMillis()
+        val guarded = byRepo.mapValues { (_, rows) ->
+            rows.map { row ->
+                val t = recentToggle[row.key]
+                if (t != null && now - t < RECENT_TOGGLE_MS) {
+                    val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
+                    if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
+                } else row
+            }
+        }
+        _uiState.update {
+            it.copy(
+                catalogLoading = false,
+                catalogError = null,
+                repos = repos,
+                providersByRepo = guarded,
+                repoDead = dead,
+            )
+        }
+    }
+
+    private fun parseProviders(repoId: String, data: JSONObject): List<ProviderRow> {
+        val arr = data.optJSONArray("providers") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            val p = arr.optJSONObject(i) ?: return@mapNotNull null
+            ProviderRow(
+                repoId = repoId,
+                name = p.optString("name", ""),
+                internalName = p.optString("internalName", ""),
+                pluginName = p.optString("pluginName", ""),
+                lang = if (p.isNull("lang")) null else p.optString("lang"),
+                version = if (p.isNull("version")) null else p.optString("version"),
+                status = p.optInt("status", 0),
+                on = p.optBoolean("on", false),
+                autoOff = p.optBoolean("autoOff", false),
+                health = if (p.isNull("health")) null else p.optString("health"),
+                healthDetail = if (p.isNull("healthDetail")) null else p.optJSONObject("healthDetail"),
+                hasSettings = p.optBoolean("hasSettings", false),
+                mainUrl = if (p.isNull("mainUrl")) null else p.optString("mainUrl"),
+                types = p.optJSONArray("types")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it) } } ?: emptyList(),
+                iconUrl = if (p.isNull("iconUrl")) null else p.optString("iconUrl"),
+                description = if (p.isNull("description")) null else p.optString("description"),
+                authors = p.optJSONArray("authors")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it) } } ?: emptyList(),
+                fileSize = if (p.isNull("fileSize")) null else p.optLong("fileSize"),
+                notLoaded = p.optBoolean("notLoaded", false),
+                noApi = p.optBoolean("noApi", false),
+            )
+        }.filter { it.name.isNotBlank() }
+    }
+
+    /** v2.1.13 A: load a repo's providers BEFORE navigating, never paint fallback rows. */
+    fun ensureRepoLoaded(repoId: String) {
+        if ((_uiState.value.providersByRepo[repoId]?.isNotEmpty() == true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(loadingRepoIds = it.loadingRepoIds + repoId) }
+            try {
+                val rows = parseProviders(repoId, callData("repoProviders", JSONObject().put("repoId", repoId)))
+                _uiState.update {
+                    it.copy(
+                        providersByRepo = it.providersByRepo + (repoId to rows),
+                        loadingRepoIds = it.loadingRepoIds - repoId,
+                        repoDead = it.repoDead - repoId,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(loadingRepoIds = it.loadingRepoIds - repoId, repoDead = it.repoDead + repoId)
+                }
+            }
+        }
+    }
+
+    fun openRepo(repoId: String) {
+        navigateTo(ProvidersDestination.RepoDetail(repoId))
+    }
+
+    // ---- add / delete repo ----
+
+    fun setAddRepoInput(text: String) {
+        _uiState.update { it.copy(addRepoInput = text) }
+    }
+
+    fun addRepo() {
+        val input = _uiState.value.addRepoInput.trim()
+        if (input.isBlank() || _uiState.value.addRepoBusy) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(addRepoBusy = true) }
+            try {
+                callData("repoAdd", JSONObject().put("input", input))
+                _uiState.update { it.copy(addRepoInput = "", addRepoBusy = false) }
+                loadCatalog()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(addRepoBusy = false) }
+                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+            }
+        }
+    }
+
+    /** Two-tap delete arm (HTML:14473-14491): first tap arms, second tap deletes. */
+    fun deleteRepo(repoId: String) {
+        if (_uiState.value.confirmDeleteRepoId != repoId) {
+            _uiState.update { it.copy(confirmDeleteRepoId = repoId) }
+            return
+        }
+        _uiState.update { it.copy(confirmDeleteRepoId = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData("repoRemove", JSONObject().put("repoId", repoId))
+                toast(ProvidersStrings.repoDeleted(_uiState.value.isBengali))
+                // The deleted repo may be the open detail page — go back to the list (HTML:14484-14491).
+                val top = _uiState.value.backStack.lastOrNull()
+                if (top is ProvidersDestination.RepoDetail && top.repoId == repoId) popBack()
+                loadCatalog()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(ProvidersStrings.testReasonText((e as? EngineError)?.code))
+            }
+        }
+    }
+
+    fun clearDeleteConfirm() {
+        _uiState.update { it.copy(confirmDeleteRepoId = null) }
+    }
+
+    // ---- provider toggle (+ post-toggle health check) ----
+
+    fun toggleProvider(repoId: String, providerName: String, nowOn: Boolean) {
+        val key = "$repoId|$providerName"
+        if (key in _uiState.value.togglingKeys) return
+        toggleJob?.cancel()
+        toggleJob = viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
+            try {
+                val beforeRow = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
+                val beforeOn = beforeRow?.on == true && beforeRow.autoOff == false
+                val beforeAuto = beforeRow?.autoOff == true
+                val data = callData(
+                    "providerSetOn",
+                    JSONObject().put("repoId", repoId).put("providerName", providerName).put("on", nowOn),
+                )
+                val ddOn = data.optBoolean("on", nowOn)
+                val ddAutoOff = data.optBoolean("autoOff", false)
+                recentToggle[key] = System.currentTimeMillis()
+                // Mirror onto every API key of the plugin (HTML:14840-14858).
+                val keys = provKeysFor(
+                    beforeRow?.internalName ?: providerName,
+                    providerName,
+                ).ifEmpty { listOf(key) }
+                for (k in keys) recentToggle[k] = System.currentTimeMillis()
+                applyLocalOn(keys, ddOn, ddAutoOff)
+                _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
+                loadCatalog()
+                if (nowOn) {
+                    // checkOne 700 ms later (HTML:14859-14867).
+                    checkOneJob?.cancel()
+                    checkOneJob = viewModelScope.launch(Dispatchers.IO) {
+                        delay(CHECK_ONE_DELAY_MS)
+                        checkOne(repoId, providerName, beforeOn, beforeAuto)
+                    }
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
+                val err = e as? EngineError
+                val detail = err?.message?.takeIf { it.isNotBlank() && it != err.code }
+                toast(
+                    providerName + ProvidersStrings.testReasonText(err?.code) +
+                        (detail?.let { " — $it" } ?: ""),
+                )
+            }
+        }
+    }
+
+    private fun applyLocalOn(keys: List<String>, on: Boolean, autoOff: Boolean) {
+        _uiState.update { state ->
+            val next = state.providersByRepo.mapValues { (_, rows) ->
+                rows.map { row -> if (row.key in keys) row.copy(on = on, autoOff = autoOff) else row }
+            }
+            state.copy(providersByRepo = next)
+        }
+    }
+
+    /** checkOne (HTML:11208-11224): post-toggle health check; auto-off/on toasts only on a visible flip. */
+    private suspend fun checkOne(repoId: String, providerName: String, beforeOn: Boolean, beforeAuto: Boolean) {
+        val key = "$repoId|$providerName"
+        try {
+            callData("providerHealthCheck", JSONObject().put("onlyOn", false))
+            loadCatalog()
+            // The reload above is async; read the fresh row after a short settle.
+            delay(500)
+            val row = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
+            val nowOn = row?.on == true && row?.autoOff == false
+            val nowAuto = row?.autoOff == true
+            val bn = _uiState.value.isBengali
+            if (beforeOn && !nowOn && nowAuto) toast(ProvidersStrings.providerAutoOff(bn, providerName))
+            else if (beforeAuto && nowOn) toast(ProvidersStrings.providerAutoOn(bn, providerName))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Silent on failure (checkOne silent=true in the toggle path).
+        }
+    }
+
+    // ---- provider test (single + Test All) ----
+
+    private suspend fun runProviderTest(repoId: String, providerName: String): ProviderTestResult {
+        val data = callData(
+            "providerTest",
+            JSONObject().put("repoId", repoId).put("providerName", providerName),
+        )
+        return ProviderTestResult(
+            repoId = repoId,
+            providerName = providerName,
+            load = data.optBoolean("load", false),
+            content = data.optBoolean("content", false),
+            video = data.optBoolean("video", false),
+            error = if (data.isNull("error")) null else data.optString("error"),
+            detail = if (data.isNull("detail")) null else data.optString("detail"),
+            down = data.optBoolean("down", false),
+        )
+    }
+
+    fun testProvider(repoId: String, providerName: String) {
+        val key = "$repoId|$providerName"
+        if (key in _uiState.value.testingKeys) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(testingKeys = it.testingKeys + key) }
+            toast(ProvidersStrings.testing(_uiState.value.isBengali))
+            try {
+                val res = runProviderTest(repoId, providerName)
+                _uiState.update {
+                    it.copy(
+                        testResults = it.testResults + (key to res),
+                        testingKeys = it.testingKeys - key,
+                    )
+                }
+                val bn = _uiState.value.isBengali
+                toast(
+                    when {
+                        res.error == "plugin_only" -> ProvidersStrings.testLoadedPluginOnly(bn, providerName)
+                        res.passed -> "✓ $providerName"
+                        else -> ProvidersStrings.testFailed(bn, providerName) + ProvidersStrings.testReasonText(res.error)
+                    },
+                )
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(testingKeys = it.testingKeys - key) }
+                throw e
+            } catch (e: Exception) {
+                val err = e as? EngineError
+                val res = ProviderTestResult(repoId, providerName, false, false, false, err?.code ?: "network_error", null, false)
+                _uiState.update {
+                    it.copy(testResults = it.testResults + (key to res), testingKeys = it.testingKeys - key)
+                }
+                toast(
+                    ProvidersStrings.testFailed(_uiState.value.isBengali, providerName) +
+                        ProvidersStrings.testReasonText(err?.code),
+                )
+            }
+        }
+    }
+
+    /** v31RunTestAll (HTML:13449-13470): sequential, providerOrder then name; single-flight. */
+    fun runTestAll() {
+        if (_uiState.value.testAll.running) return
+        testAllJob?.cancel()
+        testAllJob = viewModelScope.launch(Dispatchers.IO) {
+            val jobs = mutableListOf<Pair<String, String>>()
+            val seen = mutableSetOf<String>()
+            for ((repoId, rows) in _uiState.value.providersByRepo) {
+                for (row in rows) {
+                    val k = "$repoId|${row.name}"
+                    if (seen.add(k)) jobs.add(repoId to row.name)
+                }
+            }
+            val order = _uiState.value.providerOrder
+            val sorted = jobs.sortedWith { a, b ->
+                val ia = order.indexOf("${a.first}|${a.second}").let { if (it == -1) 1_000_000_000 else it }
+                val ib = order.indexOf("${b.first}|${b.second}").let { if (it == -1) 1_000_000_000 else it }
+                if (ia != ib) ia - ib else a.second.compareTo(b.second)
+            }
+            _uiState.update { it.copy(testAll = TestAllState(running = true, done = 0, total = sorted.size, pass = 0)) }
+            if (sorted.isEmpty()) {
+                _uiState.update { it.copy(testAll = TestAllState(running = false, done = 0, total = 0, pass = 0)) }
+                return@launch
+            }
+            var pass = 0
+            for ((index, job) in sorted.withIndex()) {
+                try {
+                    val res = runProviderTest(job.first, job.second)
+                    if (res.passed) pass++
+                    _uiState.update {
+                        it.copy(
+                            testResults = it.testResults + (res.key to res),
+                            testAll = it.testAll.copy(done = index + 1, pass = pass),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val err = e as? EngineError
+                    val res = ProviderTestResult(job.first, job.second, false, false, false, err?.code ?: "network_error", null, false)
+                    _uiState.update {
+                        it.copy(
+                            testResults = it.testResults + (res.key to res),
+                            testAll = it.testAll.copy(done = index + 1, pass = pass),
+                        )
+                    }
+                }
+            }
+            val bn = _uiState.value.isBengali
+            _uiState.update { it.copy(testAll = it.testAll.copy(running = false)) }
+            toast(ProvidersStrings.testAllDone(bn, pass, sorted.size))
+        }
+    }
+
+    fun cancelTestAll() {
+        testAllJob?.cancel()
+        _uiState.update { it.copy(testAll = it.testAll.copy(running = false)) }
+    }
+
+    // ---- plugin update check ----
+
+    fun runPluginUpdateCheck() {
+        if (_uiState.value.updateChecking) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(updateChecking = true) }
+            try {
+                // runUpdateCheck (HTML:11452-11469): pluginUpdateCheck, 120 s native timeout.
+                val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
+                val n = data.optJSONArray("updated")?.length() ?: 0
+                val bn = _uiState.value.isBengali
+                toast(if (n > 0) ProvidersStrings.pluginUpdateDone(bn, n) else ProvidersStrings.pluginUpdateNone(bn))
+                loadCatalog()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val err = e as? EngineError
+                toast(ProvidersStrings.testReasonText(err?.code))
+            } finally {
+                _uiState.update { it.copy(updateChecking = false) }
+            }
+        }
+    }
+
+    // ---- custom sites ----
+
+    fun loadCustomSites() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("customSitesGet", JSONObject())
+                val sites = data.optJSONObject("sites") ?: JSONObject()
+                val out = mutableListOf<CustomSite>()
+                val keys = sites.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val parts = k.split("|")
+                    if (parts.size != 2) continue
+                    val arr = sites.optJSONArray(k) ?: continue
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        out.add(
+                            CustomSite(
+                                repoId = parts[0],
+                                providerName = parts[1],
+                                name = s.optString("name", ""),
+                                url = s.optString("url", ""),
+                                lang = s.optString("lang", "বাংলা"),
+                            ),
+                        )
+                    }
+                }
+                _uiState.update { it.copy(customSites = out) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Sites are secondary; a failed read leaves the last list (or empty) in place.
+            }
+        }
+    }
+
+    /** All providers across repos, sorted, for the Add Site picker (siteFormHTML, HTML:13335-13420). */
+    fun allProvidersForPicker(): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        for ((repoId, rows) in _uiState.value.providersByRepo) {
+            for (row in rows) out.add(repoId to row.name)
+        }
+        return out.sortedBy { it.second }
+    }
+
+    fun setSiteField(prov: String? = null, name: String? = null, url: String? = null, lang: String? = null) {
+        _uiState.update {
+            it.copy(
+                siteProv = prov ?: it.siteProv,
+                siteName = name ?: it.siteName,
+                siteUrl = url ?: it.siteUrl,
+                siteLang = lang ?: it.siteLang,
+                siteError = null,
+            )
+        }
+    }
+
+    /** addSiteSubmit (HTML:13433-13454) + v31AddSiteToST (HTML:13455-13467). */
+    fun submitSite(repoIdHint: String) {
+        val state = _uiState.value
+        val bn = state.isBengali
+        if (state.siteProv.isBlank()) {
+            _uiState.update { it.copy(siteError = ProvidersStrings.pickProviderFirst(bn)) }
+            return
+        }
+        if (state.siteName.isBlank()) {
+            _uiState.update { it.copy(siteError = ProvidersStrings.enterSiteName(bn)) }
+            return
+        }
+        if (!Regex("^https?://.+\\..+").matches(state.siteUrl.trim())) {
+            _uiState.update { it.copy(siteError = ProvidersStrings.enterValidUrl(bn)) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(siteBusy = true, siteError = null) }
+            try {
+                val sitesData = callData("customSitesGet", JSONObject())
+                val sites = sitesData.optJSONObject("sites") ?: JSONObject()
+                // repoOfProv: the provider's own repo, else the hint repo the form opened from.
+                val repoId = _uiState.value.providersByRepo.entries
+                    .firstOrNull { (_, rows) -> rows.any { it.name == state.siteProv } }?.key
+                    ?: repoIdHint
+                val key = "$repoId|${state.siteProv}"
+                val arr = sites.optJSONArray(key) ?: JSONArray()
+                arr.put(
+                    JSONObject()
+                        .put("name", state.siteName.trim())
+                        .put("url", state.siteUrl.trim())
+                        .put("lang", state.siteLang.ifBlank { "বাংলা" }),
+                )
+                sites.put(key, arr)
+                callData("customSitesSet", JSONObject().put("sites", sites))
+                loadCustomSites()
+                _uiState.update {
+                    it.copy(siteBusy = false, siteName = "", siteUrl = "", siteError = null)
+                }
+                toast(ProvidersStrings.siteAdded(bn))
+                popBack()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(siteBusy = false) }
+                toast(ProvidersStrings.testReasonText((e as? EngineError)?.code))
+            }
+        }
+    }
+
+    /** v31DelSiteFromST (HTML:13468-13483): first match only, then customSitesSet. */
+    fun deleteSite(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val sitesData = callData("customSitesGet", JSONObject())
+                val sites = sitesData.optJSONObject("sites") ?: JSONObject()
+                var done = false
+                val keys = sites.keys()
+                while (keys.hasNext() && !done) {
+                    val k = keys.next()
+                    val arr = sites.optJSONArray(k) ?: continue
+                    for (i in 0 until arr.length()) {
+                        if (arr.optJSONObject(i)?.optString("name") == name) {
+                            arr.remove(i)
+                            done = true
+                            break
+                        }
+                    }
+                }
+                if (done) {
+                    callData("customSitesSet", JSONObject().put("sites", sites))
+                    loadCustomSites()
+                    toast(ProvidersStrings.siteRemoved(_uiState.value.isBengali, name))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(ProvidersStrings.testReasonText((e as? EngineError)?.code))
+            }
+        }
+    }
+
+    // ---- drag reorder (zpProvDragEnd, HTML:13216-13232) ----
+
+    /** Moves a provider within its repo's ordered list and persists the merged global order. */
+    fun moveProvider(repoId: String, fromIndex: Int, toIndex: Int) {
+        val names = orderedNames(repoId).toMutableList()
+        if (fromIndex !in names.indices || toIndex !in names.indices || fromIndex == toIndex) return
+        val moved = names.removeAt(fromIndex)
+        names.add(toIndex, moved)
+        val domKeys = names.map { "$repoId|$it" }
+        val full = allKnownKeys()
+        val set = domKeys.toSet()
+        val out = mutableListOf<String>()
+        var di = 0
+        for (k in full) {
+            if (k in set) out.add(domKeys[di++]) else out.add(k)
+        }
+        while (di < domKeys.size) out.add(domKeys[di++])
+        setSetting("providerOrder", out)
+        _uiState.update { it.copy(providerOrder = out) }
+    }
+
+    fun setRepoTypeFilter(type: String) {
+        _uiState.update { it.copy(repoTypeFilter = type) }
+    }
+
+    override fun onCleared() {
+        catalogJob?.cancel()
+        testAllJob?.cancel()
+        toggleJob?.cancel()
+        checkOneJob?.cancel()
+        super.onCleared()
+    }
+}
