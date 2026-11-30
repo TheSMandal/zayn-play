@@ -10,6 +10,9 @@ import org.json.JSONObject
  * so the ViewModel talks only to these two interfaces.
  */
 interface HomeEngine {
+    // Default lives on the interface: an overriding function may not
+    // specify default values (kotlinc: "An overriding function is not
+    // allowed to specify default values for its parameters").
     suspend fun call(method: String, params: JSONObject, requestId: String? = null): JSONObject
 }
 
