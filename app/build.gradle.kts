@@ -379,6 +379,9 @@ dependencies {
     // (Phase 2 native Browse) Browse screens live in :browse-ui (same
     // split as :home-ui — Compose compiler stays off :app).
     implementation(project(":browse-ui"))
+    // (Phase 3 native Account & Settings) Account/Settings screens live in
+    // :account-ui (same split as :home-ui / :browse-ui — Compose compiler stays off :app).
+    implementation(project(":account-ui"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
