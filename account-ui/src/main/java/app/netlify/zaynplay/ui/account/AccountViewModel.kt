@@ -74,6 +74,10 @@ data class LoginUiState(
     val mobile: String = "",
     val dob: String = "", // DD/MM/YYYY as typed
     val sex: String = "male",
+    // (Phase 5A) Staged signup photo (downscaled data URL, "" = none):
+    // picked in SignupForm, carried into the OTP state by requestOtp,
+    // persisted locally-only by applyUser at verify.
+    val photo: String = "",
     val busy: Boolean = false,
     val error: String? = null,
 )
@@ -156,6 +160,17 @@ class AccountViewModel(
     private var meFetchedForVisit = false
     private var meFetching = false
 
+    /** (Phase 5A) True while the native Login is the boot / signed-out
+     * entry point. The Login/OTP Back button must then ask MainActivity
+     * to double-back to exit (AccountNav.ExitApp) instead of goHome().
+     * Cleared by goHome() on successful sign-in. */
+    var bootLoginMode: Boolean = false
+
+    /** (Phase 5A) True between the signup photo pick request and the
+     * picker result, so MainActivity routes the downscaled image into
+     * the signup staging slot instead of saveProfile(). */
+    var awaitingSignupPhoto: Boolean = false
+
     fun updateEngine(e: HomeEngine) {
         engine = e
     }
@@ -220,8 +235,30 @@ class AccountViewModel(
     }
 
     fun goHome() {
+        // (Phase 5A) Sign-in completed (or leaving the account flow):
+        // the boot login ends here.
+        bootLoginMode = false
         _uiState.update { it.copy(backStack = emptyList()) }
         onNavigate(AccountNav.Go("home"))
+    }
+
+    /** (Phase 5A) Signup photo pick: MainActivity opens the system
+     * image picker; the downscaled result lands in setSignupPhoto. */
+    fun requestSignupPhoto() {
+        awaitingSignupPhoto = true
+        onNavigate(AccountNav.PickProfilePhoto)
+    }
+
+    /** (Phase 5A) Stage the picked signup photo (downscaled, 200k-capped
+     * by MainActivity.downscaleProfilePhoto). Persisted locally-only by
+     * applyUser at verify — never sent to the server. */
+    fun setSignupPhoto(dataUrl: String) {
+        awaitingSignupPhoto = false
+        _uiState.update { it.copy(login = it.login.copy(photo = dataUrl)) }
+    }
+
+    fun clearSignupPhoto() {
+        _uiState.update { it.copy(login = it.login.copy(photo = "")) }
     }
 
     fun restoreStack(stack: List<AccountDestination>) {
@@ -368,7 +405,7 @@ class AccountViewModel(
                     sending = true, sent = false, failed = false, error = null,
                     signupName = login.name, signupMobile = login.mobile,
                     signupDobIso = AccountStrings.dobToIso(login.dob),
-                    signupSex = login.sex, signupPhoto = "",
+                    signupSex = login.sex, signupPhoto = login.photo,
                 ),
             )
         }
@@ -476,8 +513,7 @@ class AccountViewModel(
                     restoreOrUpload()
                     fetchMe()
                     toast("Signed in")
-                    // After sign-in the user goes straight home
-                    // (setup flow removed v2.1.8, HTML:6898-6905).
+                    // After sign-in the user goes straight home.
                     goHome()
                 } else {
                     val msg = AccountStrings.authReqError(
@@ -514,6 +550,9 @@ class AccountViewModel(
         }
         if (otp.isSignup && otp.signupPhoto.isNotBlank() && otp.signupPhoto.length <= MAX_PHOTO_CHARS) {
             writeSetting("profilePhoto", otp.signupPhoto)
+            // (Phase 5A) A picked signup photo is a manual choice, same
+            // rule as the profile editor save (HTML finishSetup).
+            writeSetting("profilePhotoSource", "manual")
         }
         loadSettings()
     }
