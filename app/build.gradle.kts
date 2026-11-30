@@ -374,29 +374,19 @@ dependencies {
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (Phase 1 native Home) Jetpack Compose — Home screen only.
-    // BOM 2024.06.00 (Compose UI 1.6.8 / Material3 1.2.1) + compiler 1.5.14
-    // for frozen Kotlin 1.9.24. DOWNGRADED from BOM 2024.09.00 (Compose UI
-    // 1.7.0 / Material3 1.3.0): with 2024.09.00, :app:compileReleaseKotlin
-    // crashed in kotlinc 1.9.24 FIR with CONFLICTING_JVM_DECLARATIONS while
-    // rendering the diagnostic — and the crash reproduced with ZERO new
-    // Kotlin code on the branch (baseline MainActivity + no ui/home files,
-    // runs 46436451904/46437623797/46438919978), i.e. the 1.7.0/1.3.0
-    // artifacts (or the FIR interaction with them) are the trigger, not
-    // the Home code. 2024.06.00 is the last BOM built for Kotlin 1.9.x.
-    // Only the artifacts Home needs: no navigation-compose (Home is state,
-    // not routes), no activity-compose (MainActivity keeps setContentView +
-    // a ComposeView), no Coil (poster loading is a small OkHttp +
-    // BitmapFactory loader, see ui/home/PosterImage.kt), no
-    // lifecycle-runtime-compose / viewmodel-compose (collectAsState comes
-    // from the Compose runtime). lifecycle-viewmodel-ktx 2.8.6 gives
-    // viewModelScope. Do NOT add room-ktx or a Maven
-    // kotlinx-coroutines-core (forbidden, see above).
-    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
+    // BISECT (temporary, diagnostic only): the Compose library deps are
+    // commented out to test whether the CONFLICTING_JVM_DECLARATIONS crash
+    // (runs 46432446201/46434144434/46436451904/46437623797/46438919978/
+    // 46440135072, all with baseline Kotlin) is triggered by the Compose
+    // LIBRARIES or by the Compose compiler plugin itself (+ FIR) flagging
+    // existing code. buildFeatures.compose + compiler 1.5.14 stay ON.
+    // BOM 2024.06.00 was already tried and did NOT fix it (run 8).
+    // implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    // implementation("androidx.compose.ui:ui")
+    // implementation("androidx.compose.ui:ui-graphics")
+    // implementation("androidx.compose.foundation:foundation")
+    // implementation("androidx.compose.material3:material3")
+    // implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
