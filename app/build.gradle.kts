@@ -156,6 +156,18 @@ android {
 
     buildFeatures {
         viewBinding = true
+        // (Phase 1 native Home) Jetpack Compose for the Home screen only.
+        // Enabled the AGP 8.5.2 way: composeOptions below pins the compiler.
+        // The Compose Compiler Gradle plugin requires Kotlin 2.0+ and must
+        // NOT be used at frozen Kotlin 1.9.24.
+        compose = true
+    }
+
+    composeOptions {
+        // (Phase 1) Official Compose-to-Kotlin map: compiler 1.5.14 targets
+        // Kotlin 1.9.24. 1.5.15 targets Kotlin 1.9.25 and is INCOMPATIBLE
+        // with this frozen toolchain — never take 1.5.15 here.
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 }
 
@@ -361,6 +373,22 @@ dependencies {
     // on purpose — removing a dependency risks build churn for zero
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
+    // (Phase 1 native Home) Jetpack Compose — Home screen only.
+    // BOM 2024.09.00 (Compose UI 1.7.0 / Material3 1.3.0) + compiler 1.5.14
+    // for frozen Kotlin 1.9.24. Only the artifacts Home needs: no
+    // navigation-compose (Home is state, not routes), no activity-compose
+    // (MainActivity keeps setContentView + a ComposeView), no Coil (poster
+    // loading is a small OkHttp + BitmapFactory loader, see
+    // ui/home/PosterImage.kt), no lifecycle-runtime-compose /
+    // viewmodel-compose (collectAsState comes from the Compose runtime).
+    // lifecycle-viewmodel-ktx 2.8.6 gives viewModelScope. Do NOT add
+    // room-ktx or a Maven kotlinx-coroutines-core (forbidden, see above).
+    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
