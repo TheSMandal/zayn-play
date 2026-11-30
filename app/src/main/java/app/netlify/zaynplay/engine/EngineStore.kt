@@ -86,7 +86,7 @@ class EngineStore(private val context: Context) : HomeSettings {
          * falls back silently: the key is no longer in the schema, so
          * settingsSet rejects it as unknown_setting, settingsSnapshot
          * never reports it, and no code reads it — no migration needed.
-         * ADDED keys: profileName, profileBg (setup profile, P17-25),
+         * ADDED keys: profileName, profileBg (profile, P17-25),
          * primaryColor (was localStorage-only, P16-09), lastBackup +
          * benene (were in-memory only, F-7/F-8).
          */
@@ -157,12 +157,12 @@ class EngineStore(private val context: Context) : HomeSettings {
             // DoH failure no longer breaks downloads — the v0.2.2
             // reason for the old system default no longer applies.
             "dns" to "cloudflare",
-            // (v1.0.18 P17-25) Setup profile, persisted (was in-memory).
+            // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
             // (v2.1.1) Profile photo, persisted as a downscaled JPEG
-            // data URL (max ~256px, written by the setup/profile editor).
-            // Without a key the setup upload was in-memory only and the
+            // data URL (max ~256px, written by the profile editor).
+            // Without a key the profile upload was in-memory only and the
             // photo was lost on finish — the V2.1.1 profile fix.
             "profilePhoto" to "",
             // (v1.0.18 P16-09) Primary colour, persisted (was
@@ -474,7 +474,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         return null
     }
 
-    /** Reset every setting to its schema default (redo-setup). The
+    /** Reset every setting to its schema default (settings reset). The
         provider maps, library, progress and downloads are untouched —
         a settings reset must never wipe the user's data. */
     fun resetSettingsToDefaults(): Int {
