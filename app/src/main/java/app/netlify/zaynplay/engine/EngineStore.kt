@@ -2,6 +2,7 @@ package app.netlify.zaynplay.engine
 
 import android.content.Context
 import app.netlify.zaynplay.ThemePrefs
+import app.netlify.zaynplay.ui.home.HomeSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,7 +33,7 @@ import org.json.JSONObject
  *   Providers of a newly installed repo default OFF — the absence of a
  *   key means OFF.
  */
-class EngineStore(private val context: Context) {
+class EngineStore(private val context: Context) : HomeSettings {
 
     companion object {
         /** Phase A prefs file — read once for migration, never written. */
