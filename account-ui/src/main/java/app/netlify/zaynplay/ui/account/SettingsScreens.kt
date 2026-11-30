@@ -392,11 +392,14 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun ProviderDetourPage(pal: AccountPalette, vm: AccountViewModel) {
-    // D1: Providers page stays WebView — this row opens it.
+    // D1 (Phase 3): Providers page stays WebView — this row opens it.
+    // (Phase 4) With composeProviders ON the same tap opens the native
+    // Providers screens instead (MainActivity routes it); the text stays
+    // true in both modes.
     AccountCard(pal) {
         Column {
             Text(
-                "Providers are managed in the WebView Providers page.",
+                "Providers are managed on the Providers page.",
                 color = pal.text, fontSize = 16.sp,
             )
             Spacer(Modifier.height(12.dp))
