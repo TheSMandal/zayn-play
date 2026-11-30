@@ -1,7 +1,13 @@
 package app.netlify.zaynplay.engine
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,12 +27,15 @@ import java.util.Locale
  * at all). Account tokens are deliberately NOT exported — a backup
  * file can be shared, and tokens are secrets (same rule as 0.2.0).
  *
- * Folders: the three `backupFolder` picker values are display paths,
- * not filesystem paths. They map to app-specific external dirs (no
- * storage permission needed on scoped storage; the files survive
- * until uninstall/clear-data, like the downloads themselves). Shared
- * Download/Documents folders would need SAF — out of scope for
- * V1.0.18; the mapping is documented here, not hidden.
+ * Folders (v2.1.12): the three `backupFolder` picker values map to
+ * REAL shared storage via MediaStore (Downloads/Zayn Play Backup/
+ * or Documents/Zayn Play/) on Android 10+, where the phone's Files
+ * app can see them. Before 2.1.12 they mapped to app-specific
+ * external dirs (Android/data) that scoped storage hides from file
+ * managers — the file was written, but the user could never find it.
+ * On Android 9 and below the app-private dir stands (visible to file
+ * managers there; no scoped storage). The mapping is documented here,
+ * not hidden.
  */
 object ZaynBackup {
     const val FORMAT = "zaynplay-backup-0.3.0"
@@ -74,30 +83,88 @@ object ZaynBackup {
     }
 
     /**
-     * Write the export JSON into the chosen folder. The file name
-     * carries the timestamp so daily/weekly auto-backups do not
-     * overwrite each other. Returns the written file.
+     * (v2.1.12) Where a `backupFolder` picker value REALLY lands.
+     * Android 10+ (scoped storage) hides the old app-private dirs from
+     * file managers, so the backup is written to shared storage with
+     * MediaStore — no storage permission needed for the app's own
+     * files there. The default "/Zayn Play/Backup" lands in shared
+     * Downloads under "Zayn Play Backup" (what its label always
+     * promised); "Download" the same; "Documents" in real Documents.
      */
-    fun writeToFolder(context: Context, folderSetting: String, json: JSONObject): File {
-        val dir = resolveFolder(context, folderSetting)
-        if (!dir.exists()) dir.mkdirs()
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(dir, "zaynplay-backup-$stamp.json")
-        file.writeText(json.toString(2))
-        // (v1.0.28 item 6) Prune here, at the only write point: the
-        // timestamped name used to accumulate forever (one JSON per
-        // backup, no retention anywhere). Keep the latest 4.
-        pruneOldBackups(context, folderSetting)
-        return file
+    private data class SharedTarget(val uri: Uri, val relativePath: String, val displayFolder: String)
+
+    private fun sharedTarget(folderSetting: String): SharedTarget = when (folderSetting) {
+        "/Documents/Zayn Play" -> SharedTarget(
+            MediaStore.Files.getContentUri("external"),
+            "Documents/Zayn Play/",
+            "Documents/Zayn Play",
+        )
+        else -> SharedTarget(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            "Download/Zayn Play Backup/",
+            "Downloads/Zayn Play Backup",
+        )
     }
 
-    /** (v1.0.28 item 6) Keep only the latest [keepLatest] auto-backup
-     * JSONs in the folder; delete older ones. Only files matching the
-     * app's own `zaynplay-backup-*.json` name are ever touched, and
-     * only by last-modified order — never user downloads, DB files,
-     * provider repos or anything else in the folder. Returns how many
-     * were deleted. Also called from cacheClear(). */
+    /** What a backup write returns: the file name, where it really went, and its size. */
+    data class BackupWrite(
+        val fileName: String,
+        val displayPath: String,
+        val folder: String,
+        val bytes: Long,
+    )
+
+    /**
+     * Write the export JSON into the chosen folder. The file name
+     * carries the timestamp so daily/weekly auto-backups do not
+     * overwrite each other. Returns where it really went (never a
+     * label that promises a folder it did not use).
+     */
+    fun writeToFolder(context: Context, folderSetting: String, json: JSONObject): BackupWrite {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val fileName = "zaynplay-backup-$stamp.json"
+        val bytes = json.toString(2).toByteArray(Charsets.UTF_8)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val target = sharedTarget(folderSetting)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, target.relativePath)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(target.uri, values)
+                ?: throw IOException("Could not create the backup file in ${target.displayFolder}")
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: throw IOException("Could not open the backup file for writing")
+            } catch (e: Exception) {
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+            // (v1.0.28 item 6) Prune here, at the only write point.
+            pruneOldBackups(context, folderSetting)
+            return BackupWrite(fileName, "${target.displayFolder}/$fileName", target.displayFolder, bytes.size.toLong())
+        }
+        // Pre-Android 10: no scoped storage — the app-private dir IS
+        // visible to file managers there, so the legacy write stands.
+        val dir = resolveFolder(context, folderSetting)
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, fileName)
+        file.writeText(json.toString(2))
+        pruneOldBackups(context, folderSetting)
+        return BackupWrite(file.name, file.absolutePath, folderDisplayPath(context, folderSetting), file.length())
+    }
+
+    /** (v1.0.28 item 6 / v2.1.12) Keep only the latest [keepLatest]
+     * backup JSONs; delete older ones. Only files matching the app's
+     * own `zaynplay-backup-*.json` name are ever touched — never user
+     * downloads, DB files, provider repos or anything else in the
+     * folder. Returns how many were deleted. Also called from
+     * cacheClear(). On Android 10+ the prune runs against the shared
+     * MediaStore collection (the legacy app-private dir holds only
+     * pre-2.1.12 files, pruned the old way below it). */
     fun pruneOldBackups(context: Context, folderSetting: String, keepLatest: Int = KEEP_LATEST_BACKUPS): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return pruneSharedBackups(context, folderSetting, keepLatest)
         return try {
             val dir = resolveFolder(context, folderSetting)
             val files = dir.listFiles { f ->
@@ -111,8 +178,44 @@ object ZaynBackup {
         }
     }
 
-    /** Folder path shown to the user (the real dir, not the picker label). */
+    /** (v2.1.12) Shared-storage prune: query the MediaStore collection
+     * for the app's own backup files in this folder, newest first, and
+     * delete all but the latest [keepLatest]. The RELATIVE_PATH match
+     * is done in code (devices normalise the trailing slash). */
+    private fun pruneSharedBackups(context: Context, folderSetting: String, keepLatest: Int): Int {
+        return try {
+            val target = sharedTarget(folderSetting)
+            val resolver = context.contentResolver
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+            )
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+            val args = arrayOf("zaynplay-backup-%.json")
+            val rows = mutableListOf<Uri>()
+            resolver.query(target.uri, projection, selection, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+                val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val pathCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+                while (c.moveToNext()) {
+                    val rel = c.getString(pathCol) ?: ""
+                    if (rel != target.relativePath && rel != target.relativePath.trimEnd('/')) continue
+                    rows.add(ContentUris.withAppendedId(target.uri, c.getLong(idCol)))
+                }
+            }
+            var deleted = 0
+            rows.drop(keepLatest).forEach { uri -> if (resolver.delete(uri, null, null) > 0) deleted++ }
+            deleted
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    /** Folder shown to the user: where the file REALLY went — the shared
+     * folder on Android 10+, the (visible there) app-private dir below
+     * it. Never a picker label that promises a folder it did not use. */
     fun folderDisplayPath(context: Context, folderSetting: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return sharedTarget(folderSetting).displayFolder
         return try {
             resolveFolder(context, folderSetting).absolutePath
         } catch (e: Exception) {
