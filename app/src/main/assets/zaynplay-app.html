@@ -188,7 +188,17 @@
       body.form-tv .v-top{ padding:14px 20px; }
       body.form-tv .v-top .vt{ font-size:15px; }
       body.form-tv .v-bottom{ padding:0 22px 16px; }
-      body.form-tv .v-watermark{ right:30px; bottom:104px; font-size:16px; }
+      /* (v2.1.15) TV watermark: right follows the actual video frame via
+         --wm-right (set by reportStageRect from ratioFrameRect: right
+         pillarbox + 30px; Fill has no pillarbox so it stays 30px), so it
+         never sits in the black bar on Fit/16:9/4:3. Size/offset scale
+         with the TV width (identical to today at 1080p: 104px bottom,
+         16px font; the 104px floor keeps the 720p offset where it is —
+         scaling down to ~70px would drop it onto the fixed-height
+         control pill). When the controls auto-hide it drops back to the
+         corner (next rule). Font, weight, colour, branding unchanged. */
+      body.form-tv .v-watermark{ right:var(--wm-right, 30px); bottom:clamp(104px, 5.42vw, 208px); font-size:clamp(11px, 0.84vw, 32px); }
+      body.form-tv .stage-video.controls-hidden .v-watermark{ bottom:clamp(8px, 0.52vw, 20px); }
       /* TV focus ring (remote / D-pad): bright white + red ring */
       body.form-tv .tv-focus{
         outline:3px solid #fff !important; outline-offset:3px;
@@ -1093,8 +1103,17 @@ body.native-video #phone{ background:transparent; }
       .seek-pill small{ color:#cfd6df; font-weight:500; }
       /* (v1.0.18 P17-09) Subtitle overlay: ExoPlayer cues arrive via the
          subtitleCues bridge event (there is no SubtitleView — the overlay
-         renders the cues). Pointer-events none — it never blocks taps. */
-      #sub-overlay{ position:absolute; left:0; right:0; bottom:16%; z-index:4; display:flex; justify-content:center; pointer-events:none; padding:0 12px; }
+         renders the cues). Pointer-events none — it never blocks taps.
+         (v2.1.15) Bottom 16% -> max(120px, 8%): the 8% the user approved
+         lowers it ~one line, but a bare 8% would sit ON the bottom
+         controls on phone/tablet/720p/1080p (the .v-bottom stack is
+         ~106px phone / ~112px TV of fixed-px controls, while 8% is only
+         ~30px on a landscape phone, ~86px at 1080p) — so the 120px floor
+         holds it just above the controls' top edge (8-14px gap) on short
+         stages and the 8% applies on tall ones (4K: 173px). Same value
+         in applySubtitleStyle() below — the JS inline style wins at
+         runtime, so both must agree. Top/middle options unchanged. */
+      #sub-overlay{ position:absolute; left:0; right:0; bottom:max(120px, 8%); z-index:4; display:flex; justify-content:center; pointer-events:none; padding:0 12px; }
       #sub-overlay span{ display:none; max-width:92%; text-align:center; font-size:20px; font-weight:700; line-height:1.45; color:#fff; text-shadow:0 1px 2px #000, 0 0 4px #000; padding:2px 10px; border-radius:8px; }
       #sub-overlay.on span{ display:inline-block; }
       /* vertical glass volume rail */
@@ -1243,6 +1262,17 @@ body.native-video #phone{ background:transparent; }
       .screen.fs-host{ overflow:hidden; }
       .phone-screen.fs-on .tabbar{ opacity:0; pointer-events:none; }
       .phone-screen.fs-on .statusbar{ display:none; }
+      /* (v2.1.15) TV player fullscreen: the persistent .tv-nav is a static
+         in-flow child of .phone-screen above every screen, and nothing ever
+         hid it during playback — it stole a ~74px strip off the top of the
+         player and the native TextureView hole was sized to the viewport
+         under it. Hide it while .fs-on is on the host (TV only; the nav
+         returns on exit). The flex reflow gives .viewport/#scr-player the
+         full height, and setFS sizes the stage + re-reports the rect after
+         the class lands (clientHeight forces the reflow), so the native
+         hole gets the full-height rect. Fixes the header-over-player and
+         the not-fullscreen TV reports with this one rule. */
+      body.form-tv .phone-screen.fs-on .tv-nav{ display:none; }
       /* (v1.0.6 M1) The player-info section is the stage's next in-flow
          sibling: when the stage goes absolute in fullscreen the info flows
          up to y=0 and its opaque white cards paint THROUGH the transparent
@@ -2156,6 +2186,15 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
   /* hub group rows */
     .v31-group-row .v31-mi{ width:34px; height:34px; border-radius:10px; }
     .v31-group-row .v31-mi svg{ width:18px; height:18px; }
+    /* (v2.1.15) Hub Preferred Media row: rMulti builds it with a small
+       (30px) icon while every hub group row uses the 34px icon, so its
+       text column started 4px left of the other rows (14 + 30 + 22 = 66px
+       vs 14 + 34 + 22 = 70px). Pin the hub multi-row icon to 34px like its
+       siblings. Scoped to .v31-list-card (the hub list only): sub-page
+       multi rows keep the small icon their siblings use. Right side
+       ("N selected" + chevron) untouched. */
+    .v31-list-card [data-v31-multi] .v31-mi{ width:34px; height:34px; border-radius:10px; }
+    .v31-list-card [data-v31-multi] .v31-mi svg{ width:18px; height:18px; }
     .v31-group-row .v31-row-t{ font-size:15px; }
     .v31-foot{ text-align:center; color:var(--p-ink2); font-size:11.5px; line-height:1.6; padding:16px 10px 4px; }
   /* extensions */
@@ -2338,7 +2377,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                   <div class="splash-wm">ZAYN <span>PLAY</span></div>
                   <p class="splash-tag">ONE APPS EVERY UNIVERSE</p>
                   <div class="splash-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <p class="splash-ver">Zayn Play v2.1.14</p>
+                  <p class="splash-ver">Zayn Play v2.1.15</p>
                 </div>
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
@@ -5246,7 +5285,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         else if (sty === 'none'){ sp.style.textShadow = 'none'; sp.style.background = 'transparent'; }
         else { sp.style.textShadow = '0 1px 2px #000, 0 0 4px #000'; sp.style.background = 'transparent'; }
         ov.style.top = ''; ov.style.bottom = '';
-        if (pv === 'top'){ ov.style.top = '8%'; } else if (pv === 'middle'){ ov.style.top = '46%'; } else { ov.style.bottom = '16%'; }
+        if (pv === 'top'){ ov.style.top = '8%'; } else if (pv === 'middle'){ ov.style.top = '46%'; } else { ov.style.bottom = 'max(120px, 8%)'; /* (v2.1.15) same value as the #sub-overlay CSS default — a bare 8% would sit on the bottom controls on short stages, so the 120px floor holds it just above them */ }
         ov.style.justifyContent = (ph === 'left' ? 'flex-start' : ph === 'right' ? 'flex-end' : 'center');
       }
       function showSubtitleCue(text){
@@ -9996,6 +10035,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              that aspect (ratioFrameRect). Without this the TextureView
              never moved when the ratio changed. */
           var fr = (typeof ratioFrameRect === 'function' && r) ? ratioFrameRect(r.width, r.height) : null;
+          /* (v2.1.15) TV watermark: keep it inside the video frame when
+             letterboxed — the frame's right pillarbox (fr.x) + 30px, as a
+             CSS var on the stage (the watermark inherits it). Fill has
+             fr.x = 0 so it stays 30px. TV only; guarded so a harness
+             stub without style can never break the rect report. */
+          try { if (stg && stg.style && document.body.classList.contains('form-tv')) stg.style.setProperty('--wm-right', ((fr ? fr.x : 0) + 30) + 'px'); } catch (e) {}
           var cur = {
             x: r ? r.left + (fr ? fr.x : 0) : 0, y: r ? r.top + (fr ? fr.y : 0) : 0,
             w: fr ? fr.w : (r ? r.width : 0), h: fr ? fr.h : (r ? r.height : 0),
@@ -13034,7 +13079,7 @@ function rHub(inst){
     (email ? '<div class="v31-float-email">' + esc(email) + '</div>' : '') + '</div>' +
     '<div class="v31-search">' + IC.search + '<input type="search" data-v31-hubq placeholder="সেটিংসে খুঁজুন… যেমন: সাবটাইটেল, রং, ডাউনলোড" autocomplete="off" /></div>' +
     '<div data-v31-hubmain>' + hubMain(inst) + '</div>' +
-    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.14') + '</p>';
+    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.15') + '</p>';
   return h;
 }
 function hubMain(inst){
