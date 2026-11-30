@@ -108,7 +108,7 @@
       }
       body.form-tablet .phone-screen, body.form-tv .phone-screen{ border-radius:0; }
       /* --- tablet (landscape 16:10) --- */
-      body.form-tablet .screen{ padding-bottom:112px; }
+      body.form-tablet .screen{ padding-bottom:100px; }
       body.form-tablet .appbar{ padding:12px 24px 6px; }
       body.form-tablet .home-search{ margin:10px 22px 0; width:calc(100% - 44px); min-height:48px; }
       body.form-tablet .prov-row{ padding:12px 22px 2px; }
@@ -124,11 +124,23 @@
       body.form-tablet .grid{ grid-template-columns:repeat(5,1fr); }
       body.form-tablet .synopsis{ max-width:660px; }
       body.form-tablet .ep img{ width:124px; height:74px; }
-      body.form-tablet .tabbar button{ font-size:10.5px; }
-      body.form-tablet .tabbar button svg{ width:21px; height:21px; }
-      body.form-tablet .toast{ bottom:110px; }
+      /* (v2.1.14) Tablet bottom nav, compact only: shorter dock, tighter
+         padding, smaller icons/labels. Design, colours, gradient selected
+         state, icons, labels and bottom position unchanged; phone untouched.
+         Dock height 56px -> 44px (padding 6->4, button min-height 44->36),
+         so screen padding and toast offset drop by the same 12px. */
+      body.form-tablet .tabbar{ padding:4px; }
+      body.form-tablet .tabbar button{ font-size:10px; min-height:36px; padding:3px 0 1px; gap:2px; }
+      body.form-tablet .tabbar button svg{ width:18px; height:18px; }
+      body.form-tablet .toast{ bottom:98px; }
       /* --- TV (16:9) --- */
       body.form-tv .statusbar, body.form-tv .tabbar, body.form-tv .home-search{ display:none !important; }
+      /* (v2.1.14) TV double header: the persistent .tv-nav already shows
+         the ZAYN PLAY brand, so the Home screen's own .appbar is a duplicate
+         on TV — hide it on TV only. Scoped to #scr-home: other screens'
+         appbars (e.g. the Search title) are untouched, and phone/tablet
+         are unaffected. */
+      body.form-tv #scr-home .appbar{ display:none !important; }
       body.form-tv .tv-nav{
         flex:none; display:flex; align-items:center; gap:10px;
         padding:18px 30px 12px; position:relative; z-index:20;
@@ -1854,9 +1866,9 @@ body:not(.form-tv) #scr-settings .v31-view{ padding-top: calc(6px + var(--sb-top
 body:not(.form-tv) .detail-hero .back-btn{ top: calc(8px + var(--sb-top, 28px)); }
 .tabbar{ bottom: max(24px, calc(env(safe-area-inset-bottom, 0px) + 12px)); }
 .screen{ padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
-body.form-tablet .screen{ padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
+body.form-tablet .screen{ padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px)); }
 .toast{ bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
-body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px)); }
+body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); }
 #scr-settings .v31-toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px)); }
 
     /* ================= v31 — নতুন সেটিংস (preview v32 থেকে অ্যাপে নেওয়া — Zayn Play v0.1.4 Part A) ================= */
@@ -2326,7 +2338,7 @@ body.form-tablet .toast{ bottom: calc(110px + env(safe-area-inset-bottom, 0px));
                   <div class="splash-wm">ZAYN <span>PLAY</span></div>
                   <p class="splash-tag">ONE APPS EVERY UNIVERSE</p>
                   <div class="splash-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <p class="splash-ver">Zayn Play v2.1.13</p>
+                  <p class="splash-ver">Zayn Play v2.1.14</p>
                 </div>
                 <div class="splash-credit"><span class="cr-txt">DESIGN BY<b>SAMIM MANDAL</b></span></div>
               </div>
@@ -13022,7 +13034,7 @@ function rHub(inst){
     (email ? '<div class="v31-float-email">' + esc(email) + '</div>' : '') + '</div>' +
     '<div class="v31-search">' + IC.search + '<input type="search" data-v31-hubq placeholder="সেটিংসে খুঁজুন… যেমন: সাবটাইটেল, রং, ডাউনলোড" autocomplete="off" /></div>' +
     '<div data-v31-hubmain>' + hubMain(inst) + '</div>' +
-    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.13') + '</p>';
+    '<p class="v31-foot">Zayn Play • v' + esc(inst.appVersion || '2.1.14') + '</p>';
   return h;
 }
 function hubMain(inst){
