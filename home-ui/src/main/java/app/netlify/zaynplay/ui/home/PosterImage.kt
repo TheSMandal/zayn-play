@@ -1,8 +1,11 @@
 package app.netlify.zaynplay.ui.home
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -13,11 +16,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Image
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -38,21 +48,66 @@ import java.util.concurrent.TimeUnit
  * Own OkHttp disk cache (`cacheDir/compose-posters`, 50 MB cap, 5 s per
  * URL, 5 MB per file — the same bounds as ZaynPosterCache) in its own
  * directory: sharing ZaynPosterCache's directory with a second Cache
- * instance would corrupt its journal. In-memory LRU holds 100 bitmaps.
- * Failures render the grey placeholder, never a broken glyph — same
- * contract as the WebView poster fallback.
+ * instance would corrupt its journal. In-memory cache is byte-bounded
+ * (32 MB, LRU by bytes, cleared on memory pressure — D9) and bitmaps are
+ * downsampled to at most 1200 px on the long edge. In-flight fetches are
+ * deduplicated (D14). Failures render the grey placeholder, never a
+ * broken glyph — same contract as the WebView poster fallback.
  */
 object PosterLoader {
 
-    private const val MAX_MEM_BITMAPS = 100
+    private const val MAX_MEM_BYTES = 32L * 1024L * 1024L
     private const val MAX_POSTER_BYTES = 5L * 1024L * 1024L
+    private const val MAX_DIMENSION_PX = 1200
 
     @Volatile
     private var client: OkHttpClient? = null
 
-    private val memCache = object : LinkedHashMap<String, ImageBitmap>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean =
-            size > MAX_MEM_BITMAPS
+    /** In-memory entry: bitmap + its native allocation size (bytes). */
+    private data class CachedBitmap(val image: ImageBitmap, val bytes: Long)
+
+    /** D9: access-order LRU, bounded by BYTES (not count). Guarded by its own monitor. */
+    private val memCache = LinkedHashMap<String, CachedBitmap>(128, 0.75f, true)
+    private var memBytes = 0L // guarded by memCache's monitor
+
+    /** D14: in-flight fetches, so N identical URLs share one network call. */
+    private val fetchScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val inFlight = mutableMapOf<String, Deferred<ImageBitmap?>>()
+
+    @Volatile
+    private var trimHookRegistered = false
+
+    private fun memPut(url: String, image: ImageBitmap) {
+        val bytes = image.asAndroidBitmap().allocationByteCount.toLong()
+        synchronized(memCache) {
+            val old = memCache.put(url, CachedBitmap(image, bytes))
+            memBytes += bytes - (old?.bytes ?: 0L)
+            while (memBytes > MAX_MEM_BYTES && memCache.isNotEmpty()) {
+                val eldest = memCache.entries.iterator().next()
+                memBytes -= eldest.value.bytes
+                memCache.remove(eldest.key)
+            }
+        }
+    }
+
+    private fun clearMemCache() {
+        synchronized(memCache) { memCache.clear(); memBytes = 0L }
+    }
+
+    /** D9: evict the in-memory cache under memory pressure. */
+    private fun ensureTrimHook(appContext: Context) {
+        if (trimHookRegistered) return
+        synchronized(this) {
+            if (trimHookRegistered) return
+            appContext.registerComponentCallbacks(object : ComponentCallbacks2 {
+                override fun onTrimMemory(level: Int) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clearMemCache()
+                }
+                override fun onConfigurationChanged(newConfig: Configuration) {}
+                override fun onLowMemory() = clearMemCache()
+            })
+            trimHookRegistered = true
+        }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
@@ -66,14 +121,36 @@ object PosterLoader {
         }
     }
 
-    /** Returns the bitmap for [url], or null on any failure. Never throws. */
+    /** Returns the bitmap for [url], or null on any failure.
+     * D8: [CancellationException] is rethrown (a cancelled load must not swallow cancellation).
+     * D14: concurrent loads of the same URL share one fetch. */
     suspend fun load(context: Context, url: String): ImageBitmap? {
         if (url.isBlank()) return null
-        synchronized(memCache) { memCache[url] }?.let { return it }
+        ensureTrimHook(context.applicationContext)
+        synchronized(memCache) { memCache[url]?.image }?.let { return it }
+        val deferred: Deferred<ImageBitmap?>
+        synchronized(inFlight) {
+            val existing = inFlight[url]
+            if (existing != null) {
+                deferred = existing
+            } else {
+                deferred = fetchScope.async { doFetch(context.applicationContext, url) }
+                inFlight[url] = deferred
+            }
+        }
+        return try {
+            deferred.await()
+        } finally {
+            synchronized(inFlight) { if (inFlight[url] === deferred) inFlight.remove(url) }
+        }
+    }
+
+    /** One fetch: disk cache → 5 MB bound → downsampled decode → memory cache. */
+    private suspend fun doFetch(appContext: Context, url: String): ImageBitmap? {
         return try {
             withContext(Dispatchers.IO) {
                 val request = Request.Builder().url(url).build()
-                clientFor(context.applicationContext).newCall(request).execute().use { resp ->
+                clientFor(appContext).newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body ?: return@withContext null
                     // Bound the read: a poster larger than 5 MB is skipped.
@@ -87,12 +164,49 @@ object PosterLoader {
                         }
                         buf.toByteArray()
                     }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-                    val image = bitmap.asImageBitmap()
-                    synchronized(memCache) { memCache[url] = image }
+                    val image = decodeDownsampled(bytes) ?: return@withContext null
+                    memPut(url, image)
                     image
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** D9: two-pass decode — downsample so the long edge is at most 1200 px. */
+    private fun decodeDownsampled(bytes: ByteArray): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while (maxOf(w, h) / sample > MAX_DIMENSION_PX) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        return bitmap.asImageBitmap()
+    }
+
+    /** L13: decodes a `data:image/...;base64,...` URL (avatar photo, <=20 KB)
+     * to a small bitmap (max 256 px), or null on any failure. Synchronous —
+     * call off the main thread. */
+    fun decodeDataUrlImage(dataUrl: String): ImageBitmap? {
+        return try {
+            val comma = dataUrl.indexOf(',')
+            if (!dataUrl.startsWith("data:image/") || comma < 0) return null
+            val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return null
+            var sample = 1
+            while (maxOf(w, h) / sample > 256) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
         } catch (e: Exception) {
             null
         }
@@ -124,9 +238,19 @@ fun PosterImage(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url) {
+    // D10: one retry after ~3 s (transient network/CDN hiccup).
+    var retryTick by remember(url) { mutableStateOf(0) }
+    LaunchedEffect(url, retryTick) {
         bitmap = null
-        if (url.isNotBlank()) bitmap = PosterLoader.load(context, url)
+        if (url.isNotBlank()) {
+            val loaded = PosterLoader.load(context, url)
+            if (loaded == null && retryTick == 0) {
+                delay(3000)
+                retryTick = 1
+            } else {
+                bitmap = loaded
+            }
+        }
     }
     val current = bitmap
     if (current != null) {
