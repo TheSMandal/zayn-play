@@ -374,14 +374,17 @@ dependencies {
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (Phase 1 native Home) Jetpack Compose — Home screen only.
-    // BISECT (temporary, diagnostic only): the Compose library deps are
-    // commented out to test whether the CONFLICTING_JVM_DECLARATIONS crash
-    // (runs 46432446201/46434144434/46436451904/46437623797/46438919978/
-    // 46440135072, all with baseline Kotlin) is triggered by the Compose
-    // LIBRARIES or by the Compose compiler plugin itself (+ FIR) flagging
-    // existing code. buildFeatures.compose + compiler 1.5.14 stay ON.
-    // BOM 2024.06.00 was already tried and did NOT fix it (run 8).
-    // implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    // BISECT (temporary, diagnostic only): run 9 (plugin ON, NO Compose
+    // libs) failed fast with IncompatibleComposeRuntimeVersionException —
+    // the plugin needs the runtime on the classpath, and that failure
+    // aborted before the FIR JVM-declaration check, so run 9 did NOT
+    // isolate the trigger. This step adds back ONLY the Compose Runtime
+    // (BOM 2024.06.00) so FIR analysis can complete: if the
+    // CONFLICTING_JVM_DECLARATIONS crash returns with runtime-only, the
+    // trigger is the runtime or the plugin+FIR+existing-code; if it
+    // passes, the trigger was in ui/foundation/material3/lifecycle.
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.runtime:runtime")
     // implementation("androidx.compose.ui:ui")
     // implementation("androidx.compose.ui:ui-graphics")
     // implementation("androidx.compose.foundation:foundation")
