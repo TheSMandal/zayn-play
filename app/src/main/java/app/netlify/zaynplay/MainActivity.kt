@@ -59,6 +59,11 @@ import app.netlify.zaynplay.engine.ZaynPlayer
 import app.netlify.zaynplay.ui.home.HomeNav
 import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
+import app.netlify.zaynplay.ui.browse.BrowseDestination
+import app.netlify.zaynplay.ui.browse.BrowseNav
+import app.netlify.zaynplay.ui.browse.BrowseUiHost
+import app.netlify.zaynplay.ui.browse.BrowseViewModel
+import app.netlify.zaynplay.ui.browse.HealedTitlesBridge
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
@@ -73,7 +78,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
+import kotlin.coroutines.resume
 
 /**
  * Zayn Play (v1.0.3).
@@ -98,6 +105,17 @@ class MainActivity : AppCompatActivity() {
     // onWebViewHome() on go('home'), which restores Compose Home.
     private lateinit var composeHomeView: ComposeView
     private var homeViewModel: HomeViewModel? = null
+    // (Phase 2 native Browse) Compose Browse host + state. Same pattern as
+    // Home: the flag is read once in onCreate (useComposeBrowse); the
+    // ViewModel exists only when the flag is on. composeBrowseDetourActive
+    // tracks a Browse → WebView navigation (player/settings); the page
+    // calls onWebViewBrowse() on go('search'|'psearch'|'list'|'details'|
+    // 'library'), which restores Compose Browse.
+    private lateinit var composeBrowseView: ComposeView
+    private var browseViewModel: BrowseViewModel? = null
+    private var composeBrowseEnabled = false
+    private var composeBrowseDetourActive = false
+    private var lastBrowseBackPress = 0L
     private var composeHomeEnabled = false
     private var composeDetourActive = false
     /** D2: native double-back timestamp for Compose Home (JS goBack's "বের হতে আবার Back চাপুন" twin). */
@@ -235,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         // (same read-before-store pattern as formFactor()/layout); it is
         // only *applied* after zaynEngine exists, below.
         composeHomeEnabled = useComposeHome()
+        composeBrowseEnabled = useComposeBrowse()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -276,6 +295,8 @@ class MainActivity : AppCompatActivity() {
                 // so Compose and WebView agree on the current tab.
                 if (composeHomeEnabled) {
                     homeViewModel?.onPageReady()
+                }
+                if (composeHomeEnabled || composeBrowseEnabled) {
                     readSavedProvider()
                 }
             }
@@ -365,6 +386,17 @@ class MainActivity : AppCompatActivity() {
             @JavascriptInterface
             fun onWebViewHome() {
                 runOnUiThread { restoreComposeHome() }
+            }
+
+            // (Phase 2 native Browse) The page calls this from go() for
+            // search|psearch|list|details|library so the activity knows
+            // the WebView is back on a Browse screen and can restore
+            // Compose Browse after a detour (player/settings). No-op
+            // unless the flag is on and a Browse detour is active, so
+            // WebView mode is untouched.
+            @JavascriptInterface
+            fun onWebViewBrowse(route: String) {
+                runOnUiThread { restoreComposeBrowse(route) }
             }
 
             @JavascriptInterface
@@ -788,8 +820,67 @@ class MainActivity : AppCompatActivity() {
             HomeUiHost.attach(composeHomeView, vm)
         }
 
+        // (Phase 2 native Browse) Flag read BEFORE setContentView (see
+        // useComposeBrowse); applied here, after zaynEngine exists. When
+        // on, the Browse ComposeView is mounted but stays GONE until a
+        // Browse destination is shown (dock tab, Home See All/search, or
+        // the go() restore hook). When off, nothing here runs.
+        if (composeBrowseEnabled) {
+            val bvm = ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
+                        return BrowseViewModel(zaynEngine, engineStore, form, ::onComposeBrowseNavigate) as T
+                    }
+                },
+            )[BrowseViewModel::class.java]
+            browseViewModel = bvm
+            bvm.onNavigate = ::onComposeBrowseNavigate
+            bvm.updateEngine(zaynEngine)
+            bvm.formFactor = form
+            bvm.healedBridge = healedTitlesBridge
+            composeBrowseView = findViewById(R.id.compose_browse)
+            // Process-death restore: a Browse detour (WebView visible) wins;
+            // otherwise a saved Browse stack restores the Browse screen.
+            val restoredBrowseDetour = savedInstanceState?.getBoolean("composeBrowseDetourActive", false) == true
+            val restoredBrowseStack = savedInstanceState?.getString("composeBrowseStack")
+                ?.let { BrowseDestination.decodeStack(it) }.orEmpty()
+            if (restoredBrowseDetour) {
+                composeBrowseDetourActive = true
+                composeBrowseView.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+            } else if (restoredBrowseStack.isNotEmpty()) {
+                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+                webView.visibility = View.GONE
+                composeBrowseView.visibility = View.VISIBLE
+                bvm.restoreStack(restoredBrowseStack)
+            }
+            BrowseUiHost.attach(composeBrowseView, bvm)
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (Phase 2 native Browse) On a Compose Browse screen the
+                // WebView is hidden, so its JS goBack() never sees the
+                // press — pop the Compose Browse back stack (clean pop,
+                // Q11); at the Browse root, native double-back-to-exit
+                // (same toast as the JS root path).
+                if (composeBrowseEnabled && !composeBrowseDetourActive &&
+                    ::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE
+                ) {
+                    val bvm = browseViewModel
+                    if (bvm != null && bvm.popBack()) return
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastBrowseBackPress < 2000) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        lastBrowseBackPress = now
+                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
                 // D2: on Compose Home the WebView is hidden, so its JS
                 // goBack() never sees the press — native double-back here
                 // (same toast as the JS root path).
@@ -824,6 +915,12 @@ class MainActivity : AppCompatActivity() {
         if (composeHomeEnabled) {
             outState.putBoolean("composeDetourActive", composeDetourActive)
             homeViewModel?.uiState?.value?.selectedKey?.let { outState.putString("composeSelectedKey", it) }
+        }
+        if (composeBrowseEnabled) {
+            outState.putBoolean("composeBrowseDetourActive", composeBrowseDetourActive)
+            browseViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
+            }
         }
     }
 
@@ -1526,12 +1623,171 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * (Phase 2 native Browse) Compose Browse flag: new EngineStore schema
+     * key `composeBrowse`, default FALSE. Same read pattern as
+     * useComposeHome. Absent key → false, so the working WebView Browse
+     * screens stay the default for every install.
+     */
+    private fun useComposeBrowse(): Boolean {
+        return try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeBrowse")
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * (Phase 2 native Browse) Navigation seam: Compose Browse taps navigate
+     * into the EXISTING WebView screens only for Player / Settings /
+     * Downloads / Home. Play goes through the existing openComposePlayer
+     * seam (audit §8) — never a second play path. Episode taps pre-seed
+     * the JS globals pendingEpData/pendingEpKey in the SAME evaluate call
+     * as openComposePlayer, so the episode data cannot race the open.
+     */
+    private fun onComposeBrowseNavigate(nav: BrowseNav) {
+        when (nav) {
+            is BrowseNav.Play -> showBrowsePlayer(nav.item, nav.resumeSec, nav.episodeData, nav.episodeKey)
+            is BrowseNav.PlayCw -> showBrowseCwPlayer(nav.entry)
+            is BrowseNav.Go -> when (nav.route) {
+                "home" -> showComposeHomeFromBrowse()
+                "settings", "downloads" -> {
+                    showBrowseDetour()
+                    showWebViewGo(nav.route)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Shows a Browse destination natively (hides WebView + Compose Home). */
+    private fun showBrowseView(dest: BrowseDestination) {
+        if (!composeBrowseEnabled || !::composeBrowseView.isInitialized) return
+        composeBrowseDetourActive = false
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        webView.visibility = View.GONE
+        composeBrowseView.visibility = View.VISIBLE
+        browseViewModel?.navigateTo(dest)
+    }
+
+    /** Browse → WebView detour (Player / Settings / Downloads). */
+    private fun showBrowseDetour() {
+        composeBrowseDetourActive = true
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+    }
+
+    /** Browse dock Home: Compose Home when it is on, else the WebView Home. */
+    private fun showComposeHomeFromBrowse() {
+        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
+            composeBrowseDetourActive = false
+            composeDetourActive = false
+            webView.visibility = View.GONE
+            composeBrowseView.visibility = View.GONE
+            composeHomeView.visibility = View.VISIBLE
+            readSavedProvider(allowOverride = true)
+            homeViewModel?.onReturnedToHome()
+        } else {
+            showBrowseDetour()
+            evalSeam(
+                "window.ZaynApp && window.ZaynApp.goCompose ? " +
+                    "window.ZaynApp.goCompose(\"home\") : false",
+            )
+        }
+    }
+
+    private fun showBrowsePlayer(item: app.netlify.zaynplay.ui.home.HomeItem, resumeSec: Int, episodeData: String?, episodeKey: String) {
+        showBrowseDetour()
+        // Episode data is consumed one-shot by playParamsFor (HTML :9896);
+        // it must be set before openPlayer runs — same JS evaluation.
+        val prefix = if (episodeData != null) {
+            "pendingEpData=${JSONObject.quote(episodeData)}; pendingEpKey=${JSONObject.quote(episodeKey)}; "
+        } else ""
+        val js = prefix + "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
+            "window.ZaynApp.openComposePlayer(" +
+            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
+            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
+            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
+            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
+            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}, $resumeSec) : false"
+        evalSeam(js)
+    }
+
+    private fun showBrowseCwPlayer(entry: app.netlify.zaynplay.ui.home.CwEntry) {
+        showBrowseDetour()
+        val id = "cw-${entry.base}"
+        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
+            "window.ZaynApp.openComposePlayer(" +
+            "${JSONObject.quote(id)}, ${JSONObject.quote(entry.title)}, " +
+            "${JSONObject.quote(entry.url)}, ${JSONObject.quote(entry.providerName)}, " +
+            "\"\", \"\", \"\", null, " +
+            "${JSONObject.quote(entry.providerName)}, \"\", ${entry.posSec}) : false"
+        evalSeam(js)
+    }
+
+    /** Restores Compose Browse after a WebView detour (called from go() for a Browse route). */
+    private fun restoreComposeBrowse(route: String) {
+        if (!composeBrowseEnabled || !composeBrowseDetourActive) return
+        if (!::composeBrowseView.isInitialized) return
+        composeBrowseDetourActive = false
+        composeDetourActive = false
+        webView.visibility = View.GONE
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        composeBrowseView.visibility = View.VISIBLE
+        // The user may have switched tabs in the WebView during the detour.
+        readSavedProvider(allowOverride = true)
+        val dest: BrowseDestination? = when (route) {
+            "search" -> BrowseDestination.Search
+            "psearch" -> BrowseDestination.ProviderSearch
+            "library" -> BrowseDestination.Library
+            // List/Details restore to the matching stack entry, if any;
+            // otherwise stay on the current Browse screen.
+            "list" -> browseViewModel?.uiState?.value?.backStack?.lastOrNull { it is BrowseDestination.List }
+            "details" -> browseViewModel?.uiState?.value?.backStack?.lastOrNull { it is BrowseDestination.Details }
+            else -> null
+        }
+        if (dest != null) browseViewModel?.navigateTo(dest)
+    }
+
+    /**
      * (Phase 1 native Home) Navigation seam: Compose Home taps navigate
      * into the EXISTING WebView screens. The WebView is shown again and
      * the page's JS seam (window.ZaynApp.openCompose* / goCompose) does
      * the routing — Compose never re-implements the JS router.
      */
     private fun onComposeNavigate(nav: HomeNav) {
+        // (Phase 2 native Browse) While composeBrowse is ON, Browse
+        // destinations open natively instead of through the WebView seam —
+        // Browse Details is the only details opener (double-fetch rule).
+        if (composeBrowseEnabled) {
+            when (nav) {
+                is HomeNav.Details -> {
+                    showBrowseView(BrowseDestination.Details(nav.item))
+                    return
+                }
+                is HomeNav.SeeAll -> {
+                    val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
+                    val idx = nav.kind.toIntOrNull() ?: -1
+                    showBrowseView(BrowseDestination.List(nav.kind, key, idx))
+                    return
+                }
+                is HomeNav.Go -> when (nav.route) {
+                    "search" -> {
+                        showBrowseView(BrowseDestination.Search)
+                        return
+                    }
+                    "psearch" -> {
+                        showBrowseView(BrowseDestination.ProviderSearch)
+                        return
+                    }
+                    "library" -> {
+                        showBrowseView(BrowseDestination.Library)
+                        return
+                    }
+                }
+                else -> Unit
+            }
+        }
         when (nav) {
             is HomeNav.Details -> showWebViewDetails(nav.item)
             is HomeNav.Play -> showWebViewPlayer(nav.item, nav.resumeSec)
@@ -1607,6 +1863,7 @@ class MainActivity : AppCompatActivity() {
         if (!composeHomeEnabled || !composeDetourActive) return
         if (!::composeHomeView.isInitialized) return
         composeDetourActive = false
+        composeBrowseDetourActive = false
         webView.visibility = View.GONE
         composeHomeView.visibility = View.VISIBLE
         // D5: re-read the saved provider before the refresh (the user may
@@ -1619,11 +1876,66 @@ class MainActivity : AppCompatActivity() {
      * and hands it to the ViewModel. `allowOverride` is true only on the
      * restore path — a user's explicit Compose choice wins otherwise. */
     private fun readSavedProvider(allowOverride: Boolean = false) {
-        if (!composeHomeEnabled || !::webView.isInitialized) return
+        if ((!composeHomeEnabled && !composeBrowseEnabled) || !::webView.isInitialized) return
         webView.evaluateJavascript("localStorage.getItem('zayn-provider')") { result ->
             val key = result?.trim()?.removeSurrounding("\"")
                 ?.takeIf { it.isNotBlank() && it != "null" }
-            if (key != null) homeViewModel?.applySavedProvider(key, allowOverride)
+            if (key != null) {
+                homeViewModel?.applySavedProvider(key, allowOverride)
+                browseViewModel?.applySavedProvider(key, allowOverride)
+            }
+        }
+    }
+
+    /**
+     * (Phase 2 native Browse) Healed-titles bridge (Q4(i)): the store lives
+     * in WebView localStorage (`zayn-healed-titles`, key `prov|url`, max
+     * 500) — the same evaluateJavascript trick readSavedProvider uses for
+     * `zayn-provider`. No schema change, no native store. Reads unwrap the
+     * JSON-quoted evaluateJavascript result; writes merge in JS (never a
+     * blank heal over a real value, oldest evicted by `at` past 500).
+     */
+    private val healedTitlesBridge = object : HealedTitlesBridge {
+        override suspend fun readAll(): JSONObject? = suspendCancellableCoroutine { cont ->
+            if (!::webView.isInitialized) {
+                cont.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            webView.evaluateJavascript("localStorage.getItem('zayn-healed-titles')") { result ->
+                try {
+                    if (result == null || result == "null" || result.isBlank()) {
+                        cont.resume(null)
+                        return@evaluateJavascript
+                    }
+                    val unwrapped = JSONObject("{\"v\":$result}").optString("v", "")
+                    if (unwrapped.isBlank()) {
+                        cont.resume(null)
+                        return@evaluateJavascript
+                    }
+                    cont.resume(JSONObject(unwrapped))
+                } catch (e: Exception) {
+                    cont.resume(null)
+                }
+            }
+        }
+
+        override fun write(provider: String, url: String, title: String, syn: String, type: String) {
+            if (!::webView.isInitialized) return
+            val js = "(function(){try{" +
+                "var raw=localStorage.getItem('zayn-healed-titles');var m=raw?JSON.parse(raw):{};" +
+                "var k=${JSONObject.quote(provider)}+'|'+${JSONObject.quote(url)};" +
+                "var prev=m[k]||{};" +
+                "var t=${JSONObject.quote(title)}||prev.t||'';" +
+                "var s=${JSONObject.quote(syn)}||prev.s||'';" +
+                "var ty=${JSONObject.quote(type)}||prev.ty||'';" +
+                "if(!t&&!s&&!ty)return;" +
+                "m[k]={t:t,s:s,ty:ty,at:Date.now()};" +
+                "var keys=Object.keys(m);" +
+                "if(keys.length>500){keys.sort(function(a,b){return (m[a].at||0)-(m[b].at||0);});" +
+                "for(var i=0;i<keys.length-500;i++)delete m[keys[i]];}" +
+                "localStorage.setItem('zayn-healed-titles',JSON.stringify(m));" +
+                "}catch(e){}})();"
+            webView.evaluateJavascript(js, null)
         }
     }
 
