@@ -56,7 +56,7 @@ import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
 import app.netlify.zaynplay.ui.home.HomeNav
-import app.netlify.zaynplay.ui.home.HomeScreen
+import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
@@ -771,7 +771,7 @@ class MainActivity : AppCompatActivity() {
             composeHomeView = findViewById(R.id.compose_home)
             webView.visibility = View.GONE
             composeHomeView.visibility = View.VISIBLE
-            composeHomeView.setContent { HomeScreen(vm) }
+            HomeUiHost.attach(composeHomeView, vm)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
