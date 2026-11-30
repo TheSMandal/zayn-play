@@ -44,4 +44,16 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- (Phase 3 native Account & Settings) Compose Account host: fifth child
+         of the FrameLayout, AFTER compose_browse, never reordering the
+         TextureView/WebView pair. GONE by default; shown only when the
+         composeAccountSettings flag is on and an Account destination is active.
+         Account keeps its own view/ViewModel/back stack. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_account"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+
 </FrameLayout>
