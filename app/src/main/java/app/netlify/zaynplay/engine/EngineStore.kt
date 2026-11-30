@@ -169,6 +169,7 @@ class EngineStore(private val context: Context) {
             "primaryColor" to "#e8261c",
             // (v1.0.18 F-7/F-8) Were in-memory only (reset every restart).
             "lastBackup" to "",
+            "lastBackupFolder" to "",
             "benene" to 0,
             // (v2.1.4) Google Drive backup + sync (TRACE-2.1.4 §7):
             // syncEmail = the Google account the backup syncs with
@@ -297,6 +298,7 @@ class EngineStore(private val context: Context) {
             "profilePhoto" to { v -> v is String && v.length <= 200_000 },
             "primaryColor" to { v -> v is String && Regex("^#[0-9a-fA-F]{6}$").matches(v) },
             "lastBackup" to { v -> v is String },
+            "lastBackupFolder" to { v -> v is String },
             "benene" to { v -> v is Number && v.toInt() >= 0 },
             // (v2.1.4) Drive backup keys (§7): syncEmail is a plain
             // email string (≤ 320 chars); profilePhotoSource is the
