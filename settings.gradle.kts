@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Zayn Play"
 include(":app")
+include(":home-ui")
