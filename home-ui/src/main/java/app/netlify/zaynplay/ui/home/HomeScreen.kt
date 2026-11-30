@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +46,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -56,7 +60,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.isSystemInDarkTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * (Phase 1 native Home) Compose Home screen.
@@ -70,9 +76,9 @@ import kotlinx.coroutines.delay
  * Gaps vs the WebView Home, documented in MIGRATION-PLAN.md §10: strings
  * are English-only (no i18n dictionaries ported yet); fonts are system
  * sans (Hind Siliguri/Montserrat/Sora are WebView Google Fonts); no
- * long-press menus, no update banner, no picker filter chips, no
- * reduced-motion gate on hero rotation; TV focus uses Compose default
- * traversal, not the JS spatial scorer.
+ * long-press menus, no picker filter chips, no reduced-motion gate on
+ * hero rotation; TV focus uses Compose default traversal, not the JS
+ * spatial scorer. (Stabilization: update banner + avatar photo added.)
  */
 
 private data class HomePalette(
@@ -146,8 +152,9 @@ fun HomeScreen(viewModel: HomeViewModel) {
     val density = LocalDensity.current
     val triggerPx = with(density) { 64.dp.toPx() }
     val maxPullPx = with(density) { 110.dp.toPx() }
-    var pullPx by remember { mutableStateOf(0f) }
-    var ptrTriggered by remember { mutableStateOf(false) }
+    // D11: PTR state as State objects so the indicator can be its own composable.
+    val pullPxState = remember { mutableStateOf(0f) }
+    val ptrTriggeredState = remember { mutableStateOf(false) }
     val heroFocusRequester = remember { FocusRequester() }
 
     // Hero auto-rotation: 5 s, while Home is composed (JS: gated on Home
@@ -171,24 +178,24 @@ fun HomeScreen(viewModel: HomeViewModel) {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
                 if (available.y > 0 && atTop && !state.refreshing) {
-                    pullPx = (pullPx + available.y).coerceIn(0f, maxPullPx)
-                    if (pullPx >= triggerPx && !ptrTriggered) {
-                        ptrTriggered = true
+                    pullPxState.value = (pullPxState.value + available.y).coerceIn(0f, maxPullPx)
+                    if (pullPxState.value >= triggerPx && !ptrTriggeredState.value) {
+                        ptrTriggeredState.value = true
                         viewModel.refreshFeed()
                     }
                     return Offset(0f, available.y)
                 }
-                if (available.y < 0 && pullPx > 0f) {
-                    val consumed = -minOf(-available.y, pullPx)
-                    pullPx = (pullPx + available.y).coerceAtLeast(0f)
+                if (available.y < 0 && pullPxState.value > 0f) {
+                    val consumed = -minOf(-available.y, pullPxState.value)
+                    pullPxState.value = (pullPxState.value + available.y).coerceAtLeast(0f)
                     return Offset(0f, consumed)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                pullPx = 0f
-                ptrTriggered = false
+                pullPxState.value = 0f
+                ptrTriggeredState.value = false
                 return Velocity.Zero
             }
         }
@@ -218,6 +225,12 @@ fun HomeScreen(viewModel: HomeViewModel) {
             }
             item {
                 ProviderTabs(pal, state, viewModel, isTv)
+            }
+            // L6: update banner (arm `appUpdateCheck`) above the hero.
+            if (state.updateAvailable) {
+                item {
+                    UpdateBanner(pal, state.updateVersion, viewModel)
+                }
             }
 
             // Pull-to-refresh indicator space is drawn as an overlay below;
@@ -315,24 +328,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
         }
 
         // Pull-to-refresh indicator (JS .ptr-ind: glass ring + "Refreshing…").
-        if (pullPx > 0f || state.refreshing) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(pal.panel2)
-                    .border(1.dp, pal.line, RoundedCornerShape(28.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = if (state.refreshing) "Refreshing…" else "Pull to refresh",
-                    color = pal.ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
+        PtrIndicator(pullPxState, state.refreshing, pal)
 
         if (!isTv) {
             BottomDock(pal, viewModel)
@@ -341,6 +337,63 @@ fun HomeScreen(viewModel: HomeViewModel) {
         if (state.showPicker) {
             ProviderPickerSheet(pal, state, viewModel)
         }
+    }
+}
+
+/** D11: PTR indicator as its own composable — reads only the pull state, so
+ * it recomposes alone instead of the whole HomeScreen on every pull pixel. */
+@Composable
+private fun BoxScope.PtrIndicator(pullPx: State<Float>, refreshing: Boolean, pal: HomePalette) {
+    if (pullPx.value > 0f || refreshing) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(pal.panel2)
+                .border(1.dp, pal.line, RoundedCornerShape(28.dp))
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = if (refreshing) "Refreshing…" else "Pull to refresh",
+                color = pal.ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/** L6: update banner — red gradient row, version text, "Update" pill → Settings. */
+@Composable
+private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewModel) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 10.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
+            .clickable { viewModel.openSettings() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (version.isBlank()) "New update available" else "New update available — v$version",
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "Update",
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x33000000))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }
 
@@ -379,16 +432,39 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
                 fontWeight = FontWeight.Black,
             )
         }
-        // Avatar: profile letter (photo not ported in Phase 1).
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFFFFB03A), Accent)))
-                .clickable { viewModel.openSettings() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "Z", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        // L13: avatar photo if set, else the profile's first letter (WebView rule).
+        AvatarPhoto(pal, state, viewModel)
+    }
+}
+
+/** L13: avatar — photo (base64 data URL, decoded off the main thread) or letter. */
+@Composable
+private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
+    val photoData = state.avatarPhoto
+    var avatarBitmap by remember(photoData) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(photoData) {
+        avatarBitmap = if (photoData.isNullOrBlank()) null else withContext(Dispatchers.Default) {
+            PosterLoader.decodeDataUrlImage(photoData)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(Brush.linearGradient(listOf(Color(0xFFFFB03A), Accent)))
+            .clickable { viewModel.openSettings() },
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = avatarBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text(text = state.avatarLetter, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
