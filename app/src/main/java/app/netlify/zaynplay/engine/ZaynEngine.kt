@@ -1027,7 +1027,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.14")
+        .put("version", "2.1.15")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -3247,6 +3247,34 @@ class ZaynEngine(
     }
 
     /**
+     * (v2.1.15) Numeric height of a preferred-resolution label ("4K" ->
+     * 2160, "1080p" -> 1080); 0 when Auto / unset / unparsable, so the
+     * ladder below stays inert for it.
+     */
+    private fun qualityValue(label: String): Int = when (label) {
+        "4K" -> Qualities.P2160.value
+        "2K" -> Qualities.P1440.value
+        "Auto", "" -> 0
+        else -> label.removeSuffix("p").toIntOrNull() ?: 0
+    }
+
+    /**
+     * (v2.1.15) Ladder rung of a link height, highest first: 2160 -> 6,
+     * 1440 -> 5, 1080 -> 4, 720 -> 3, 480 -> 2, 360 -> 1, anything lower
+     * (144p/240p) or unknown -> 0. Deliberately tiny (1..6): it orders
+     * resolutions inside a language tier without ever crossing one.
+     */
+    private fun ladderRank(q: Int): Int = when {
+        q >= 2160 -> 6
+        q >= 1440 -> 5
+        q >= 1080 -> 4
+        q >= 720 -> 3
+        q >= 480 -> 2
+        q >= 360 -> 1
+        else -> 0
+    }
+
+    /**
      * Audio language from the link NAME (language words). ExtractorLink
      * has no audio-language field (only audioTracks URLs, no language),
      * so this is null when the provider supplies no name hint — the
@@ -3349,6 +3377,9 @@ class ZaynEngine(
             // container — there is no further type to drop.
             true
         }
+        // (v2.1.15) Numeric preferred height, for the resolution ladder
+        // below (0 = Auto/unset: no ladder, fastest-wins as before).
+        val prefH = qualityValue(resPref)
         val scored = playable.map { link ->
             var score = 0
             val ql = qualityLabel(link.quality)
@@ -3357,6 +3388,20 @@ class ZaynEngine(
             else if (audio != null && a2 != null && audio == a2) score += 5000
             else if (audio != null && a3 != null && audio == a3) score += 2500
             if (resPref != "Auto" && ql.isNotEmpty() && ql == resPref) score += 100
+            // (v2.1.15) Resolution ladder (only when a resolution is set,
+            // and only for KNOWN qualities — ql empty means Unknown/0,
+            // and Unknown.value is 400, so a raw numeric compare would
+            // misread it as 400p). Below the setting the rungs order
+            // descending (720p before 480p) so the first playable link
+            // is the BEST playable at or below the setting, not the
+            // fastest; above the setting a link is demoted below every
+            // at-or-below link of its tier (-200 + rung, still inside
+            // the tier) — never excluded, so a playable 4K still plays
+            // when nothing at or below is playable instead of failing.
+            if (resPref != "Auto" && prefH > 0 && ql.isNotEmpty()) {
+                if (link.quality < prefH) score += ladderRank(link.quality)
+                else if (link.quality > prefH) score += ladderRank(link.quality) - 200
+            }
             // (v1.0.5 B4) Penalise, never hide: an Unknown-quality link
             // (the V1.0.4 erroring pick had no quality at all) and a
             // non-manifest link each lose 50 when a playable alternative
@@ -4098,12 +4143,18 @@ class ZaynEngine(
         // explicit pick walks the full list (its index comes from it).
         val playRanked = if (explicitIndex) ranked else rankedFiltered
         if (!explicitIndex) {
-            // (v1.0.5 B1) Probe the top candidates BEFORE playing (Auto
+            // (v1.0.5 B1) Probe the candidates BEFORE playing (Auto
             // only — an explicit server pick is the user's choice; a bad
             // explicit pick is handled by the auto-retry instead). The
-            // first candidate that looks playable wins; at most 3 probes.
-            val probeLimit = if (playRanked.size < 3) playRanked.size else 3
-            for (i in 0 until probeLimit) {
+            // first candidate that looks playable wins.
+            // (v2.1.15) Probe EVERY ranked link, not just the top 3: the
+            // resolution ladder puts the playable link 4th or lower
+            // whenever the preferred (and faster) links are unplayable,
+            // and the old cap failed the play with "No playable links
+            // found" while a playable link sat untried — the same walk
+            // the retry chain already does (retryNextLink /
+            // reresolveAndRetry probe every untried link).
+            for (i in playRanked.indices) {
                 val c = playRanked[i]
                 if (c.link is DrmExtractorLink) continue
                 if (probePlayable(c.link, params.optString("providerName", ""))) {
