@@ -64,6 +64,10 @@ import app.netlify.zaynplay.ui.browse.BrowseNav
 import app.netlify.zaynplay.ui.browse.BrowseUiHost
 import app.netlify.zaynplay.ui.browse.BrowseViewModel
 import app.netlify.zaynplay.ui.browse.HealedTitlesBridge
+import app.netlify.zaynplay.ui.account.AccountDestination
+import app.netlify.zaynplay.ui.account.AccountNav
+import app.netlify.zaynplay.ui.account.AccountUiHost
+import app.netlify.zaynplay.ui.account.AccountViewModel
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
@@ -113,6 +117,18 @@ class MainActivity : AppCompatActivity() {
     // 'library'), which restores Compose Browse.
     private lateinit var composeBrowseView: ComposeView
     private var browseViewModel: BrowseViewModel? = null
+    // (Phase 3 native Account & Settings) Compose Account host + state.
+    // Same pattern as Home/Browse: the flag is read once in onCreate
+    // (useComposeAccountSettings); the ViewModel exists only when the
+    // flag is on. composeAccountDetourActive tracks an Account -> WebView
+    // navigation (player / Providers page); the page calls
+    // onWebViewAccount() on go('settings'|'downloads'), which restores
+    // Compose Account.
+    private lateinit var composeAccountView: ComposeView
+    private var accountViewModel: AccountViewModel? = null
+    private var composeAccountSettingsEnabled = false
+    private var composeAccountDetourActive = false
+    private var lastAccountBackPress = 0L
     private var composeBrowseEnabled = false
     private var composeBrowseDetourActive = false
     private var lastBrowseBackPress = 0L
@@ -199,6 +215,8 @@ class MainActivity : AppCompatActivity() {
     // onShowFileChooser + an ActivityResultLauncher.
     private var fileChooserCallback: ValueCallback<Array<android.net.Uri>>? = null
     private lateinit var fileChooserLauncher: ActivityResultLauncher<String>
+    private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
+    private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
@@ -218,6 +236,28 @@ class MainActivity : AppCompatActivity() {
         fileChooserLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             fileChooserCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
             fileChooserCallback = null
+        }
+        // (Phase 3 native Account & Settings) Restore file picker + profile
+        // photo picker for the Compose Account screens (same
+        // register-before-STARTED rule as the WebView file chooser).
+        restoreFileLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                accountViewModel?.restoreFromJson(text)
+            } catch (e: Exception) {
+                accountViewModel?.toast("Could not read the backup file")
+            }
+        }
+        profilePhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val dataUrl = downscaleProfilePhoto(uri)
+            if (dataUrl == null) {
+                accountViewModel?.toast("Could not read that photo")
+                return@registerForActivityResult
+            }
+            val name = accountViewModel?.settingString("profileName", "Zayn") ?: "Zayn"
+            accountViewModel?.saveProfile(name, dataUrl, removePhoto = false)
         }
         // Edge-to-edge for the whole app (v0.1.5): the page lays out behind
         // the status bar on every screen — content starts at the very top
@@ -254,6 +294,7 @@ class MainActivity : AppCompatActivity() {
         // only *applied* after zaynEngine exists, below.
         composeHomeEnabled = useComposeHome()
         composeBrowseEnabled = useComposeBrowse()
+        composeAccountSettingsEnabled = useComposeAccountSettings()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -397,6 +438,18 @@ class MainActivity : AppCompatActivity() {
             @JavascriptInterface
             fun onWebViewBrowse(route: String) {
                 runOnUiThread { restoreComposeBrowse(route) }
+            }
+
+            // (Phase 3 native Account & Settings) NEW dedicated hook
+            // (coordinator decision D2): the page calls this from go()
+            // for settings|downloads so the activity knows the WebView is
+            // back on an Account screen and can restore Compose Account
+            // after a detour (player / Providers page). onWebViewBrowse
+            // was NOT extended. Guarded in the HTML; no-op unless the
+            // flag is on and an Account detour is active.
+            @JavascriptInterface
+            fun onWebViewAccount(route: String) {
+                runOnUiThread { restoreComposeAccount(route) }
             }
 
             @JavascriptInterface
@@ -859,8 +912,67 @@ class MainActivity : AppCompatActivity() {
             BrowseUiHost.attach(composeBrowseView, bvm)
         }
 
+        // (Phase 3 native Account & Settings) Flag read BEFORE setContentView
+        // (see useComposeAccountSettings); applied here, after zaynEngine
+        // exists. Browse shape, not Home shape: the Account ComposeView is
+        // mounted but stays GONE until an Account destination is shown
+        // (Settings/Downloads/Login from the dock or a Home/Browse detour).
+        // When off, nothing here runs.
+        if (composeAccountSettingsEnabled) {
+            val avm = ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
+                        return AccountViewModel(zaynEngine, engineStore, form, ::onComposeAccountNavigate) as T
+                    }
+                },
+            )[AccountViewModel::class.java]
+            accountViewModel = avm
+            avm.onNavigate = ::onComposeAccountNavigate
+            avm.updateEngine(zaynEngine)
+            avm.formFactor = form
+            composeAccountView = findViewById(R.id.compose_account)
+            val restoredAccountDetour = savedInstanceState?.getBoolean("composeAccountDetourActive", false) == true
+            val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
+                ?.let { AccountDestination.decodeStack(it) }.orEmpty()
+            if (restoredAccountDetour) {
+                composeAccountDetourActive = true
+                composeAccountView.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+            } else if (restoredAccountStack.isNotEmpty()) {
+                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+                webView.visibility = View.GONE
+                composeAccountView.visibility = View.VISIBLE
+                avm.restoreStack(restoredAccountStack)
+            }
+            AccountUiHost.attach(composeAccountView, avm)
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (Phase 3 native Account & Settings) On a Compose Account
+                // screen the WebView is hidden, so its JS goBack() never
+                // sees the press — pop the Compose Account back stack
+                // (clean pop, one destination per press — the two-level
+                // Settings back of the WebView, audit §11.1); at the
+                // Account root, native double-back-to-exit (same toast).
+                if (composeAccountSettingsEnabled && !composeAccountDetourActive &&
+                    ::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE
+                ) {
+                    val avm = accountViewModel
+                    if (avm != null && avm.popBack()) return
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastAccountBackPress < 2000) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    } else {
+                        lastAccountBackPress = now
+                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
                 // (Phase 2 native Browse) On a Compose Browse screen the
                 // WebView is hidden, so its JS goBack() never sees the
                 // press — pop the Compose Browse back stack (clean pop,
@@ -920,6 +1032,12 @@ class MainActivity : AppCompatActivity() {
             outState.putBoolean("composeBrowseDetourActive", composeBrowseDetourActive)
             browseViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
+            }
+        }
+        if (composeAccountSettingsEnabled) {
+            outState.putBoolean("composeAccountDetourActive", composeAccountDetourActive)
+            accountViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
             }
         }
     }
@@ -1638,6 +1756,165 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * (Phase 3 native Account & Settings) Compose Account flag: new
+     * EngineStore schema key `composeAccountSettings`, default FALSE.
+     * Same read pattern as useComposeHome / useComposeBrowse. Absent
+     * key -> false, so the working WebView Account screens stay the
+     * default for every install.
+     */
+    private fun useComposeAccountSettings(): Boolean {
+        return try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeAccountSettings")
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * (Phase 3 native Account & Settings) Navigation seam: Compose
+     * Account taps navigate into the EXISTING WebView screens only for
+     * Player / Providers page / Home. Play goes through the existing
+     * openComposePlayer seam via engineCall('downloadOpen') in JS —
+     * never a second play path. Theme/layout/battery reuse the same
+     * native behaviour the ZaynAppNative interface already implements
+     * (small private helpers below, same bodies).
+     */
+    private fun onComposeAccountNavigate(nav: AccountNav) {
+        when (nav) {
+            is AccountNav.Go -> when (nav.route) {
+                "home" -> showComposeHomeFromAccount()
+                "settings", "downloads" -> {
+                    showAccountDetour()
+                    showWebViewGo(nav.route)
+                }
+                // D1: Providers page stays WebView — open Settings in the
+                // WebView, then the Providers sub-page (ZP_openSettings).
+                "providers-webview" -> {
+                    showAccountDetour()
+                    showWebViewGo("settings")
+                    webView.postDelayed({
+                        evalSeam("window.ZP_openSettings ? window.ZP_openSettings('g-provider') : false")
+                    }, 300)
+                }
+                else -> Unit
+            }
+            is AccountNav.PlayDownload -> {
+                showAccountDetour()
+                evalSeam("window.engineCall ? window.engineCall('downloadOpen', {id: ${JSONObject.quote(nav.downloadId)}}) : false")
+            }
+            is AccountNav.OpenBatterySettings -> {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (e: Exception) {
+                    EngineLogger.log("settings", "openBatterySettings failed: ${ZaynLogRedactor.redactText(e.message)}")
+                }
+            }
+            is AccountNav.ReloadApp -> {
+                val form = formFactor()
+                requestedOrientation = formOrientation(form)
+                webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+            }
+            is AccountNav.SetThemePref -> {
+                if (nav.pref == "system" || nav.pref == "dark" || nav.pref == "light") {
+                    ThemePrefs.store(this@MainActivity, nav.pref)
+                    AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(nav.pref))
+                }
+            }
+            is AccountNav.PickRestoreFile -> {
+                if (::restoreFileLauncher.isInitialized) restoreFileLauncher.launch("application/json")
+            }
+            is AccountNav.PickProfilePhoto -> {
+                if (::profilePhotoLauncher.isInitialized) profilePhotoLauncher.launch("image/*")
+            }
+        }
+    }
+
+    /** Shows an Account destination natively (hides WebView + Compose Home/Browse). */
+    private fun showAccountView(dest: AccountDestination) {
+        if (!composeAccountSettingsEnabled || !::composeAccountView.isInitialized) return
+        composeAccountDetourActive = false
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        webView.visibility = View.GONE
+        composeAccountView.visibility = View.VISIBLE
+        accountViewModel?.navigateTo(dest)
+    }
+
+    /** Account -> WebView detour (Player / Providers page / Home). */
+    private fun showAccountDetour() {
+        composeAccountDetourActive = true
+        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+    }
+
+    /** Account dock Home: Compose Home when it is on, else the WebView Home. */
+    private fun showComposeHomeFromAccount() {
+        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
+            composeAccountDetourActive = false
+            composeDetourActive = false
+            webView.visibility = View.GONE
+            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+            composeAccountView.visibility = View.GONE
+            composeHomeView.visibility = View.VISIBLE
+            readSavedProvider(allowOverride = true)
+            homeViewModel?.onReturnedToHome()
+        } else {
+            showAccountDetour()
+            evalSeam(
+                "window.ZaynApp && window.ZaynApp.goCompose ? " +
+                    "window.ZaynApp.goCompose(\"home\") : false",
+            )
+        }
+    }
+
+    /** Restores Compose Account after a WebView detour (called from go() for settings|downloads). */
+    private fun restoreComposeAccount(route: String) {
+        if (!composeAccountSettingsEnabled || !composeAccountDetourActive) return
+        if (!::composeAccountView.isInitialized) return
+        composeAccountDetourActive = false
+        composeDetourActive = false
+        composeBrowseDetourActive = false
+        webView.visibility = View.GONE
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        composeAccountView.visibility = View.VISIBLE
+        val dest: AccountDestination? = when (route) {
+            "settings" -> accountViewModel?.uiState?.value?.backStack
+                ?.lastOrNull { it is AccountDestination.SettingsHub || it is AccountDestination.SettingsPage || it is AccountDestination.Profile || it is AccountDestination.Backup || it is AccountDestination.Restore || it is AccountDestination.Updater }
+                ?: AccountDestination.SettingsHub
+            "downloads" -> AccountDestination.Downloads
+            else -> null
+        }
+        if (dest != null) accountViewModel?.navigateTo(dest)
+    }
+
+    /** (Phase 3) Downscale a picked profile photo to the same shape as
+     * zpDownscalePhoto (HTML:8629): max ~256 px JPEG data URL, tried at
+     * qualities 0.85 / 0.7 / 0.6, must fit in 200,000 chars
+     * (audit §4.4). Null when undecodable (stages nothing, like
+     * zpProfileCropStage, HTML:14136-14150). */
+    private fun downscaleProfilePhoto(uri: android.net.Uri): String? {
+        return try {
+            val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return null
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            val scale = 256f / maxOf(bmp.width, bmp.height).toFloat()
+            val w = maxOf(1, (bmp.width * scale).toInt())
+            val h = maxOf(1, (bmp.height * scale).toInt())
+            val small = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true)
+            for (q in listOf(85, 70, 60)) {
+                val out = java.io.ByteArrayOutputStream()
+                small.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
+                val dataUrl = "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                if (dataUrl.length <= 200_000) return dataUrl
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
      * (Phase 2 native Browse) Navigation seam: Compose Browse taps navigate
      * into the EXISTING WebView screens only for Player / Settings /
      * Downloads / Home. Play goes through the existing openComposePlayer
@@ -1652,8 +1929,14 @@ class MainActivity : AppCompatActivity() {
             is BrowseNav.Go -> when (nav.route) {
                 "home" -> showComposeHomeFromBrowse()
                 "settings", "downloads" -> {
-                    showBrowseDetour()
-                    showWebViewGo(nav.route)
+                    // (Phase 3) With composeAccountSettings ON, Settings /
+                    // Downloads open natively instead of through the WebView.
+                    if (composeAccountSettingsEnabled) {
+                        showAccountView(if (nav.route == "settings") AccountDestination.SettingsHub else AccountDestination.Downloads)
+                    } else {
+                        showBrowseDetour()
+                        showWebViewGo(nav.route)
+                    }
                 }
                 else -> Unit
             }
@@ -1788,6 +2071,14 @@ class MainActivity : AppCompatActivity() {
                 else -> Unit
             }
         }
+        // (Phase 3) With composeAccountSettings ON, Settings / Downloads
+        // open natively instead of through the WebView seam.
+        if (composeAccountSettingsEnabled && nav is HomeNav.Go &&
+            (nav.route == "settings" || nav.route == "downloads")
+        ) {
+            showAccountView(if (nav.route == "settings") AccountDestination.SettingsHub else AccountDestination.Downloads)
+            return
+        }
         when (nav) {
             is HomeNav.Details -> showWebViewDetails(nav.item)
             is HomeNav.Play -> showWebViewPlayer(nav.item, nav.resumeSec)
@@ -1799,7 +2090,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showWebView() {
         composeDetourActive = true
-        composeHomeView.visibility = View.GONE
+        // (Phase 3) Guard: composeHomeView is lateinit and exists only
+        // when the composeHome flag is on — an Account/Browse detour
+        // with Home OFF used to crash here on the unguarded access.
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
         webView.visibility = View.VISIBLE
     }
 

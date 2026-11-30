@@ -1,0 +1,85 @@
+package app.netlify.zaynplay.ui.account
+
+/**
+ * (Phase 3) String literals copied from zaynplay-app.html (audit §3.6,
+ * §9.5, §14). Error map zpAuthReqErr (HTML:6684-6700) string-for-string;
+ * updater check errors from doAct checkUpdate (HTML:14165-14189);
+ * download state text from dlStateText / dlProgressText
+ * (HTML:10816-10838). No new wording invented on error paths.
+ */
+object AccountStrings {
+    /** zpAuthReqErr — status/code -> user-facing message. */
+    fun authReqError(status: Int, code: String, message: String): String = when {
+        status == 404 -> "Account not found — please sign up first."
+        status == 409 -> "An account already exists for this email — please log in instead."
+        status == 429 -> message.ifBlank { "Too many code requests. Please try again later." }
+        code == "account_banned" || status == 403 -> "This account has been banned — please contact Zayn Play support."
+        code == "invalid_name" -> "Please enter your name."
+        code == "invalid_mobile_number" -> "Please enter a valid mobile number."
+        code == "invalid_sex" -> "Please choose Male or Female."
+        code == "invalid_birth_date" -> "Please enter a valid date of birth (DD / MM / YYYY)."
+        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { "Please check the email address." }
+        message.isNotBlank() -> message
+        else -> "Could not reach the Zayn Play server — check your connection and try again."
+    }
+
+    /** Updater manual-check error mapping (HTML:14165-14189, error-first:
+     * a failed check is NEVER reported as "up to date"). */
+    fun updateCheckError(error: String): String = when (error) {
+        "network_error" -> "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন"
+        "rate_limited" -> "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন"
+        "no_usable_asset" -> "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন"
+        else -> "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন"
+    }
+
+    /** dlStateText (HTML:10828-10838). */
+    fun downloadStateText(status: String, fileMissing: Boolean): String = when {
+        fileMissing -> "File missing"
+        status == "done" -> "Downloaded"
+        status == "downloading" -> "Downloading…"
+        status == "queued" -> "Queued"
+        status == "paused" -> "Paused"
+        status == "failed" -> "Failed"
+        else -> status
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes < 0) return "—"
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return "%.1f KB".format(kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return "%.1f MB".format(mb)
+        return "%.2f GB".format(mb / 1024.0)
+    }
+
+    /** ISO birth date -> DD/MM/YYYY (rProfile, HTML:13720-13723). */
+    fun dobDisplay(iso: String): String {
+        val p = iso.split("-")
+        return if (p.size == 3) "${p[2]}/${p[1]}/${p[0]}" else iso
+    }
+
+    /** DD/MM/YYYY -> ISO (zpAuthDobToIso, HTML:6651-6664). Returns "" when invalid. */
+    fun dobToIso(ddmmyyyy: String): String {
+        val p = ddmmyyyy.trim().split("/")
+        if (p.size != 3) return ""
+        val d = p[0].trim().padStart(2, '0')
+        val m = p[1].trim().padStart(2, '0')
+        val y = p[2].trim()
+        if (d.length != 2 || m.length != 2 || y.length != 4) return ""
+        val di = d.toIntOrNull() ?: return ""
+        val mi = m.toIntOrNull() ?: return ""
+        val yi = y.toIntOrNull() ?: return ""
+        if (di !in 1..31 || mi !in 1..12 || yi !in 1900..2100) return ""
+        return "$y-$m-$d"
+    }
+
+    /** Mobile validation (zpAuthValidMobile, HTML:6646-6650): 7–15 digits. */
+    fun validMobile(mobile: String): Boolean {
+        val digits = mobile.filter { it.isDigit() }
+        return digits.length in 7..15 && digits == mobile.trim()
+    }
+
+    fun validEmail(email: String): Boolean =
+        email.contains("@") && email.substringAfter("@").contains(".") && email.length <= 254
+}
