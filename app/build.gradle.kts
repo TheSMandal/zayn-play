@@ -374,22 +374,25 @@ dependencies {
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
     // (Phase 1 native Home) Jetpack Compose — Home screen only.
-    // BISECT (temporary, diagnostic only): run 9 (plugin ON, NO Compose
-    // libs) failed fast with IncompatibleComposeRuntimeVersionException —
-    // the plugin needs the runtime on the classpath, and that failure
-    // aborted before the FIR JVM-declaration check, so run 9 did NOT
-    // isolate the trigger. This step adds back ONLY the Compose Runtime
-    // (BOM 2024.06.00) so FIR analysis can complete: if the
-    // CONFLICTING_JVM_DECLARATIONS crash returns with runtime-only, the
-    // trigger is the runtime or the plugin+FIR+existing-code; if it
-    // passes, the trigger was in ui/foundation/material3/lifecycle.
-    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
-    implementation("androidx.compose.runtime:runtime")
-    // implementation("androidx.compose.ui:ui")
-    // implementation("androidx.compose.ui:ui-graphics")
-    // implementation("androidx.compose.foundation:foundation")
-    // implementation("androidx.compose.material3:material3")
-    // implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
+    // BOM 2024.09.00 (Compose UI 1.7.0 / Material3 1.3.0) + compiler 1.5.14
+    // for frozen Kotlin 1.9.24. Only the artifacts Home needs: no
+    // navigation-compose (Home is state, not routes), no activity-compose
+    // (MainActivity keeps setContentView + a ComposeView), no Coil (poster
+    // loading is a small OkHttp + BitmapFactory loader, see
+    // ui/home/PosterImage.kt), no lifecycle-runtime-compose /
+    // viewmodel-compose (collectAsState comes from the Compose runtime).
+    // lifecycle-viewmodel-ktx 2.8.6 gives viewModelScope. Do NOT add
+    // room-ktx or a Maven kotlinx-coroutines-core (forbidden, see above).
+    // NOTE (2026-11-30): BOM 2024.06.00 was tried as a fallback (run 8)
+    // and crashed identically — the trigger was NOT the BOM but the
+    // WcoHelper keys/getKeys() false positive (see WcoHelper.kt); BOM
+    // restored to the plan-approved 2024.09.00.
+    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
