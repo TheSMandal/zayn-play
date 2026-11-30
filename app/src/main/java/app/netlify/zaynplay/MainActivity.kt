@@ -265,12 +265,12 @@ class MainActivity : AppCompatActivity() {
             window.attributes = attrs
         }
         applyStatusBarIconAppearance()
-        // TV / tablet open in landscape by default, phone stays portrait.
+        // (v2.1.14) Phone stays fixed portrait; tablet follows the sensor
+        // through all four orientations; TV stays fixed landscape.
         // The page gets the same form factor (?form=...) so it can switch
         // to the tablet / TV layout.
         val form = formFactor()
-        requestedOrientation = if (form == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        requestedOrientation = formOrientation(form)
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -401,11 +401,12 @@ class MainActivity : AppCompatActivity() {
                     // when the system auto-rotate setting is OFF (the sensor
                     // is read directly, not the setting) — and it can NEVER
                     // produce portrait: only the two landscape directions
-                    // are in its allowed set. The exit path below is
-                    // untouched: leaving fullscreen restores portrait.
+                    // are in its allowed set. The exit path below restores
+                    // the form orientation (v2.1.14: tablet → sensor, all
+                    // four directions — a portrait tablet stays portrait
+                    // after leaving the player).
                     requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        else if (formFactor() == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else formOrientation(formFactor())
                     // (v1.0.5 A1/A5) Log what was requested AND what the
                     // configuration actually is — V1.0.4 proved the
                     // landscape request did not take effect on Samim's
@@ -468,14 +469,15 @@ class MainActivity : AppCompatActivity() {
                 // (v1.0.21) A layout pick must also switch ORIENTATION:
                 // a Tablet (or TV) pick on a phone forces landscape,
                 // a Phone pick forces portrait — the same rule onCreate
-                // applies. Without this the page would reload into the
-                // tablet CSS while the Activity stayed portrait.
+                // applies (v2.1.14: a tablet pick follows the sensor
+                // through all four orientations). Without this the page
+                // would reload into the tablet CSS while the Activity
+                // stayed portrait.
                 // configChanges includes orientation, so this rotates
                 // the existing activity instead of recreating it.
                 runOnUiThread {
                     val form = formFactor()
-                    requestedOrientation = if (form == "phone") ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    requestedOrientation = formOrientation(form)
                     webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
                 }
             }
@@ -1461,6 +1463,22 @@ class MainActivity : AppCompatActivity() {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         return if (night) Color.parseColor("#0A0A0F") else Color.parseColor("#F2F3F7")
+    }
+
+    /**
+     * Orientation for a form factor (v2.1.14): phone stays fixed portrait,
+     * TV stays fixed landscape, tablet follows the sensor through ALL FOUR
+     * orientations (portrait, portrait upside-down, landscape left/right).
+     * The sensor is read directly, not the system auto-rotate setting —
+     * the same approach as the player's sensor landscape (v2.1.13 F).
+     * Single helper for launch, player exit and layout-pick reload so the
+     * three sites can never disagree (a player exit must not snap a
+     * portrait tablet back to landscape).
+     */
+    private fun formOrientation(form: String): Int = when (form) {
+        "phone" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        "tablet" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     }
 
     /**
