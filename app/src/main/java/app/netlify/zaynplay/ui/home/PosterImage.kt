@@ -55,7 +55,7 @@ object PosterLoader {
             size > MAX_MEM_BITMAPS
     }
 
-    private fun client(context: Context): OkHttpClient {
+    private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
                 .cache(Cache(File(context.cacheDir, "compose-posters"), 50L * 1024L * 1024L))
@@ -73,7 +73,7 @@ object PosterLoader {
         return try {
             withContext(Dispatchers.IO) {
                 val request = Request.Builder().url(url).build()
-                client(context.applicationContext).newCall(request).execute().use { resp ->
+                clientFor(context.applicationContext).newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body ?: return@withContext null
                     // Bound the read: a poster larger than 5 MB is skipped.
