@@ -193,11 +193,43 @@ class ZaynEngine(
         // for a SOURCE_NOT_FOUND / LINK_EXPIRED failure in this session —
         // never spend it twice (never replay the failed URL).
         var sourceReresolved: Boolean = false,
+        // (v2.1.12) Tried-URL set: every URL this session has attempted.
+        // retryNextLink / reresolveAndRetry skip these, so a re-resolve
+        // can never replay a dead URL.
+        var triedUrls: MutableSet<String> = mutableSetOf(),
     )
 
     private var activePlay: ActivePlay? = null
     private var playSessionCounter = 0
-    private val maxPlayAttempts = 3
+    // (v2.1.12) Attempt budget: one try per ranked server — the cap is
+    // the CURRENT ranked list's size (floor 2, so a single-link session
+    // keeps its one fresh re-resolve from v1.0.6 R1). Attempts only grow,
+    // and each play consumes a distinct URL (triedUrls), so the retry
+    // loop always terminates: attempts <= max ranked size ever seen.
+    private fun maxPlayAttemptsFor(ap: ActivePlay): Int = maxOf(ap.ranked.size, 2)
+    // (v2.1.12) Per-title failed-URL memory: URLs that died mid-playback,
+    // keyed by content key (url + provider + episode), 10 min TTL. A
+    // banner Retry re-runs a fresh auto-play — without this it could
+    // re-pick a link that died minutes ago. Explicit server picks bypass
+    // the memory (the user's choice wins).
+    private val failedUrlMemory = ConcurrentHashMap<String, MutableList<Pair<String, Long>>>()
+    private val failedUrlTtlMs = 10 * 60 * 1000L
+    private fun recordFailedUrl(contentKey: String, url: String) {
+        if (contentKey.isBlank() || url.isBlank()) return
+        val now = System.currentTimeMillis()
+        val list = failedUrlMemory.getOrPut(contentKey) { mutableListOf() }
+        list.removeAll { now - it.second > failedUrlTtlMs || it.first == url }
+        list.add(url to now)
+        if (list.size > 32) list.removeAt(0)
+    }
+    private fun failedUrlsFor(contentKey: String): Set<String> {
+        if (contentKey.isBlank()) return emptySet()
+        val now = System.currentTimeMillis()
+        val list = failedUrlMemory[contentKey] ?: return emptySet()
+        list.removeAll { now - it.second > failedUrlTtlMs }
+        if (list.isEmpty()) failedUrlMemory.remove(contentKey)
+        return list.map { it.first }.toSet()
+    }
 
     // (v1.0.13 P6-C) Dead-session latch (INVESTIGATION-4 §7.3): set when a
     // play session ends in failure (no retry left, or a fail-fast class);
@@ -324,8 +356,9 @@ class ZaynEngine(
     init {
         // (v1.0.5 B2) ZaynPlayer offers every ExoPlayer error here first.
         // Start a retry when this session has a next ranked link and an
-        // attempt left (3 attempts total per session); otherwise return
-        // false and the player fires the usual playerError toast.
+        // attempt left (v2.1.12: one attempt per ranked server, floor 2);
+        // otherwise return false and the player fires the usual
+        // playerError toast.
         // (v1.0.6 R1) A single-link session has no next link, so the old
         // gate could NEVER retry it (V1.0.5 log: ranked.size==1, "no retry
         // left (attempts=1)"). When the list is exhausted but attempts
@@ -335,11 +368,13 @@ class ZaynEngine(
             val ap = activePlay
             // (v1.0.13 P4-B, P6-B) Classify the failure once; the class drives
             // both the log line below and the recovery route after it.
-            // MANIFEST_MALFORMED -> next link / other engine (P2);
+            // MANIFEST_MALFORMED -> next link, else fail (P2);
             // MANIFEST_AUTH -> fresh re-resolve once, never the same URL;
-            // DECODE_ERROR / UNSUPPORTED_FORMAT -> other engine once;
+            // DECODE_ERROR / UNSUPPORTED_FORMAT -> next ranked link;
             // SOURCE_NOT_FOUND / LINK_EXPIRED -> fresh re-resolve once;
-            // DRM_ERROR / OTHER (UNKNOWN) -> fail fast, no blind retry;
+            // DRM_ERROR -> fail fast, no blind retry; OTHER (UNKNOWN)
+            // -> the generic next-link / fresh-resolve retry below
+            // (v2.1.12: any failure tries the next server);
             // MANIFEST_HTTP / NETWORK / NETWORK_TIMEOUT /
             // PLAYBACK_INTERRUPTED / STALLED -> existing retry below.
             // (v1.0.14 G8) Retries resume from HERE, not from the
@@ -365,11 +400,17 @@ class ZaynEngine(
             // appended LAST so the P2 log shape stays an exact
             // substring (gate AJ asserts it).
             val failingUri = if (ap != null) ap.ranked.getOrNull(ap.index)?.link?.url else null
+            // (v2.1.12) Remember the dead URL for this title, so a later
+            // banner Retry (fresh auto-play) never re-picks it inside
+            // the TTL.
+            if (failingUri != null && ap != null) {
+                try { recordFailedUrl(library.progressKey(ap.params.optString("url", ""), ap.params.optString("providerName", ""), ap.params.optString("ep", "")), failingUri) } catch (e: Exception) {}
+            }
             EngineLogger.log(
                 "player",
                 "playback error ${error.errorCodeName} message=${redactUrlForLog(error.message)} cause=${causeChainForLog(error)} uri=${redactUrlForLog(failingUri)} errorClass=$errorClass",
             )
-            if (ap == null || ap.attempts >= maxPlayAttempts) {
+            if (ap == null || ap.attempts >= maxPlayAttemptsFor(ap)) {
                 // (v1.0.13 P6-B/C) Attempts exhausted: end the session here.
                 // Before P6 only failPlaySession cleared activePlay, and this
                 // path never took it — the dead session stayed armed and its
@@ -389,8 +430,8 @@ class ZaynEngine(
                 // information (INVESTIGATION-4 §3.7). Spend the attempts on
                 // DIFFERENT links instead: next ranked link if one exists,
                 // else fail. (v1.0.23: the other-engine resort is gone —
-                // ExoPlayer is the only player now.) The 3-attempt budget
-                // (maxPlayAttempts) still caps it all.
+                // ExoPlayer is the only player now.) The per-server
+                // attempt budget still caps it all.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     bridgeScope.launch { retryNextLink(ap) }
@@ -406,7 +447,7 @@ class ZaynEngine(
                 // NEVER retry the same URL, and never spend the attempt on
                 // another link from the same resolve batch (same minting
                 // time, same rejection). Re-resolve fresh ONCE (new
-                // tokens), then fail. The 3-attempt budget still caps it
+                // tokens), then fail. The per-server budget still caps it
                 // all: the re-resolve's play counts via playRetryLink,
                 // and the top guard stops any further retry.
                 if (!ap.authReresolved) {
@@ -429,7 +470,7 @@ class ZaynEngine(
                 // is the only player, so the retry is the NEXT ranked link
                 // (a different encode may decode) — never the same link,
                 // and never a re-resolve (a fresh token cannot fix a
-                // decoder). Then fail. The 3-attempt budget still caps it.
+                // decoder). Then fail. The per-server budget still caps it.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     bridgeScope.launch { retryNextLink(ap) }
@@ -458,26 +499,21 @@ class ZaynEngine(
                     EngineLogger.log("player", "error ${error.errorCodeName} — no retry left (SOURCE: fresh re-resolve already tried, attempts=${ap.attempts} ranked.size=${ap.ranked.size})")
                     false
                 }
-            } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DRM_ERROR ||
-                errorClass == ZaynPlayer.PlaybackErrorClass.OTHER
-            ) {
-                // (v1.0.13 P6-B) DRM_ERROR / OTHER (the UNKNOWN fallback):
-                // fail fast with the error surfaced — no blind retry. A DRM
-                // failure cannot be fixed by another link or a new token,
-                // and an unclassified failure has no signal to aim a retry
-                // at, so a retry would only burn attempts on the same
-                // failure.
+            } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DRM_ERROR) {
+                // (v2.1.12) DRM_ERROR alone fails fast: a DRM failure cannot
+                // be fixed by another link or a new token. OTHER (the
+                // UNKNOWN fallback) NO LONGER fails fast — the user asked
+                // that any failure try the next server, so OTHER rides the
+                // generic next-link / fresh-resolve path below like NETWORK.
                 playbackFailed = true
                 EngineLogger.log("player", "recovery errorClass=$errorClass action=fail attempts=${ap.attempts} session=${ap.session}")
                 false
             } else if (ap.index + 1 < ap.ranked.size) {
-                // (v1.0.13 P4-B) MANIFEST_HTTP / NETWORK / OTHER: the
-                // pre-P6 retry grouped these three; (v1.0.13 P6-B) OTHER
-                // leaves the group and fails fast above (DRM_ERROR /
-                // UNKNOWN: no blind retry), while MANIFEST_HTTP, NETWORK,
-                // NETWORK_TIMEOUT, PLAYBACK_INTERRUPTED and STALLED keep
-                // the existing retry — next ranked link, else a fresh
-                // re-resolve.
+                // (v1.0.13 P4-B / v2.1.12) MANIFEST_HTTP / NETWORK /
+                // NETWORK_TIMEOUT / PLAYBACK_INTERRUPTED / STALLED — and,
+                // since v2.1.12, OTHER (unclassified): the existing retry
+                // — next ranked link, else a fresh re-resolve. DRM_ERROR
+                // alone fails fast above.
                 EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                 bridgeScope.launch { retryNextLink(ap) }
                 true
@@ -535,7 +571,23 @@ class ZaynEngine(
         ap.ranked = ranked
         ap.index = next
         ap.attempts++
-        EngineLogger.log("player", "retry attempt ${ap.attempts}/$maxPlayAttempts: play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)}")
+        ap.triedUrls.add(link.url)
+        EngineLogger.log("player", "retry attempt ${ap.attempts}/${maxPlayAttemptsFor(ap)}: play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)}")
+        // (v2.1.12) Tell the UI which server the retry is trying, so the
+        // buffer / Server pill / Playing badge stop showing the dead
+        // server's name.
+        try {
+            onEvent(
+                "playerRetry",
+                JSONObject()
+                    .put("source", link.source)
+                    .put("qualityLabel", qualityLabel(link.quality))
+                    .put("attempt", ap.attempts)
+                    .put("total", maxPlayAttemptsFor(ap))
+                    .put("session", ap.session)
+                    .put("title", ap.title),
+            )
+        } catch (e: Exception) {}
         if (ap.title.isNotBlank()) {
             putLastLink(
                 ap.title,
@@ -591,7 +643,7 @@ class ZaynEngine(
      * re-resolve links (fresh loadLinks via resolveLinks with the original
      * play params) to build a NEW ranked list and retry from it. The
      * re-resolve itself counts as the retry attempt (playRetryLink
-     * increments ap.attempts), so the 3-attempt cap still holds. If the
+     * increments ap.attempts), so the per-server cap still holds. If the
      * re-resolve yields nothing playable, the withheld playerError event
      * is finally fired.
      */
@@ -613,13 +665,21 @@ class ZaynEngine(
         }
         var next = 0
         var candidate: RankedLink? = null
-        val probeLimit = if (ranked.size < 3) ranked.size else 3
-        while (next < probeLimit) {
+        // (v2.1.12) Skip already-tried URLs (a fresh resolve usually
+        // returns the same URLs) and DRM links without spending a probe;
+        // at most 3 probes, then the first playable untried link wins.
+        var probes = 0
+        while (next < ranked.size && probes < 3) {
             val c = ranked[next]
             if (c.link is DrmExtractorLink) {
                 next++
                 continue
             }
+            if (c.link.url in ap.triedUrls) {
+                next++
+                continue
+            }
+            probes++
             if (probePlayable(c.link, ap.params.optString("providerName", ""))) {
                 candidate = c
                 break
@@ -649,6 +709,10 @@ class ZaynEngine(
         while (next < ap.ranked.size) {
             val c = ap.ranked[next]
             if (c.link is DrmExtractorLink) {
+                next++
+                continue
+            }
+            if (c.link.url in ap.triedUrls) {
                 next++
                 continue
             }
@@ -948,7 +1012,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.11")
+        .put("version", "2.1.12")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -3995,6 +4059,18 @@ class ZaynEngine(
         }
         val ranked = rankLinks(resolved.links, params.optString("providerName", ""))
         if (ranked.isEmpty()) return reject("torrent_only", "This provider only has torrent links, which are not supported", requestId)
+        // (v2.1.12) Banner-Retry gap: filter URLs this title failed on
+        // within the last 10 min — auto picks only (an explicit server
+        // pick is the user's choice; the manual list shows everything).
+        // Never filter everything away: if every link failed, keep the
+        // full list (the retry tries them again rather than failing
+        // with "no links").
+        val contentKeyForFailed = library.progressKey(params.optString("url", ""), params.optString("providerName", ""), params.optString("ep", ""))
+        val failedForTitle = failedUrlsFor(contentKeyForFailed)
+        val rankedFiltered = if (failedForTitle.isEmpty()) ranked else {
+            val kept = ranked.filter { it.link.url !in failedForTitle }
+            if (kept.isNotEmpty()) kept else ranked
+        }
         val linkIndex = if (params.has("linkIndex") && !params.isNull("linkIndex")) params.optInt("linkIndex", -1) else -1
         if (mode == "manual" && linkIndex < 0) {
             val arr = JSONArray()
@@ -4003,14 +4079,17 @@ class ZaynEngine(
         }
         val explicitIndex = linkIndex in ranked.indices
         var pickedIdx = if (explicitIndex) linkIndex else -1
+        // (v2.1.12) Auto picks walk the failed-URL-filtered list; an
+        // explicit pick walks the full list (its index comes from it).
+        val playRanked = if (explicitIndex) ranked else rankedFiltered
         if (!explicitIndex) {
             // (v1.0.5 B1) Probe the top candidates BEFORE playing (Auto
             // only — an explicit server pick is the user's choice; a bad
             // explicit pick is handled by the auto-retry instead). The
             // first candidate that looks playable wins; at most 3 probes.
-            val probeLimit = if (ranked.size < 3) ranked.size else 3
+            val probeLimit = if (playRanked.size < 3) playRanked.size else 3
             for (i in 0 until probeLimit) {
-                val c = ranked[i]
+                val c = playRanked[i]
                 if (c.link is DrmExtractorLink) continue
                 if (probePlayable(c.link, params.optString("providerName", ""))) {
                     pickedIdx = i
@@ -4030,7 +4109,7 @@ class ZaynEngine(
                 }
             }
         }
-        val picked = ranked[pickedIdx]
+        val picked = playRanked[pickedIdx]
         val link = picked.link
         if (link is DrmExtractorLink) {
             return reject("playback_error", "This stream uses DRM, which is not supported", requestId)
@@ -4042,6 +4121,7 @@ class ZaynEngine(
         val title = params.optString("title", "")
         val ap0 = activePlay
         if (explicitIndex && ap0 != null && ap0.title == title && ap0.index == pickedIdx &&
+            ap0.ranked.getOrNull(ap0.index)?.link?.url == ranked.getOrNull(pickedIdx)?.link?.url &&
             player.hasActiveMedia()
         ) {
             EngineLogger.log("player", "play dedup same title+link session=${ap0.session} request=${requestId ?: "?"} — returning existing session")
@@ -4150,12 +4230,13 @@ class ZaynEngine(
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.optString("providerName", ""))
-        // (v1.0.5 B2/B3) Arm the auto-retry session (attempt 1 of 3) and
-        // name the picked link (URL + type + quality) in the log.
+        // (v2.1.12) Arm the auto-retry session (attempt 1 of
+        // ranked.size, floor 2) and name the picked link (URL + type +
+        // quality) in the log. The tried-set starts with the picked URL.
         // (v1.0.13 P6-C) A new play clears the dead-session latch from any
         // earlier failed session — the new session owns the controls now.
         playbackFailed = false
-        activePlay = ActivePlay(ranked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params)
+        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = mutableSetOf(link.url))
         EngineLogger.log("player", "play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)} session=$session${tokenAgeSuffix(link.url)}")
         if (title.isNotBlank()) {
             putLastLink(title, contentKey, pickedIdx)
@@ -4577,14 +4658,18 @@ class ZaynEngine(
         val json = ZaynBackup.exportJson(activity, store)
         val folder = store.getSettingString("backupFolder", "/Zayn Play/Backup")
         return try {
-            val file = ZaynBackup.writeToFolder(activity, folder, json)
-            store.setSetting("lastBackup", file.name)
+            // (v2.1.12) The write lands in shared storage (MediaStore);
+            // the reply carries where it REALLY went, and the folder is
+            // persisted so the Settings card shows it after a restart.
+            val written = ZaynBackup.writeToFolder(activity, folder, json)
+            store.setSetting("lastBackup", written.fileName)
+            store.setSetting("lastBackupFolder", written.folder)
             ok(
                 JSONObject()
-                    .put("fileName", file.name)
-                    .put("path", file.absolutePath)
-                    .put("folder", ZaynBackup.folderDisplayPath(activity, folder))
-                    .put("bytes", file.length()),
+                    .put("fileName", written.fileName)
+                    .put("path", written.displayPath)
+                    .put("folder", written.folder)
+                    .put("bytes", written.bytes),
             )
         } catch (e: Exception) {
             EngineLogger.log("backup", "backupSave failed: ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
@@ -4628,11 +4713,12 @@ class ZaynEngine(
                 }
             }
         }
+        // (v2.1.12 F3) One bad key must not fail the whole import:
+        // invalid keys are skipped (and counted) instead of rejecting
+        // the backup — a single stale value used to wipe a whole
+        // restore. Unknown keys were already skipped, not an error.
         if (invalidKeys.length() > 0) {
-            return err(
-                "invalid_backup",
-                "Backup has invalid values for: ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.optString(it) }}",
-            )
+            EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.optString(it) }}")
         }
         var restoredRepos = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
@@ -4660,10 +4746,13 @@ class ZaynEngine(
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
         var settingsApplied = 0
+        var settingsSkippedInvalid = 0
         if (settingsObj != null) {
+            val invalidSet = (0 until invalidKeys.length()).map { invalidKeys.optString(it) }.toSet()
             val keys = settingsObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
@@ -4680,6 +4769,7 @@ class ZaynEngine(
                 .put("reposInstalled", restoredRepos)
                 .put("settingsApplied", settingsApplied)
                 .put("settingsSkippedUnknown", unknownKeys)
+                .put("settingsSkippedInvalid", settingsSkippedInvalid)
                 .put("provOnMerged", provOnMerged)
                 .put("provAutoOffMerged", provAutoOffMerged)
                 .put("provHealthMerged", provHealthMerged)
@@ -5259,10 +5349,16 @@ class ZaynEngine(
     }
 
     /** ON provider display names, in the stored providerOrder first, then the rest by name. */
+    // (v2.1.12) The stored order holds provider KEYS ("repoId|apiName")
+    // — the JS writes keys, not bare names. Match a stored entry by key
+    // first (its name part); a bare name still matches (legacy entries
+    // written before keys existed). Unordered providers follow, A–Z.
     private fun onProviderNamesOrdered(): List<String> {
         val on = store.providerOnNames()
         val order = store.getSettingStringList("providerOrder", emptyList())
-        val ordered = order.filter { it in on } + (on - order.toSet()).sorted()
+        val orderedNames = order.map { it.substringAfter('|', it) }
+        val ordered = orderedNames.filter { it in on }.distinct() +
+            (on - orderedNames.toSet()).sorted()
         return ordered
     }
 
@@ -5270,9 +5366,15 @@ class ZaynEngine(
     private fun onProviderPairsOrdered(): List<Pair<String, String>> {
         val pairs = store.providerOnPairs()
         val order = store.getSettingStringList("providerOrder", emptyList())
-        val names = pairs.map { it.second }.toSet()
-        val orderedNames = order.filter { it in names } + (names - order.toSet()).sorted()
-        return orderedNames.mapNotNull { n -> pairs.firstOrNull { it.second == n } }
+        // (v2.1.12) Match each stored entry by full key first
+        // ("repoId|apiName"), falling back to a bare-name match for
+        // legacy entries. Unordered pairs follow, A–Z by name.
+        val keyOf: (Pair<String, String>) -> String = { it.first + "|" + it.second }
+        val ordered = order.mapNotNull { e ->
+            pairs.firstOrNull { keyOf(it) == e } ?: pairs.firstOrNull { it.second == e }
+        }.distinct()
+        val rest = (pairs - ordered.toSet()).sortedBy { it.second }
+        return ordered + rest
     }
 
     companion object {
