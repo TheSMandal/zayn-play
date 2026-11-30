@@ -429,7 +429,8 @@ class ZaynEngine(
                 // the same class of failure 3x with fresh tokens and no new
                 // information (INVESTIGATION-4 §3.7). Spend the attempts on
                 // DIFFERENT links instead: next ranked link if one exists,
-                // else fail. (v1.0.23: the other-engine resort is gone —
+                // else one fresh re-resolve (v2.1.13 — a new list may carry
+                // different URLs). (v1.0.23: the other-engine resort is gone —
                 // ExoPlayer is the only player now.) The per-server
                 // attempt budget still caps it all.
                 if (ap.index + 1 < ap.ranked.size) {
@@ -437,17 +438,24 @@ class ZaynEngine(
                     bridgeScope.launch { retryNextLink(ap) }
                     true
                 } else {
-                    playbackFailed = true
-                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fail attempts=${ap.attempts} session=${ap.session}")
-                    EngineLogger.log("player", "error ${error.errorCodeName} — no retry left (MALFORMED: no next link, attempts=${ap.attempts} ranked.size=${ap.ranked.size})")
-                    false
+                    // (v2.1.13) MALFORMED on the last link: a fresh re-resolve
+                    // may still find a new list (different URLs), so spend
+                    // the remaining budget on one instead of failing here.
+                    // The attempt budget still caps it all, and
+                    // reresolveAndRetry fails the session when nothing
+                    // playable comes back.
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
+                    bridgeScope.launch { reresolveAndRetry(ap) }
+                    true
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_AUTH) {
                 // (v1.0.13 P4-B) AUTH (401/403 — token/Referer rejected):
                 // NEVER retry the same URL, and never spend the attempt on
                 // another link from the same resolve batch (same minting
                 // time, same rejection). Re-resolve fresh ONCE (new
-                // tokens), then fail. The per-server budget still caps it
+                // tokens), then fall through to the next ranked link of the
+                // fresh list (v2.1.13) instead of failing while ranked
+                // links remain. The per-server budget still caps it
                 // all: the re-resolve's play counts via playRetryLink,
                 // and the top guard stops any further retry.
                 if (!ap.authReresolved) {
@@ -457,10 +465,14 @@ class ZaynEngine(
                     bridgeScope.launch { reresolveAndRetry(ap) }
                     true
                 } else {
-                    playbackFailed = true
-                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fail attempts=${ap.attempts} session=${ap.session}")
-                    EngineLogger.log("player", "error ${error.errorCodeName} errorClass=$errorClass — no retry left (AUTH: fresh re-resolve already tried, attempts=${ap.attempts} ranked.size=${ap.ranked.size})")
-                    false
+                    // (v2.1.13) The fresh re-resolve failed the same way: do
+                    // NOT banner while ranked links are still untried — fall
+                    // through to the next ranked link with the remaining
+                    // budget. The attempt budget still caps it all, and
+                    // retryNextLink fails the session when no link is left.
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
+                    bridgeScope.launch { retryNextLink(ap) }
+                    true
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DECODE_ERROR ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.UNSUPPORTED_FORMAT
@@ -487,17 +499,21 @@ class ZaynEngine(
                 // (v1.0.13 P6-B) SOURCE_NOT_FOUND / LINK_EXPIRED: the URL
                 // itself is dead (404 / 410 / expired auth) — NEVER replay
                 // it as-is. Re-resolve fresh ONCE (a new URL, a new token),
-                // then fail.
+                // then fall through to the next ranked link of the fresh
+                // list (v2.1.13) instead of failing while links remain.
                 if (!ap.sourceReresolved) {
                     ap.sourceReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
                     bridgeScope.launch { reresolveAndRetry(ap) }
                     true
                 } else {
-                    playbackFailed = true
-                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fail attempts=${ap.attempts} session=${ap.session}")
-                    EngineLogger.log("player", "error ${error.errorCodeName} — no retry left (SOURCE: fresh re-resolve already tried, attempts=${ap.attempts} ranked.size=${ap.ranked.size})")
-                    false
+                    // (v2.1.13) The fresh re-resolve failed the same way: do
+                    // NOT banner while ranked links are still untried — fall
+                    // through to the next ranked link with the remaining
+                    // budget (same shape as the AUTH second failure above).
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
+                    bridgeScope.launch { retryNextLink(ap) }
+                    true
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DRM_ERROR) {
                 // (v2.1.12) DRM_ERROR alone fails fast: a DRM failure cannot
@@ -665,11 +681,11 @@ class ZaynEngine(
         }
         var next = 0
         var candidate: RankedLink? = null
-        // (v2.1.12) Skip already-tried URLs (a fresh resolve usually
+        // (v2.1.13) Skip already-tried URLs (a fresh resolve usually
         // returns the same URLs) and DRM links without spending a probe;
-        // at most 3 probes, then the first playable untried link wins.
-        var probes = 0
-        while (next < ranked.size && probes < 3) {
+        // every untried link is probed — the old 3-probe cap left
+        // playable links untried. The first playable untried link wins.
+        while (next < ranked.size) {
             val c = ranked[next]
             if (c.link is DrmExtractorLink) {
                 next++
@@ -679,7 +695,6 @@ class ZaynEngine(
                 next++
                 continue
             }
-            probes++
             if (probePlayable(c.link, ap.params.optString("providerName", ""))) {
                 candidate = c
                 break
@@ -1012,7 +1027,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.12")
+        .put("version", "2.1.13")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
