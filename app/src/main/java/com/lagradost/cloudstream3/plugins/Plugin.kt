@@ -8,22 +8,23 @@ import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import kotlin.Throws
 
 abstract class Plugin : BasePlugin() {
-    /**
-     * (v0.2.9) Fix A: the `$stable` field Kotlin 2.x emits in every class.
-     * Plugin subclasses compiled against upstream (Kotlin 2.x) read this
-     * field in their <clinit> (AnichiPlugin does
-     * `sget Plugin->$stable`); our host is Kotlin 1.9.24, which emits no
-     * `$stable` anywhere, so those plugins failed to load. A companion
-     * @JvmField lands as a PUBLIC STATIC field in THIS class (verified in
-     * the v0.2.8 dex: EngineStore's companion const vals are static fields
-     * of EngineStore, never of EngineStore$Companion). Value 8 is the
-     * upstream "stable" marker; nothing in this app reads the value at
-     * runtime (no Compose runtime) — only the field's existence matters.
+    /** (v0.2.9) Fix A: the `$stable` field — REMOVED (Phase 1 native Home).
+     * This companion @JvmField used to land a PUBLIC STATIC `$stable` in
+     * Plugin because Kotlin 2.x-compiled plugins read it in their <clinit>
+     * (AnichiPlugin does `sget Plugin->$stable`) and Kotlin 1.9.24 emits
+     * none. Once the Compose compiler plugin is enabled, the compiler
+     * itself emits a `$stable` static field for every class it compiles —
+     * including Plugin — which collides with the manual one
+     * (CONFLICTING_JVM_DECLARATIONS, and kotlinc 1.9.24 then crashes
+     * rendering that diagnostic). The compiler-generated field keeps the
+     * plugins working (the field still exists), so the manual copy is
+     * deleted. Do NOT re-add it while Compose is enabled. NOTE: this
+     * relies on the compiler emitting `$stable` for Plugin (an abstract
+     * class with var properties); the built APK's dex must be checked for
+     * Plugin.$stable before release, and plugin loading verified on
+     * device — if the field is ever absent, external Kotlin 2.x plugins
+     * fail to load.
      */
-    companion object {
-        @JvmField
-        val `$stable`: Int = 8
-    }
 
     /**
      * Called when your Plugin is loaded
