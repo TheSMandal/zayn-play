@@ -125,7 +125,7 @@ private fun MultiRow(
 }
 
 @Composable
-private fun SettingsScaffold(
+fun SettingsScaffold(
     pal: AccountPalette, vm: AccountViewModel, title: String, onBack: () -> Unit,
     content: @Composable () -> Unit,
 ) {
