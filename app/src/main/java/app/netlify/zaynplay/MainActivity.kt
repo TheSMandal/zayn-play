@@ -35,6 +35,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
@@ -52,6 +55,9 @@ import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
+import app.netlify.zaynplay.ui.home.HomeNav
+import app.netlify.zaynplay.ui.home.HomeScreen
+import app.netlify.zaynplay.ui.home.HomeViewModel
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
@@ -83,6 +89,16 @@ import org.json.JSONObject
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+
+    // (Phase 1 native Home) Compose Home host + state. The flag is read
+    // once in onCreate (useComposeHome); the ViewModel exists only when
+    // the flag is on. composeDetourActive tracks a Compose → WebView
+    // navigation (details/search/player/...); the page calls
+    // onWebViewHome() on go('home'), which restores Compose Home.
+    private lateinit var composeHomeView: ComposeView
+    private var homeViewModel: HomeViewModel? = null
+    private var composeHomeEnabled = false
+    private var composeDetourActive = false
 
     // Engine bridge (phase B): the store behind settingsGet/settingsSet,
     // the real dispatcher (ZaynEngine), an IO coroutine scope for bridge
@@ -212,6 +228,10 @@ class MainActivity : AppCompatActivity() {
         // to the tablet / TV layout.
         val form = formFactor()
         requestedOrientation = formOrientation(form)
+        // (Phase 1 native Home) Read the flag here, before setContentView
+        // (same read-before-store pattern as formFactor()/layout); it is
+        // only *applied* after zaynEngine exists, below.
+        composeHomeEnabled = useComposeHome()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -247,6 +267,18 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 pageJsReady = true
                 flushPendingEngineEvents()
+                // (Phase 1 native Home) The page's JS has booted: re-read
+                // providers (first-sight default-ON flips may have landed)
+                // and adopt the saved provider (localStorage zayn-provider)
+                // so Compose and WebView agree on the current tab.
+                if (composeHomeEnabled) {
+                    homeViewModel?.onPageReady()
+                    view?.evaluateJavascript("localStorage.getItem('zayn-provider')") { result ->
+                        val key = result?.trim()?.removeSurrounding("\"")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                        if (key != null) homeViewModel?.applySavedProvider(key)
+                    }
+                }
             }
 
             // Sample links inside the UI (provider sites, repo pages) open
@@ -323,6 +355,17 @@ class MainActivity : AppCompatActivity() {
                     isPlayerFullscreen = on
                     setImmersiveMode(on)
                 }
+            }
+
+            // (Phase 1 native Home) The page calls this from go('home') so
+            // the activity knows the WebView is back at Home and can
+            // restore Compose Home after a detour (details/search/player).
+            // Runs on the JS bridge thread — hop to main. No-op unless the
+            // flag is on and a detour is active, so WebView mode is
+            // untouched.
+            @JavascriptInterface
+            fun onWebViewHome() {
+                runOnUiThread { restoreComposeHome() }
             }
 
             @JavascriptInterface
@@ -706,6 +749,30 @@ class MainActivity : AppCompatActivity() {
         // The native splash already showed (?bootsplash=0 skips the
         // in-WebView splash so the user is not shown it twice).
         webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+
+        // (Phase 1 native Home) Flag read BEFORE setContentView (see
+        // useComposeHome); applied here, after zaynEngine exists. When on,
+        // the WebView is hidden and Compose Home takes the screen — but the
+        // page still loads underneath: it owns Details/Search/Player/
+        // Settings and the JS state the navigation seam needs. When off,
+        // nothing here runs and behaviour is exactly v2.1.18.
+        if (composeHomeEnabled) {
+            val vm = ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
+                        return HomeViewModel(zaynEngine, engineStore, form, ::onComposeNavigate) as T
+                    }
+                },
+            )[HomeViewModel::class.java]
+            homeViewModel = vm
+            vm.onProviderSelected = ::syncJsProvider
+            composeHomeView = findViewById(R.id.compose_home)
+            webView.visibility = View.GONE
+            composeHomeView.visibility = View.VISIBLE
+            composeHomeView.setContent { HomeScreen(vm) }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1401,6 +1468,126 @@ class MainActivity : AppCompatActivity() {
         "phone" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         "tablet" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
         else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    }
+
+    /**
+     * (Phase 1 native Home) Compose Home flag: new EngineStore schema key
+     * `composeHome`, default FALSE. Read straight from the DataStore (this
+     * runs before EngineStore exists in onCreate) — the same pattern
+     * formFactor() uses for `layout`. Absent key → false, so the working
+     * WebView Home stays the default for every install.
+     */
+    private fun useComposeHome(): Boolean {
+        return try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeHome")
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * (Phase 1 native Home) Navigation seam: Compose Home taps navigate
+     * into the EXISTING WebView screens. The WebView is shown again and
+     * the page's JS seam (window.ZaynApp.openCompose* / goCompose) does
+     * the routing — Compose never re-implements the JS router.
+     */
+    private fun onComposeNavigate(nav: HomeNav) {
+        when (nav) {
+            is HomeNav.Details -> showWebViewDetails(nav.item)
+            is HomeNav.Play -> showWebViewPlayer(nav.item, nav.resumeSec)
+            is HomeNav.PlayCw -> showWebViewCwPlayer(nav.entry)
+            is HomeNav.SeeAll -> showWebViewList(nav.kind)
+            is HomeNav.Go -> showWebViewGo(nav.route)
+        }
+    }
+
+    private fun showWebView() {
+        composeDetourActive = true
+        composeHomeView.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+    }
+
+    private fun evalSeam(js: String) {
+        if (::webView.isInitialized) webView.evaluateJavascript(js, null)
+    }
+
+    private fun showWebViewDetails(item: app.netlify.zaynplay.ui.home.HomeItem) {
+        showWebView()
+        val js = "window.ZaynApp && window.ZaynApp.openComposeTitle ? " +
+            "window.ZaynApp.openComposeTitle(" +
+            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
+            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
+            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
+            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
+            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}) : false"
+        evalSeam(js)
+    }
+
+    private fun showWebViewPlayer(item: app.netlify.zaynplay.ui.home.HomeItem, resumeSec: Int) {
+        showWebView()
+        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
+            "window.ZaynApp.openComposePlayer(" +
+            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
+            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
+            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
+            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
+            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}, $resumeSec) : false"
+        evalSeam(js)
+    }
+
+    private fun showWebViewCwPlayer(entry: app.netlify.zaynplay.ui.home.CwEntry) {
+        showWebView()
+        val id = "cw-${entry.base}"
+        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
+            "window.ZaynApp.openComposePlayer(" +
+            "${JSONObject.quote(id)}, ${JSONObject.quote(entry.title)}, " +
+            "${JSONObject.quote(entry.url)}, ${JSONObject.quote(entry.providerName)}, " +
+            "\"\", \"\", \"\", null, " +
+            "${JSONObject.quote(entry.providerName)}, \"\", ${entry.posSec}) : false"
+        evalSeam(js)
+    }
+
+    private fun showWebViewList(kind: String) {
+        showWebView()
+        val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
+        val js = "window.ZaynApp && window.ZaynApp.openComposeList ? " +
+            "window.ZaynApp.openComposeList(${JSONObject.quote(kind)}, ${JSONObject.quote(key)}) : false"
+        evalSeam(js)
+    }
+
+    private fun showWebViewGo(route: String) {
+        showWebView()
+        val js = "window.ZaynApp && window.ZaynApp.goCompose ? " +
+            "window.ZaynApp.goCompose(${JSONObject.quote(route)}) : false"
+        evalSeam(js)
+    }
+
+    /** Restores Compose Home after a WebView detour (called from go('home')). */
+    private fun restoreComposeHome() {
+        if (!composeHomeEnabled || !composeDetourActive) return
+        if (!::composeHomeView.isInitialized) return
+        composeDetourActive = false
+        webView.visibility = View.GONE
+        composeHomeView.visibility = View.VISIBLE
+        homeViewModel?.onReturnedToHome()
+    }
+
+    /**
+     * Keeps the hidden WebView's JS Home state in sync with Compose tab
+     * switches: the page re-renders the provider (feed < 5 min old paints
+     * from cache, no network), so its TITLES / currentProvider stay
+     * correct for the psearch and list seams. Fire-and-forget; a
+     * not-yet-loaded page simply ignores the call.
+     */
+    private fun syncJsProvider(key: String) {
+        if (!composeHomeEnabled) return
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "window.ZaynApp && window.ZaynApp.setComposeProvider ? " +
+                "window.ZaynApp.setComposeProvider(${JSONObject.quote(key)}) : false",
+            null,
+        )
     }
 
     /**
