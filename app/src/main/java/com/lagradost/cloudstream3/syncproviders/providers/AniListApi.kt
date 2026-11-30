@@ -31,30 +31,32 @@ import kotlinx.serialization.Serializable
  */
 class AniListApi : SyncAPI() {
 
-    // (v0.2.9) Fix A: `$stable` — REMOVED (Phase 1 native Home).
-    // These five data classes used to carry a manual companion @JvmField
-    // `$stable` (= 8) because Kotlin 1.9.24 emits none and live plugin
-    // dexes read the fields in their <clinit>. Once the Compose compiler
-    // plugin is enabled, the compiler itself emits a `$stable` static
-    // field for every stable data class — which collides with the manual
-    // one (CONFLICTING_JVM_DECLARATIONS, and kotlinc 1.9.24 then crashes
-    // rendering that diagnostic). The compiler-generated field keeps the
-    // plugins working (the field still exists, with the correct value),
-    // so the manual copies are deleted. Do NOT re-add them while Compose
-    // is enabled. Plugin.kt keeps its manual `$stable` (Plugin is
-    // unstable — var properties — so the compiler emits none for it).
+    // (v0.2.9) Fix A: `$stable`, as on Plugin (see plugins/Plugin.kt).
+    // Live plugin dexes read these fields in their <clinit> (the
+    // AniListApi nested types are the field types of the plugins' own
+    // AnilistAPIResponse classes); Kotlin 1.9.24 emits none.
     @Serializable
     data class Title(
         @JsonProperty("english") @SerialName("english") val english: String?,
         @JsonProperty("romaji") @SerialName("romaji") val romaji: String?,
-    )
+    ) {
+        companion object {
+            @JvmField
+            val `$stable`: Int = 8
+        }
+    }
 
     @Serializable
     data class CoverImage(
         @JsonProperty("medium") @SerialName("medium") val medium: String?,
         @JsonProperty("large") @SerialName("large") val large: String?,
         @JsonProperty("extraLarge") @SerialName("extraLarge") val extraLarge: String?,
-    )
+    ) {
+        companion object {
+            @JvmField
+            val `$stable`: Int = 8
+        }
+    }
 
     @Serializable
     data class LikePageInfo(
@@ -63,13 +65,23 @@ class AniListApi : SyncAPI() {
         @JsonProperty("lastPage") @SerialName("lastPage") val lastPage: Int?,
         @JsonProperty("perPage") @SerialName("perPage") val perPage: Int?,
         @JsonProperty("hasNextPage") @SerialName("hasNextPage") val hasNextPage: Boolean?,
-    )
+    ) {
+        companion object {
+            @JvmField
+            val `$stable`: Int = 8
+        }
+    }
 
     @Serializable
     data class RecommendationConnection(
         @JsonProperty("edges") @SerialName("edges") val edges: List<RecommendationEdge> = emptyList(),
         @JsonProperty("nodes") @SerialName("nodes") val nodes: List<Recommendation> = emptyList(),
-    )
+    ) {
+        companion object {
+            @JvmField
+            val `$stable`: Int = 8
+        }
+    }
 
     @Serializable
     data class RecommendationEdge(
@@ -108,5 +120,10 @@ class AniListApi : SyncAPI() {
     data class SeasonNextAiringEpisode(
         @JsonProperty("episode") @SerialName("episode") val episode: Int?,
         @JsonProperty("timeUntilAiring") @SerialName("timeUntilAiring") val timeUntilAiring: Int?,
-    )
+    ) {
+        companion object {
+            @JvmField
+            val `$stable`: Int = 8
+        }
+    }
 }
