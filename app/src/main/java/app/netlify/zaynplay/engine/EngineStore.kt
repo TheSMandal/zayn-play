@@ -193,6 +193,12 @@ class EngineStore(private val context: Context) {
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
             "jsdelivrProxy" to false,
+            // (Phase 1 native Home) Opt-in flag for the Compose Home screen.
+            // Default FALSE: the working WebView Home stays the default for
+            // every install. No Settings row in Phase 1; flipped only by an
+            // explicit settingsSet call. Read at startup in MainActivity
+            // (useComposeHome), applied once, needs an activity recreate.
+            "composeHome" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -311,6 +317,8 @@ class EngineStore(private val context: Context) {
             },
             "providerPin" to { v -> v is JSONObject },
             "jsdelivrProxy" to { v -> isBool(v) },
+            // (Phase 1 native Home) composeHome is a plain boolean flag.
+            "composeHome" to { v -> isBool(v) },
         )
     }
 
