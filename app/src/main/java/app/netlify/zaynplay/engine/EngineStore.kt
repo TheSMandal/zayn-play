@@ -396,12 +396,12 @@ class EngineStore(private val context: Context) : HomeSettings {
         return if (v is String) v else def
     }
 
-    fun getSettingBoolean(key: String, def: Boolean): Boolean {
+    override fun getSettingBoolean(key: String, def: Boolean): Boolean {
         val v = storedOrDefault(key, def)
         return if (v is Boolean) v else def
     }
 
-    fun getSettingStringList(key: String, def: List<String>): List<String> {
+    override fun getSettingStringList(key: String, def: List<String>): List<String> {
         val v = storedOrDefault(key, def)
         return when (v) {
             is JSONArray -> (0 until v.length()).map { v.optString(it) }
