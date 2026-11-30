@@ -18,5 +18,6 @@ interface HomeEngine {
 
 interface HomeSettings {
     fun getSettingBoolean(key: String, def: Boolean): Boolean
+    fun getSettingString(key: String, def: String): String
     fun getSettingStringList(key: String, def: List<String>): List<String>
 }
