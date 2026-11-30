@@ -133,6 +133,13 @@ class MainActivity : AppCompatActivity() {
     private var composeAccountSettingsEnabled = false
     private var composeAccountDetourActive = false
     private var lastAccountBackPress = 0L
+    // (Phase 5A native boot login) True while the native Compose Login is
+    // the boot entry point for a signed-out user (fresh install, sign-out,
+    // session expiry). While true, Back on the Login root double-backs to
+    // exit — it must never take a signed-out user Home. Persisted across
+    // recreation like the other Compose detour flags; cleared on sign-in
+    // (showComposeHomeFromAccount) and by AccountViewModel.goHome().
+    private var bootLoginActive = false
     // (Phase 4 native Providers) Compose Providers host + state. Same
     // pattern as Home/Browse/Account: the flag is read once in onCreate
     // (useComposeProviders); the ViewModel exists only when the flag is
@@ -266,10 +273,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
         profilePhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            if (uri == null) return@registerForActivityResult
+            // (Phase 5A) A cancelled picker must not leave the signup
+            // photo request armed — the next Profile pick would be
+            // misrouted into the signup staging slot.
+            if (uri == null) {
+                accountViewModel?.awaitingSignupPhoto = false
+                return@registerForActivityResult
+            }
             val dataUrl = downscaleProfilePhoto(uri)
             if (dataUrl == null) {
                 accountViewModel?.toast("Could not read that photo")
+                return@registerForActivityResult
+            }
+            // (Phase 5A) Signup photo: stage it in the login state — do
+            // NOT persist yet (it is persisted locally-only at OTP
+            // verify, never sent to the server).
+            if (accountViewModel?.awaitingSignupPhoto == true) {
+                accountViewModel?.setSignupPhoto(dataUrl)
                 return@registerForActivityResult
             }
             val name = accountViewModel?.settingString("profileName", "Zayn") ?: "Zayn"
@@ -483,6 +503,17 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { restoreComposeProviders() }
             }
 
+            // (Phase 5A native boot login) The WebView calls this from
+            // zpShowLoginPage() (sign-out / session-expired / signed-out
+            // boot) so a signed-out user lands on the native Compose
+            // Welcome/Login instead of the deleted WebView auth overlay.
+            // It only shows the login screen — no preferences are cleared
+            // here (sign-out / expiry already cleared the session).
+            @JavascriptInterface
+            fun showNativeLogin() {
+                runOnUiThread { showNativeLogin() }
+            }
+
             @JavascriptInterface
             fun setOrientationLandscape(on: Boolean) {
                 runOnUiThread {
@@ -686,7 +717,7 @@ class MainActivity : AppCompatActivity() {
         // (the loadPlugin ClassCastException retry hands them the
         // real Activity), so the gate cannot see them. Dismissing
         // on attach closes that hole generically, on every path
-        // (setup, repo install, home feed), for any manager
+        // (repo install, home feed), for any manager
         // version, without touching plugin code or blocking
         // legitimate providers: the match is on the fragment class
         // name only, and only fragments whose name contains
@@ -943,43 +974,73 @@ class MainActivity : AppCompatActivity() {
             BrowseUiHost.attach(composeBrowseView, bvm)
         }
 
-        // (Phase 3 native Account & Settings) Flag read BEFORE setContentView
-        // (see useComposeAccountSettings); applied here, after zaynEngine
-        // exists. Browse shape, not Home shape: the Account ComposeView is
-        // mounted but stays GONE until an Account destination is shown
-        // (Settings/Downloads/Login from the dock or a Home/Browse detour).
-        // When off, nothing here runs.
-        if (composeAccountSettingsEnabled) {
-            val avm = ViewModelProvider(
-                this,
-                object : ViewModelProvider.Factory {
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return AccountViewModel(zaynEngine, engineStore, form, ::onComposeAccountNavigate) as T
-                    }
-                },
-            )[AccountViewModel::class.java]
-            accountViewModel = avm
-            avm.onNavigate = ::onComposeAccountNavigate
-            avm.updateEngine(zaynEngine)
-            avm.formFactor = form
-            composeAccountView = findViewById(R.id.compose_account)
-            val restoredAccountDetour = savedInstanceState?.getBoolean("composeAccountDetourActive", false) == true
-            val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
-                ?.let { AccountDestination.decodeStack(it) }.orEmpty()
-            if (restoredAccountDetour) {
-                composeAccountDetourActive = true
-                composeAccountView.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            } else if (restoredAccountStack.isNotEmpty()) {
+        // (Phase 3 native Account & Settings, Phase 5A native boot login)
+        // Flag read BEFORE setContentView (see useComposeAccountSettings);
+        // applied here, after zaynEngine exists. Browse shape, not Home
+        // shape: the Account ComposeView is mounted but stays GONE until
+        // an Account destination is shown (Settings/Downloads/Login from
+        // the dock or a Home/Browse detour). (Phase 5A) The mount is NO
+        // LONGER gated on the flag: the native Login is the boot entry
+        // point for a signed-out user, so the ViewModel must exist even
+        // when the flag is off. The flag still gates the
+        // Settings/Downloads/Profile detours (showAccountView /
+        // restoreComposeAccount) exactly as before.
+        val avm = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    @Suppress("UNCHECKED_CAST")
+                    return AccountViewModel(zaynEngine, engineStore, form, ::onComposeAccountNavigate) as T
+                }
+            },
+        )[AccountViewModel::class.java]
+        accountViewModel = avm
+        avm.onNavigate = ::onComposeAccountNavigate
+        avm.updateEngine(zaynEngine)
+        avm.formFactor = form
+        composeAccountView = findViewById(R.id.compose_account)
+        val restoredAccountDetour = savedInstanceState?.getBoolean("composeAccountDetourActive", false) == true
+        val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
+            ?.let { AccountDestination.decodeStack(it) }.orEmpty()
+        val restoredBootLogin = savedInstanceState?.getBoolean("bootLoginActive", false) == true
+        if (restoredAccountDetour) {
+            composeAccountDetourActive = true
+            composeAccountView.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+        } else if (restoredAccountStack.isNotEmpty()) {
+            if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+            webView.visibility = View.GONE
+            composeAccountView.visibility = View.VISIBLE
+            avm.restoreStack(restoredAccountStack)
+        }
+        // (Phase 5A) Rotation / process death mid-OTP: the boot-login
+        // state survives recreation like the other Compose detour
+        // flags, so the user is not dropped to WebView Home. A
+        // restored stack already made the view visible above; only
+        // re-show Login when no stack survived the kill.
+        if (restoredBootLogin) {
+            bootLoginActive = true
+            avm.bootLoginMode = true
+            if (restoredAccountStack.isEmpty() && !restoredAccountDetour) {
                 if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
                 if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+                if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
                 webView.visibility = View.GONE
                 composeAccountView.visibility = View.VISIBLE
-                avm.restoreStack(restoredAccountStack)
+                avm.navigateTo(AccountDestination.Login)
             }
-            AccountUiHost.attach(composeAccountView, avm)
         }
+        AccountUiHost.attach(composeAccountView, avm)
+
+        // (Phase 5A) Boot login decision, once the engine exists: the
+        // encrypted-store token is the synchronous signed-in truth, so
+        // no bridge round-trip is needed. Signed-in -> nothing (the
+        // WebView boots to Home as today); signed-out -> native Compose
+        // Login on top of the WebView Home underneath. Skipped when a
+        // boot-login state was just restored (handled in the mount
+        // above) — decideBootLogin guards that itself.
+        decideBootLogin()
 
         // (Phase 4 native Providers) Flag read BEFORE setContentView
         // (see useComposeProviders); applied here, after zaynEngine
@@ -1049,7 +1110,10 @@ class MainActivity : AppCompatActivity() {
                 // (clean pop, one destination per press — the two-level
                 // Settings back of the WebView, audit §11.1); at the
                 // Account root, native double-back-to-exit (same toast).
-                if (composeAccountSettingsEnabled && !composeAccountDetourActive &&
+                // (Phase 5A) Also covers the boot-login visible state:
+                // the Account view is always mounted now, and the Login
+                // root double-backs to exit (same toast) — never Home.
+                if ((composeAccountSettingsEnabled || bootLoginActive) && !composeAccountDetourActive &&
                     ::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE
                 ) {
                     val avm = accountViewModel
@@ -1125,8 +1189,13 @@ class MainActivity : AppCompatActivity() {
                 if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
             }
         }
-        if (composeAccountSettingsEnabled) {
+        // (Phase 5A) The Account view is always mounted now, so its
+        // stack is saved whenever it exists — not only when the
+        // Settings flag is on. bootLoginActive rides with it so a
+        // mid-OTP kill restores the boot login, not WebView Home.
+        if (::composeAccountView.isInitialized) {
             outState.putBoolean("composeAccountDetourActive", composeAccountDetourActive)
+            outState.putBoolean("bootLoginActive", bootLoginActive)
             accountViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
             }
@@ -1417,7 +1486,7 @@ class MainActivity : AppCompatActivity() {
      * The page reports the player stage rect in CSS px plus the viewport
      * size (window.innerWidth/innerHeight). The scale from CSS px to
      * physical px is webView.width / viewportWidth — exact for any
-     * viewport setup, no density guess. The surface is visible ONLY
+     * viewport configuration, no density guess. The surface is visible ONLY
      * while the page says the player is open and fullscreen; otherwise
      * it is GONE (never a black rectangle over the UI). The last rect is
      * kept so a rotation can re-apply it once the page re-reports.
@@ -1947,7 +2016,60 @@ class MainActivity : AppCompatActivity() {
             is AccountNav.PickProfilePhoto -> {
                 if (::profilePhotoLauncher.isInitialized) profilePhotoLauncher.launch("image/*")
             }
+            is AccountNav.ExitApp -> {
+                // (Phase 5A) Boot-login Back at the Login root (UI Back
+                // button): double-back-to-exit, same toast as the system
+                // Back path in the dispatcher above. Never Home.
+                val now = SystemClock.uptimeMillis()
+                if (now - lastAccountBackPress < 2000) {
+                    finish()
+                } else {
+                    lastAccountBackPress = now
+                    Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
+    }
+
+    /** (Phase 5A) Show the native Compose Login as the boot /
+     * signed-out entry point. Bypasses the composeAccountSettingsEnabled
+     * flag check for the Login destination ONLY — the flag keeps gating
+     * Settings/Downloads/Profile detours exactly as today
+     * (showAccountView / restoreComposeAccount). Sets bootLoginActive so
+     * Back (system + the Login screen's Back button) double-backs to
+     * exit instead of taking a signed-out user Home. Idempotent: a
+     * second call while Login is already the top destination does not
+     * push a duplicate Login onto the stack. */
+    private fun showNativeLogin() {
+        if (!::composeAccountView.isInitialized) return
+        bootLoginActive = true
+        accountViewModel?.bootLoginMode = true
+        composeAccountDetourActive = false
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
+        webView.visibility = View.GONE
+        composeAccountView.visibility = View.VISIBLE
+        val stack = accountViewModel?.uiState?.value?.backStack
+        if (stack?.lastOrNull() !is AccountDestination.Login) accountViewModel?.navigateTo(AccountDestination.Login)
+    }
+
+    /** (Phase 5A) Native boot login decision (see the call site in
+     * onCreate, after the Account mount): signed-in -> nothing, the
+     * WebView boots to Home as today; signed-out -> showNativeLogin().
+     * Skipped when a boot-login state was restored, when an Account
+     * detour is active, or when the Account view is already visible
+     * (e.g. a restored Settings stack for a signed-out user — the
+     * boot login must not yank them out of Settings). */
+    private fun decideBootLogin() {
+        if (!::zaynEngine.isInitialized || !::composeAccountView.isInitialized) return
+        if (accountViewModel == null) return
+        if (bootLoginActive) return
+        if (composeAccountDetourActive) return
+        if (composeAccountView.visibility == View.VISIBLE) return
+        val signedIn = try { zaynEngine.cloudSignedIn() } catch (e: Exception) { false }
+        if (signedIn) return
+        showNativeLogin()
     }
 
     /** Shows an Account destination natively (hides WebView + Compose Home/Browse). */
@@ -1971,6 +2093,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Account dock Home: Compose Home when it is on, else the WebView Home. */
     private fun showComposeHomeFromAccount() {
+        // (Phase 5A) Sign-in completed: the boot login ends here.
+        bootLoginActive = false
+        accountViewModel?.bootLoginMode = false
         if (composeHomeEnabled && ::composeHomeView.isInitialized) {
             composeAccountDetourActive = false
             composeDetourActive = false
