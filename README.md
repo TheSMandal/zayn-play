@@ -74,16 +74,16 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 2. If your phone asks, allow your browser to **"Install unknown apps"** (one-time permission).
 3. Tap **Install**, then **Open**.
 
-### Step 3 — First-run setup
-The first time the app opens you walk through setup once:
-1. **Profile** — your name and picture (optional — you can skip).
-2. **Language** — pick your app language.
-3. **Extensions** — pick which repositories to install.
-4. **Provider Language** — which languages your providers show (English, বাংলা and हिन्दी are on by default).
-5. **Media** — which kinds of content to show.
-6. **Layout** — how the home screen looks.
-
-You can run setup again any time from **Settings → Redo setup process**.
+### Step 3 — First run: sign in
+The first time the app opens you sign in (or create an account) on the
+native login screen — Log in / Sign up with an email OTP. There is no
+setup wizard: the app opens straight to Home once you are signed in.
+- **Language** — the app language defaults to your device language on
+  first run (or English when it is not supported). Change it any time in
+  **Settings → General → App Language**.
+- **Profile** — your profile starts as the default name "Zayn". Set your
+  name and photo in **Settings → Profile**.
+- **Providers** — see Step 4 below.
 
 ### Step 4 — Add providers (this is how you get content)
 Home starts empty — that is normal. The app only shows content from providers you turn ON, and no repository is built in — you install only the ones you want:
