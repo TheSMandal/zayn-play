@@ -1385,8 +1385,17 @@ body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe 
 .avatar{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
 .grow{flex:1;min-width:0}
 .grow .muted{overflow-wrap:break-word}
+/* Admin email wrap fix (2026-11-30): a user-row's trailing element used to
+   refuse to shrink (flex min-width:auto), squeezing .grow to ~1 char wide
+   so the email wrapped one character per line. "Last active" now lives
+   inside .grow (same pattern as the Registered rows), and emails break
+   only at @ / . via <wbr> (see escEmail), never mid-word. */
+.user-email{overflow-wrap:break-word}
 /* --- logins: small table --- */
-table{width:100%;border-collapse:collapse;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+th:nth-child(1),td:nth-child(1){width:22%}
+th:nth-child(2),td:nth-child(2){width:46%;font-size:12px}
+th:nth-child(3),td:nth-child(3){width:32%}
 th{text-align:left;color:#9AA5B5;font-weight:600;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.14)}
 td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;word-break:break-word}
 
@@ -1453,6 +1462,11 @@ var token = sessionStorage.getItem('zp_admin_token') || '';
 var email = '';
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+/* Email for innerHTML: escaped like esc(), plus a <wbr> after every @ and .
+   so a long address breaks at @ / . first instead of mid-word. Safe: esc()
+   leaves no raw < > in the string, so the inserted <wbr> tags are the only
+   markup. */
+function escEmail(s){ return esc(s).replace(/([@.])/g, '$1<wbr>'); }
 function fmt(ts){ if(!ts) return '—'; return new Date(ts*1000).toLocaleString(); }
 function msg(id, text, bad){ var el = $(id); el.textContent = text; el.style.color = bad ? '#ff6b61' : '#9AA5B5'; }
 function showStats(show){ $('login').style.display = show ? 'none' : 'flex'; $('stats').style.display = show ? 'block' : 'none'; }
@@ -1498,20 +1512,20 @@ async function loadStats(){
   $('activeCounts').innerHTML = '<span class="chip">Today: <b>' + d.active_today + '</b></span> <span class="chip">7 days: <b>' + d.active_users_7d + '</b></span> <span class="chip">30 days: <b>' + d.active_users_30d + '</b></span>';
   var arows = '';
   active.forEach(function(a){
-    arows += '<div class="user-row"><div class="avatar">' + esc(initial(a.u)) + '</div><div class="grow"><b>' + esc(a.u.name) + '</b><div class="muted">' + esc(a.u.email) + '</div></div><div class="muted">Last active ' + fmt(a.last) + '</div></div>';
+    arows += '<div class="user-row"><div class="avatar">' + esc(initial(a.u)) + '</div><div class="grow"><b>' + esc(a.u.name) + '</b><div class="muted user-email">' + escEmail(a.u.email) + '</div><div class="muted small">Last active ' + fmt(a.last) + '</div></div></div>';
   });
   $('activeBody').innerHTML = arows || '<p class="muted">No active users yet.</p>';
   var rows = '';
   d.latest_users.forEach(function(u){
     rows += '<div class="user-row"><div class="avatar">' + esc(initial(u)) + '</div>'
-      + '<div class="grow"><b>' + esc(u.name) + '</b>' + (u.banned ? ' <span class="badge-banned">Banned</span>' : '') + '<div class="muted">' + esc(u.email) + '</div>'
+      + '<div class="grow"><b>' + esc(u.name) + '</b>' + (u.banned ? ' <span class="badge-banned">Banned</span>' : '') + '<div class="muted user-email">' + escEmail(u.email) + '</div>'
       + '<div class="muted small">' + esc(u.mobile_number) + ' &middot; ' + esc(u.sex) + ' &middot; Born ' + esc(u.birth_date) + '</div>'
       + '<div class="muted small">Signed up ' + fmt(u.created_at) + ' &middot; ' + (u.last_login ? 'Last login ' + fmt(u.last_login) : 'Never logged in') + ' &middot; ' + (u.last_sync ? 'Last sync ' + fmt(u.last_sync) : 'Not synced yet') + '</div></div>'
       + '<button class="' + (u.banned ? 'btn2' : 'btn-danger') + '" data-ban-email="' + esc(u.email) + '" data-ban-to="' + (u.banned ? 0 : 1) + '">' + (u.banned ? 'Unban' : 'Ban') + '</button></div>';
   });
   $('usersBody').innerHTML = rows || '<p class="muted">No users yet.</p>';
   var logs = '';
-  d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.name) + '</td><td>' + esc(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
+  d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.name) + '</td><td class="user-email">' + escEmail(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
   $('loginsList').innerHTML = logs || '<tr><td colspan="3">No logins yet.</td></tr>';
   showStats(true);
   msg('statsMsg','', false);
