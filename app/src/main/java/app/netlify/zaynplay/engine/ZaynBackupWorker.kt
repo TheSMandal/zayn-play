@@ -33,9 +33,10 @@ class ZaynBackupWorker(
             val store = EngineStore(applicationContext)
             val folder = store.getSettingString("backupFolder", "/Zayn Play/Backup")
             val json = ZaynBackup.exportJson(applicationContext, store)
-            val file = ZaynBackup.writeToFolder(applicationContext, folder, json)
-            store.setSetting("lastBackup", file.name)
-            EngineLogger.log("backup", "auto-backup wrote ${file.absolutePath} (${file.length()} bytes)")
+            val written = ZaynBackup.writeToFolder(applicationContext, folder, json)
+            store.setSetting("lastBackup", written.fileName)
+            store.setSetting("lastBackupFolder", written.folder)
+            EngineLogger.log("backup", "auto-backup wrote ${written.displayPath} (${written.bytes} bytes)")
             Result.success()
         } catch (e: Exception) {
             EngineLogger.log("backup", "auto-backup failed: ${e.message}")
