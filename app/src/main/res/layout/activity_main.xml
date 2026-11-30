@@ -20,4 +20,17 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- (Phase 1 native Home) Compose Home host: third child of the
+         FrameLayout, AFTER the WebView, never reordering the
+         TextureView/WebView pair (the player stage-rect contract depends
+         on that order). GONE by default; shown only when the composeHome
+         flag is on (MainActivity.onCreate). The WebView stays mounted and
+         keeps loading the page underneath — it still owns Details, Search,
+         Player and Settings. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_home"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 </FrameLayout>

@@ -156,6 +156,11 @@ android {
 
     buildFeatures {
         viewBinding = true
+        // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui.
+        // the Compose compiler flag is OFF here, so the compiler plugin
+        // never runs on :app and emits no $stable fields for the vendored
+        // com.lagradost.* classes. MainActivity still references the
+        // ComposeView *class* (plain androidx.compose.ui:ui dep below).
     }
 }
 
@@ -236,7 +241,7 @@ dependencies {
     // would put a second BuildersKt next to this jar — the duplicate-class
     // failure the multifile-part shim trial hit (VERIFY-1.0.4 §1). files() deps
     // are not affected by excludes, so the patched jar survives it.
-    implementation(files("libs/kotlinx-coroutines-core-1.8.1-patched.jar"))
+    implementation(files("../libs/kotlinx-coroutines-core-1.8.1-patched.jar"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     // kotlinx-datetime 0.6.2: MainAPI date APIs. 0.5.0 has NO format
     // package (no DateTimeComponents.Format/byUnicodePattern); 0.8.0
@@ -361,6 +366,18 @@ dependencies {
     // on purpose — removing a dependency risks build churn for zero
     // user benefit.
     implementation("androidx.biometric:biometric:1.1.0")
+    // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui
+    // (BOM 2024.09.00 + ui / ui-graphics / foundation / material3 there).
+    // :app keeps ONLY the plain androidx.compose.ui:ui runtime artifact:
+    // MainActivity references the ComposeView *class* (field, findViewById,
+    // visibility) but never invokes a composable, so no compiler plugin is
+    // needed here. lifecycle-viewmodel-ktx 2.8.6 is kept: MainActivity
+    // constructs HomeViewModel via ViewModelProvider (harmless to keep).
+    // Do NOT add room-ktx or a Maven kotlinx-coroutines-core (forbidden,
+    // see above).
+    implementation(project(":home-ui"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
     implementation("androidx.work:work-runtime-ktx:2.9.0")

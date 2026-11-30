@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.netlify.zaynplay.ui.home.HomeEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -122,7 +123,7 @@ class ZaynEngine(
     // MainActivity (WebView.clearCache must be called there); the engine
     // only invokes it. Null in tests / when the host does not provide it.
     private val clearWebViewCache: (() -> Unit)? = null,
-) {
+) : HomeEngine {
     // (v1.0.18 P16-07) Bounded poster prefetch cache (OkHttp disk cache,
     // 100 MB cap — see ZaynPosterCache).
     private val posterCache = ZaynPosterCache(activity)
@@ -747,7 +748,9 @@ class ZaynEngine(
     // silently misread. Absent _bv is allowed (legacy/internal calls).
     private val bridgeVersion = 1
 
-    suspend fun call(method: String, params: JSONObject, requestId: String? = null): JSONObject {
+    // NOTE: no default value here — an overriding function may not specify
+    // one; the default lives on HomeEngine.call (the interface).
+    override suspend fun call(method: String, params: JSONObject, requestId: String?): JSONObject {
         if (params.has("_bv") && !params.isNull("_bv") && params.optInt("_bv", 1) != bridgeVersion) {
             EngineLogger.log("bridge", "$method bridge_version_mismatch js=${params.optInt("_bv", -1)} native=$bridgeVersion")
             return err("bridge_version_mismatch", "Bridge version mismatch — update the app")

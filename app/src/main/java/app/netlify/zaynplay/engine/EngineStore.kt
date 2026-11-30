@@ -2,6 +2,7 @@ package app.netlify.zaynplay.engine
 
 import android.content.Context
 import app.netlify.zaynplay.ThemePrefs
+import app.netlify.zaynplay.ui.home.HomeSettings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,7 +33,7 @@ import org.json.JSONObject
  *   Providers of a newly installed repo default OFF — the absence of a
  *   key means OFF.
  */
-class EngineStore(private val context: Context) {
+class EngineStore(private val context: Context) : HomeSettings {
 
     companion object {
         /** Phase A prefs file — read once for migration, never written. */
@@ -193,6 +194,12 @@ class EngineStore(private val context: Context) {
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
             "jsdelivrProxy" to false,
+            // (Phase 1 native Home) Opt-in flag for the Compose Home screen.
+            // Default FALSE: the working WebView Home stays the default for
+            // every install. No Settings row in Phase 1; flipped only by an
+            // explicit settingsSet call. Read at startup in MainActivity
+            // (useComposeHome), applied once, needs an activity recreate.
+            "composeHome" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -311,6 +318,8 @@ class EngineStore(private val context: Context) {
             },
             "providerPin" to { v -> v is JSONObject },
             "jsdelivrProxy" to { v -> isBool(v) },
+            // (Phase 1 native Home) composeHome is a plain boolean flag.
+            "composeHome" to { v -> isBool(v) },
         )
     }
 
@@ -382,17 +391,17 @@ class EngineStore(private val context: Context) {
         }
     }
 
-    fun getSettingString(key: String, def: String): String {
+    override fun getSettingString(key: String, def: String): String {
         val v = storedOrDefault(key, def)
         return if (v is String) v else def
     }
 
-    fun getSettingBoolean(key: String, def: Boolean): Boolean {
+    override fun getSettingBoolean(key: String, def: Boolean): Boolean {
         val v = storedOrDefault(key, def)
         return if (v is Boolean) v else def
     }
 
-    fun getSettingStringList(key: String, def: List<String>): List<String> {
+    override fun getSettingStringList(key: String, def: List<String>): List<String> {
         val v = storedOrDefault(key, def)
         return when (v) {
             is JSONArray -> (0 until v.length()).map { v.optString(it) }

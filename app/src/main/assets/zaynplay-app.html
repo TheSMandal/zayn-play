@@ -3381,6 +3381,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         for (var i=0;i<screens.length;i++) screens[i].classList.remove('on');
         var el = document.getElementById('scr-' + name);
         if (el){ el.classList.add('on'); if (!_isBack) el.scrollTop = 0; }
+        /* (Phase 1 native Home) Tell native when the WebView returns Home
+           so Compose Home can be restored after a detour. Guarded: no-op
+           when the interface/method is absent (WebView mode). */
+        if (name === 'home'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewHome) ZaynAppNative.onWebViewHome(); }catch(e){} }
         if (name === 'settings' && !_isBack && window.ZP_v31resetHub) window.ZP_v31resetHub();
         var tab = TAB_FOR[name] || name;
         var tabs = document.querySelectorAll('#phone .tabbar button[data-go]');
@@ -15055,7 +15059,51 @@ if (window.ZP_setAppLang && !window.ZP_setAppLang.__v31){
       } catch(e){}
       return false;
     },
-    goHome: function(){ try{ go('home'); }catch(e){} return true; }
+    goHome: function(){ try{ go('home'); }catch(e){} return true; },
+    /* (Phase 1 native Home) Compose → WebView navigation seam. Compose
+       Home never renders these screens; it asks the page to open them
+       with the existing internal functions. TITLES entries are built with
+       engineItemToTitle — the exact constructor renderFeedInto uses — so
+       openDetails/openPlayer see the same record a card tap would. */
+    goCompose: function(name){ try{ go(name); }catch(e){} return true; },
+    setComposeProvider: function(key){
+      try{ if (key && typeof renderProviderProgressive === 'function') renderProviderProgressive(key); }catch(e){}
+      return true;
+    },
+    openComposeTitle: function(id, title, url, apiName, type, poster, year, rating, provName, mainUrl){
+      try{
+        TITLES[id] = engineItemToTitle({ title: title, type: type || '', poster: poster || '', year: year || '', rating: (rating == null ? null : rating), url: url, apiName: apiName }, provName, mainUrl || '');
+        openDetails(id);
+      }catch(e){}
+      return true;
+    },
+    openComposePlayer: function(id, title, url, apiName, type, poster, year, rating, provName, mainUrl, startAt){
+      try{
+        TITLES[id] = engineItemToTitle({ title: title, type: type || '', poster: poster || '', year: year || '', rating: (rating == null ? null : rating), url: url, apiName: apiName }, provName, mainUrl || '');
+        openPlayer(title, startAt || 0, id);
+      }catch(e){}
+      return true;
+    },
+    openComposeList: function(kind, providerKey){
+      try{
+        if (providerKey && providerKey !== currentProvider && typeof renderProviderProgressive === 'function'){
+          renderProviderProgressive(providerKey);
+          var _tries = 0;
+          var _iv = setInterval(function(){
+            _tries++;
+            var p = PROVIDERS[providerKey];
+            var _ready = p && ((p.feedKeys && p.feedKeys.length) || (p.homeSections && p.homeSections.length));
+            if (_ready || _tries > 40){
+              clearInterval(_iv);
+              try{ openListSection(kind); go('list'); }catch(e){}
+            }
+          }, 500);
+        } else {
+          openListSection(kind); go('list');
+        }
+      }catch(e){ try{ go('list'); }catch(e2){} }
+      return true;
+    }
   };
 })();
 </script>
