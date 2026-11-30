@@ -1,0 +1,201 @@
+package app.netlify.zaynplay.ui.browse
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.HomeItem
+
+/**
+ * (Phase 2 native Browse) Search — global `scr-search` + provider `scr-psearch`
+ * in one file (audit §3). Two destinations, one matcher/debounce/result card.
+ *
+ * Rules carried over: 300 ms dual debounce, separate cancel scopes + tokens
+ * per scope (starting one never kills the other), token + input + provider
+ * guards, engine items NOT smart-match filtered, local titles merged from
+ * the title store and smart-match filtered, OFF-provider results dropped
+ * (global only), honest partial/failure status (never "nothing found" on a
+ * timeout), Popular Searches = first 4 provider names (Q8: NO new history
+ * store), genre chips hidden + searchGenre stays 'all' (Q1), no paging UI.
+ */
+@Composable
+fun SearchScreen(
+    pal: BrowsePalette,
+    sizes: BrowseSizes,
+    isTv: Boolean,
+    viewModel: BrowseViewModel,
+    providerScope: Boolean,
+    onBack: () -> Unit,
+) {
+    val fullState by viewModel.uiState.collectAsState()
+    val state = if (providerScope) fullState.psearch else fullState.search
+    val provider = viewModel.selectedProvider()
+    val gridState = rememberLazyGridState()
+    var lpItem by remember { mutableStateOf<HomeItem?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+        BrowseHeader(
+            pal = pal,
+            title = if (providerScope) (provider?.name?.let { "$it-এর কনটেন্ট" } ?: "Provider Search") else BrowseStrings.SEARCH_TITLE,
+            onBack = onBack,
+        )
+        // Search box.
+        TextField(
+            value = state.query,
+            onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
+            placeholder = {
+                Text(
+                    text = if (providerScope) BrowseStrings.PSEARCH_HINT else BrowseStrings.SEARCH_HINT,
+                    color = pal.ink2,
+                )
+            },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = pal.panel,
+                unfocusedContainerColor = pal.panel,
+                focusedTextColor = pal.ink,
+                unfocusedTextColor = pal.ink,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                cursorColor = BrowseAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        if (!providerScope) {
+            StatusLine(pal, BrowseStrings.SEARCH_NOTE)
+            // Cross-link to Provider Search (only when a provider is selected).
+            if (provider != null) {
+                Text(
+                    text = "শুধু ${provider.name}-এর ভেতরে খুঁজুন → Provider Search",
+                    color = BrowseAccent,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clickable { viewModel.navigateTo(BrowseDestination.ProviderSearch) },
+                )
+            }
+        } else {
+            // Cross-link back to Global Search.
+            Text(
+                text = "সব প্রোভাইডারে খুঁজতে চাই → Global Search",
+                color = BrowseAccent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clickable { viewModel.navigateTo(BrowseDestination.Search) },
+            )
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            BrowseGrid(
+                pal = pal,
+                sizes = sizes,
+                items = state.results,
+                showTitle = fullState.bottomTitles,
+                isTv = isTv,
+                gridState = gridState,
+                onOpen = { viewModel.navigateTo(BrowseDestination.Details(it)) },
+                onLongPress = { lpItem = it },
+                header = {
+                    Column {
+                        if (state.query.isBlank()) {
+                            Text(
+                                text = BrowseStrings.BROWSE_ALL,
+                                color = pal.ink,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                        }
+                        if (state.status != null) {
+                            StatusLine(pal, state.status)
+                        }
+                        if (state.noResult && state.query.isNotBlank()) {
+                            StatusLine(
+                                pal,
+                                if (providerScope) BrowseStrings.PSEARCH_NONE else BrowseStrings.NO_RESULT,
+                            )
+                        }
+                        if (state.query.isBlank() && state.popular.isNotEmpty() && !providerScope) {
+                            Text(
+                                text = BrowseStrings.POPULAR_SEARCHES,
+                                color = pal.ink,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (name in state.popular) {
+                                    FilterChip(pal, name, false) { viewModel.openPopularSearch(name) }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    lpItem?.let { item ->
+        val inLibrary = viewModel.isPlanToWatch(item) ||
+            fullState.library.entries.any { it.url == item.url && it.providerName == item.providerName }
+        LongPressMenu(
+            pal = pal,
+            title = item.title,
+            isCw = false,
+            inLibrary = inLibrary,
+            onDismiss = { lpItem = null },
+            onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
+            onPlay = { lpItem = null; viewModel.playItem(item) },
+            onPlayFromBeginning = null,
+            onMarkWatched = {
+                lpItem = null
+                val entry = fullState.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.markWatched(entry)
+            },
+            onLibraryToggle = {
+                lpItem = null
+                val entry = fullState.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.toggleLibraryMembership(entry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = null,
+        )
+    }
+}
+

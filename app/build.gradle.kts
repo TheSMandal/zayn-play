@@ -376,6 +376,9 @@ dependencies {
     // Do NOT add room-ktx or a Maven kotlinx-coroutines-core (forbidden,
     // see above).
     implementation(project(":home-ui"))
+    // (Phase 2 native Browse) Browse screens live in :browse-ui (same
+    // split as :home-ui — Compose compiler stays off :app).
+    implementation(project(":browse-ui"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.

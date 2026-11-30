@@ -3385,6 +3385,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            so Compose Home can be restored after a detour. Guarded: no-op
            when the interface/method is absent (WebView mode). */
         if (name === 'home'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewHome) ZaynAppNative.onWebViewHome(); }catch(e){} }
+        /* (Phase 2 native Browse) Tell native when the WebView returns to a Browse screen
+           so Compose Browse can be restored after a detour. Guarded: no-op when the
+           interface/method is absent (WebView mode). */
+        if (name === 'search' || name === 'psearch' || name === 'list' || name === 'details' || name === 'library'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewBrowse) ZaynAppNative.onWebViewBrowse(name); }catch(e){} }
         if (name === 'settings' && !_isBack && window.ZP_v31resetHub) window.ZP_v31resetHub();
         var tab = TAB_FOR[name] || name;
         var tabs = document.querySelectorAll('#phone .tabbar button[data-go]');

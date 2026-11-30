@@ -1,0 +1,562 @@
+package app.netlify.zaynplay.ui.browse
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.PosterImage
+
+/**
+ * (Phase 2 native Browse) Browse-local shared UI ONLY (audit §13.1).
+ * Palette tokens are the hardcoded Home palette (Q3 decision) — the same
+ * values HomeScreen.kt uses, copied so :browse-ui never reads primaryColor
+ * at runtime. The content card mirrors Home's ContentCard (which is
+ * private to HomeScreen.kt) with one addition: long-press support for the
+ * §7.5 menu.
+ */
+
+data class BrowsePalette(
+    val bg: Color,
+    val panel: Color,
+    val panel2: Color,
+    val line: Color,
+    val ink: Color,
+    val ink2: Color,
+    val cardBorder: Color,
+)
+
+val BrowseDarkPalette = BrowsePalette(
+    bg = Color(0xFF0A0A10),
+    panel = Color(0xFF14161D),
+    panel2 = Color(0xFF1D2029),
+    line = Color(0xFF262A35),
+    ink = Color(0xFFF4F6F9),
+    ink2 = Color(0xFF9AA5B5),
+    cardBorder = Color(0x14FFFFFF),
+)
+
+val BrowseLightPalette = BrowsePalette(
+    bg = Color(0xFFEEF0F3),
+    panel = Color(0xFFFFFFFF),
+    panel2 = Color(0xFFE8EAEF),
+    line = Color(0xFFDDE1E8),
+    ink = Color(0xFF131720),
+    ink2 = Color(0xFF4C5566),
+    cardBorder = Color(0x1428304D),
+)
+
+val BrowseAccent = Color(0xFFE8261C)
+val BrowseAccent2 = Color(0xFFFF7A1A)
+val BrowseGold = Color(0xFFE1B101)
+
+data class BrowseSizes(val sidePad: Dp, val cardW: Dp, val posterH: Dp, val columns: Int)
+
+fun browseSizesFor(form: String): BrowseSizes = when (form) {
+    "tablet" -> BrowseSizes(22.dp, 128.dp, 181.dp, 5)
+    "tv" -> BrowseSizes(30.dp, 158.dp, 224.dp, 6)
+    else -> BrowseSizes(14.dp, 112.dp, 158.dp, 3)
+}
+
+fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
+
+/** Content card (button.card equivalent): poster + title (2-line clamp) + small line. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BrowseContentCard(
+    pal: BrowsePalette,
+    sizes: BrowseSizes,
+    item: HomeItem,
+    showTitle: Boolean,
+    isTv: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .width(sizes.cardW)
+            .then(
+                if (isTv) Modifier.border(
+                    if (focused) 3.dp else 0.dp,
+                    if (focused) Color.White else Color.Transparent,
+                    RoundedCornerShape(13.dp),
+                ) else Modifier,
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable(enabled = isTv)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        PosterImage(
+            url = item.poster,
+            contentDescription = item.title.ifBlank { "Poster" },
+            modifier = Modifier
+                .size(width = sizes.cardW, height = sizes.posterH)
+                .clip(RoundedCornerShape(13.dp))
+                .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+        )
+        if (showTitle) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = item.title.ifBlank { "Untitled" },
+                color = pal.ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 15.sp,
+            )
+            val small = buildList {
+                if (item.year.isNotBlank()) add(item.year)
+                if (item.rating != null) add("★ %.1f".format(item.rating))
+            }.joinToString("  •  ")
+            if (small.isNotBlank()) {
+                Text(text = small, color = pal.ink2, fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** Grid shared by Search / List / Library (phone 3 / tablet 5 / TV 6 cols). */
+@Composable
+fun BrowseGrid(
+    pal: BrowsePalette,
+    sizes: BrowseSizes,
+    items: List<HomeItem>,
+    showTitle: Boolean,
+    isTv: Boolean,
+    gridState: LazyGridState,
+    onOpen: (HomeItem) -> Unit,
+    onLongPress: ((HomeItem) -> Unit)? = null,
+    header: (@Composable () -> Unit)? = null,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(sizes.columns),
+        state = gridState,
+        contentPadding = PaddingValues(
+            start = sizes.sidePad, end = sizes.sidePad,
+            top = 8.dp, bottom = 96.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (header != null) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
+        }
+        items(items, key = { it.id }) { item ->
+            BrowseContentCard(
+                pal = pal, sizes = sizes, item = item, showTitle = showTitle, isTv = isTv,
+                onClick = { onOpen(item) },
+                onLongClick = onLongPress?.let { { it(item) } },
+            )
+        }
+    }
+}
+
+/** `.set-head` pattern: back chevron + title. */
+@Composable
+fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "‹",
+            color = pal.ink,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onBack() }
+                .padding(end = 12.dp),
+        )
+        Text(
+            text = title,
+            color = pal.ink,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Bottom dock for Browse roots (Home / Search / Library). WebView dock is hidden with the WebView. */
+@Composable
+fun BrowseDock(
+    pal: BrowsePalette,
+    current: String, // "home" | "search" | "library"
+    onHome: () -> Unit,
+    onSearch: () -> Unit,
+    onLibrary: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(pal.panel)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DockButton(BrowseStrings.HOME, current == "home", pal, onHome)
+        DockButton(BrowseStrings.SEARCH_TITLE, current == "search", pal, onSearch)
+        DockButton(BrowseStrings.LIBRARY_TAB, current == "library", pal, onLibrary)
+    }
+}
+
+@Composable
+private fun DockButton(label: String, on: Boolean, pal: BrowsePalette, onClick: () -> Unit) {
+    val bg = if (on) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else null
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .then(if (bg != null) Modifier.background(bg) else Modifier.background(Color.Transparent))
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (on) Color.White else pal.ink2,
+            fontSize = 14.sp,
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+/** Genre chip — display-only, never tappable (audit §4.4). */
+@Composable
+fun GenreChip(pal: BrowsePalette, text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(pal.panel2)
+            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(text = text, color = pal.ink, fontSize = 12.sp)
+    }
+}
+
+/** Episode row (button.ep equivalent): poster thumb + label + description + Dubbed/Subbed. */
+@Composable
+fun EpisodeRowView(
+    pal: BrowsePalette,
+    ep: EpisodeRow,
+    titlePoster: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(pal.panel)
+            .clickable { onClick() }
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PosterImage(
+            url = ep.posterUrl.ifBlank { titlePoster },
+            contentDescription = ep.name.ifBlank { "Episode" },
+            modifier = Modifier
+                .size(width = 64.dp, height = 36.dp)
+                .clip(RoundedCornerShape(6.dp)),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = episodeLabel(ep),
+                color = pal.ink,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = buildList {
+                if (ep.description.isNotBlank()) add(ep.description)
+                if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
+            }.joinToString(" • ")
+            if (sub.isNotBlank()) {
+                Text(text = sub, color = pal.ink2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text(text = "▶", color = BrowseAccent, fontSize = 16.sp)
+    }
+}
+
+fun episodeLabel(ep: EpisodeRow): String {
+    val epPart = if (ep.episode != null) "E${ep.episode}" else ""
+    val seasonPart = if (ep.season != null) "S${ep.season} " else ""
+    val namePart = ep.name.ifBlank { "" }
+    val label = (seasonPart + epPart + if (namePart.isNotBlank()) " — $namePart" else "").trim()
+    return label.ifBlank { "Episode" }
+}
+
+/** Cast figure: photo or initials tile + name + role. */
+@Composable
+fun CastFigure(pal: BrowsePalette, cast: CastMember) {
+    Column(
+        modifier = Modifier.width(72.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val initials = cast.name.trim().split(Regex("\\s+")).take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar()?.toString() }.joinToString("")
+            .ifBlank { "?" }
+        if (cast.image.isNotBlank()) {
+            PosterImage(
+                url = cast.image,
+                contentDescription = cast.name,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(28.dp)),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(pal.panel2),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = initials, color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = cast.name, color = pal.ink, fontSize = 11.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (cast.role.isNotBlank()) {
+            Text(text = cast.role, color = pal.ink2, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * Season picker (Compose dropdown menu, Q9). Hidden entirely when ≤ 1 season
+ * and no null-season episodes — no fake "Season 1" label.
+ */
+@Composable
+fun SeasonPicker(
+    pal: BrowsePalette,
+    details: DetailsData,
+    viewModel: BrowseViewModel,
+) {
+    val options = viewModel.seasonOptions(details)
+    val hasNullSeason = details.episodes.any { it.season == null }
+    val seasonCount = details.episodes.mapNotNull { it.season }.distinct().size
+    if (seasonCount <= 1 && !hasNullSeason) return
+    var expanded by remember { mutableStateOf(false) }
+    val label = when (details.seasonSel) {
+        "all" -> BrowseStrings.ALL_SEASONS
+        "other" -> BrowseStrings.OTHER_EPISODES
+        else -> BrowseStrings.seasonLabel(details.seasonSel.toIntOrNull() ?: 1)
+    }
+    Box {
+        Text(
+            text = "$label ▾",
+            color = pal.ink,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(pal.panel2)
+                .clickable { expanded = true }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (opt in options) {
+                val optLabel = when (opt) {
+                    "all" -> BrowseStrings.ALL_SEASONS
+                    "other" -> BrowseStrings.OTHER_EPISODES
+                    else -> {
+                        val n = opt.toIntOrNull() ?: 1
+                        val display = details.seasonNames[n]
+                        if (!display.isNullOrBlank()) display else BrowseStrings.seasonLabel(n)
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(optLabel) },
+                    onClick = {
+                        viewModel.setDetailsSeason(opt)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** List footer: Load More / honest end state / error + retry (HTML :3767-3798). */
+@Composable
+fun ListFooter(
+    pal: BrowsePalette,
+    state: ListUiState,
+    onLoadMore: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (state.error != null) {
+            Text(text = state.error, color = pal.ink2, fontSize = 13.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(onClick = onLoadMore) {
+                Text(text = "Retry", color = BrowseAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            return
+        }
+        if (state.exhausted) {
+            val text = when (state.endReason) {
+                "cap-items", "cap-pages" -> BrowseStrings.stoppedAtLimit(state.items.size)
+                else -> BrowseStrings.endOfList(state.items.size)
+            }
+            Text(text = text, color = pal.ink2, fontSize = 13.sp)
+            return
+        }
+        TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
+            Text(
+                text = if (state.loadingMore) BrowseStrings.LOADING else BrowseStrings.LOAD_MORE,
+                color = BrowseAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+/** Status / note text (search status, empty lines). */
+@Composable
+fun StatusLine(pal: BrowsePalette, text: String) {
+    Text(
+        text = text,
+        color = pal.ink2,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+    )
+}
+
+/**
+ * Long-press menu sheet (HTML :11531-11753): bottom-sheet options differ by
+ * context. Implemented as a dialog (no bottom-sheet dependency in Browse v1);
+ * the 550 ms gesture + synthetic-click suppression live in the card's
+ * combinedClickable (long-press consumes the gesture, so no Details opens
+ * underneath — audit R6).
+ */
+@Composable
+fun LongPressMenu(
+    pal: BrowsePalette,
+    title: String,
+    isCw: Boolean,
+    inLibrary: Boolean,
+    onDismiss: () -> Unit,
+    onDetails: () -> Unit,
+    onPlay: () -> Unit,
+    onPlayFromBeginning: (() -> Unit)?,
+    onMarkWatched: () -> Unit,
+    onLibraryToggle: () -> Unit,
+    onRemove: (() -> Unit)?,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = title, color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                MenuOption("Go to details", onDetails)
+                MenuOption("Play", onPlay)
+                if (onPlayFromBeginning != null) MenuOption("Start from beginning", onPlayFromBeginning)
+                MenuOption("Mark as watched", onMarkWatched)
+                MenuOption(if (inLibrary) "Remove from library" else "Add to library", onLibraryToggle)
+                if (onRemove != null) MenuOption("Remove", onRemove, danger = true)
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = pal.ink2) }
+        },
+    )
+}
+
+@Composable
+private fun MenuOption(label: String, onClick: () -> Unit, danger: Boolean = false) {
+    Text(
+        text = label,
+        color = if (danger) BrowseAccent else Color.Unspecified,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+    )
+}
+
+/** Filter chip (Library status chips + any single-select chip row). */
+@Composable
+fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else null
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (bg != null) Modifier.background(bg)
+                else Modifier.background(pal.panel2).border(BorderStroke(1.dp, pal.line), RoundedCornerShape(18.dp)),
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else pal.ink,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}

@@ -1,0 +1,143 @@
+package app.netlify.zaynplay.ui.browse
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.netlify.zaynplay.ui.home.HomeItem
+import kotlinx.coroutines.flow.collectLatest
+
+/**
+ * (Phase 2 native Browse) List — Movies + Series browsing are the SAME
+ * screen (audit §5): the only difference is which slice of the provider
+ * shell is paged. Kinds: trending / series / movies / cw / numeric section.
+ *
+ * Rules carried over: page 1 from the already-loaded feed slices (a
+ * homeFeed call when the slices are absent), fixed kinds never page,
+ * whole/section paging with the 10-page / 500-item caps, the zero-new-ids
+ * probe (exactly one probe page, never a loop), `no_content` = end of list,
+ * cancel-on-leave, late-reply discard by token/kind guard, Load More button
+ * + sentinel (200 px root margin ≈ end-reached) + honest footer.
+ */
+@Composable
+fun ListScreen(
+    pal: BrowsePalette,
+    sizes: BrowseSizes,
+    isTv: Boolean,
+    viewModel: BrowseViewModel,
+    onBack: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsState()
+    val list = state.list
+    val gridState = rememberLazyGridState()
+    var lpItem by remember { mutableStateOf<HomeItem?>(null) }
+
+    // Cancel an in-flight page load when leaving the screen (HTML go()).
+    DisposableEffect(Unit) {
+        onDispose { viewModel.cancelListLoad() }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+        BrowseHeader(pal = pal, title = list?.title ?: "", onBack = onBack)
+        if (list != null) {
+            // Sentinel: when the last item becomes visible, load the next page.
+            LaunchedEffect(gridState, list.items.size) {
+                snapshotFlow {
+                    gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                }.collectLatest { lastIndex ->
+                    if (lastIndex != null && list.items.isNotEmpty() && lastIndex >= list.items.size - 1) {
+                        viewModel.loadNextListPage()
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(sizes.columns),
+                    state = gridState,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = sizes.sidePad, end = sizes.sidePad,
+                        top = 8.dp, bottom = 24.dp,
+                    ),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(11.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+                ) {
+                    items(list.items, key = { it.id }) { item ->
+                        BrowseContentCard(
+                            pal = pal, sizes = sizes, item = item,
+                            showTitle = state.bottomTitles, isTv = isTv,
+                            onClick = { viewModel.navigateTo(BrowseDestination.Details(item)) },
+                            onLongClick = { lpItem = item },
+                        )
+                    }
+                    if (list.items.isEmpty() && !list.loading) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            StatusLine(pal, BrowseStrings.LIST_NONE)
+                        }
+                    }
+                    if (list.error != null || list.exhausted || (list.kind != "series" && list.kind != "movies" && list.kind != "cw")) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            ListFooter(pal, list) { viewModel.loadNextListPage() }
+                        }
+                    }
+                }
+            }
+        } else if (state.list == null) {
+            StatusLine(pal, BrowseStrings.LOADING)
+        }
+    }
+
+    lpItem?.let { item ->
+        val inLibrary = state.library.entries.any { it.url == item.url && it.providerName == item.providerName }
+        LongPressMenu(
+            pal = pal,
+            title = item.title,
+            isCw = item.id.startsWith("cw-"),
+            inLibrary = inLibrary,
+            onDismiss = { lpItem = null },
+            onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
+            onPlay = { lpItem = null; viewModel.playItem(item) },
+            onPlayFromBeginning = if (item.id.startsWith("cw-")) {
+                {
+                    lpItem = null
+                    val hist = state.library.history.firstOrNull { "cw-${it.base}" == item.id }
+                    if (hist != null) viewModel.playFromBeginning(hist)
+                }
+            } else null,
+            onMarkWatched = {
+                lpItem = null
+                val entry = state.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.markWatched(entry)
+            },
+            onLibraryToggle = {
+                lpItem = null
+                val entry = state.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.toggleLibraryMembership(entry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = if (item.id.startsWith("cw-")) {
+                {
+                    lpItem = null
+                    val hist = state.library.history.firstOrNull { "cw-${it.base}" == item.id }
+                    if (hist != null) viewModel.removeFromContinueWatching(hist)
+                }
+            } else null,
+        )
+    }
+}

@@ -33,4 +33,15 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- (Phase 2 native Browse) Compose Browse host: fourth child of the
+         FrameLayout, AFTER compose_home, never reordering the
+         TextureView/WebView pair. GONE by default; shown only when the
+         composeBrowse flag is on and a Browse destination is active.
+         Home and Browse keep separate views/ViewModels/back stacks. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_browse"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 </FrameLayout>
