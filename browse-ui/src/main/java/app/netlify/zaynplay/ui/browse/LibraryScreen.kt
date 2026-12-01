@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -68,7 +69,12 @@ fun LibraryScreen(
         "completed" to "Completed",
     )
 
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+    // (v2.1.23 Fix 6, refined: Home-aligned) Edge-to-edge: the root
+    // Column starts at y=0, so the title needs statusBarsPadding()
+    // AND its own top padding is 10dp (was 6dp) — the title then
+    // starts at statusBar + 10dp, exactly Home's AppBar top
+    // (HomeScreen AppBar: statusBarsPadding + top 10dp).
+    Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
         // (v2.1.22) Preview `.pg-h` / `.pg-sub`: page title 22px/800 +
         // subtitle 13px muted, no header bar (the preview's Library
         // phone has none; system Back / the dock navigate away). The
@@ -77,7 +83,7 @@ fun LibraryScreen(
         Text(
             text = BrowseStrings.LIBRARY_TITLE,
             color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
         )
         Text(
             text = BrowseStrings.LIBRARY_NOTE,
