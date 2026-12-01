@@ -1013,7 +1013,14 @@ class BrowseViewModel(
      * calling the EXISTING engine `downloadStart` arm
      * (ZaynEngine.kt:1041, resolveLinks honours the `dlQuality` setting
      * and refuses DRM/torrent and < 100 MB free space). No new engine
-     * arm, no fake button. */
+     * arm, no fake button.
+     * (v2.1.23 Fix 9) The URL MUST be the title's page URL (item.url),
+     * exactly like Play's buildPlayParams — NOT item.mainUrl: mainUrl
+     * is the PROVIDER's base URL (providerRowJson puts api.mainUrl in
+     * the row; parseItem copies it onto every HomeItem), so sending
+     * it made downloadStart load the provider homepage instead of
+     * the title page, and resolveLinkData found no playable data
+     * ("no_data" toast) for every title whose provider is loaded. */
     fun downloadDetails() {
         val details = _uiState.value.details ?: return
         val item = details.item
@@ -1021,7 +1028,7 @@ class BrowseViewModel(
             try {
                 val params = JSONObject()
                     .put("title", item.title)
-                    .put("url", item.mainUrl.ifBlank { item.url })
+                    .put("url", item.url)
                     .put("type", item.type)
                     .put("providerName", item.providerName)
                     .put("poster", item.poster)
