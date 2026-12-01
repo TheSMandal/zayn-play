@@ -67,6 +67,12 @@ data class BrowsePalette(
     val ink: Color,
     val ink2: Color,
     val cardBorder: Color,
+    // (v2.1.23 Fix 7) Search-pill border: Home's lineStrong
+    // (White .18 dark / 0xFFDDE1E8 light) — NOT the Browse tokens'
+    // lineStrong (.16), which is unused and is not Home's value.
+    // SearchScreen's pill uses this so its border matches Home's
+    // SearchButton exactly, in both modes.
+    val lineStrong: Color,
     // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
     // dark (Smoky), the existing red-orange in light.
     val gradient1: Color = Color(0xFFFF2D20),
@@ -84,6 +90,7 @@ val BrowseDarkPalette = BrowsePalette(
     ink = Color(0xFFF5F5F4),
     ink2 = Color(0xFFB8B8C4),
     cardBorder = Color.White.copy(alpha = 0.14f),
+    lineStrong = Color.White.copy(alpha = 0.18f),
     gradient1 = Color(0xFFFF2D20),
     gradient2 = Color(0xFFFF7A18),
 )
@@ -96,6 +103,7 @@ val BrowseLightPalette = BrowsePalette(
     ink = Color(0xFF131720),
     ink2 = Color(0xFF4C5566),
     cardBorder = Color(0x1428304D),
+    lineStrong = Color(0xFFDDE1E8),
 )
 
 val BrowseAccent = Color(0xFFE8261C)
