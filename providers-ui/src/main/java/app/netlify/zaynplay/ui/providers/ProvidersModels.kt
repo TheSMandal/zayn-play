@@ -15,11 +15,10 @@ import org.json.JSONObject
  *  D1 Providers family IS Phase-4 scope: Providers list (`g-provider`),
  *      Repo detail (`repo`), Test All (`testall`), Add Site (`addsite`).
  *      The Phase-3 detour row (native Settings → WebView Providers)
- *      becomes native-to-native when `composeProviders` is ON.
- *  D2 Player controls overlay stays WebView (engine-coupled, timing
- *      critical, no device to verify). D3 Setup wizard stays WebView
- *      (app-entry gate). D4 No flag defaults change — `composeProviders`
- *      defaults OFF like the other three flags.
+ *      is native-to-native (Phase 6: flags removed, always native).
+ *  D2 (Phase 6) superseded — player controls are native (Phase 5B).
+ *      D3 (Phase 6) superseded — setup wizard removed (Phase 5A).
+ *      D4 (Phase 6) superseded — `composeProviders` flag removed.
  *  D5 WebView-local state (audit §2.7) has NO duplicate native store.
  *      The single source of truth is the existing native store/bridge;
  *      JS-only transient state is initialised from bridge reads at
