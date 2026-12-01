@@ -60,8 +60,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Deferred
@@ -161,6 +163,34 @@ class ZaynEngine(
     private val resolvedLinksCache = ConcurrentHashMap<String, ResolvedLinksEntry>()
     // (v1.0.28 D-F5) pluginUpdateCheck single-flight flag.
     private val pluginUpdateCheckActive = AtomicBoolean(false)
+
+    // (repo fix §2/§3) Per-provider background load jobs (CloudStream
+    // MultiActiveQuery pattern): one job per "repoId|providerName" key.
+    // A new toggle SUPERSEDES the previous job for the same key — its
+    // download leg is cancelled, the new toggle's state write wins, and
+    // the superseded job's completion is ignored (generation-guarded).
+    // The state write itself is never cancelled — only the download leg.
+    // Jobs run on bridgeScope (the shared engineScope): they are
+    // siblings of the bridge call, so they survive the call replying.
+    private data class ProviderLoadInfo(
+        @Volatile var state: String, // idle|downloading|loading|done|failed
+        @Volatile var progress: Float?, // 0..1 while downloading, else null
+        @Volatile var total: Long?,
+        @Volatile var error: String?,
+        @Volatile var jobId: Long,
+    )
+    private val providerLoadStates = ConcurrentHashMap<String, ProviderLoadInfo>()
+    private val providerLoadJobs = ConcurrentHashMap<String, Job>()
+    private val providerLoadSeq = AtomicLong(0)
+    // Per-key generation: every toggle bumps it; a background task
+    // (load job, unload job) acts only while its generation is current.
+    private val providerLoadGen = ConcurrentHashMap<String, AtomicLong>()
+    // Per-key single-flight on the synchronous write section of
+    // providerSetOn (pluginUpdateCheck shape: per-key guard + the
+    // dispatch withTimeout): concurrent toggles for the same provider
+    // serialise instead of interleaving store writes. A second tap
+    // never gets err("busy") — supersede lives on the load job.
+    private val providerSetOnLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile
     var engineReady: Boolean = false
         private set
@@ -782,13 +812,34 @@ class ZaynEngine(
             when (method) {
                 "engineStatus" -> ok(engineStatus())
                 "repos" -> ok(repos())
-                "repoAdd" -> repoAdd(params.optString("input", ""))
-                "repoRemove" -> repoRemove(params.optString("repoId", ""))
+                // (repo fix §3) Bound to the JS caps: a hung network stage
+                // must fail honestly before the UI gives up (repoAdd 120 s,
+                // repoRemove 60 s, providerSetOn 120 s). MainActivity maps
+                // the TimeoutCancellationException to a "timeout" reply.
+                "repoAdd" -> withTimeout(120_000) { repoAdd(params.optString("input", "")) }
+                "repoRemove" -> withTimeout(60_000) { repoRemove(params.optString("repoId", "")) }
                 "repoProviders" -> repoProviders(params.optString("repoId", ""))
-                "providerSetOn" -> providerSetOn(
-                    params.optString("repoId", ""),
-                    params.optString("providerName", ""),
-                    params.optBoolean("on", false),
+                "providerSetOn" -> withTimeout(120_000) {
+                    providerSetOn(
+                        params.optString("repoId", ""),
+                        params.optString("providerName", ""),
+                        params.optBoolean("on", false),
+                    )
+                }
+                // (repo fix §2) Background load state: polled by the UI
+                // (~500 ms) while a provider loads. providerLoadCancel
+                // cancels the DOWNLOAD leg only, never the state write.
+                "providerLoadState" -> ok(
+                    providerLoadState(
+                        params.optString("repoId", ""),
+                        params.optString("providerName", ""),
+                    )
+                )
+                "providerLoadCancel" -> ok(
+                    providerLoadCancel(
+                        params.optString("repoId", ""),
+                        params.optString("providerName", ""),
+                    )
                 )
                 // (v2.1.9) Owner provider control: does this provider have an
                 // explicit on/off row yet? The first-sight rule flips a listed
@@ -1055,6 +1106,13 @@ class ZaynEngine(
         return JSONObject().put("repos", arr)
     }
 
+    // (repo fix §1) Replies BEFORE the plugin-list fan-out: the repo
+    // record is stored, the reply carries the repo with an empty
+    // providers list, and the caller re-reads providers for just this
+    // repo (targeted refresh). The old shape did parseRepository +
+    // addRepository + getRepoPlugins (manifest + every plugin list)
+    // inside one call, so a slow host hit the 120 s JS cap while the
+    // repo was already stored — "add never works" for an installed repo.
     private suspend fun repoAdd(input: String): JSONObject {
         if (input.isBlank()) return err("invalid_input", "Enter a repository link or code")
         val url = try {
@@ -1064,9 +1122,13 @@ class ZaynEngine(
             null
         } ?: return err("repo_not_found", "Repository not found")
         val existing = RepositoryManager.getRepositories()
-            .firstOrNull { it.url == url }
+            .firstOrNull { RepositoryManager.canonicalRepoUrl(it.url) == RepositoryManager.canonicalRepoUrl(url) }
         if (existing != null) {
-            return ok(repoWithProviders(existing))
+            // (repo fix §4) A re-add under another spelling merges
+            // instead of duplicating. Log both spellings + the hash so
+            // a future "chinte pare na" report can be checked, not guessed.
+            EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedUrl=$url storedUrl=${existing.url} id=${repoId(existing.url)}")
+            return ok(repoJsonFast(existing))
         }
         val parsed = try {
             RepositoryManager.parseRepository(url)
@@ -1081,20 +1143,16 @@ class ZaynEngine(
             EngineLogger.log("bridge", "repoAdd addRepository threw")
             return err("unknown", "Could not save that repository")
         }
-        EngineLogger.log("bridge", "repoAdd installed ${repo.name}")
-        return ok(repoWithProviders(repo))
+        EngineLogger.log("bridge", "repoAdd installed ${repo.name} url=$url id=${repoId(url)}")
+        return ok(repoJsonFast(repo))
     }
 
-    private suspend fun repoWithProviders(repo: RepositoryData): JSONObject {
-        val providers = try {
-            RepositoryManager.getRepoPlugins(repo) ?: emptyList()
-        } catch (e: Exception) {
-            emptyList<PluginWrapper>()
-        }
-        return JSONObject()
-            .put("repo", repoJson(repo))
-            .put("providers", providerEntries(repo, providers))
-    }
+    // (repo fix §1) The repoAdd reply shape: the stored repo plus an
+    // (initially empty) providers list — providers are filled by the
+    // caller's targeted repoProviders refresh, never by a fan-out here.
+    private fun repoJsonFast(repo: RepositoryData): JSONObject = JSONObject()
+        .put("repo", repoJson(repo))
+        .put("providers", JSONArray())
 
     private fun repoJson(repo: RepositoryData): JSONObject = JSONObject()
         .put("id", repoId(repo.url))
@@ -1111,14 +1169,110 @@ class ZaynEngine(
         // caller passed (catalogue id / hex suffix would miss otherwise).
         val canonicalId = repoId(repo.url)
         try {
+            // (repo fix §6, D5) Cancel + await this repo's in-flight
+            // provider loads FIRST: a download finishing after the
+            // folder is deleted must not load the orphaned file into
+            // memory and resurrect the deleted repo until restart.
+            cancelProviderLoadsForRepo(canonicalId)
             RepositoryManager.removeRepository(activity, repo)
         } catch (e: Exception) {
             EngineLogger.log("bridge", "repoRemove threw")
             return err("unknown", "Could not remove that repository")
+        } finally {
+            // (repo fix §6, P5) ON rows must never survive a delete, even
+            // when removeRepository throws — the old ordering skipped
+            // clearRepoState on a throw and re-adding resurrected the
+            // provider as ON.
+            store.clearRepoState(canonicalId)
         }
-        store.clearRepoState(canonicalId)
         EngineLogger.log("bridge", "repoRemove removed ${repo.name}")
         return ok(JSONObject().put("repoId", canonicalId))
+    }
+
+    // (repo fix §4) One-off identity migration: fold stored duplicate
+    // repos (same canonical URL) into one, re-keying Room rows +
+    // providerOrder and moving plugin folders to the canonical id.
+    // Runs ONCE, at boot, BEFORE loadAllOnlinePlugins (MainActivity) —
+    // a folder move after plugins load would strand in-memory paths.
+    // Guarded twice: an in-memory AtomicBoolean (one run per process)
+    // and a persisted flag (never re-runs across launches). Every
+    // step is idempotent, so a run interrupted mid-way is safe to
+    // abandon: the fold is already done on the next launch and the
+    // remaining steps find nothing left to do. Best-effort per fold —
+    // a failed folder move is logged and leaves the plugin loading
+    // from its old path instead of failing the whole migration.
+    private val repoIdentityMigrationStarted = AtomicBoolean(false)
+
+    suspend fun migrateRepoIdentity() {
+        if (!repoIdentityMigrationStarted.compareAndSet(false, true)) return
+        try {
+            if (EngineApp.getKey<Boolean>("repoIdentityMigrationV1") == true) return
+            val folds = RepositoryManager.foldDuplicateRepos()
+            for ((old, canonical) in folds) {
+                val oldId = repoId(old.url)
+                val newId = repoId(canonical.url)
+                try {
+                    store.rekeyProviderRows(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey rows $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    rekeyProviderOrder(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey providerOrder $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    PluginManager.migrateRepoFolder(activity, old.url, canonical.url)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "move folder ${old.url} -> ${canonical.url} threw ${e.javaClass.simpleName}")
+                }
+            }
+            EngineApp.setKey("repoIdentityMigrationV1", true)
+            if (folds.isNotEmpty()) {
+                EngineLogger.log("repo-migrate", "folded ${folds.size} duplicate repo record(s) into canonical ids")
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("repo-migrate", "migration threw ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** Re-key providerOrder entries ("repoId|apiName") from a dropped
+     * duplicate id to the canonical id, dropping exact duplicates. */
+    private fun rekeyProviderOrder(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        val order = store.getSettingStringList("providerOrder", emptyList())
+        val rekeyed = order.map { e ->
+            if (e.startsWith("$oldRepoId|")) "$newRepoId|" + e.substringAfter("|") else e
+        }.distinct()
+        if (rekeyed != order) {
+            store.setSetting("providerOrder", JSONArray(rekeyed))
+        }
+    }
+
+    // (repo fix §6) Cancel the download leg of every in-flight provider
+    // load for one repo and await them (bounded), so delete never races
+    // a download. State writes are never cancelled — none is in flight
+    // on this path. Stale load states for the repo are dropped so a
+    // later re-add starts clean.
+    private suspend fun cancelProviderLoadsForRepo(canonicalId: String) {
+        val prefix = "$canonicalId|"
+        val jobs = providerLoadJobs.entries
+            .filter { it.key.startsWith(prefix) }
+            .map { it.key to it.value }
+        for ((key, job) in jobs) {
+            if (providerLoadStates[key]?.state == "downloading") job.cancel()
+        }
+        for ((_, job) in jobs) {
+            try {
+                withTimeoutOrNull(35_000) { job.join() }
+            } catch (e: Exception) {
+                EngineLogger.log("bridge", "repoRemove load await threw")
+            }
+        }
+        for (key in providerLoadStates.keys.filter { it.startsWith(prefix) }) {
+            providerLoadStates.remove(key)
+        }
+        for ((key, job) in jobs) providerLoadJobs.remove(key, job)
     }
 
     // ---- E5 / E6 ----
@@ -1240,152 +1394,121 @@ class ZaynEngine(
         return APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
     }
 
+    /**
+     * (repo fix §2) Split toggle: the state write replies IMMEDIATELY
+     * (optimistic flip — the switch paints in the same tick) and the
+     * download + dex load run as a per-provider background job with
+     * progress (providerLoadState) and a cancel for the download leg
+     * (providerLoadCancel). The old shape did manifest fetch → full
+     * .cs3 download (up to ~360 s) → dex load → only then the store
+     * write, behind a switch that moved only on reply.
+     *
+     * Per-key single-flight (pluginUpdateCheck shape): concurrent
+     * toggles for the same provider serialise on providerSetOnLocks
+     * (bounded by the dispatch withTimeout); a second tap never gets
+     * err("busy") — it SUPERSEDES the previous load job instead.
+     * providerSetOn is deliberately NOT in CANCELLABLE_METHODS (the
+     * mid-save-kill lesson stands); only the download leg is cancelled,
+     * never the state write.
+     *
+     * Reply: { repoId, providerName, on (effective), autoOff, loadState }
+     * where loadState is "downloading" while an ON load job runs and
+     * "idle" otherwise.
+     */
     private suspend fun providerSetOn(repoId: String, providerName: String, on: Boolean): JSONObject {
+        // (repo fix §4) Canonicalise the id BEFORE the lock key and
+        // every Room write: the caller may pass any id form (hash,
+        // bare hex, raw URL, catalogue id). The canonical id is the
+        // hash of the stored canonical URL — the same id repos()
+        // emits — so one repo's Room keys, load jobs and reply all
+        // share one spelling. Unknown ids pass through unchanged, so
+        // the callee's repo_not_found path still runs.
+        val canonicalId = canonicalRepoId(repoId)
+        val key = "$canonicalId|$providerName"
+        val lock = providerSetOnLocks.getOrPut(key) { Mutex() }
+        return lock.withLock { providerSetOnLocked(canonicalId, providerName, on, key) }
+    }
+
+    private suspend fun providerSetOnLocked(repoId: String, providerName: String, on: Boolean, key: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
-        val wrapper = findWrapper(repo, providerName)
-            ?: return err("provider_not_found", "Provider not found")
-        val p = wrapper.plugin
+        // Identify the plugin WITHOUT a network fetch when it is already
+        // loaded or downloaded (stored .cs3). Only a never-downloaded
+        // provider falls back to findWrapper (manifest fetch, 15-min
+        // cache — usually warm). A cold-cache manifest fetch is the only
+        // network on the reply path now; the download never is.
+        val local = localPluginData(repo, providerName)
+        val wrapper = if (local != null) null else try {
+            findWrapper(repo, providerName)
+        } catch (e: Exception) {
+            null
+        }
+        if (local == null && wrapper == null) {
+            return err("provider_not_found", "Provider not found")
+        }
+        // Down gate, when the manifest is known. A local-only plugin
+        // skips it here — the background job re-checks via the manifest
+        // and fails honestly with provider_down (reverting the ON).
+        if (on && wrapper != null && wrapper.plugin.status == PROVIDER_STATUS_DOWN) {
+            return err("provider_down", "That provider is currently down")
+        }
+        // Every toggle bumps the per-key generation; background tasks act
+        // only while their generation is current.
+        val gen = providerLoadGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+        // Supersede: cancel any in-flight load job's DOWNLOAD leg. The
+        // state write below stands regardless.
+        cancelProviderLoadDownload(key)
+        // Synchronous state write — the reply follows at once.
+        val writtenKeys: List<String>
         if (on) {
-            // (v0.2.1-5) Upstream treats status 0 (Down) as disabled: never
-            // download a Down plugin.
-            if (p.status == PROVIDER_STATUS_DOWN) {
-                return err("provider_down", "That provider is currently down")
-            }
-            // (v0.2.4) Typed code, threaded from the download call
-            // itself (downloadPluginDetailed) — no process-wide slot
-            // read after the fact.
-            // (v0.2.6) Triple now: the detail names the missing class
-            // for load_class_missing; p.fileSize is checked too.
-            // (v1.0.28 D-F2) Hash short-circuit: the plugin is already
-            // loaded AND the stored .cs3's SHA-256 matches the manifest
-            // fileHash — skip the re-download entirely. The gate is the
-            // hash, never the version alone; a blank manifest hash, an
-            // unloaded plugin or an unreadable file never skips (falls
-            // through to the download, as before).
-            val alreadyCurrent = run {
-                val stored = storedPluginData(repo, p.internalName)
-                val manifestHash = p.fileHash
-                if (stored == null || manifestHash.isNullOrBlank()) false
-                else if (!PluginManager.plugins.containsKey(stored.filePath)) false
-                else {
-                    val file = File(stored.filePath)
-                    if (!file.exists()) false
-                    else try {
-                        RepositoryManager.sha256(file) == manifestHash
-                    } catch (e: Exception) {
-                        false
-                    }
-                }
-            }
-            val (loaded, failureCode, failureDetail) = if (alreadyCurrent) {
-                EngineLogger.log("bridge", "providerSetOn $providerName already current (hash match) — skipping download")
-                Triple<Boolean, String?, String?>(true, null, null)
-            } else try {
-                PluginManager.downloadPluginDetailed(
-                    activity, p.url, p.fileHash, p.internalName, repo.url, true, p.fileSize
-                )
-            } catch (e: CancellationException) {
-                // (v0.2.4) Never launder a cancellation into a failure:
-                // a withTimeout kill must propagate as
-                // TimeoutCancellationException, not "download_failed".
-                throw e
-            } catch (e: Exception) {
-                EngineLogger.log("bridge", "providerSetOn download threw")
-                Triple(false, "download_failed", null)
-            }
-            if (!loaded) {
-                // (v0.2.2) A download that reports false may still have
-                // registered the API in-memory (e.g. the load succeeded
-                // but a later step failed) — resolve before giving up.
-                // And report the REAL failure code, not "network_error":
-                // download_failed | timeout | network_error | http_<code>
-                // | download_empty | hash_mismatch | download_io |
-                // dex_writable | load_class_missing | load_no_manifest
-                // | load_failed.
-                val alreadyLoaded = resolveApi(providerName, p.internalName, repoId)
-                    ?: apisForPlugin(repo, p).firstOrNull { it.name == providerName }
-                if (alreadyLoaded == null) {
-                    val code = failureCode ?: "network_error"
-                    EngineLogger.log("bridge", "providerSetOn $providerName failed: $code detail=$failureDetail")
-                    // (v0.2.6) Name WHAT is missing in the toast: for
-                    // load_class_missing the detail is the missing
-                    // class (e.g. com.lagradost.cloudstream3.…);
-                    // class names are language-neutral, shown verbatim.
-                    val detailText = failureDetail?.let {
-                        if (code == "load_class_missing") " — missing class: $it" else " — $it"
-                    } ?: ""
-                    return err(code, providerFailureMessage(code, providerName) + detailText, failureDetail)
-                }
-            }
-            // (v0.2.11) B F1: ON-ing a multi-API plugin ONs each of its
-            // MainAPIs (NetMirror: Netflix, Disney Plus, Hotstar, Prime
-            // Video — each its own Home tab, per the 2026-11-25 rule (c)).
-            // The plugin-name key is cleared so it cannot build an
-            // unresolvable Home tab.
-            val apis = apisForPlugin(repo, p)
+            val apis = local?.second ?: emptyList()
             if (apis.isNotEmpty() && providerName !in apis.map { it.name }) {
+                // (v0.2.11 B F1) ON-ing a multi-API plugin ONs each of its
+                // MainAPIs and clears the plugin-name key.
                 for (api in apis) {
                     store.setProviderOn(repoId, api.name, true)
                     store.setProviderAutoOff(repoId, api.name, false)
                 }
                 store.setProviderOn(repoId, providerName, false)
-                EngineLogger.log("bridge", "providerSetOn ON $providerName expanded to ${apis.map { it.name }}")
+                writtenKeys = apis.map { "$repoId|${it.name}" }
             } else {
                 store.setProviderOn(repoId, providerName, true)
                 store.setProviderAutoOff(repoId, providerName, false)
+                writtenKeys = listOf(key)
             }
             EngineLogger.log("bridge", "providerSetOn ON $providerName")
         } else {
-            // (v2.1.10) Plugin-name OFF expands like the ON branch: the
-            // Settings -> Provider row is keyed to the PLUGIN, so turning
-            // it OFF must turn ALL its MainAPIs OFF. Before this, only
-            // the (cleared) plugin-name key was set OFF and every API
-            // stayed ON, so a multi-API provider could never be turned
-            // OFF from the Provider page (see DIAGNOSIS-provider-toggle).
-            // A single API name still turns off just that API; the plugin
-            // unloads only when no sibling API is still ON.
-            val apis = apisForPlugin(repo, p)
+            val apis = local?.second ?: emptyList()
             if (apis.isNotEmpty() && providerName !in apis.map { it.name }) {
+                // (v2.1.10) Plugin-name OFF turns ALL its MainAPIs OFF.
                 for (api in apis) store.setProviderOn(repoId, api.name, false)
                 store.setProviderOn(repoId, providerName, false)
-                val data = storedPluginData(repo, p.internalName)
-                if (data != null) {
-                    try {
-                        PluginManager.unloadPlugin(data.filePath)
-                    } catch (e: Exception) {
-                        EngineLogger.log("bridge", "providerSetOn unload threw")
-                    }
-                }
-                EngineLogger.log("bridge", "providerSetOn OFF $providerName expanded to ${apis.map { it.name }}")
+                writtenKeys = apis.map { "$repoId|${it.name}" } + key
             } else {
-                val siblingsOn = apis
-                    .any { it.name != providerName && store.isProviderOn(repoId, it.name) }
-                if (!siblingsOn) {
-                    val data = storedPluginData(repo, p.internalName)
-                    if (data != null) {
-                        try {
-                            PluginManager.unloadPlugin(data.filePath)
-                        } catch (e: Exception) {
-                            EngineLogger.log("bridge", "providerSetOn unload threw")
-                        }
-                    }
-                }
                 store.setProviderOn(repoId, providerName, false)
-                EngineLogger.log("bridge", "providerSetOn OFF $providerName")
+                writtenKeys = listOf(key)
             }
+            EngineLogger.log("bridge", "providerSetOn OFF $providerName")
         }
         // (v1.0.19 BUG 6) Effective ON for the toggled row: ON-ing a
         // multi-API plugin-name row ONs each real API and clears the
         // plugin-name key, so re-reading that cleared key would report
-        // false while the provider is genuinely ON. The reply must
-        // reflect whether any expanded API is ON. (v2.1.10: the OFF
-        // branch now expands the same way, and the plain re-read of
-        // the cleared plugin-name key stays correct there — false.)
-        val apisNow = apisForPlugin(repo, p)
+        // false while the provider is genuinely ON.
+        val apisNow = local?.second ?: emptyList()
         val effectiveOn = if (on && apisNow.isNotEmpty() && providerName !in apisNow.map { it.name }) {
             apisNow.any { store.isProviderOn(repoId, it.name) }
         } else {
             store.isProviderOn(repoId, providerName)
+        }
+        val loadState: String
+        if (on) {
+            startProviderLoadJob(repo, repoId, providerName, key, gen, writtenKeys)
+            loadState = "downloading"
+        } else {
+            // No load job for OFF: mark the key idle (clearing any stale
+            // failed/done state) and unload the plugin in the background.
+            providerLoadStates[key] = ProviderLoadInfo("idle", null, null, null, providerLoadSeq.incrementAndGet())
+            startProviderUnloadJob(repo, repoId, providerName, key, gen)
+            loadState = "idle"
         }
         return ok(
             JSONObject()
@@ -1393,7 +1516,342 @@ class ZaynEngine(
                 .put("providerName", providerName)
                 .put("on", effectiveOn)
                 .put("autoOff", store.isProviderAutoOff(repoId, providerName))
+                .put("loadState", loadState)
         )
+    }
+
+    /**
+     * (repo fix §2) Identify a toggle's plugin from memory/disk, without
+     * a manifest fetch: stored .cs3 records for this repo whose
+     * internalName (or one of its loaded MainAPIs) matches the row name
+     * (exact, trailing-"Provider"-stripped, or normalised). Returns the
+     * stored PluginData + its loaded MainAPIs, or null when the provider
+     * is unknown locally (caller falls back to findWrapper).
+     */
+    private fun localPluginData(repo: RepositoryData, providerName: String): Pair<PluginData, List<MainAPI>>? {
+        val folder = PluginManager.getPluginSanitizedFileName(repo.url)
+        val candidates = PluginManager.getPluginsOnline().filter { it.filePath.contains("/$folder/") }
+        for (data in candidates) {
+            val apis = APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
+            val names = listOf(data.internalName) + apis.map { it.name }
+            val match = names.any {
+                it == providerName ||
+                    stripProviderSuffix(it).equals(stripProviderSuffix(providerName), ignoreCase = true) ||
+                    normaliseName(it) == normaliseName(providerName)
+            }
+            if (match) return data to apis
+        }
+        return null
+    }
+
+    // (v1.0.28 D-F2) Hash short-circuit, extracted from the old
+    // synchronous providerSetOn: the plugin is already loaded AND the
+    // stored .cs3's SHA-256 matches the manifest fileHash.
+    private fun alreadyCurrent(repo: RepositoryData, p: SitePlugin): Boolean {
+        val stored = storedPluginData(repo, p.internalName) ?: return false
+        val manifestHash = p.fileHash
+        if (manifestHash.isNullOrBlank()) return false
+        if (!PluginManager.plugins.containsKey(stored.filePath)) return false
+        val file = File(stored.filePath)
+        if (!file.exists()) return false
+        return try {
+            RepositoryManager.sha256(file) == manifestHash
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // (repo fix §2) Background load state for one provider. Absent key =
+    // idle: nothing is loading, or the load finished before the key was
+    // ever polled (the row re-reads state from the bridge instead).
+    private fun providerLoadState(repoId: String, providerName: String): JSONObject {
+        val info = providerLoadStates["${canonicalRepoId(repoId)}|$providerName"]
+        return JSONObject()
+            .put("state", info?.state ?: "idle")
+            .put("progress", info?.progress?.toDouble() ?: JSONObject.NULL)
+            .put("total", info?.total ?: JSONObject.NULL)
+            .put("error", info?.error ?: JSONObject.NULL)
+    }
+
+    // (repo fix §2) Cancel the DOWNLOAD leg of one provider's load job.
+    // The state write is never cancelled (it already landed). A job in
+    // the dex-load phase is NOT interrupted — its completion is
+    // generation-guarded, so a superseding toggle is unaffected.
+    private fun providerLoadCancel(repoId: String, providerName: String): JSONObject {
+        val key = "${canonicalRepoId(repoId)}|$providerName"
+        val info = providerLoadStates[key]
+        val cancelled = if (info?.state == "downloading") {
+            providerLoadJobs[key]?.cancel()
+            true
+        } else {
+            false
+        }
+        return JSONObject()
+            .put("cancelled", cancelled)
+            .put("state", info?.state ?: "idle")
+    }
+
+    // (repo fix §2) Cancel the download leg only; the load phase and the
+    // state write are never touched.
+    private fun cancelProviderLoadDownload(key: String) {
+        if (providerLoadStates[key]?.state != "downloading") return
+        providerLoadJobs[key]?.cancel()
+    }
+
+    // (repo fix §2) Start (or refresh) the per-provider background job
+    // for download + dex load. A previous job for the same key is
+    // superseded: its download leg was already cancelled by the caller
+    // and its completion is ignored via the job-id / generation guards.
+    private fun startProviderLoadJob(
+        repo: RepositoryData,
+        repoId: String,
+        providerName: String,
+        key: String,
+        gen: Long,
+        writtenKeys: List<String>,
+    ) {
+        val myId = providerLoadSeq.incrementAndGet()
+        val info = ProviderLoadInfo("downloading", null, null, null, myId)
+        providerLoadStates[key] = info
+        val job = bridgeScope.launch {
+            try {
+                // (repo fix §3) The job's own budget: a pathological load
+                // fails honestly instead of running past the UI's patience.
+                withTimeout(100_000) {
+                    runProviderLoad(repo, repoId, providerName, key, gen, writtenKeys, info)
+                }
+            } catch (e: TimeoutCancellationException) {
+                failProviderLoad(key, gen, writtenKeys, info, "timeout", "Load timed out")
+            } catch (e: CancellationException) {
+                // Superseded / cancelled download leg: the superseding
+                // toggle owns the key now — mark idle only if this job
+                // is still current, and never revert its state.
+                setLoadStateIfCurrent(key, info, "idle", null, null, null)
+            } catch (e: Exception) {
+                EngineLogger.log("bridge", "providerSetOn load job threw ${e.javaClass.simpleName}")
+                failProviderLoad(key, gen, writtenKeys, info, "load_failed", null)
+            } finally {
+                // Self-cleaning (MultiActiveQuery pattern): drop the job
+                // handle only if it is still this job.
+                val self = currentCoroutineContext()[Job]
+                if (self != null) providerLoadJobs.remove(key, self)
+            }
+        }
+        providerLoadJobs[key] = job
+    }
+
+    private suspend fun runProviderLoad(
+        repo: RepositoryData,
+        repoId: String,
+        providerName: String,
+        key: String,
+        gen: Long,
+        writtenKeys: List<String>,
+        info: ProviderLoadInfo,
+    ) {
+        // Resolve the wrapper (manifest; cache usually warm from the
+        // fast path). On failure, fall back to what is on disk: an
+        // already-loaded plugin needs no manifest, and a stored .cs3 can
+        // be re-downloaded from its stored URL without one.
+        val wrapper = try {
+            findWrapper(repo, providerName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (wrapper == null) {
+            val local = localPluginData(repo, providerName)
+            val data = local?.first
+            if (data != null && PluginManager.plugins.containsKey(data.filePath)) {
+                setLoadStateIfCurrent(key, info, "done", null, null, null)
+                return
+            }
+            if (data?.url != null) {
+                loadFromStoredUrl(repo, repoId, providerName, key, gen, writtenKeys, info, data)
+                return
+            }
+            failProviderLoad(key, gen, writtenKeys, info, "provider_not_found", null)
+            return
+        }
+        val p = wrapper.plugin
+        if (p.status == PROVIDER_STATUS_DOWN) {
+            failProviderLoad(key, gen, writtenKeys, info, "provider_down", null)
+            return
+        }
+        if (alreadyCurrent(repo, p)) {
+            EngineLogger.log("bridge", "providerSetOn $providerName already current (hash match) — skipping download")
+            setLoadStateIfCurrent(key, info, "done", null, null, null)
+            return
+        }
+        val (loaded, failureCode, failureDetail) = try {
+            PluginManager.downloadPluginDetailed(
+                activity, p.url, p.fileHash, p.internalName, repo.url, true, p.fileSize,
+                onProgress = loadProgressCallback(key, info),
+                onPhase = loadPhaseCallback(key, info),
+            )
+        } catch (e: CancellationException) {
+            // (v0.2.4) Never launder a cancellation into a failure:
+            // a withTimeout kill must propagate as
+            // TimeoutCancellationException, not "download_failed".
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("bridge", "providerSetOn download threw")
+            Triple(false, "download_failed", null)
+        }
+        if (!loaded) {
+            // (v0.2.2) A download that reports false may still have
+            // registered the API in-memory — resolve before giving up.
+            val alreadyLoaded = resolveApi(providerName, p.internalName, repoId)
+                ?: apisForPlugin(repo, p).firstOrNull { it.name == providerName }
+            if (alreadyLoaded != null) {
+                expandLoadedApis(repo, repoId, providerName, p)
+                setLoadStateIfCurrent(key, info, "done", null, null, null)
+                return
+            }
+            val code = failureCode ?: "network_error"
+            EngineLogger.log("bridge", "providerSetOn $providerName failed: $code detail=$failureDetail")
+            failProviderLoad(key, gen, writtenKeys, info, code, failureDetail)
+            return
+        }
+        expandLoadedApis(repo, repoId, providerName, p)
+        EngineLogger.log("bridge", "providerSetOn ON $providerName")
+        setLoadStateIfCurrent(key, info, "done", null, null, null)
+    }
+
+    // (repo fix §2) No-manifest fallback: re-download + load a stored
+    // .cs3 from its stored URL (no hash/size to check). Lets an ON
+    // succeed offline for an already-downloaded plugin instead of
+    // failing on a transient manifest fetch (the old R2 veto).
+    private suspend fun loadFromStoredUrl(
+        repo: RepositoryData,
+        repoId: String,
+        providerName: String,
+        key: String,
+        gen: Long,
+        writtenKeys: List<String>,
+        info: ProviderLoadInfo,
+        data: PluginData,
+    ) {
+        val pluginUrl = data.url
+        if (pluginUrl == null) {
+            failProviderLoad(key, gen, writtenKeys, info, "provider_not_found", null)
+            return
+        }
+        val (loaded, failureCode, failureDetail) = try {
+            PluginManager.downloadPluginDetailed(
+                activity, pluginUrl, null, data.internalName, repo.url, true, null,
+                onProgress = loadProgressCallback(key, info),
+                onPhase = loadPhaseCallback(key, info),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Triple(false, "download_failed", null)
+        }
+        if (!loaded) {
+            val alreadyLoaded = resolveApi(providerName, data.internalName, repoId)
+            if (alreadyLoaded != null) {
+                setLoadStateIfCurrent(key, info, "done", null, null, null)
+                return
+            }
+            failProviderLoad(key, gen, writtenKeys, info, failureCode ?: "network_error", failureDetail)
+            return
+        }
+        setLoadStateIfCurrent(key, info, "done", null, null, null)
+    }
+
+    // (v0.2.11 B F1) ON-ing a multi-API plugin ONs each of its MainAPIs
+    // and clears the plugin-name key, so it cannot build an unresolvable
+    // Home tab. Extracted from the old synchronous providerSetOn so the
+    // background job applies the same expansion after the load lands.
+    private fun expandLoadedApis(repo: RepositoryData, repoId: String, providerName: String, p: SitePlugin) {
+        val apis = apisForPlugin(repo, p)
+        if (apis.isNotEmpty() && providerName !in apis.map { it.name }) {
+            for (api in apis) {
+                store.setProviderOn(repoId, api.name, true)
+                store.setProviderAutoOff(repoId, api.name, false)
+            }
+            store.setProviderOn(repoId, providerName, false)
+            EngineLogger.log("bridge", "providerSetOn ON $providerName expanded to ${apis.map { it.name }}")
+        }
+    }
+
+    private fun loadProgressCallback(key: String, info: ProviderLoadInfo): (Long, Long?) -> Unit = { downloaded, total ->
+        if (providerLoadStates[key] === info) {
+            info.progress = if (total != null && total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+            info.total = total
+        }
+    }
+
+    private fun loadPhaseCallback(key: String, info: ProviderLoadInfo): (String) -> Unit = { phase ->
+        if (providerLoadStates[key] === info) info.state = phase
+    }
+
+    // Write a load state only while this job still owns the key (a
+    // superseding toggle replaces the map entry).
+    private fun setLoadStateIfCurrent(key: String, info: ProviderLoadInfo, state: String, progress: Float?, total: Long?, error: String?) {
+        if (providerLoadStates[key] !== info) return
+        info.state = state
+        info.progress = progress
+        info.total = total
+        info.error = error
+    }
+
+    // (repo fix §2) Honest failure: mark the load failed with the typed
+    // code, and revert the optimistic ON — but only while this job's
+    // generation is still current (a newer toggle already wrote its own
+    // state and must never be reverted). CloudStream rule: the UI never
+    // shows ON for a plugin whose load did not complete.
+    private fun failProviderLoad(key: String, gen: Long, writtenKeys: List<String>, info: ProviderLoadInfo, code: String, detail: String?) {
+        if (providerLoadStates[key] !== info) return
+        info.state = "failed"
+        info.progress = null
+        info.error = code
+        EngineLogger.log("bridge", "providerSetOn load failed $key: $code detail=$detail")
+        if (providerLoadGen[key]?.get() != gen) return
+        for (k in writtenKeys) {
+            val li = k.indexOf('|')
+            if (li > 0) store.setProviderOn(k.slice(0, li), k.slice(li + 1), false)
+        }
+    }
+
+    // (repo fix §2) OFF unloads the plugin in the background — never on
+    // the reply path. A superseded ON load is joined first (bounded):
+    // unloading under a running load would race the loader. The unload
+    // is skipped if a newer toggle owns the key or a sibling API is
+    // still ON (same rule as the old synchronous OFF).
+    private fun startProviderUnloadJob(repo: RepositoryData, repoId: String, providerName: String, key: String, gen: Long) {
+        bridgeScope.launch {
+            try {
+                val loadJob = providerLoadJobs[key]
+                if (loadJob != null) {
+                    try {
+                        withTimeoutOrNull(35_000) { loadJob.join() }
+                    } catch (e: Exception) {
+                        EngineLogger.log("bridge", "providerSetOn unload await threw")
+                    }
+                }
+                if (providerLoadGen[key]?.get() != gen) return@launch
+                val local = localPluginData(repo, providerName) ?: return@launch
+                val (data, apis) = local
+                val isPluginNameRow = apis.isNotEmpty() && providerName !in apis.map { it.name }
+                if (!isPluginNameRow) {
+                    val siblingsOn = apis.any { it.name != providerName && store.isProviderOn(repoId, it.name) }
+                    if (siblingsOn) return@launch
+                }
+                if (providerLoadGen[key]?.get() != gen) return@launch
+                try {
+                    PluginManager.unloadPlugin(data.filePath)
+                } catch (e: Exception) {
+                    EngineLogger.log("bridge", "providerSetOn unload threw")
+                }
+            } catch (e: CancellationException) {
+                // Scope torn down; nothing to do.
+            } catch (e: Exception) {
+                EngineLogger.log("bridge", "providerSetOn unload job threw ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     // ---- E7 / E8 ----
@@ -1525,13 +1983,14 @@ class ZaynEngine(
         // (detail ?: loadDetail); the two stages never both fail.
         var detail: String? = null
         // (v0.2.4) The download runs OUTSIDE the 45 s box: on a slow
-        // network the .cs3 download gets its full 120 s HTTP budget
-        // (with resume + retry in downloadPluginToFile), and only the
-        // content/video checks are bounded by withTimeout(45_000).
-        // The JS side waits 180 s for providerTest (120 s download +
-        // 45 s content box + margin). A timeout kill inside the box
-        // still lands on the TimeoutCancellationException catch below
-        // as an honest error = "timeout".
+        // network the .cs3 download gets its full 90 s HTTP budget
+        // (2 attempts × 45 s, with resume + retry in
+        // downloadPluginToFile), and only the content/video checks are
+        // bounded by withTimeout(45_000). The JS side waits 180 s for
+        // providerTest (90 s download + 45 s content box + margin). A
+        // timeout kill inside the box still lands on the
+        // TimeoutCancellationException catch below as an honest error =
+        // "timeout".
         var api = resolveApi(providerName, p.internalName, repoId)
         if (api == null) {
             val (downloaded, downloadCode, downloadDetail) = try {
@@ -5217,6 +5676,13 @@ class ZaynEngine(
     private fun findRepo(repoId: String): RepositoryData? {
         if (repoId.isBlank()) return null
         val repos = RepositoryManager.getRepositories()
+        // (repo fix §4) Canonical-URL match first: a caller holding
+        // any spelling of a stored URL (trailing slash, scheme/host
+        // case, shortcode-resolved form, raw-vs-jsDelivr) finds the
+        // stored repo instead of missing it and minting a second
+        // identity for it.
+        val canonical = RepositoryManager.canonicalRepoUrl(repoId)
+        repos.firstOrNull { RepositoryManager.canonicalRepoUrl(it.url) == canonical }?.let { return it }
         repos.firstOrNull { it.url == repoId }?.let { return it }
         repos.firstOrNull { repoId(it.url) == repoId }?.let { return it }
         CATALOGUE_URL_BY_ID[repoId]?.let { url ->
@@ -5229,14 +5695,29 @@ class ZaynEngine(
         return null
     }
 
+    /** (repo fix §4) The canonical id for any id form the UI can
+     * hold (hash, bare hex, raw URL, catalogue id): the hash of the
+     * STORED (canonical) URL, i.e. the id repos() emits. Unknown ids
+     * pass through unchanged so the caller's error path still runs.
+     * repoId() itself is untouched — the hash is fine, its
+     * uncanonical input was the bug. */
+    private fun canonicalRepoId(input: String): String =
+        findRepo(input)?.let { repoId(it.url) } ?: input
+
     private fun catalogueIdOf(url: String): String? = CATALOGUE_ID_BY_URL[url]
 
     private suspend fun findWrapper(repo: RepositoryData, providerName: String): PluginWrapper? {
+        // (repo fix §4) A manifest fetch must never veto a toggle:
+        // when the fetch fails, fall back to the last-good cached
+        // plugin list (kept past the 15-min TTL) so an installed repo
+        // still resolves offline. A genuinely empty list (repo with
+        // no plugins) is NOT null and never falls back — stale rows
+        // must not resurrect removed providers.
         val wrappers = try {
             RepositoryManager.getRepoPlugins(repo)
         } catch (e: Exception) {
             null
-        } ?: return null
+        } ?: RepositoryManager.lastGoodWrappers(repo.url) ?: return null
         // (v0.2.1-2) Match by SitePlugin name first, then by MainAPI name
         // (repo-scoped, via the resolve fallback chain): a row for one of
         // NetMirror's four MainAPIs must find the Netmirror wrapper.

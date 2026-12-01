@@ -625,6 +625,55 @@ class EngineStore(private val context: Context) : HomeSettings {
         room.deleteProvidersForRepo(repoId)
     }
 
+    /** (repo fix §4) Re-key every provider row of one repo id onto
+     * another (identity migration): rows for a dropped duplicate
+     * spelling move to the canonical id. Merge when the target row
+     * already exists — ON / autoOff survive if either spelling had
+     * them; health keeps the target's value, falling back to the
+     * dropped row's. The embedded repoId inside healthDetail JSON is
+     * rewritten too. Idempotent: re-running finds no rows under the
+     * old id and does nothing. Only folds rows whose canonical URLs
+     * are identical — a repo that is genuinely present is never
+     * touched (its id differs, so its rows do not match the prefix). */
+    fun rekeyProviderRows(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val rows = room.providerRows().filter { it.key.startsWith("$oldRepoId|") }
+            for (old in rows) {
+                val name = old.key.substringAfter("|")
+                val newKey = "$newRepoId|$name"
+                val cur = room.providerRow(newKey)
+                val merged = if (cur == null) {
+                    old.copy(key = newKey, healthDetail = rekeyHealthDetailRepo(old.healthDetail, newRepoId))
+                } else {
+                    cur.copy(
+                        on = cur.on || old.on,
+                        autoOff = cur.autoOff || old.autoOff,
+                        health = cur.health ?: old.health,
+                        healthDetail = rekeyHealthDetailRepo(
+                            if (cur.healthDetail.isNotBlank()) cur.healthDetail else old.healthDetail,
+                            newRepoId,
+                        ),
+                        updatedAt = maxOf(cur.updatedAt, old.updatedAt),
+                    )
+                }
+                room.upsertProvider(merged)
+            }
+            room.deleteProvidersForRepo(oldRepoId)
+        }
+    }
+
+    private fun rekeyHealthDetailRepo(raw: String, newRepoId: String): String {
+        if (raw.isBlank()) return raw
+        return try {
+            val j = JSONObject(raw)
+            if (j.has("repoId")) j.put("repoId", newRepoId)
+            j.toString()
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
     // ---- Phase C: JSON-object maps (library / progress / downloads /
     // accounts / last-link). Room tables now; accounts in the encrypted
     // store. The API is unchanged so the bridge does not move. ----

@@ -1958,6 +1958,11 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
   }
     .v31-sw.on{ background:var(--app-accent); box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
   .v31-sw.on::after{ transform:translateX(19px); }
+  /* (repo fix) Per-row background-load progress (poll paints the text in
+     place — no full re-render per poll, so the list never freezes) and
+     the inline add-repo error (typed native error, dialog stays open). */
+  .v31-prov-load{ font-size:11px; color:var(--p-ink2); white-space:nowrap; flex:none; }
+  .v31-add-err{ color:#dc2626; font-size:12px; line-height:1.5; margin:8px 2px 0; overflow-wrap:break-word; }
   /* slider rows */
     .v31-srow{ padding:11px 14px; border-bottom:1px solid var(--p-line); }
   .v31-srow:last-child{ border-bottom:0; }
@@ -2667,13 +2672,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         var sz = fmtSize(row.fileSize);
         if (sz) parts.push(sz);
         return parts.join(' • ');
-      }
-      /* ===== multi-site providers (Zayn Play's cloned-sites model):
-         each site is its OWN named provider entry — own tab, own feed ===== */
-            function sitesOf(st, r, pn){
-        var base = [{ name: pn, url: provMainUrl(r.id + '|' + pn), lang: '' }];
-        var extra = (st.customSites && st.customSites[r.id + '|' + pn]) || [];
-        return base.concat(extra);
       }
       /* Zayn Play provider rules: no home page -> never listed; NSFW-only -> hidden unless NSFW on */
                   var TITLES = {};
@@ -9600,7 +9598,13 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       var ST = { list: [], installed: {}, provOn: {}, autoOff: {}, health: {}, healthDetail: {}, open: {}, upd: {}, provList: {},
                  q: { settings: '' }, filter: 'all', round: 1, uround: 1, confirmDel: '', testMsg: {}, ptest: {},
-                 pin: {}, customSites: {}, provOrder: [] };
+                 pin: {}, customSites: {}, provOrder: [],
+                 /* (repo fix) provLoading: key -> {state,progress,total}
+                    while a provider loads in the background; repoDeleting:
+                    repoId -> true while a delete runs; addRepoError: the
+                    typed inline add error ('' = none); catalogStale: the
+                    last repos() read failed and ST holds last-good data. */
+                 provLoading: {}, repoDeleting: {}, addRepoError: '', catalogStale: false };
       /* Engine phase A: repo/provider state (ST) is in-memory only — it is
          never written to localStorage; the native bridge owns engine state
          from here on. One-shot cleanup: an earlier install leaves a demo
@@ -9652,7 +9656,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         return keys;
       }
       function repoById(id){ for (var i=0;i<ST.list.length;i++) if (ST.list[i].id === id) return ST.list[i]; for (var j=0;j<REPO_CATALOGUE.length;j++) if (REPO_CATALOGUE[j].id === id) return REPO_CATALOGUE[j]; return null; }
-      function onCount(r){ var n = 0; r.plugins.forEach(function(pn){ if (ST.provOn[r.id+'|'+pn] && !ST.autoOff[r.id+'|'+pn]) n++; }); return n; }
       function effProvOn(){ var eff = {}; for (var k in ST.provOn){ if (ST.provOn[k] && !ST.autoOff[k]) eff[k] = true; } return eff; }
       function updOf(r){ if (!ST.upd[r.id]) ST.upd[r.id] = { ver: 1.0, last: '—', fresh: false }; return ST.upd[r.id]; }
       function showHomeEmpty(){
@@ -9941,7 +9944,17 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       async function rebuildCatalogInner(){
         var data = null;
-        try { data = await engineRepos(); } catch (e) { data = { repos: [] }; }
+        try { data = await engineRepos(); } catch (e) { data = null; }
+        if (!data){
+          /* (repo fix §1, P3) A failed repos() read must never wipe the
+             visible list: keep the last-good ST.list / ST.provOn and mark
+             the catalog stale. ON keys are pruned only on a CONFIRMED
+             absence (a successful read that omits the repo) — never on a
+             failed read. */
+          try{ ST.catalogStale = true; }catch(e2){}
+          return;
+        }
+        try{ ST.catalogStale = false; }catch(e2){}
         var repos = (data && data.repos) || [];
         ST.list = repos.map(function(r){
           /* Keep the catalogue's code/tags: without them the Settings tag
@@ -9957,6 +9970,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         /* Providers per repo — the bridge is the source of truth for
            on / autoOff / health. A provider of a newly installed repo
            defaults OFF (the bridge enforces it). */
+        /* (R2 fix) Snapshot the last-good rows BEFORE the reset: the
+           failure branch below must read kept rows from this snapshot,
+           not from the just-wiped ST.provList (which always read []). */
+        var _prevProvList = ST.provList || {};
         ST.provList = {};
         /* (v1.0.28 C-cold-start) The per-repo provider reads used to await serially (one bridge round-trip per repo). They now run in parallel with Promise.all, bounded to 4 in flight like the feed-section batches; the results are applied below in repo order, so on/off/health outcomes are identical to the serial loop. */
         var _provResults = [];
@@ -9970,8 +9987,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         for (var _pi = 0; _pi < _provResults.length; _pi++){
           var r = _provResults[_pi].r;
           var provs = _provResults[_pi].provs;
-          if (_provResults[_pi].ok){ ST.repoDead = ST.repoDead || {}; delete ST.repoDead[r.id]; } else { ST.repoDead = ST.repoDead || {}; ST.repoDead[r.id] = true; }
-          ST.provList[r.id] = provs;
+          if (_provResults[_pi].ok){ ST.repoDead = ST.repoDead || {}; delete ST.repoDead[r.id]; ST.provList[r.id] = provs; } else { ST.repoDead = ST.repoDead || {}; ST.repoDead[r.id] = true; /* (repo fix §1, R2) Keep the last-good rows on a failed per-repo read — read them from the pre-reset snapshot and re-assign, so entry.plugins and the prune guard below see the kept rows instead of []. */ provs = _prevProvList[r.id] || []; ST.provList[r.id] = provs; }
           var names = [];
           provs.forEach(function(p){
             var key = provKey(r.id, p.name);
@@ -10069,140 +10085,22 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           showHomeEmpty();
           var g = document.getElementById('psearch-grid'); if (g) g.innerHTML = '';
           document.getElementById('ps-title').textContent = 'Search in Provider';
-          renderRepoUI();
           return;
         }
         document.getElementById('home-empty').hidden = true;
         document.getElementById('home-feed').style.display = '';
-        renderRepoUI();
         renderProviderProgressive(currentProvider);
         if (typeof renderUpdBanner === 'function') renderUpdBanner();
       }
-      /* (v0.2.11) Mega: a plugin-only test (Load ✓, no video by design)
-         renders Content/Video as —, never ✗. */
-      function testStatHtml(pt){
-        if (pt.error === 'plugin_only') return '<small class="rp-ok">' + trWord('Test') + ': ' + trWord('Load') + ' ✓ • ' + trWord('Content') + ' — • ' + trWord('Links') + ' —' + testReasonText(pt.error) + '</small>';
-        return '<small class="' + ((pt.load && pt.content && pt.video) ? 'rp-ok' : 'rp-bad') + '">' + trWord('Test') + ': ' + trWord('Load') + ' ' + (pt.load ? '✓' : '✗') + ' • ' + trWord('Content') + ' ' + (pt.content ? '✓' : '✗') + ' • ' + trWord('Links') + ' ' + (pt.video ? '✓' : '✗') + ((pt.load && pt.content && pt.video) ? '' : testReasonText(pt.error) + (pt.detail ? ' — ' + esc(pt.detail) : '')) + '</small>';
-      }
-      /* (v1.0.4) Global copies: bnNum / provCountTxt / provCountTxt2 /
-         repoPlugCount / repoCountTxtEn lived ONLY inside the v31 settings
-         IIFE, so the global repoCard/renderRepoList below threw
-         "repoCountTxtEn is not defined" on every render (Settings
-         Extensions). Same bodies, global scope now; the IIFE
-         keeps its own copies for its internal use. */
+      /* (repo fix §7) The dead old repo list lived here — repoCard /
+         renderRepoList / renderRepoUI (+ testStatHtml, repoMatches,
+         renderRepoChips, fillSiteSelects and the global provCountTxt /
+         repoPlugCount / provCountTxt2 / repoCountTxtEn helpers). Its
+         buttons (data-psw, data-rinstall, data-ropen, data-rdel,
+         data-rall, data-ptest) had zero handlers and its container
+         never existed in markup, so it could never render. The live
+         Providers UI is the v31 detail page (rProviderList / rRepo). */
       function bnNum(n){ if (window.ZP_LANG && window.ZP_LANG !== 'bn') return String(n); return String(n).replace(/[0-9]/g, function(d){ return '০১২৩৪৫৬৭৮৯'[+d]; }); }
-      function provCountTxt(n){
-        if (n === 0) return 'কোনো প্রোভাইডার নেই';
-        return bnNum(n) + 'টি প্রোভাইডার';
-      }
-      function repoPlugCount(r){ return (r.pluginCount > 0) ? r.pluginCount : (r.plugins || []).length; }
-      function provCountTxt2(rows, plugs){
-        if (plugs > 0 && rows !== plugs) return bnNum(rows) + 'টি রো • ' + bnNum(plugs) + 'টি প্লাগইন';
-        return provCountTxt(rows);
-      }
-      function repoCountTxtEn(r){
-        var rows = (r.plugins || []).length, plugs = repoPlugCount(r);
-        if (plugs > 0 && rows > 0 && rows !== plugs) return rows + ' rows • ' + plugs + ' plugins';
-        if (rows > 0) return rows + (rows === 1 ? ' provider' : ' providers');
-        if (plugs > 0) return plugs + (plugs === 1 ? ' provider' : ' providers');
-        return 'no providers';
-      }
-      function repoCard(r){
-        var inst = !!ST.installed[r.id];
-        var u = updOf(r);
-        var col = PALETTE[hashStr(r.id) % PALETTE.length];
-        var dlN = 0, totN = 0;
-        (ST.provList[r.id] || []).forEach(function(x){ totN++; if (!x.notLoaded || x.noApi) dlN++; });
-        var h = '<div class="repo-card" data-rcard="' + r.id + '">';
-        h += '<div class="repo-top"><span class="repo-ava" style="background:' + col + '">' + r.name.charAt(0).toUpperCase() + '</span>';
-        h += '<span class="repo-info"><b>' + r.name + '</b><small>' + r.desc + '</small><span class="repo-meta">' + (inst ? 'Downloaded: ' + dlN + '/' + totN + ' • ' : '') + repoCountTxtEn(r) + (r.code ? ' • code: ' + r.code : '') + '</span></span>';
-        if (!inst) h += '<button class="repo-act install" data-rinstall="' + r.id + '">Install</button>';
-        else h += '<button class="repo-act open" data-ropen="' + r.id + '">' + (ST.open[r.id] ? 'বন্ধ করুন' : 'প্রোভাইডার') + '</button>';
-        h += '</div>';
-        h += '<div class="repo-bar">'; /* (v0.2.11) Target 11: only the per-provider Test button stays. */
-        if (inst) h += '<span class="repo-state">✓ ইন্সটল হয়েছে • <b>' + onCount(r) + 'টি প্রোভাইডার অন</b></span>' + '<button class="repo-del' + (ST.confirmDel === r.id ? ' warn' : '') + '" data-rdel="' + r.id + '">' + (ST.confirmDel === r.id ? 'নিশ্চিত? আবার ট্যাপ করুন' : 'Delete') + '</button>';
-        h += '</div>';
-        if (inst) h += '<p class="repo-upd">শেষ আপডেট: ' + u.last + ' • v' + u.ver.toFixed(1) + (u.fresh ? ' • <b>আপডেট হয়েছে ✓</b>' : '') + '</p>';
-        var tm = ST.testMsg[r.id];
-        if (tm) h += '<p class="repo-result ' + tm.cls + '">' + tm.txt + '</p>';
-        if (inst && ST.open[r.id]){
-          h += '<div class="repo-provs">';
-          if (r.plugins.length){
-            h += '<div class="rp-tools"><span>' + provCountTxt2(r.plugins.length, repoPlugCount(r)) + ' — যেগুলো চান ON করুন</span><span class="rp-btns"><button data-rall="' + r.id + '|on">সব ON</button><button data-rall="' + r.id + '|off">সব OFF</button></span></div>';
-            r.plugins.forEach(function(pn){
-              var key = r.id + '|' + pn;
-              var userOn = !!ST.provOn[key], auto = !!ST.autoOff[key], eff = userOn && !auto, hs = ST.health[key];
-              var pt = ST.ptest[key];
-              /* (v0.2.11) Target 16: the bridge row carries the original
-                 icon, description, version and file size. */
-              var prow = null;
-              (ST.provList[r.id] || []).forEach(function(x){ if (x.name === pn) prow = x; });
-              var stat = auto ? '<small class="rp-bad">' + trWord('Auto-off — not working') + '</small>'
-                       : (pt ? testStatHtml(pt) : ((hs === 'bad') ? '<small class="rp-bad">Health: সমস্যা আছে</small>' : ''));
-              /* (v1.0.17 P15-01/P15-09) Persisted health detail, when the
-                 bridge has one: last error / last successful playback. */
-              var hd = (ST.healthDetail && ST.healthDetail[key]) || null;
-              var hdLine = '';
-              if (hd){
-                var _hdParts = [];
-                if (hd.lastError) _hdParts.push('শেষ ত্রুটি: ' + esc(String(hd.lastError)));
-                if (hd.lastSuccessAtMs) _hdParts.push('শেষ সফল প্লেব্যাক: ' + new Date(hd.lastSuccessAtMs).toLocaleDateString());
-                if (_hdParts.length) hdLine = '<small class="rp-url">' + _hdParts.join(' • ') + '</small>';
-              }
-              h += '<div class="rp-row">' + provRowLogo(prow, pn) + '<span class="rp-name">' + pn + '<span class="rp-url">' + provRowMeta(prow) + (provMainUrl(key) ? ' • ' + provMainUrl(key) : '') + '</span>' + (prow && prow.description ? '<span class="rp-url">' + esc(prow.description) + '</span>' : '') + stat + hdLine + '</span><button class="rp-test" data-ptest="' + key + '">Test</button><button class="switch" role="switch" aria-checked="' + eff + '" data-psw="' + key + '" aria-label="' + pn + ' on off"></button></div>';
-              var sites = sitesOf(ST, r, pn);
-              if (sites.length > 1){
-                var baseN = 1; /* Phase B: one base site per provider (bridge mainUrl); extras are custom sites */
-                sites.forEach(function(site, six){
-                  h += '<div class="rp-row rp-site">' + logoHTML(pn, 'sm') + '<span class="rp-name">' + site.name + '<span class="rp-url">' + site.url + (site.lang ? ' • ' + site.lang : '') + '</span></span>' + (six >= baseN ? '<button class="rp-sitedel" data-sitedel="' + key + '|' + site.name + '">মুছুন</button>' : '') + '</div>';
-                });
-              }
-            });
-          } else {
-            h += '<p class="repo-none">' + (ST.repoDead && ST.repoDead[r.id] ? 'এই রিপোটি এখন খুলছে না — রিপোটি বন্ধ হয়ে গেছে।' : 'প্রোভাইডার লোড হচ্ছে… — না এলে রিপোটি আবার খুলুন।') + '</p>';
-          }
-          h += '</div>';
-        }
-        h += '</div>';
-        return h;
-      }
-      function repoMatches(r, q){
-        if (!q) return true;
-        var hay = (r.name + ' ' + r.desc + ' ' + (r.code || '') + ' ' + r.tags.join(' ') + ' ' + r.plugins.join(' ')).toLowerCase();
-        return hay.indexOf(q) !== -1;
-      }
-      function renderRepoList(which){
-        var box = document.querySelector('#phone [data-repo-list="' + which + '"]');
-        if (!box) return;
-        var q = (ST.q[which] || '').trim().toLowerCase();
-        var source = catalogueMerged(); /* settings too: uninstalled catalogue repos must show Install */
-        var list = source.filter(function(r){
-          if (which === 'settings' && ST.filter !== 'all' && r.tags.indexOf(ST.filter) === -1) return false;
-          return repoMatches(r, q);
-        });
-        var plugErr = (which === 'settings' && typeof ST !== 'undefined' && ST.lastPlugCheckErr) ? '<p class="repo-err">প্লাগিন আপডেট চেক হয়নি — ' + esc(ST.lastPlugCheckErr) + '</p>' : '';
-        box.innerHTML = plugErr + (list.length ? list.map(repoCard).join('') : '<p class="repo-none">' + (ST.list.length ? 'কিছু পাওয়া যায়নি — অন্য নামে খুঁজে দেখুন।' : 'কোনো রিপো যোগ করা নেই — শর্টকোড বা URL দিয়ে যোগ করুন।') + '</p>');
-      }
-      function renderRepoChips(){
-        /* (v0.2.11) Target 14: tag chips removed — with no catalogue the
-           tags are meaningless, and the page stays simple. */
-        var wrap = document.querySelector('#phone [data-repo-chips]'); if (wrap) wrap.innerHTML = '';
-      }
-      function renderRepoUI(){ renderRepoList('settings'); renderRepoChips(); fillSiteSelects(); }
-      /* Add Site (Zayn Play model): provider options listed as "Name (mainUrl)" */
-      function fillSiteSelects(){
-        var opts = ['<option value="">— প্রোভাইডার বাছুন —</option>'];
-        ST.list.forEach(function(r){
-          if (!ST.installed[r.id]) return;
-          r.plugins.forEach(function(pn){ opts.push('<option value="' + r.id + '|' + pn + '">' + pn + ' (' + provMainUrl(r.id + '|' + pn) + ')</option>'); });
-        });
-        var sels = document.querySelectorAll('#phone [data-site-prov]');
-        for (var i = 0; i < sels.length; i++){
-          var cur = sels[i].value;
-          sels[i].innerHTML = opts.join('');
-          if (cur) sels[i].value = cur;
-        }
-      }
       /* (v2.1.9) checkOne RESTORED verbatim from (v2.1.8): Stage 6 deleted it as
          collateral with installRepo/deleteRepo/checkAll (it sat between them).
          v31AfterProvToggle calls it 700 ms after a provider is toggled ON
@@ -10212,7 +10110,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         var beforeOn = !!(ST.provOn[key] && !ST.autoOff[key]);
         var beforeAuto = !!ST.autoOff[key];
         var res = null;
-        try { res = await engineCall('providerHealthCheck', { onlyOn: false }, 120000); } catch (e) { if (!silent) toast(engineErrText(e)); renderRepoUI(); return false; }
+        try { res = await engineCall('providerHealthCheck', { onlyOn: false }, 120000); } catch (e) { if (!silent) toast(engineErrText(e)); return false; }
         syncHealthResults(res);
         var pn = key.slice(key.indexOf('|') + 1);
         var nowOn = !!ST.provOn[key], nowAuto = !!ST.autoOff[key];
@@ -10220,7 +10118,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           if (beforeOn && !nowOn && nowAuto) toast(pn + ' কাজ করছে না — অটো-অফ করা হয়েছে');
           else if (beforeAuto && nowOn) toast(pn + ' আবার কাজ করছে — অটো-অন হয়েছে ✓');
         }
-        rebuildCatalog(); renderRepoUI();
+        rebuildCatalog();
         return ST.health[key] === 'ok';
       }
       function autoUpdateOn(){
@@ -10463,9 +10361,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             if (r){ var uu = updOf(r); uu.ver = u.toVersion; uu.last = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); uu.fresh = true; }
             if (typeof zpInvalidateRepoFeeds === 'function'){ try{ zpInvalidateRepoFeeds(u.repoId); }catch(e){} } /* (v2.1.12 SCOPE 7) an updated repo's feeds are stale — fetch fresh next visit */
           });
-        } catch (e) { if (manual) toast(engineErrText(e)); else { try{ ST.lastPlugCheckErr = engineErrText(e); }catch(e2){} } renderRepoUI(); return 0; }
+        } catch (e) { if (manual) toast(engineErrText(e)); else { try{ ST.lastPlugCheckErr = engineErrText(e); }catch(e2){} } return 0; }
         try{ ST.lastPlugCheckErr = ''; }catch(e){}
-        renderRepoUI();
         if (manual) toast(n ? 'আপডেট শেষ — ' + n + 'টি রিপো/প্লাগিন্স আপডেট হয়েছে ✓' : 'সব রিপো আপ টু ডেট আছে ✓');
         else if (n) toast(n + 'টি রিপো অটো-আপডেট হয়েছে ✓');
         return n;
@@ -10814,13 +10711,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         });
       })();
       /* (v1.0.25 G) end long-press menus */
-      document.addEventListener('input', function(e){
-        if (!e.target.closest || !e.target.closest('#phone')) return;
-        if (e.target.hasAttribute && e.target.hasAttribute('data-repo-q')){
-          ST.q[e.target.getAttribute('data-repo-q')] = e.target.value;
-          renderRepoList(e.target.getAttribute('data-repo-q'));
-        }
-      });
 
       /* ===== gap-fill features (real Zayn Play features): working downloads,
          PiP, Skip Intro + autoplay next episode, subtitle download,
@@ -11203,7 +11093,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          rule (first-sight ON for providers the user never touched).
          Neither blocks boot. */
       rebuildCatalog().then(function(){ if (typeof zpProvApply === 'function') zpProvApply(); }).catch(function(){});
-      renderRepoUI();
       /* Phase C: engine settings + progress + accounts are the source of truth
          at boot — the UI's defaults() are only the fallback. */
       /* (v2.1.10) Boot sign-in state: the login-vs-home decision below
@@ -12093,7 +11982,7 @@ function rLang(inst){
         apiTotal += keys.length || pl.apiCount;
         onApiTotal += onApi;
       });
-      var delLabel = (typeof ST !== 'undefined' && ST.confirmDel === r.id) ? v31tr('আবার চাপুন — মুছে যাবে') : (v31Lang() === 'bn' ? 'মুছুন' : 'Delete');
+      var delLabel = (typeof ST !== 'undefined' && ST && ST.repoDeleting && ST.repoDeleting[r.id]) ? v31tr('মুছছে…') : ((typeof ST !== 'undefined' && ST.confirmDel === r.id) ? v31tr('আবার চাপুন — মুছে যাবে') : (v31Lang() === 'bn' ? 'মুছুন' : 'Delete'));
        var _tile = (typeof provLogo === 'function') ? provLogo(r.name || '') : null;
       var headHtml = '<div class="v31-row v31-repo-head"><span class="v31-repo-tile">' + esc(_tile ? _tile.mark : 'ZP') + '</span>' +
         '<span class="v31-row-tx"><span class="v31-row-t">' + esc(r.name || '') + '</span>' +
@@ -12104,9 +11993,10 @@ function rLang(inst){
      }).join('');
    }
    var autoCard = '<div class="v31-card">' + rTog(inst, 'plugAutoUpd', v31tr('প্লাগিন নিজে থেকে আপডেট'), v31tr('রিপো খুললেই প্লাগিন নিজে নিজে হালনাগাদ হয়'), IC.down, '#059669') + '</div>';
+   var _addErr = (typeof ST !== 'undefined' && ST && ST.addRepoError) ? ST.addRepoError : '';
    var addCard = '<div class="v31-card"><div class="v31-addrow">' +
      '<input type="text" data-v31-addrepo-in placeholder="' + esc(v31Lang() === 'bn' ? 'repo.json URL বা শর্টকোড' : 'Enter a repo link or shortcode…') + '" autocomplete="off" />' +
-     '<button class="v31-btn v31-add" data-v31-addrepo-btn>' + v31tr('যোগ করুন') + '</button></div></div>';
+     '<button class="v31-btn v31-add" data-v31-addrepo-btn>' + v31tr('যোগ করুন') + '</button></div>' + (_addErr ? '<p class="v31-add-err">' + esc(_addErr) + '</p>' : '') + '</div>';
    var updBtn = '<div class="v31-card" style="padding:12px 14px"><button class="v31-btn ghost" data-v31-prov-update style="width:100%">⟳ ' + v31tr('আপডেট') + '</button></div>';
    var testAllCard = '<div class="v31-card" style="padding:12px 14px"><button class="v31-btn" data-v31-testall style="width:100%">' + v31tr('সব পরীক্ষা করুন') + '</button>' + testAllInlineHtml(inst) + '</div>';
    return '<div class="v31-provpage">' + head(v31tr('প্রোভাইডার'), v31tr('প্রোভাইডার ও এক্সটেনশন — প্রথমে রিপো; প্রোভাইডার দেখতে রিপোতে চাপ দিন।')) + rows + autoCard + addCard + updBtn + testAllCard + extSummaryHTML212(inst) + '</div>';
@@ -12309,12 +12199,16 @@ function rRepo(inst, id){
     var chips = tres ? (tres.error === 'plugin_only' ? '<span class="v31-chipst">' + v31Chip(v31tr('লোড'), true) + v31Chip(v31tr('কনটেন্ট'), undefined) + v31Chip(v31tr('ভিডিও'), undefined) + '<span>' + testReasonText(tres.error) + '</span></span>' : '<span class="v31-chipst">' + v31Chip(v31tr('লোড'), tres.load) + v31Chip(v31tr('কনটেন্ট'), tres.content) + v31Chip(v31tr('ভিডিও'), (typeof tres.video === 'boolean') ? tres.video : tres.ok) + (allPass ? '' : '<span class="bad">' + testReasonText(tres.error) + (tres.detail ? ' — ' + esc(tres.detail) : '') + '</span>') + '</span>') : '';
     var meta = provRowMeta(row);
     var desc = row && row.description ? '<span class="v31-prov-desc">' + esc(row.description) + '</span>' : '';
+    /* (repo fix §2) Background-load progress on the row: painted from
+       ST.provLoading; the poll updates this span in place. */
+    var _ld = (typeof ST !== 'undefined' && ST && ST.provLoading && ST.provLoading[id + '|' + p]);
+    var _ldHtml = _ld ? '<span class="v31-prov-load" data-prov-load="' + esc(id + '|' + p) + '">' + esc(provLoadText(_ld)) + '</span>' : '';
     return '<div class="v31-prov"><span class="v31-drag" data-v31-drag="' + esc(id + '|' + p) + '" title="' + esc(v31tr('টেনে সাজান')) + '" aria-label="' + esc(v31tr('টেনে সাজান')) + '">⋮⋮</span>' + provRowLogo(row, p) +
       '<span class="v31-prov-tx"><b>' + esc(p) + (off ? '<span class="v31-off-badge">' + v31tr('অটো-অফ') + '</span>' : '') + '</b>' +
       (meta ? '<span class="v31-prov-meta2">' + esc(meta) + '</span>' : '') + desc +
       '<span class="v31-sent' + (on ? ' on' : ' off') + '">' + ((row && row.noApi) ? (on ? v31tr('ON — সব রিপো যোগ করে') : v31tr('OFF — রিপো যোগ করবে না')) : (on ? v31tr('ON — হোমের ট্যাবে দেখা যাবে') : v31tr('OFF — হোমে দেখা যাবে না'))) + '</span>' + chips + '</span>' +
       '<button class="v31-test-btn" data-v31-provtest="' + esc(p) + '" data-v31-repo="' + id + '">' + v31tr('পরীক্ষা') + '</button>' +
-      '<button class="v31-sw' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" data-v31-provtog="' + esc(p) + '" data-v31-repo="' + id + '" aria-label="' + esc(p) + '"></button></div>';
+      '<button class="v31-sw' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" data-v31-provtog="' + esc(p) + '" data-v31-repo="' + id + '" aria-label="' + esc(p) + '"></button>' + _ldHtml + '</div>';
   }).join('');
   var sites = inst.sites.filter(function(s){
     if (s.repo) return s.repo === id;
@@ -12326,7 +12220,7 @@ function rRepo(inst, id){
       '<button class="v31-test-btn" data-v31-sitedel="' + inst.sites.indexOf(s) + '">' + v31tr('বাদ দিন') + '</button></div>';
   }).join('');
   var _emptyTxt = inst.installed[id] ? v31tr('প্রোভাইডার লোড হচ্ছে… — না এলে রিপোটি আবার খুলুন।') : v31tr('এই রিপোর ভেতরে কোনো প্রোভাইডার নেই।');
-  var delLabel = (typeof ST !== 'undefined' && ST.confirmDel === id) ? v31tr('আবার চাপুন — মুছে যাবে') : v31tr('রিপো বাদ দিন');
+  var delLabel = (typeof ST !== 'undefined' && ST && ST.repoDeleting && ST.repoDeleting[id]) ? v31tr('মুছছে…') : ((typeof ST !== 'undefined' && ST.confirmDel === id) ? v31tr('আবার চাপুন — মুছে যাবে') : v31tr('রিপো বাদ দিন'));
   /* (v2.1.13 §D) Detail subtitle = the honest API count (preview #6:
      "20 providers • 1 On" was the state then; the count is live now);
      the extra "N rows • M plugins" meta line is dropped. */
@@ -13450,16 +13344,10 @@ function bindInstance(inst){
     /* extensions */
     if ((el = ev.target.closest('[data-v31-provtog]'))){
       var pr = el.getAttribute('data-v31-repo'), pn = el.getAttribute('data-v31-provtog');
-      /* No optimistic flip: the switch only moves after the bridge confirms
-         providerSetOn — a local flip plus rebuildCatalog used to revert it
-         (ON -> auto-OFF on this very screen). */
-      if (window.ZP_PROVTOG_PENDING && window.ZP_PROVTOG_PENDING[pr + '|' + pn]){
-        /* (v2.1.10) A tap dropped by the pending guard used to vanish
-           silently (the switch can sit dimmed up to the 120 s
-           engineCall timeout) — say so. */
-        toast(inst, 'একটু অপেক্ষা করুন — আগেরটি চলছে');
-        return;
-      }
+      /* (repo fix §2) Optimistic flip: the switch paints in this tick
+         and a second tap SUPERSEDES the in-flight load
+         (v31AfterProvToggle) — the old ZP_PROVTOG_PENDING guard and its
+         "previous one is still running" toast are gone. */
       /* (v1.0.19 BUG 6) Direction from the LIVE store — the snapshot can
          be stale (boot snapshot, pre-catalogue), so a stale-OFF read would
          send ON for an actually-ON provider. Fallback to the snapshot
@@ -13474,55 +13362,132 @@ function bindInstance(inst){
        repoAdd bridge (idempotent — an already-installed repo just
        returns it). Honest toasts; the catalog + provider page
        rebuild only after the bridge confirms. */
-    if ((el = ev.target.closest('[data-v31-addrepo-btn]'))){
+        if ((el = ev.target.closest('[data-v31-addrepo-btn]'))){
       var _in = inst.root.querySelector('[data-v31-addrepo-in]');
       var _val = _in ? (_in.value || '').trim() : '';
       if (!_val){ toast(inst, 'প্রথমে repo.json URL বা শর্টকোড লিখুন'); return; }
-      if (el.disabled) return;
-      el.disabled = true;
-      el.textContent = v31tr('যোগ হচ্ছে…');
+      /* (repo fix §6) A second add SUPERSEDES the first (SingleActiveQuery
+         pattern): the button stays enabled while adding, each tap bumps
+         the sequence, and only the latest attempt's reply touches the UI.
+         The dialog stays open with a spinner + the typed native error
+         inline, so the user can correct the URL and retry. */
+      window.ZP_REPOADD_SEQ = (window.ZP_REPOADD_SEQ || 0) + 1;
+      var _seq = window.ZP_REPOADD_SEQ;
+      var _btn = el;
+      try{ _btn.textContent = v31tr('যোগ হচ্ছে…'); }catch(e){}
+      try{ if (typeof ST !== 'undefined' && ST) ST.addRepoError = ''; var _oldErr = inst.root.querySelector('.v31-add-err'); if (_oldErr && _oldErr.parentNode) _oldErr.parentNode.removeChild(_oldErr); }catch(e){}
       engineCall('repoAdd', { input: _val }, 120000).then(function(d){
-        el.disabled = false;
-        el.textContent = v31tr('যোগ করুন');
+        if (_seq !== window.ZP_REPOADD_SEQ) return; /* superseded */
+        try{ _btn.textContent = v31tr('যোগ করুন'); }catch(e){}
         if (d && d.repo){
           if (_in) _in.value = '';
+          if (typeof ST !== 'undefined' && ST) ST.addRepoError = '';
           toast(inst, 'রিপো যোগ হয়েছে ✓ — ' + (d.repo.name || _val));
-          if (typeof rebuildCatalog === 'function') rebuildCatalog().then(function(){ if (typeof zpProvApply === 'function') zpProvApply(); render(inst, true); });
-          else render(inst, true);
+          /* (repo fix §5) Paint the new repo from the reply at once —
+             native replies BEFORE the plugin-list fan-out, so providers
+             arrive via the targeted refresh below, not a full rebuild. */
+          try{
+            if (typeof ST !== 'undefined' && ST){
+              ST.list = ST.list || [];
+              var _exists = false;
+              for (var _li = 0; _li < ST.list.length; _li++) if (ST.list[_li].id === d.repo.id) _exists = true;
+              if (!_exists) ST.list.push({ id: d.repo.id, name: d.repo.name, url: d.repo.url, desc: d.repo.description || 'থার্ড-পার্টি রিপো', tags: ['custom'], code: '', pluginCount: 0, plugins: [] });
+              ST.installed = ST.installed || {}; ST.installed[d.repo.id] = true;
+              ST.provList = ST.provList || {}; ST.provList[d.repo.id] = (d.providers && d.providers.slice) ? d.providers.slice() : [];
+              if (ST.repoDead) delete ST.repoDead[d.repo.id];
+            }
+          }catch(e){}
+          render(inst, true);
+          if (typeof zpRefreshRepoRows === 'function'){
+            zpRefreshRepoRows(d.repo.id, inst).then(function(){
+              if (typeof zpProvApply === 'function') zpProvApply();
+              render(inst, true);
+            });
+          } else if (typeof zpProvApply === 'function') zpProvApply();
         } else {
+          if (typeof ST !== 'undefined' && ST) ST.addRepoError = 'রিপো যোগ করা যায়নি — আবার চেষ্টা করুন';
           toast(inst, 'রিপো যোগ করা যায়নি — আবার চেষ্টা করুন');
           render(inst, true);
         }
       }).catch(function(e){
-        el.disabled = false;
-        el.textContent = v31tr('যোগ করুন');
-        toast(inst, engineErrText(e));
+        if (_seq !== window.ZP_REPOADD_SEQ) return; /* superseded */
+        try{ _btn.textContent = v31tr('যোগ করুন'); }catch(e){}
+        /* (repo fix §1) Truthful + self-healing: show the typed native
+           error INLINE (the input keeps its value for retry) and re-read
+           the store, so a repo native stored before the timeout paints
+           instead of looking absent. */
+        var _msg = engineErrText(e);
+        if (typeof ST !== 'undefined' && ST) ST.addRepoError = _msg;
+        try{
+          var _row = inst.root.querySelector('.v31-addrow');
+          if (_row && _row.parentNode){
+            var _old = _row.parentNode.querySelector('.v31-add-err');
+            if (_old) _old.textContent = _msg;
+            else { var _p = document.createElement('p'); _p.className = 'v31-add-err'; _p.textContent = _msg; _row.parentNode.appendChild(_p); }
+          }
+        }catch(e2){}
+        toast(inst, _msg);
+        if (typeof rebuildCatalog === 'function'){
+          rebuildCatalog().then(function(){
+            render(inst, true);
+            try{ var _in2 = inst.root.querySelector('[data-v31-addrepo-in]'); if (_in2 && !_in2.value) _in2.value = _val; }catch(e2){}
+          });
+        } else { render(inst, true); }
       });
       return;
     }
     /* (v2.1.11) Delete repo: first tap arms (the button asks for a
        second tap), second tap removes via the native repoRemove
        bridge, then rebuilds the catalog. */
-    if ((el = ev.target.closest('[data-v31-repodel]'))){
+        if ((el = ev.target.closest('[data-v31-repodel]'))){
       var _rid = el.getAttribute('data-v31-repodel');
+      /* (repo fix §6) A delete already running ignores further taps. */
+      if (typeof ST !== 'undefined' && ST && ST.repoDeleting && ST.repoDeleting[_rid]) return;
       if (typeof ST !== 'undefined' && ST && ST.confirmDel !== _rid){
         ST.confirmDel = _rid;
         render(inst, true);
         return;
       }
-      if (typeof ST !== 'undefined' && ST) ST.confirmDel = '';
+      /* (repo fix §1/§6) Do NOT clear confirmDel until the delete is
+         confirmed — a timed-out delete stays armed, so the retry costs
+         one tap, not three. The row goes Loading at once; any in-flight
+         load of this repo is cancelled first (native repoRemove cancels
+         + awaits the rest). */
+      if (typeof ST !== 'undefined' && ST){ ST.repoDeleting = ST.repoDeleting || {}; ST.repoDeleting[_rid] = true; }
+      render(inst, true);
+      try{
+        var _rows = (typeof ST !== 'undefined' && ST && ST.provList && ST.provList[_rid]) || [];
+        for (var _di = 0; _di < _rows.length; _di++){
+          try{ engineCall('providerLoadCancel', { repoId: _rid, providerName: _rows[_di].name }, 10000).catch(function(){}); }catch(e){}
+        }
+      }catch(e){}
       engineCall('repoRemove', { repoId: _rid }, 60000).then(function(){
         toast(inst, 'রিপো মুছে ফেলা হয়েছে');
         if (typeof zpInvalidateRepoFeeds === 'function'){ try{ zpInvalidateRepoFeeds(_rid); }catch(e){} } /* (v2.1.12 SCOPE 7) a deleted repo's feeds must never paint again */
+        /* (repo fix §5) Remove the row from state on success only — no
+           full rebuild. */
+        if (typeof ST !== 'undefined' && ST){
+          ST.confirmDel = '';
+          if (ST.repoDeleting) delete ST.repoDeleting[_rid];
+          ST.list = (ST.list || []).filter(function(o){ return o.id !== _rid; });
+          if (ST.provList) delete ST.provList[_rid];
+          if (ST.installed) delete ST.installed[_rid];
+          if (ST.repoDead) delete ST.repoDead[_rid];
+          Object.keys(ST.provOn || {}).forEach(function(k){ if (k.indexOf(_rid + '|') === 0){ delete ST.provOn[k]; delete ST.autoOff[k]; delete ST.health[k]; if (ST.healthDetail) delete ST.healthDetail[k]; } });
+        }
         /* (v2.1.12 P1) The deleted repo may be the open detail page —
            go back to the list instead of re-rendering a dead page. */
-        var _afterDel = function(){
-          var _cur = inst.stack[inst.stack.length - 1];
-          if (_cur && _cur.p === 'repo' && _cur.k === _rid) goBack(inst); else render(inst, true);
-        };
-        if (typeof rebuildCatalog === 'function') rebuildCatalog().then(_afterDel);
-        else _afterDel();
-      }).catch(function(e){ toast(inst, engineErrText(e)); render(inst, true); });
+        var _cur = inst.stack[inst.stack.length - 1];
+        if (_cur && _cur.p === 'repo' && _cur.k === _rid) goBack(inst); else render(inst, true);
+      }).catch(function(e){
+        toast(inst, engineErrText(e));
+        if (typeof ST !== 'undefined' && ST && ST.repoDeleting) delete ST.repoDeleting[_rid];
+        /* confirmDel stays armed (see above) — one tap retries. Re-read
+           the store so a delete that landed natively despite the timeout
+           paints as gone. */
+        if (typeof rebuildCatalog === 'function') rebuildCatalog().then(function(){ render(inst, true); });
+        else render(inst, true);
+      });
       return;
     }
     /* (v2.1.11) Provider Update now checks INSTALLED plugins for
@@ -13710,7 +13675,7 @@ function bindInstance(inst){
   /* NOTE: this does NOT save anything — it re-reads repos/providers from the
      bridge (rebuildCatalog overwrites ST from bridge state). Call it ONLY
      after the bridge has confirmed a change, never before. */
-  function zpReloadFromBridge(){ try{ if (typeof rebuildCatalog === 'function'){ var _rp = rebuildCatalog(); if (_rp && typeof _rp.then === 'function') _rp.then(function(){ /* (v1.0.19 BUG 6) The catalogue just overwrote ST from the bridge — re-sync the snapshots now, or the repo page keeps the pre-rebuild values (e.g. the multi-API expansion's real API rows). */ try{ var _insts = (typeof window !== 'undefined' && window.__v31Instances) || []; _insts.forEach(function(_i){ try{ syncProvFromST(_i); }catch(e){} /* (v2.1.13 A) A rebuild that lands while the repo detail is open must re-render it, or the first-paint fallback rows stick. */ try{ var _top = _i.stack && _i.stack[_i.stack.length - 1]; if (_top && _top.p === 'repo') render(_i, true); }catch(e){} }); }catch(e){} }); } if (typeof renderRepoUI === 'function') renderRepoUI(); }catch(e){} }
+  function zpReloadFromBridge(){ try{ if (typeof rebuildCatalog === 'function'){ var _rp = rebuildCatalog(); if (_rp && typeof _rp.then === 'function') _rp.then(function(){ /* (v1.0.19 BUG 6) The catalogue just overwrote ST from the bridge — re-sync the snapshots now, or the repo page keeps the pre-rebuild values (e.g. the multi-API expansion's real API rows). */ try{ var _insts = (typeof window !== 'undefined' && window.__v31Instances) || []; _insts.forEach(function(_i){ try{ syncProvFromST(_i); }catch(e){} /* (v2.1.13 A) A rebuild that lands while the repo detail is open must re-render it, or the first-paint fallback rows stick. */ try{ var _top = _i.stack && _i.stack[_i.stack.length - 1]; if (_top && _top.p === 'repo') render(_i, true); }catch(e){} }); }catch(e){} }); } }catch(e){} }
   function syncProvFromST(inst){
     try{
       if (typeof ST === 'undefined' || !ST) return;
@@ -13818,60 +13783,221 @@ function bindInstance(inst){
     }catch(e){}
     return (typeof ST !== 'undefined' && ST) ? !!(ST.provOn[pr + '|' + pn] && !ST.autoOff[pr + '|' + pn]) : (!!((inst.provOn[pr] || {})[pn]) && !inst.autoOff[pr + ':' + pn]);
   }
+    /* (repo fix §2) Row progress label for a background provider load. */
+  function provLoadText(ld){
+    if (!ld) return '';
+    if (ld.state === 'downloading'){
+      if (typeof ld.progress === 'number') return 'ডাউনলোড হচ্ছে… ' + Math.round(ld.progress * 100) + '%';
+      return 'ডাউনলোড হচ্ছে…';
+    }
+    if (ld.state === 'loading') return 'লোড হচ্ছে…';
+    return '';
+  }
+  /* (repo fix §5) Targeted single-repo refresh: re-read ONLY this repo's
+     provider rows from the bridge instead of rebuildCatalog(). Used
+     after a toggle's background load finishes and after an add. The
+     5 s recent-toggle guard is honoured, like rebuildCatalogInner. */
+  function zpRefreshRepoRows(repoId, inst){
+    return engineCall('repoProviders', { repoId: repoId }, 30000).then(function(d){
+      try{
+        var provs = (d && d.providers) || [];
+        ST.provList = ST.provList || {};
+        ST.provList[repoId] = provs;
+        ST.repoDead = ST.repoDead || {}; delete ST.repoDead[repoId];
+        var names = [];
+        provs.forEach(function(p){
+          var key = repoId + '|' + p.name;
+          names.push(p.name);
+          var recentT = window.ZP_RECENT_TOGGLE && window.ZP_RECENT_TOGGLE[key] && (Date.now() - window.ZP_RECENT_TOGGLE[key] < 5000);
+          if (!recentT){
+            ST.provOn[key] = !!p.on;
+            if (p.autoOff) ST.autoOff[key] = true; else delete ST.autoOff[key];
+          }
+          if (typeof applyHealthVerdict === 'function') applyHealthVerdict(key, p.health || null);
+          if (p.healthDetail){ ST.healthDetail = ST.healthDetail || {}; ST.healthDetail[key] = p.healthDetail; }
+        });
+        var entry = null;
+        (ST.list || []).forEach(function(o){ if (o.id === repoId) entry = o; });
+        if (entry) entry.plugins = names;
+        if (inst){ try{ syncProvFromST(inst); }catch(e){} }
+      }catch(e){}
+    }, function(){
+      try{ ST.repoDead = ST.repoDead || {}; ST.repoDead[repoId] = true; }catch(e){}
+    });
+  }
+  /* (repo fix §2) Poll one provider's background load state (~500 ms)
+     and paint real progress on the row IN PLACE — no full render per
+     poll, so the list stays responsive while the load runs. Terminal
+     states (done / failed / idle) re-read just this repo's rows once
+     and render. The native job budget is 100 s; the poll caps at
+     ~130 s and then re-reads anyway. */
+  function zpPollProvLoad(inst, pr, pn, key, job, done){
+    var tries = 0;
+    var errors = 0;
+    function tick(){
+      if (job.superseded) return;
+      tries++;
+      if (tries > 260){
+        if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
+        if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e){} });
+        done();
+        return;
+      }
+      engineCall('providerLoadState', { repoId: pr, providerName: pn }, 10000).then(function(s){
+        if (job.superseded) return;
+        errors = 0;
+        var st = (s && s.state) || 'idle';
+        if (st === 'downloading' || st === 'loading'){
+          if (typeof ST !== 'undefined' && ST){
+            ST.provLoading = ST.provLoading || {};
+            ST.provLoading[key] = { state: st, progress: (s && typeof s.progress === 'number') ? s.progress : null, total: (s && typeof s.total === 'number') ? s.total : null };
+          }
+          try{
+            var nodes = document.querySelectorAll('[data-prov-load]');
+            for (var i = 0; i < nodes.length; i++){
+              if (nodes[i].getAttribute('data-prov-load') === key) nodes[i].textContent = provLoadText(ST.provLoading[key]);
+            }
+          }catch(e){}
+          job.timer = setTimeout(tick, 500);
+          return;
+        }
+        if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
+        if (st === 'failed'){
+          var code = (s && s.error) || 'load_failed';
+          toast(inst, pn + testReasonText(code));
+        }
+        if (typeof zpRefreshRepoRows === 'function'){
+          zpRefreshRepoRows(pr, inst).then(function(){ try{ syncProvFromST(inst); render(inst, true); }catch(e){} });
+        } else { try{ render(inst, true); }catch(e){} }
+        done();
+      }, function(){
+        if (job.superseded) return;
+        errors++;
+        if (errors >= 5){
+          if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
+          if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e){} });
+          done();
+          return;
+        }
+        job.timer = setTimeout(tick, 500);
+      });
+    }
+    job.timer = setTimeout(tick, 500);
+  }
   function v31AfterProvToggle(inst, pr, pn, nowOn, el){
     try{
       if (typeof ST === 'undefined' || !ST) return;
       var key = pr + '|' + pn;
-      window.ZP_PROVTOG_PENDING = window.ZP_PROVTOG_PENDING || {};
-      if (window.ZP_PROVTOG_PENDING[key]) return;
-      window.ZP_PROVTOG_PENDING[key] = true;
-      if (el){ el.setAttribute('aria-disabled', 'true'); el.style.opacity = '0.5'; }
-      /* The bridge is the only writer: update ST/UI from its reply only. */
+      /* (repo fix §2) Superseding job handle (MultiActiveQuery pattern):
+         a second tap on the same provider SUPERSEDES the first — its
+         download leg is cancelled (native providerLoadCancel + the new
+         providerSetOn, which cancels it too) and the new tap's state
+         write wins. The handle self-clears in finally (done()). This
+         REPLACES window.ZP_PROVTOG_PENDING (boolean guard): no more
+         "previous one is still running" toast, no 120 s dimmed switch. */
+      window.ZP_PROVTOG_JOBS = window.ZP_PROVTOG_JOBS || {};
+      var prev = window.ZP_PROVTOG_JOBS[key];
+      if (prev){ prev.superseded = true; if (prev.timer) clearTimeout(prev.timer); }
+      var job = { superseded: false, timer: null, seq: (prev ? prev.seq + 1 : 1) };
+      window.ZP_PROVTOG_JOBS[key] = job;
+      if (prev){
+        /* Cancel the previous job's download leg (never the state write —
+           it already landed). Fire-and-forget; the new providerSetOn
+           below cancels it natively too. */
+        try{ engineCall('providerLoadCancel', { repoId: pr, providerName: pn }, 10000).catch(function(){}); }catch(e){}
+      }
+      /* (repo fix §2) Optimistic flip — the switch paints ON/OFF in this
+         same tick: ST first, then the clicked switch + row in place, then
+         a scroll-preserving render for the counts. The bridge reply only
+         confirms; a failure reverts via the targeted re-read below. The
+         old "no optimistic flip" rule died with the synchronous toggle:
+         nothing re-reads ST behind this flip any more (no rebuildCatalog
+         on the toggle path, no health sweep). */
+      ST.provOn[key] = !!nowOn;
+      if (!nowOn) delete ST.autoOff[key];
+      try{
+        if (typeof window.zpProvKeysFor === 'function'){
+          var _keys0 = window.zpProvKeysFor({ internalName: pn, name: pn });
+          for (var _j0 = 0; _j0 < _keys0.length; _j0++){ ST.provOn[_keys0[_j0]] = !!nowOn; if (!nowOn) delete ST.autoOff[_keys0[_j0]]; }
+        }
+      }catch(e){}
+      if (typeof markRecentToggle === 'function') markRecentToggle(key);
+      if (nowOn){ ST.provLoading = ST.provLoading || {}; ST.provLoading[key] = { state: 'loading', progress: null, total: null }; }
+      else if (ST.provLoading) delete ST.provLoading[key];
+      /* In-place flip of the tapped switch so it paints in this tick
+         even if the render below throws. */
+      try{
+        if (el){
+          if (nowOn) el.classList.add('on'); else el.classList.remove('on');
+          el.setAttribute('aria-checked', nowOn ? 'true' : 'false');
+          el.removeAttribute('aria-disabled'); el.style.opacity = '';
+          var _row = el.closest ? el.closest('.v31-prov') : null;
+          if (_row){ var _sent = _row.querySelector('.v31-sent'); if (_sent){ _sent.className = 'v31-sent' + (nowOn ? ' on' : ' off'); _sent.textContent = nowOn ? v31tr('ON — হোমের ট্যাবে দেখা যাবে') : v31tr('OFF — হোমে দেখা যাবে না'); } }
+        }
+      }catch(e){}
+      try{ syncProvFromST(inst); render(inst, true); }catch(e){}
+      if (typeof zpInvalidateFeed === 'function'){ try{ zpInvalidateFeed(key); }catch(e){} }
+      var _done = function(){ if (window.ZP_PROVTOG_JOBS[key] === job) delete window.ZP_PROVTOG_JOBS[key]; };
       engineCall('providerSetOn', { repoId: pr, providerName: pn, on: !!nowOn }, 120000).then(function(d){
+        if (job.superseded) return;
         try{
           var dd = d || {};
           ST.provOn[key] = !!dd.on;
-          if (typeof zpInvalidateFeed === 'function'){ try{ zpInvalidateFeed(key); }catch(e){} } /* (v2.1.12 SCOPE 7) ON/OFF change invalidates the feed — the next visit fetches fresh */
           if (dd.autoOff) ST.autoOff[key] = true; else delete ST.autoOff[key];
           /* (v2.1.10) The row is keyed to the PLUGIN, so the bridge
              reply's single key is not enough: mirror the new state
              onto every API key of the plugin, so the immediate
-             re-render below (before the bridge reload lands) already
-             shows the right row state. The reload then confirms it. */
-          /* (v2.1.11) Same local resolution as zpProvPluginOn: the
-             plugin's API keys come from ST.provList, not a server list. */
+             re-render below already shows the right row state. */
           try{
             if (typeof window.zpProvKeysFor === 'function'){
               var _keys = window.zpProvKeysFor({ internalName: pn, name: pn });
               for (var _j = 0; _j < _keys.length; _j++){
                 ST.provOn[_keys[_j]] = !!dd.on;
                 if (dd.autoOff) ST.autoOff[_keys[_j]] = true; else delete ST.autoOff[_keys[_j]];
-                if (typeof zpInvalidateFeed === 'function'){ try{ zpInvalidateFeed(_keys[_j]); }catch(e){} } /* (v2.1.12 SCOPE 7) */
+                if (typeof zpInvalidateFeed === 'function'){ try{ zpInvalidateFeed(_keys[_j]); }catch(e){} }
               }
             }
           }catch(e2){}
           if (typeof markRecentToggle === 'function') markRecentToggle(key);
-          /* Bridge confirmed — only now re-read ST from the bridge, then
-             render. A notLoaded plugin that just loaded comes back as
-             separate MainAPI rows, each default OFF; rebuildCatalog
-             surfaces them and the repo page shows them. */
-          zpReloadFromBridge();
-          syncProvFromST(inst);
-          render(inst, true);
-          if (nowOn && typeof checkOne === 'function'){
-            setTimeout(function(){
-              try{ checkOne(key, true); syncProvFromST(inst); var cur = instances[0]; if (cur && cur.stack && (cur.stack[cur.stack.length - 1].p === 'g-provider' || cur.stack[cur.stack.length - 1].p === 'repo')) render(cur, true); }catch(e){}
-            }, 700);
+          if (!nowOn){
+            /* OFF: no load job — the state is final. Render once; no
+               rebuild, no health sweep (repo fix §5). */
+            if (ST.provLoading) delete ST.provLoading[key];
+            try{ syncProvFromST(inst); render(inst, true); }catch(e){}
+            _done();
+            return;
           }
-        }catch(e){}
+          /* ON: the reply only confirms the state write — the download /
+             dex load runs in the background. Poll the real load state
+             (~500 ms) and paint progress on the row in place; the page
+             never re-renders per poll, so it stays responsive. */
+          try{ syncProvFromST(inst); render(inst, true); }catch(e){}
+          zpPollProvLoad(inst, pr, pn, key, job, _done);
+        }catch(e){ _done(); }
       }).catch(function(e){
-        /* (v1.0.2) Diagnostic only — the native detail names the exact
-           exception (e.g. VerifyError) so the next "load failed"
-           screenshot names the cause instead of hiding it. No Fibwatch
-           fix is attempted: its cause is still unproven. */
-        try{ toast(inst, pn + testReasonText((e && e.code) || 'network_error') + ((e && e.detail) ? ' — ' + e.detail : '')); render(inst, true); }catch(e2){}
-      }).then(function(){
-        try{ delete window.ZP_PROVTOG_PENDING[key]; if (el){ el.removeAttribute('aria-disabled'); el.style.opacity = ''; } }catch(e){}
+        if (job.superseded) return;
+        try{
+          var code = (e && e.code) || 'network_error';
+          toast(inst, pn + testReasonText(code) + ((e && e.detail) ? ' — ' + e.detail : ''));
+          if (ST.provLoading) delete ST.provLoading[key];
+          if (code === 'timeout' && typeof rebuildCatalog === 'function'){
+            /* (repo fix §1) JS timed out but native may still finish: one
+               delayed re-read (+30 s, once) so a late success paints. */
+            if (!window.ZP_PROVTOG_REBUILD_TIMER){
+              window.ZP_PROVTOG_REBUILD_TIMER = setTimeout(function(){
+                window.ZP_PROVTOG_REBUILD_TIMER = null;
+                try{ rebuildCatalog().then(function(){ try{ render(inst, true); }catch(e2){} }); }catch(e2){}
+              }, 30000);
+            }
+          }
+          /* Truthful outcome: re-read just this repo's rows from the
+             bridge (the store is the truth — a late native success or a
+             revert lands here), then render. */
+          if (typeof zpRefreshRepoRows === 'function'){
+            zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e2){} });
+          } else { try{ render(inst, true); }catch(e2){} }
+        }catch(e2){}
+        _done();
       });
     }catch(e){}
   }

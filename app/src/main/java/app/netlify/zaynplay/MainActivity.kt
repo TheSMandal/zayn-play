@@ -811,6 +811,13 @@ class MainActivity : AppCompatActivity() {
         // launch from the stored backupFreq/backupFolder.
         ZaynBackupScheduler.schedule(this)
         engineScope.launch {
+            // (repo fix §4) One-off repo-identity migration: fold stored
+            // duplicate repos (same canonical URL) into one, re-keying
+            // Room rows + providerOrder and moving plugin folders to the
+            // canonical id. MUST run before the plugin load below — a
+            // folder move after plugins load would strand in-memory
+            // paths. Guarded to run once ever; a no-op when done.
+            zaynEngine.migrateRepoIdentity()
             // (v1.0.14 P5-9) Track whether the initial plugin load threw:
             // before this, markReady() + pluginsChanged{ready:true} fired
             // unconditionally after swallowed exceptions, so the page

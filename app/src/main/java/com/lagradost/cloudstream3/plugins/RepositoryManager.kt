@@ -147,15 +147,15 @@ object RepositoryManager {
     suspend fun parseRepoUrl(url: String): String? {
         val fixedUrl = url.trim()
         return if (fixedUrl.contains("^https?://".toRegex())) {
-            fixedUrl
+            canonicalRepoUrl(fixedUrl)
         } else if (fixedUrl.contains("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex())) {
             fixedUrl.replace("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(), "").let {
                 // (v0.2.1-b) The old code returned fixedUrl here — the
                 // STILL-PREFIXED url — when the stripped url already had a
                 // scheme. Return the stripped url (it), not fixedUrl.
                 return@let if (!it.contains("^https?://".toRegex()))
-                    "https://${it}"
-                else it
+                    canonicalRepoUrl("https://${it}")
+                else canonicalRepoUrl(it)
             }
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
             safeAsync {
@@ -164,16 +164,44 @@ object RepositoryManager {
                     val url = response.headers["Location"] ?: return@safeAsync null
                     if (url.startsWith("https://py.md/404")) return@safeAsync null
                     if (url.removeSuffix("/") == "https://py.md") return@safeAsync null
-                    return@safeAsync url
+                    return@safeAsync canonicalRepoUrl(url)
                 } else {
                     val response = app.get("https://cutt.ly/${fixedUrl}", allowRedirects = false)
                     val url = response.headers["Location"] ?: return@safeAsync null
                     if (url.startsWith("https://cutt.ly/404")) return@safeAsync null
                     if (url.removeSuffix("/") == "https://cutt.ly") return@safeAsync null
-                    return@safeAsync url
+                    return@safeAsync canonicalRepoUrl(url)
                 }
             }
         } else null
+    }
+
+    /**
+     * (repo fix §4) Canonical repo URL — the ONE spelling a repo is
+     * stored and compared under. Rules, in order: trim; strip a single
+     * trailing "/"; lowercase scheme + host (the path keeps its case —
+     * hosts can be case-sensitive); apply convertRawGitUrl so the
+     * stored form is the fetch form (idempotent: an already-converted
+     * jsDelivr URL passes through unchanged). Two spellings that
+     * differ only by these rules are the SAME repo: dedup, findRepo
+     * and the one-off migration all compare canonical URLs, never raw
+     * strings. repoId() itself is unchanged — it hashes whatever
+     * string it is given; the fix is that it is only ever given
+     * canonical URLs now.
+     */
+    fun canonicalRepoUrl(url: String): String {
+        var u = url.trim()
+        if (u.endsWith("/")) u = u.dropLast(1)
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd > 0) {
+            val scheme = u.substring(0, schemeEnd).lowercase()
+            val rest = u.substring(schemeEnd + 3)
+            val hostEnd = rest.indexOf('/')
+            val host = (if (hostEnd >= 0) rest.substring(0, hostEnd) else rest).lowercase()
+            val path = if (hostEnd >= 0) rest.substring(hostEnd) else ""
+            u = "$scheme://$host$path"
+        }
+        return convertRawGitUrl(u)
     }
 
     suspend fun parseRepository(url: String): Repository? {
@@ -221,9 +249,29 @@ object RepositoryManager {
     private const val REPO_CACHE_TTL_MS = 15 * 60 * 1000L
     private val repoCache = mutableMapOf<String, CachedRepo>()
 
+    // (repo fix §4) Last-good plugin lists, kept past the 15-min TTL so
+    // a failed manifest re-fetch can still resolve a toggle from the
+    // last known-good list instead of vetoing it (R2). Updated only on
+    // a successful fetch; cleared with the repo. Never written on
+    // failure, so a stale list can never overwrite a fresh one.
+    private val lastGoodWrappers = mutableMapOf<String, List<PluginWrapper>>()
+
+    /** Last successfully fetched plugin list for a repo URL, even if
+     * the 15-min cache has expired — null when the repo was never
+     * fetched successfully (or was removed). */
+    fun lastGoodWrappers(url: String): List<PluginWrapper>? {
+        synchronized(repoCache) { return lastGoodWrappers[url] }
+    }
+
     fun invalidateRepoCache(url: String? = null) {
         synchronized(repoCache) {
-            if (url == null) repoCache.clear() else repoCache.remove(url)
+            if (url == null) {
+                repoCache.clear()
+                lastGoodWrappers.clear()
+            } else {
+                repoCache.remove(url)
+                lastGoodWrappers.remove(url)
+            }
         }
     }
 
@@ -241,6 +289,7 @@ object RepositoryManager {
     private fun putCachedRepo(url: String, repo: Repository, wrappers: List<PluginWrapper>?) {
         synchronized(repoCache) {
             repoCache[url] = CachedRepo(System.currentTimeMillis(), repo, wrappers)
+            if (wrappers != null) lastGoodWrappers[url] = wrappers
         }
     }
 
@@ -385,10 +434,16 @@ object RepositoryManager {
         file: File,
         expectedFileHash: String?,
         expectedFileSize: Long? = null,
+        // (repo fix §2) Progress callback for the toggle's background
+        // load: invoked with (downloadedBytes, totalBytes?) as the body
+        // arrives, throttled to ≥1% steps (or 256 KB when the total is
+        // unknown). Null for callers that show no progress (health
+        // probe, test, update check).
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
     ): PluginDownloadResult {
         val dlLock = downloadLocks.getOrPut(file.absolutePath) { Mutex() }
         return dlLock.withLock {
-            downloadPluginToFileLocked(context, pluginUrl, file, expectedFileHash, expectedFileSize)
+            downloadPluginToFileLocked(context, pluginUrl, file, expectedFileHash, expectedFileSize, onProgress)
         }
     }
 
@@ -398,6 +453,7 @@ object RepositoryManager {
         file: File,
         expectedFileHash: String?,
         expectedFileSize: Long? = null,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
     ): PluginDownloadResult {
         // (v0.2.2) No safeAsync wrapper: every failure is returned as a
         // typed Err with the real cause, never swallowed to null.
@@ -451,13 +507,16 @@ object RepositoryManager {
         // (default 0) and OkHttp revalidates; the rewrite only causes
         // cache-write churn. FORCE_NETWORK stays regardless: a .cs3
         // must never be served from cache.)
-        // (v0.2.3) timeout=120s: a .cs3 on a slow network gets a fair
-        // chance. (v0.2.4) Callers no longer bound it below 120s:
-        // providerTest runs the download outside its 45s content box
-        // and the JS side waits 180s, so the HTTP layer is the budget.
+        // (repo fix §3) timeout=45s, up to 2 attempts (was 120s × 3):
+        // the total download budget is now 90 s, below the 120 s the
+        // toggle UI waits — a slow download fails honestly BEFORE the
+        // UI times out, instead of running on invisibly for ~360 s
+        // while retries pile onto the per-file lock. providerTest runs
+        // the download outside its 45s content box and the JS side
+        // waits 180s, so the HTTP layer is still inside its budget.
         // Manifest fetch timeouts are untouched.
         //
-        // (v0.2.4) Up to 3 attempts. Each attempt resumes from the
+        // (v0.2.4) Up to 2 attempts. Each attempt resumes from the
         // bytes already on disk (Range request); a slow network that
         // drops mid-body therefore continues instead of restarting
         // from byte 0. Only transport failures (SocketTimeoutException
@@ -465,7 +524,7 @@ object RepositoryManager {
         // hash mismatches return immediately. Cancellation is never
         // retried or relabelled: it propagates (see N3).
         var attempt = 0
-        while (attempt < 3) {
+        while (attempt < 2) {
             attempt++
             val downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L
             val headers = if (downloadedBytes > 0L) {
@@ -485,7 +544,7 @@ object RepositoryManager {
                     "GET",
                     convertRawGitUrl(pluginUrl),
                     headers = headers,
-                    timeout = 120,
+                    timeout = 45,
                     cacheControlOverride = okhttp3.CacheControl.FORCE_NETWORK
                 )
             } catch (e: CancellationException) {
@@ -501,8 +560,8 @@ object RepositoryManager {
                 // keeps what arrived, so the next attempt resumes.
                 val code = if (e is java.net.SocketTimeoutException) "timeout" else "download_failed"
                 lastDownloadError = code
-                EngineLogger.log("download", "GET failed ${file.name} (attempt $attempt/3): ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
-                if (e is java.io.IOException && attempt < 3) continue
+                EngineLogger.log("download", "GET failed ${file.name} (attempt $attempt/2): ${e.javaClass.simpleName} ${ZaynLogRedactor.redactText(e.message)}")
+                if (e is java.io.IOException && attempt < 2) continue
                 return PluginDownloadResult.Err(code, "Could not reach the server (${e.javaClass.simpleName})")
             }
             if (response.code == 416) {
@@ -511,7 +570,7 @@ object RepositoryManager {
                 EngineLogger.log("download", "HTTP 416 for ${file.name}: dropping stale partial")
                 partialFile.delete()
                 partialHashFile.delete()
-                if (attempt < 3) continue
+                if (attempt < 2) continue
                 return PluginDownloadResult.Err("http_416", "Server rejected the resume (HTTP 416)")
             }
             if (!response.isSuccessful) {
@@ -545,7 +604,7 @@ object RepositoryManager {
                     )
                     partialFile.delete()
                     partialHashFile.delete()
-                    if (attempt < 3) continue
+                    if (attempt < 2) continue
                     lastDownloadError = "download_failed"
                     return PluginDownloadResult.Err(
                         "download_failed",
@@ -561,10 +620,46 @@ object RepositoryManager {
                 EngineLogger.log("download", "server ignored Range for ${file.name}: restarting from byte 0")
                 partialFile.delete()
             }
+            // (repo fix §2) Progress total: the manifest size when
+            // known, else the response length (for a 206 resume, the
+            // remaining length plus the bytes already on disk).
+            val contentLen = try { body.contentLength() } catch (_: Exception) { -1L }
+            val totalBytes: Long? = expectedFileSize ?: when {
+                contentLen <= 0 -> null
+                response.code == 206 -> downloadedBytes + contentLen
+                else -> contentLen
+            }
+            var lastReportedFraction = -1f
+            var lastReportedBytes = -1L
+            fun reportProgress(writtenThisAttempt: Long) {
+                val onP = onProgress ?: return
+                val done = (if (append) downloadedBytes else 0L) + writtenThisAttempt
+                if (totalBytes != null && totalBytes > 0) {
+                    val fraction = done.toFloat() / totalBytes.toFloat()
+                    if (fraction - lastReportedFraction < 0.01f && fraction < 1f) return
+                    lastReportedFraction = fraction
+                } else {
+                    if (done - lastReportedBytes < 256 * 1024L) return
+                    lastReportedBytes = done
+                }
+                try { onP(done, totalBytes) } catch (_: Exception) { }
+            }
             try {
                 body.byteStream().use { stream ->
                     java.io.FileOutputStream(partialFile, append).use { out ->
-                        stream.copyTo(out)
+                        val buf = ByteArray(8192)
+                        var written = 0L
+                        var read = stream.read(buf)
+                        while (read != -1) {
+                            out.write(buf, 0, read)
+                            written += read
+                            reportProgress(written)
+                            read = stream.read(buf)
+                        }
+                        // Always report the finished attempt, even when
+                        // the total is unknown (the throttle above may
+                        // have skipped the last chunk).
+                        try { onProgress?.invoke((if (append) downloadedBytes else 0L) + written, totalBytes) } catch (_: Exception) { }
                     }
                 }
             } catch (e: CancellationException) {
@@ -578,8 +673,8 @@ object RepositoryManager {
                 // written stay in the partial for the next attempt.
                 val code = if (e is java.net.SocketTimeoutException) "timeout" else "download_failed"
                 lastDownloadError = code
-                EngineLogger.log("download", "body read failed ${file.name} (attempt $attempt/3): ${ZaynLogRedactor.redactText(e.message)}")
-                if (e is java.io.IOException && attempt < 3) continue
+                EngineLogger.log("download", "body read failed ${file.name} (attempt $attempt/2): ${ZaynLogRedactor.redactText(e.message)}")
+                if (e is java.io.IOException && attempt < 2) continue
                 return PluginDownloadResult.Err(code, "Download interrupted (${e.javaClass.simpleName})")
             }
             // A full body arrived this attempt: fall through to the
@@ -684,7 +779,11 @@ object RepositoryManager {
         repoLock.withLock {
             // No duplicates, but we want the new repository instead of the old one
             var currentRepos = getRepositories()
-            val index = currentRepos.indexOfFirst { it.url == repository.url }
+            // (repo fix §4) Dedup compares canonical URLs: a re-add of
+            // the same repo under another spelling (trailing slash,
+            // scheme/host case, raw-vs-jsDelivr) replaces in place
+            // instead of minting a second repo with split ON state.
+            val index = currentRepos.indexOfFirst { canonicalRepoUrl(it.url) == canonicalRepoUrl(repository.url) }
             if(index == -1) {
                 currentRepos += repository
             } else {
@@ -699,6 +798,58 @@ object RepositoryManager {
     }
 
     /**
+     * (repo fix §4) One-off migration step: [old] is a stored record as
+     * it stands today, [canonical] is the surviving record for the
+     * same canonical URL (URL rewritten to the canonical spelling).
+     * For a true duplicate [old] is a record that must go away; for a
+     * lone stored URL that is not in canonical form [old] is the
+     * record itself and [canonical] is its rewrite. The caller re-keys
+     * Room rows + providerOrder from repoId(old.url) to
+     * repoId(canonical.url) and moves plugin folders from old.url to
+     * canonical.url for each fold.
+     */
+    data class RepoFold(val old: RepositoryData, val canonical: RepositoryData)
+
+    /**
+     * (repo fix §4) Fold already-stored duplicates (same canonical
+     * URL) into one record each, rewriting the survivor's stored URL
+     * to the canonical spelling; a lone stored URL that is not in
+     * canonical form is rewritten the same way. Insertion order is
+     * kept (first-added spelling wins the survivor slot). Returns the
+     * folds for the caller to re-key and move, or an empty list when
+     * nothing needs folding. Idempotent: re-running finds no group
+     * with more than one member and no non-canonical URL, and returns
+     * empty.
+     */
+    suspend fun foldDuplicateRepos(): List<RepoFold> {
+        repoLock.withLock {
+            val current = getRepositories()
+            val groups = current.groupBy { canonicalRepoUrl(it.url) }
+            val folds = mutableListOf<RepoFold>()
+            val kept = mutableListOf<RepositoryData>()
+            var changed = false
+            for ((canonicalUrl, group) in groups) {
+                val survivor = group.first().copy(url = canonicalUrl)
+                if (survivor.url != group.first().url) {
+                    folds += RepoFold(group.first(), survivor)
+                    changed = true
+                }
+                kept += survivor
+                for (dropped in group.drop(1)) {
+                    folds += RepoFold(dropped, survivor)
+                    changed = true
+                }
+                for (r in group) invalidateRepoCache(r.url)
+                invalidateRepoCache(canonicalUrl)
+            }
+            if (!changed) return emptyList()
+            setKey(REPOSITORIES_KEY, kept.toTypedArray())
+            reposMemo = null
+            return folds
+        }
+    }
+
+    /**
      * Also deletes downloaded repository plugins
      */
     suspend fun removeRepository(context: Context, repository: RepositoryData) {
@@ -706,8 +857,9 @@ object RepositoryManager {
 
         repoLock.withLock {
             val currentRepos = getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
-            // No duplicates
-            val newRepos = currentRepos.filter { it.url != repository.url }
+            // No duplicates (repo fix §4: canonical compare — removing
+            // one spelling also drops any lingering duplicate rows).
+            val newRepos = currentRepos.filter { canonicalRepoUrl(it.url) != canonicalRepoUrl(repository.url) }
             setKey(REPOSITORIES_KEY, newRepos)
             reposMemo = null
         }
@@ -720,11 +872,16 @@ object RepositoryManager {
         )
 
         // Unload all plugins, not using deletePlugin since we
-        // delete all data and files in deleteRepositoryData
-        safe {
-            file.listFiles { plugin: File ->
+        // delete all data and files in deleteRepositoryData.
+        // (repo fix §3) unloadPlugin is suspend (its beforeUnload()
+        // is bounded), so the unload runs as a plain loop — the old
+        // listFiles filter lambda cannot call a suspend function.
+        val pluginFiles = try { file.listFiles()?.toList() ?: emptyList() } catch (_: Exception) { emptyList() }
+        for (plugin in pluginFiles) {
+            try {
                 unloadPlugin(plugin.absolutePath)
-                false
+            } catch (_: Exception) {
+                // One bad unload must not block the repo delete.
             }
         }
 

@@ -56,8 +56,11 @@ import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.InMemoryDexClassLoader
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -213,6 +216,84 @@ object PluginManager {
             }
             setKey(PLUGINS_KEY, plugins)
             pluginsOnlineMemo = null
+        }
+    }
+
+    /**
+     * (repo fix §4) Move a dropped duplicate repo's downloaded plugins
+     * into the canonical repo's folder and re-point their stored
+     * records (PLUGINS_KEY) at the new paths. Called once per fold by
+     * the identity migration, at boot BEFORE any plugin is loaded, so
+     * no in-memory path can go stale. Per-file and best-effort: a
+     * file whose move fails keeps its old path in PLUGINS_KEY (the
+     * plugin still loads from where it is); a missing source file is
+     * treated as already moved. On a file-name collision the higher
+     * stored version wins; a tie keeps the canonical folder's file.
+     * Partial downloads (.part) never survive a move — the next
+     * download restarts from byte 0. The dropped folder is removed
+     * only once no .cs3 remains in it.
+     */
+    suspend fun migrateRepoFolder(context: Context, oldRepoUrl: String, newRepoUrl: String) {
+        val oldFolder = getPluginSanitizedFileName(oldRepoUrl)
+        val newFolder = getPluginSanitizedFileName(newRepoUrl)
+        if (oldFolder == newFolder) return
+        val extensionsDir = File(context.filesDir, ONLINE_PLUGINS_FOLDER)
+        val oldDir = File(extensionsDir, oldFolder)
+        if (!oldDir.exists()) return
+        val newDir = File(extensionsDir, newFolder)
+        lock.withLock {
+            val plugins = getPluginsOnline().toMutableList()
+            fun recordFor(path: String) = plugins.firstOrNull { it.filePath == path }
+            var moved = 0
+            var kept = 0
+            var failed = 0
+            val files = try { oldDir.listFiles()?.toList() ?: emptyList() } catch (_: Exception) { emptyList() }
+            for (file in files) {
+                if (!file.isFile) continue
+                if (!file.name.endsWith(".cs3")) {
+                    if (file.name.endsWith(".part") || file.name.endsWith(".part.sha256")) {
+                        try { file.delete() } catch (_: Exception) { }
+                    }
+                    continue
+                }
+                val oldPath = file.absolutePath
+                val newPath = File(newDir, file.name).absolutePath
+                val oldRec = recordFor(oldPath)
+                val newRec = recordFor(newPath)
+                try {
+                    if (newRec == null) {
+                        newDir.mkdirs()
+                        if (!file.renameTo(File(newPath))) throw IllegalStateException("rename failed")
+                        if (oldRec != null) plugins[plugins.indexOf(oldRec)] = oldRec.copy(filePath = newPath)
+                        moved++
+                    } else if ((oldRec?.version ?: 0) > newRec.version) {
+                        // Dropped spelling holds the newer plugin: it wins.
+                        try { File(newPath).delete() } catch (_: Exception) { }
+                        newDir.mkdirs()
+                        if (!file.renameTo(File(newPath))) throw IllegalStateException("rename failed")
+                        plugins.remove(newRec)
+                        if (oldRec != null) plugins[plugins.indexOf(oldRec)] = oldRec.copy(filePath = newPath)
+                        moved++
+                    } else {
+                        // Canonical folder's file wins; drop the duplicate.
+                        try { file.delete() } catch (_: Exception) { }
+                        if (oldRec != null) plugins.remove(oldRec)
+                        kept++
+                    }
+                } catch (e: Exception) {
+                    // Keep the record pointing at the old path: the file
+                    // is still there, so the plugin still loads.
+                    failed++
+                    EngineLogger.log("repo-migrate", "could not move ${file.name}: ${e.javaClass.simpleName}")
+                }
+            }
+            setKey(PLUGINS_KEY, plugins)
+            pluginsOnlineMemo = null
+            val remaining = try { oldDir.listFiles()?.any { it.isFile && it.name.endsWith(".cs3") } ?: false } catch (_: Exception) { true }
+            if (!remaining) {
+                try { oldDir.deleteRecursively() } catch (_: Exception) { }
+            }
+            EngineLogger.log("repo-migrate", "folder $oldFolder -> $newFolder: moved=$moved kept=$kept failed=$failed")
         }
     }
 
@@ -794,29 +875,46 @@ object PluginManager {
                 // Plugins that safe-cast (`as?`, 51 dexes) load fine
                 // with a null stored activity — their settings screen
                 // null-checks it (verified: PlavioHD, CineVood).
-                try {
-                    pluginInstance.load(context.applicationContext)
-                } catch (e: ClassCastException) {
-                    APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
-                        removePluginMapping(it)
+                // (repo fix §3) Bound plugin load() to ~30 s so one bad
+                // plugin cannot hold the per-file Mutex forever.
+                // withTimeoutOrNull contains the kill: on timeout this
+                // throws TimeoutCancellationException, which the outer
+                // catch maps to load_failed with this detail (never
+                // rethrown), so the boot scan and other callers keep
+                // their Triple contract. A load() that blocks without
+                // suspending cannot be pre-empted — the bound bites when
+                // load() suspends/cooperates (the common network case).
+                val loadFinished = withTimeoutOrNull(30_000) {
+                    try {
+                        pluginInstance.load(context.applicationContext)
+                    } catch (e: ClassCastException) {
+                        APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
+                            removePluginMapping(it)
+                        }
+                        APIHolder.allProviders.withLock {
+                            APIHolder.allProviders.removeAll { provider -> provider.sourcePlugin == filePath }
+                        }
+                        extractorApis.withLock {
+                            extractorApis.removeAll { provider -> provider.sourcePlugin == filePath }
+                        }
+                        VideoClickActionHolder.allVideoClickActions.withLock {
+                            VideoClickActionHolder.allVideoClickActions.removeAll { action -> action.sourcePlugin == filePath }
+                        }
+                        EngineLogger.log(
+                            "load",
+                            "plugin ${data.internalName} hard-casts load context to Activity, retrying load() with it"
+                        )
+                        pluginInstance.load(context)
                     }
-                    APIHolder.allProviders.withLock {
-                        APIHolder.allProviders.removeAll { provider -> provider.sourcePlugin == filePath }
-                    }
-                    extractorApis.withLock {
-                        extractorApis.removeAll { provider -> provider.sourcePlugin == filePath }
-                    }
-                    VideoClickActionHolder.allVideoClickActions.withLock {
-                        VideoClickActionHolder.allVideoClickActions.removeAll { action -> action.sourcePlugin == filePath }
-                    }
-                    EngineLogger.log(
-                        "load",
-                        "plugin ${data.internalName} hard-casts load context to Activity, retrying load() with it"
-                    )
-                    pluginInstance.load(context)
-                }
+                    true
+                } ?: false
+                if (!loadFinished) throw TimeoutCancellationException("plugin load() timed out after 30 s")
             } else {
-                pluginInstance.load()
+                val loadFinished = withTimeoutOrNull(30_000) {
+                    pluginInstance.load()
+                    true
+                } ?: false
+                if (!loadFinished) throw TimeoutCancellationException("plugin load() timed out after 30 s")
             }
             // (v0.2.6) NOTE: the catch below also covers this load()
             // call, not just loadClass(): a NoClassDefFoundError
@@ -902,7 +1000,11 @@ object PluginManager {
         }
     }
 
-    fun unloadPlugin(absolutePath: String) {
+    // (repo fix §3) Suspend: beforeUnload() is bounded (~30 s, see
+    // below) so one bad plugin cannot hold the per-file Mutex — or a
+    // repo delete — forever. All callers are suspend (loadPlugin,
+    // deletePlugin, removeRepository, the providerSetOn unload job).
+    suspend fun unloadPlugin(absolutePath: String) {
         Log.i(TAG, "Unloading plugin: $absolutePath")
         val plugin = plugins[absolutePath]
         if (plugin == null) {
@@ -911,7 +1013,18 @@ object PluginManager {
         }
 
         try {
-            plugin.beforeUnload()
+            // (repo fix §3) Bound to ~30 s: runInterruptible interrupts
+            // the thread on timeout, so a beforeUnload() that blocks
+            // gets interrupted instead of stalling the caller forever.
+            // A timeout logs and the unload proceeds — the plugin is
+            // being dropped either way.
+            val finished = withTimeoutOrNull(30_000) {
+                runInterruptible { plugin.beforeUnload() }
+                true
+            } ?: false
+            if (!finished) {
+                EngineLogger.log("load", "beforeUnload timed out $absolutePath after 30 s")
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to run beforeUnload $absolutePath: ${Log.getStackTraceString(e)}")
         }
@@ -1008,9 +1121,16 @@ object PluginManager {
         repositoryUrl: String,
         loadPlugin: Boolean,
         expectedFileSize: Long? = null,
+        // (repo fix §2) Progress + phase callbacks for the toggle's
+        // background load: onProgress(downloadedBytes, totalBytes?) as
+        // the .cs3 arrives; onPhase("loading") when the download is done
+        // and the dex load starts. Null for callers that show no
+        // progress (health probe, test, update check).
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
+        onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
         val file = getPluginPath(activity, internalName, repositoryUrl)
-        return downloadPluginDetailed(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize)
+        return downloadPluginDetailed(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize, onProgress, onPhase)
     }
 
     suspend fun downloadPlugin(
@@ -1035,13 +1155,15 @@ object PluginManager {
         file: File,
         loadPlugin: Boolean,
         expectedFileSize: Long? = null,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
+        onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
         // (v0.2.7) Hold the per-file lock across the whole
         // download+load: no other load of this file (boot scan,
         // health probe, another test) can interleave, and no load
         // can delete the file out from under another load.
         return withPluginFileLock(file) {
-            downloadPluginDetailedLocked(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize)
+            downloadPluginDetailedLocked(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize, onProgress, onPhase)
         }
     }
 
@@ -1053,13 +1175,15 @@ object PluginManager {
         file: File,
         loadPlugin: Boolean,
         expectedFileSize: Long? = null,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
+        onPhase: ((phase: String) -> Unit)? = null,
     ): Triple<Boolean, String?, String?> {
         try {
             Log.d(TAG, "Downloading plugin: $pluginUrl to ${file.absolutePath}")
             // The plugin file needs to be salted with the repository url hash as to allow multiple repositories with the same internal plugin names
             // (v0.2.2) Typed result: the exact failure code is kept in
             // lastDownloadError instead of collapsing to false.
-            val downloaded = downloadPluginToFile(activity, pluginUrl, file, pluginHash, expectedFileSize)
+            val downloaded = downloadPluginToFile(activity, pluginUrl, file, pluginHash, expectedFileSize, onProgress)
             val newFile = when (downloaded) {
                 is RepositoryManager.PluginDownloadResult.Ok -> downloaded.file
                 is RepositoryManager.PluginDownloadResult.Err -> {
@@ -1092,6 +1216,9 @@ object PluginManager {
                 // detail) — the process-wide slots are no longer
                 // read for a result (a concurrent load of another
                 // plugin could overwrite them).
+                // (repo fix §2) The download is done: the dex load
+                // starts now.
+                try { onPhase?.invoke("loading") } catch (_: Exception) { }
                 val (ok, loadCode, loadDetail) = loadPlugin(
                     activity,
                     newFile,
