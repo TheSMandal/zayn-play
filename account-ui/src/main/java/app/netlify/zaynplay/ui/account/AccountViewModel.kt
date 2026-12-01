@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
  * storageInfo, downloadStart, downloadControl, downloadOpen,
  * orphanSweep, orphanDelete, cacheClear, cacheSize, logcat,
  * engineStatus. The `play` arm is never called; Downloads Open goes
- * through downloadOpen + the openComposePlayer seam via AccountNav.
+ * through downloadOpen + the native player starter via AccountNav.
  * Provider OAuth arms (accountLoginUrl / accountLoginComplete) are
  * NEVER used — dead for the cloud account (audit §2.3).
  *
@@ -391,8 +391,7 @@ class AccountViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Signed-out is the safe default; the WebView boot path
-            // owns the overlay when the flag is off.
+            // Signed-out is the safe default.
         }
     }
 
