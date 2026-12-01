@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,10 +82,15 @@ fun contentWidthModifier(formFactor: String): Modifier =
     if (formFactor == "phone") Modifier.fillMaxWidth()
     else Modifier.fillMaxWidth().padding(horizontal = 24.dp)
 
+/** Settings sub-page header: back + title (+ Home).
+ * (v2.1.23) `statusBarsPadding()`: sub-pages put this header first
+ * in a full-size Column at y=0 under the edge-to-edge status bar, so
+ * the bare 12px vertical padding put the header inside the
+ * status-bar area. The 16/12px padding itself is unchanged. */
 @Composable
 fun AccountHeader(pal: AccountPalette, title: String, onBack: () -> Unit, onHome: (() -> Unit)? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) { Text("‹ Back", color = pal.accentText, fontSize = 16.sp) }
