@@ -1030,11 +1030,19 @@ class ZaynPlayer(
             // the new play: the TextureView still holds the previous
             // title's last frame, and it must stay hidden until THIS
             // stream's first frame (cleared in onRenderedFirstFrame).
-            // INVISIBLE keeps the view attached + laid out, so the
-            // SurfaceTexture still exists and the prepare gate below
-            // still sees a valid surface; only the compositing is off.
+            // (test build 3 — black screen/audio-only) INVISIBLE only
+            // preserves an EXISTING SurfaceTexture; it cannot create
+            // one. After a stage-close the view is GONE with no texture,
+            // so INVISIBLE here deadlocks: no texture -> no first frame
+            // -> the overlay never lifts. VISIBLE when there is no
+            // texture yet (a fresh texture is black, not a stale frame);
+            // INVISIBLE only when a texture already exists.
             awaitingFirstFrame = true
-            textureView?.visibility = View.INVISIBLE
+            if (textureView?.surfaceTexture == null) {
+                textureView?.visibility = View.VISIBLE
+            } else {
+                textureView?.visibility = View.INVISIBLE
+            }
             // (v1.0.4) A changed Buffering level rebuilds the player here
             // (LoadControl is build-time); the new play starts fresh
             // anyway, so nothing in progress is disturbed.
@@ -1758,6 +1766,11 @@ class ZaynPlayer(
             }
             surfaceRecoveriesThisPlay++
             transitionTo(SurfaceLifecycle.RECOVERING, "surface recovery attempt 1/1")
+            // (test build 3 — black screen/audio-only) Re-attaching
+            // while INVISIBLE with a null texture can never succeed —
+            // only the view becoming VISIBLE creates a SurfaceTexture.
+            // Show it first (a fresh texture is black, not a stale frame).
+            tv.visibility = View.VISIBLE
             try { player?.setVideoTextureView(null) } catch (e: Exception) { }
             try { player?.setVideoTextureView(tv) } catch (e: Exception) { }
             surfaceDetachedForSwitch = false

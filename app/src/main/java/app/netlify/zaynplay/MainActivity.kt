@@ -1672,9 +1672,16 @@ class MainActivity : AppCompatActivity() {
      *  at stage-open re-exposed it before the new stream's first frame.
      *  ZaynPlayer owns the flag (armed at stop/play, cleared on first
      *  frame); INVISIBLE keeps the layout size, so the prepare gate +
-     *  stage rect still work while hidden. */
-    private fun surfaceTargetVisibility(): Int =
-        if (::zaynPlayer.isInitialized && zaynPlayer.awaitingFirstFrame) View.INVISIBLE else View.VISIBLE
+     *  stage rect still work while hidden.
+     *  (test build 3 — black screen/audio-only) Except when no
+     *  SurfaceTexture exists at all: only VISIBLE can create one, so a
+     *  no-texture stage-open must be VISIBLE (a fresh texture is black,
+     *  not a stale frame) — otherwise no first frame can ever fire. */
+    private fun surfaceTargetVisibility(): Int {
+        if (!::playerSurface.isInitialized || playerSurface.surfaceTexture == null) return View.VISIBLE
+        if (::zaynPlayer.isInitialized && zaynPlayer.awaitingFirstFrame) return View.INVISIBLE
+        return View.VISIBLE
+    }
 
     /**
      * P0 overlay positioning (engine-design.md §5.5/§7.2).
