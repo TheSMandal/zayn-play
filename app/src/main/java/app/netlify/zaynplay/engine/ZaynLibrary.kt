@@ -19,10 +19,13 @@ import org.json.JSONObject
  * (Kotlin String.hashCode — the JVM Java hash. The same call in this
  * file therefore produces the same id for the same url + apiName.)
  *
- * Library statuses: watching | plantowatch | completed | onhold |
- * dropped | added (upstream WatchType names, lower-cased for the
- * bridge; 'added' is the generic long-press "Add to library" status,
- * distinct from the explicit Plan-to-Watch 'plantowatch').
+ * Library statuses: watching | plantowatch | completed | added
+ * (upstream WatchType names, lower-cased for the bridge; 'added' is
+ * the generic long-press "Add to library" status, distinct from the
+ * explicit Plan-to-Watch 'plantowatch'). 'onhold' / 'dropped' were
+ * removed 2026-12-01 (user decision): no UI writes them any more and
+ * STATUSES rejects them, but rows stored with those statuses before
+ * the removal still read back through library() and render under All.
  * (v1.0.14 G1) Resume positions are keyed by CONTENT, not by title:
  * progressKey(url, providerName, ep) = bookmarkId(url, providerName)
  * (+ "#ep:<n>" for episodes). Title-keyed storage leaked across
@@ -41,7 +44,7 @@ class ZaynLibrary(private val store: EngineStore) {
             return url.replace(mainUrl, "").replace("/", "").hashCode()
         }
 
-        val STATUSES = setOf("watching", "plantowatch", "completed", "onhold", "dropped", "added")
+        val STATUSES = setOf("watching", "plantowatch", "completed", "added")
     }
 
     fun library(): JSONObject {

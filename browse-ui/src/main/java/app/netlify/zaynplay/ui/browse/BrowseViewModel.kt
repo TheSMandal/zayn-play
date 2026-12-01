@@ -113,7 +113,7 @@ class BrowseViewModel(
         private const val MAX_BACK_STACK = 50
         private const val TITLES_MAX = 800
         private const val HEALED_MAX = 500
-        private val LIB_FILTERS = listOf("all", "watching", "plantowatch", "completed", "onhold", "dropped")
+        private val LIB_FILTERS = listOf("all", "watching", "plantowatch", "completed")
     }
 
     private val _uiState = MutableStateFlow(BrowseUiState())

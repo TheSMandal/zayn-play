@@ -39,9 +39,9 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * (`library` arm on appearance + after every local write; `progressAll`
  * for Watch History) — no network, no provider state, no paging.
  *
- * Rules carried over: 6 filters (All/Watching/Plan to Watch/Completed/
- * On-Hold/Dropped), library card → Details with the real type (series
- * keeps `series`) and blank `data`, progress text `N watched • E<n>` when
+ * Rules carried over: 4 filters (All/Watching/Plan to Watch/Completed),
+ * library card → Details with the real type (series keeps `series`)
+ * and blank `data`, progress text `N watched • E<n>` when
  * progressSec > 0, History lists finished titles too, Plan-to-Watch
  * `.added` iff status == 'plantowatch', toggleLibrary vs
  * toggleLibraryMembership differ deliberately (see BrowseViewModel).
@@ -66,8 +66,6 @@ fun LibraryScreen(
         "watching" to "Watching",
         "plantowatch" to "Plan to Watch",
         "completed" to "Completed",
-        "onhold" to "On-Hold",
-        "dropped" to "Dropped",
     )
 
     Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
