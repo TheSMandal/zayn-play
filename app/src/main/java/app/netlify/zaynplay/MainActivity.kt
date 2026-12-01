@@ -1560,6 +1560,8 @@ class MainActivity : AppCompatActivity() {
             when (nav) {
                 is AccountNav.Go -> when (nav.route) {
                     "home" -> showHome()
+                    "search" -> showBrowseView(BrowseDestination.Search)
+                    "library" -> showBrowseView(BrowseDestination.Library)
                     "settings" -> showAccountView(AccountDestination.SettingsHub)
                     "downloads" -> showAccountView(AccountDestination.Downloads)
                     "providers-webview" -> showProvidersView(ProvidersDestination.List)
