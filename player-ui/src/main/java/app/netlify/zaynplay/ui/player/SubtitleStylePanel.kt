@@ -1,0 +1,194 @@
+package app.netlify.zaynplay.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+/**
+ * (Phase 5B native Player) Subtitle style panel, ported from Nuvio's
+ * SubtitleStylePanel.kt: delay slider (±60 s, 0.5 s steps — in-memory
+ * only, applied to the Compose cue renderer; Zayn's engine has no
+ * subtitle-delay API) + appearance (font size, text-colour swatches,
+ * background swatches, bold) + reset. The AutoSync section is NOT
+ * ported (no auto-sync engine in Zayn). Style/delay are held in the
+ * runtime; nothing is persisted (no new Zayn setting).
+ */
+@Composable
+internal fun SubtitleStylePanel(
+    style: SubtitleStyleState,
+    delayMs: Int,
+    onStyleChange: (SubtitleStyleState) -> Unit,
+    onDelayChange: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+        item {
+            Text(
+                text = PlayerStrings.SUBTITLE_DELAY,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Remove,
+                    contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
+                )
+                Slider(
+                    value = delayMs.toFloat(),
+                    onValueChange = { onDelayChange(it.roundToInt()) },
+                    valueRange = SUBTITLE_DELAY_MIN_MS.toFloat()..SUBTITLE_DELAY_MAX_MS.toFloat(),
+                    steps = 239,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
+                )
+            }
+            Text(
+                text = if (delayMs == 0) PlayerStrings.SUBTITLE_DELAY_NONE else formatSubtitleDelay(delayMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        item {
+            Text(
+                text = PlayerStrings.SUBTITLE_APPEARANCE,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SubtitleColorSwatches.forEach { swatch ->
+                    val isSelected = style.textColor == swatch
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(swatch)
+                            .border(
+                                if (isSelected) 2.dp else 1.dp,
+                                if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.3f),
+                                CircleShape,
+                            )
+                            .clickable { onStyleChange(style.copy(textColor = swatch)) },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SubtitleBackgroundColorSwatches.forEach { swatch ->
+                    val isSelected = style.backgroundColor == swatch
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(swatch)
+                            .border(
+                                if (isSelected) 2.dp else 1.dp,
+                                if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.3f),
+                                CircleShape,
+                            )
+                            .clickable { onStyleChange(style.copy(backgroundColor = swatch)) },
+                    )
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                listOf(14 to PlayerStrings.FONT_SMALL, 18 to PlayerStrings.FONT_MEDIUM, 24 to PlayerStrings.FONT_LARGE)
+                    .forEach { (sizeSp, label) ->
+                        val isSelected = style.fontSizeSp == sizeSp
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.08f),
+                                )
+                                .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = PlayerStrings.BOLD,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (style.bold) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.08f),
+                        )
+                        .clickable { onStyleChange(style.copy(bold = !style.bold)) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = if (style.bold) PlayerStrings.ON else PlayerStrings.OFF,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            Text(
+                text = PlayerStrings.RESET_APPEARANCE,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = ZaynPlayerTokens.accent,
+                modifier = Modifier
+                    .padding(top = 20.dp)
+                    .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) },
+            )
+        }
+    }
+}
