@@ -382,7 +382,7 @@ internal fun ZaynPlayerScreen(
                             useCustomSubtitles = runtime.useCustomSubtitles,
                             subtitleStyle = runtime.subtitleStyle,
                             subtitleDelayMs = runtime.subtitleDelayMs,
-                            onSubtitleStyleChange = { runtime.setSubtitleStyle(it) },
+                            onSubtitleStyleChange = { runtime.subtitleStyle = it },
                             onSubtitleDelayChange = { runtime.setSubtitleDelay(it) },
                             onSelectEmbedded = { runtime.selectSubtitleTrack(it) },
                             onSelectOff = { runtime.selectSubtitleTrack(-1) },
