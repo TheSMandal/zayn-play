@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -59,7 +60,13 @@ fun SearchScreen(
     val gridState = rememberLazyGridState()
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+    // (v2.1.23 Fix 6, refined: Home-aligned) Edge-to-edge: the root
+    // Column starts at y=0, so the search pill needs
+    // statusBarsPadding() AND its own top padding is 10dp (was
+    // 14dp) — the pill then starts at statusBar + 10dp, exactly
+    // Home's AppBar top (HomeScreen AppBar: statusBarsPadding +
+    // top 10dp).
+    Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
         // (v2.1.22) No header bar — the preview's Search phone starts
         // with the search pill itself (`.sch`: radius 999px, 1px line
         // border, 18px magnifier, 13.5px muted text). System Back /
@@ -84,7 +91,7 @@ fun SearchScreen(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp)
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = pal.panel,
