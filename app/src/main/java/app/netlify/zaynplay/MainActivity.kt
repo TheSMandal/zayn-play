@@ -1719,8 +1719,7 @@ class MainActivity : AppCompatActivity() {
             val picked = exits.firstOrNull { it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE }
                 ?: exits.firstOrNull {
                     it.reason == ApplicationExitInfo.REASON_CRASH ||
-                        it.reason == ApplicationExitInfo.REASON_ANR ||
-                        it.reason == ApplicationExitInfo.REASON_ERROR
+                        it.reason == ApplicationExitInfo.REASON_ANR
                 }
             if (picked == null) return header + "No previous crash recorded."
             val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
@@ -1729,7 +1728,6 @@ class MainActivity : AppCompatActivity() {
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE (native crash)"
                 ApplicationExitInfo.REASON_CRASH -> "REASON_CRASH"
                 ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
-                ApplicationExitInfo.REASON_ERROR -> "REASON_ERROR"
                 else -> "reason=" + picked.reason
             }
             header +
