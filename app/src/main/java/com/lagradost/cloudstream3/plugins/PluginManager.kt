@@ -56,12 +56,12 @@ import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.InMemoryDexClassLoader
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeoutException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.nio.ByteBuffer
@@ -877,13 +877,20 @@ object PluginManager {
                 // null-checks it (verified: PlavioHD, CineVood).
                 // (repo fix §3) Bound plugin load() to ~30 s so one bad
                 // plugin cannot hold the per-file Mutex forever.
-                // withTimeoutOrNull contains the kill: on timeout this
-                // throws TimeoutCancellationException, which the outer
-                // catch maps to load_failed with this detail (never
-                // rethrown), so the boot scan and other callers keep
-                // their Triple contract. A load() that blocks without
-                // suspending cannot be pre-empted — the bound bites when
-                // load() suspends/cooperates (the common network case).
+                // withTimeoutOrNull contains the kill: on timeout it
+                // returns null, and the explicit TimeoutException throw
+                // below is caught by the outer catch and mapped to
+                // load_failed with this detail (never rethrown), so the
+                // boot scan and other callers keep their Triple contract.
+                // TimeoutException (java.util.concurrent) is used because
+                // kotlinx TimeoutCancellationException's constructor is
+                // internal in this coroutines version and cannot be
+                // constructed; it is also deliberately NOT a
+                // CancellationException, so no caller can mistake this
+                // load timeout for coroutine cancellation. A load() that
+                // blocks without suspending cannot be pre-empted — the
+                // bound bites when load() suspends/cooperates (the common
+                // network case).
                 val loadFinished = withTimeoutOrNull(30_000) {
                     try {
                         pluginInstance.load(context.applicationContext)
@@ -908,13 +915,13 @@ object PluginManager {
                     }
                     true
                 } ?: false
-                if (!loadFinished) throw TimeoutCancellationException("plugin load() timed out after 30 s")
+                if (!loadFinished) throw TimeoutException("plugin load() timed out after 30 s")
             } else {
                 val loadFinished = withTimeoutOrNull(30_000) {
                     pluginInstance.load()
                     true
                 } ?: false
-                if (!loadFinished) throw TimeoutCancellationException("plugin load() timed out after 30 s")
+                if (!loadFinished) throw TimeoutException("plugin load() timed out after 30 s")
             }
             // (v0.2.6) NOTE: the catch below also covers this load()
             // call, not just loadClass(): a NoClassDefFoundError

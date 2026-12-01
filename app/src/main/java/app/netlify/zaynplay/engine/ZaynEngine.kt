@@ -1812,7 +1812,7 @@ class ZaynEngine(
         if (providerLoadGen[key]?.get() != gen) return
         for (k in writtenKeys) {
             val li = k.indexOf('|')
-            if (li > 0) store.setProviderOn(k.slice(0, li), k.slice(li + 1), false)
+            if (li > 0) store.setProviderOn(k.substring(0, li), k.substring(li + 1), false)
         }
     }
 
