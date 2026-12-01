@@ -32,15 +32,15 @@ import java.util.concurrent.atomic.AtomicLong
  * Engine arms used: repos, repoProviders, homeFeedSections, homeFeed,
  * homeFeedSection, search, details, warmLinks, links, library, librarySet,
  * progressAll, progressGet, progressSet, clearProgress. Play goes ONLY via
- * BrowseNav.Play → MainActivity → the existing openComposePlayer seam
+ * BrowseNav.Play → MainActivity → the native player starter
  * (audit §8); the `play` arm is never called from here.
  *
- * Q4 decisions: (i) healed titles bridged via evaluateJavascript through
- * [HealedTitlesBridge] (reads + writes, no schema change); (A) per-ViewModel
+ * Q4 decisions: (i) healed titles bridged through [HealedTitlesBridge]
+ * (reads + writes; native store since Phase 6); (A) per-ViewModel
  * engine loads — List page 1 comes from a homeFeed call when shell slices
- * are absent. No prefetch in Browse v1. Double-fetch rule (§9.5): while
- * composeBrowse is ON, Browse Details is the only details opener — this VM
- * never calls `details` AND the seam for the same open.
+ * are absent. No prefetch in Browse v1. Double-fetch rule (§9.5):
+ * Browse Details is the only details opener — this VM never calls
+ * `details` AND the seam for the same open.
  */
 
 data class SearchUiState(
@@ -131,7 +131,7 @@ class BrowseViewModel(
     private var psearchToken = 0L
     private var listToken = 0L
 
-    /** MainActivity sets this (evaluateJavascript bridge); null = healing unavailable. */
+    /** MainActivity sets this (native healed-titles store); null = healing unavailable. */
     var healedBridge: HealedTitlesBridge? = null
     private var healedLoaded = false
     private val healed = mutableMapOf<String, HealedEntry>()
@@ -295,7 +295,7 @@ class BrowseViewModel(
         }
     }
 
-    /** Saved provider from WebView localStorage (`zayn-provider`), via MainActivity. */
+    /** Saved provider from the native store (`savedProvider` setting), via MainActivity. */
     fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
         if (key.isNullOrBlank()) return
         savedProviderKey = key
@@ -909,7 +909,7 @@ class BrowseViewModel(
         }
         val trailer = if (d.isNull("trailer")) null else d.optString("trailer", "").ifBlank { null }
         val data = d.optString("data", "")
-        // Persist the heal + type correction the same way the WebView does.
+        // Persist the heal + type correction (native healed-titles store).
         saveHealed(item, plot, correctedType)
         if (correctedType != base.type || title != base.title) {
             titles[item.id] = item
@@ -946,7 +946,7 @@ class BrowseViewModel(
         return opts
     }
 
-    /** Trailer → synthetic title via the Play seam (progress never pollutes the real title). */
+    /** Trailer → synthetic title via the native Play path (progress never pollutes the real title). */
     fun playTrailer() {
         val details = _uiState.value.details ?: return
         val trailer = details.trailer ?: return
