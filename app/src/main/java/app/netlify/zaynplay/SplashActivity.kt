@@ -17,8 +17,8 @@ import app.netlify.zaynplay.engine.ZaynCrashHandler
 
 /**
  * Splash #13 "Bokeh Nights" (native). Shows on cold start, then opens the
- * app. Tap to skip. The in-WebView splash is skipped after this one
- * (MainActivity loads the page with ?bootsplash=0).
+ * app. Tap to skip. This is the only splash; MainActivity opens
+ * straight into the native UI.
  */
 class SplashActivity : AppCompatActivity() {
 

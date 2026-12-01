@@ -498,7 +498,7 @@ class ZaynUpdater(
                 )
             }
             // (v1.0.27 item 2, M6) Notification in the selected app language:
-            // appLang is stored by the WebView bridge (enginePersistSetting)
+            // appLang is stored via settingsSet (native)
             // as the language NAME ("English"/"Bengali"/...) in the
             // DataStore settings wrapper "zayn/settings/appLang". Bengali
             // is the only non-English translation that exists in the app

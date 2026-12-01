@@ -53,12 +53,13 @@ import org.json.JSONObject
  *
  * One headless ExoPlayer (Media3 1.4.1) owned by MainActivity. It renders
  * into a plain [TextureView] — there is no media3-ui PlayerView and no
- * native controller: every control stays HTML and drives [control].
+ * native controller: every control is native Compose (Phase 5B/6) and
+ * drives [control].
  * TextureView (not SurfaceView) is deliberate — see MainActivity: the
- * video must composite BELOW the WebView so the HTML controls stay
+ * video must composite BELOW the Compose player controls so they stay
  * tappable, which only a TextureView does.
- * The video surface is positioned over the WebView's player stage by
- * MainActivity from the rect the page reports (P0 overlay).
+ * The video surface is positioned fullscreen by MainActivity when the
+ * native player enters (Phase 6).
  *
  * All ExoPlayer calls run on the main thread (posted via [mainHandler]);
  * state snapshots come from volatile cached fields updated by the

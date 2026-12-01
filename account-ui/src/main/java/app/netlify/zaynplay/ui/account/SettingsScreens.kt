@@ -45,8 +45,8 @@ import org.json.JSONArray
  * the selected language only — the literals here follow the HTML's
  * Bengali/English as written; no mixed rows are added.
  *
- * Providers page (D1): NOT native — the hub shows a detour row that
- * opens the existing WebView Providers page.
+ * Providers page (D1, Phase 6): native — the hub shows a row that
+ * opens the native Providers screens.
  */
 private val LANGS = listOf(
     "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
@@ -182,7 +182,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Zayn Play • v2.1.18",
+                "Zayn Play • v2.1.19",
                 color = pal.muted, fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             )
@@ -225,7 +225,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-look" -> LookPage(pal, vm)
             "accent" -> AccentPage(pal, vm)
             "g-lang" -> LanguagePage(pal, vm)
-            "g-provider" -> ProviderDetourPage(pal, vm)
+            "g-provider" -> ProviderPage(pal, vm)
             "g-upd" -> UpdateBackupPage(pal, vm)
             "g-gen" -> GeneralPage(pal, vm)
             "g-about" -> AboutPage(pal, vm)
@@ -391,11 +391,9 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
 }
 
 @Composable
-private fun ProviderDetourPage(pal: AccountPalette, vm: AccountViewModel) {
-    // D1 (Phase 3): Providers page stays WebView — this row opens it.
-    // (Phase 4) With composeProviders ON the same tap opens the native
-    // Providers screens instead (MainActivity routes it); the text stays
-    // true in both modes.
+private fun ProviderPage(pal: AccountPalette, vm: AccountViewModel) {
+    // D1 (Phase 3, superseded Phase 6): Providers is native — this
+    // row opens the native Providers screens (MainActivity routes it).
     AccountCard(pal) {
         Column {
             Text(
@@ -454,7 +452,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     AccountCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.18 (2118)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.19 (2119)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })

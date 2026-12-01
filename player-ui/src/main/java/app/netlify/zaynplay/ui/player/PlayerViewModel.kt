@@ -9,8 +9,8 @@ import org.json.JSONObject
  * runtime and the PiP manager. MainActivity creates it (via
  * ViewModelProvider, mirroring ProvidersViewModel), implements
  * PlayerEngine with zaynEngine.call, and forwards engine events +
- * stage-rect visibility + PiP callbacks to it. The ViewModel never
- * touches ZaynPlayer / ZaynEngine / the WebView directly — every engine
+ * stage visibility + PiP callbacks to it. The ViewModel never
+ * touches ZaynPlayer / ZaynEngine directly — every engine
  * call goes through the PlayerEngine seam.
  *
  * Public because MainActivity (in :app) creates and drives it; the
@@ -34,9 +34,8 @@ class PlayerViewModel(
         runtime.onStageVisible()
     }
 
-    /** Metadata read from the WebView page DOM (#p-title / #p-vsub /
-     *  #stage-img) when the stage becomes visible. The stage rect
-     *  itself carries no title/metadata. */
+    /** Metadata for the current play, set by MainActivity from the
+     *  played item when the player enters. */
     fun setMetadata(
         title: String,
         streamTitle: String,
@@ -61,6 +60,40 @@ class PlayerViewModel(
         )
     }
 
+    /** (Phase 6) Server feed from MainActivity's native player
+     *  starter: the server list for the current play (auto mode) or
+     *  on demand (manual mode / Sources tap). */
+    fun setSources(links: List<ZaynPlayerLink>) {
+        runtime.sourceLinks = links
+        runtime.sourcesAvailable = links.isNotEmpty()
+        runtime.sourcesLoading = false
+    }
+
+    fun setSourcesLoading(loading: Boolean, error: String? = null) {
+        runtime.sourcesLoading = loading
+        runtime.sourcesError = error
+    }
+
+    fun setSourcesAvailable(available: Boolean) {
+        runtime.sourcesAvailable = available
+    }
+
+    fun showSourcesPanel() {
+        runtime.requestSourcesPanel()
+    }
+
+    /** (Phase 6) MainActivity wires these: server tap → re-play from
+     *  that server; Sources tap with an empty list → lazy fetch. */
+    var onServerSelected: ((ZaynPlayerLink) -> Unit)?
+        get() = runtime.onServerSelected
+        set(value) { runtime.onServerSelected = value }
+    var onSourcesRequested: (() -> Unit)?
+        get() = runtime.onSourcesRequested
+        set(value) { runtime.onSourcesRequested = value }
+
+    val hasSources: Boolean get() = runtime.sourceLinks.isNotEmpty()
+    val isInPip: Boolean get() = runtime.isInPip
+
     /** MainActivity's onPictureInPictureModeChanged pushes here. */
     fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
         runtime.isInPip = isInPictureInPictureMode
@@ -79,7 +112,7 @@ class PlayerViewModel(
     val videoHeight: Int get() = runtime.snapshot.videoHeight
 
     /** Back handling: dismiss the topmost panel/modal first; false
-     *  means "no panel open — fall through to the page's goBack()". */
+     *  means "no panel open — MainActivity exits the player". */
     fun popBack(): Boolean = runtime.popBack()
 
     override fun onCleared() {

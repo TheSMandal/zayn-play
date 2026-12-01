@@ -207,43 +207,25 @@ class EngineStore(private val context: Context) : HomeSettings {
             // first sorted provider after a migration re-keys a repo
             // (E3). Written only by migrateRepoIdentity; never shown.
             "repoIdRemap" to JSONObject(),
-            // (Phase 1 native Home) Opt-in flag for the Compose Home screen.
-            // Default FALSE: the working WebView Home stays the default for
-            // every install. No Settings row in Phase 1; flipped only by an
-            // explicit settingsSet call. Read at startup in MainActivity
-            // (useComposeHome), applied once, needs an activity recreate.
-            "composeHome" to false,
-            // (Phase 2 native Browse) Opt-in flag for the Compose Browse
-            // screens (Search / Details / List / Library). Default FALSE:
-            // the working WebView Browse screens stay the default for every
-            // install. No Settings row in Phase 2; flipped only by an
-            // explicit settingsSet call. Read at startup in MainActivity
-            // (useComposeBrowse), applied once, needs an activity recreate.
-            "composeBrowse" to false,
-            // (Phase 3 native Account & Settings) Opt-in flag for the Compose
-            // Account & Settings screens (Login / OTP / Profile / Settings /
-            // Backup / Restore / Downloads / Updater). Default FALSE: the
-            // working WebView screens stay the default for every install.
-            // No Settings row in Phase 3; flipped only by an explicit
-            // settingsSet call. Read at startup in MainActivity
-            // (useComposeAccountSettings), applied once, needs an activity recreate.
-            "composeAccountSettings" to false,
-            // (Phase 4 native Providers) Opt-in flag for the Compose
-            // Providers screens (Providers list / Repo detail / Test All /
-            // Add Site). Default FALSE: the working WebView Providers pages
-            // stay the default for every install. No Settings row in
-            // Phase 4; flipped only by an explicit settingsSet call. Read
-            // at startup in MainActivity (useComposeProviders), applied
-            // once, needs an activity recreate.
-            "composeProviders" to false,
-            // (Phase 5B native Player) Opt-in flag for the Compose
-            // player controls (Nuvio player ported to Zayn's engine).
-            // Default FALSE: the working WebView player controls stay the
-            // default for every install. No Settings row in Phase 5B;
-            // flipped only by an explicit settingsSet call. Read at
-            // startup in MainActivity (useComposePlayer), applied once,
-            // needs an activity recreate.
-            "composePlayer" to false,
+            // (Phase 6) The five compose* flags are GONE: every Compose
+            // screen is always on, so no flag can gate it any more. A
+            // stored `false` from an older install is inert — the key is
+            // no longer in the schema, so settingsSet rejects it as
+            // unknown_setting, settingsSnapshot never reports it, and no
+            // code reads it (same pattern as the removed PIN lock, v2.1.1).
+            // A backup carrying them restores fine: the importer skips
+            // unknown keys and counts them (P16-03).
+            // (Phase 6) Native saved-provider store (was WebView
+            // localStorage `zayn-provider`): the selected provider key
+            // "<repoId>|<name>". Written on every provider tab switch;
+            // read at boot. Blank = no saved provider (Home falls back
+            // to the first provider). Reset by settings reset.
+            "savedProvider" to "",
+            // (Phase 6) Native healed-titles store (was WebView
+            // localStorage `zayn-healed-titles`): { "prov|url": { t, s,
+            // ty, at } }, max 500 entries, oldest evicted by `at`.
+            // Written by the Browse healed-titles bridge; read by it.
+            "healedTitles" to JSONObject(),
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -364,16 +346,9 @@ class EngineStore(private val context: Context) : HomeSettings {
             // (repo-fix-2 §9) repoIdRemap is an object of old→new id strings.
             "repoIdRemap" to { v -> v is JSONObject },
             "jsdelivrProxy" to { v -> isBool(v) },
-            // (Phase 1 native Home) composeHome is a plain boolean flag.
-            "composeHome" to { v -> isBool(v) },
-            // (Phase 2 native Browse) composeBrowse is a plain boolean flag.
-            "composeBrowse" to { v -> isBool(v) },
-            // (Phase 3 native Account & Settings) composeAccountSettings is a plain boolean flag.
-            "composeAccountSettings" to { v -> isBool(v) },
-            // (Phase 4 native Providers) composeProviders is a plain boolean flag.
-            "composeProviders" to { v -> isBool(v) },
-            // (Phase 5B native Player) composePlayer is a plain boolean flag.
-            "composePlayer" to { v -> isBool(v) },
+            // (Phase 6) Native stores (see the defaults above).
+            "savedProvider" to { v -> v is String },
+            "healedTitles" to { v -> v is JSONObject },
         )
     }
 

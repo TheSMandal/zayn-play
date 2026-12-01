@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The whole app UI lives in the WebView (assets/zaynplay-app.html).
-     Phase C: the native video surface (TextureView) sits BELOW the
-     WebView in z-order so the HTML player controls draw above the video
-     and stay tappable. It is GONE unless the page reports the player
-     stage rect (bridge playerStage); the page punches a transparent
-     hole in the stage while it is visible. -->
+<!-- (Phase 6) The whole app UI is native Compose. The native video
+     surface (TextureView) sits BELOW the Compose hosts in z-order; it
+     is GONE (1dp) until the native player enters (MainActivity
+     enterNativePlayer), when it becomes the fullscreen stage and the
+     Compose Player host draws Nuvio's controls above it. There is no
+     WebView anywhere in this layout. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -15,66 +15,49 @@
         android:layout_height="1dp"
         android:visibility="gone" />
 
-    <WebView
-        android:id="@+id/webview"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-
-    <!-- (Phase 1 native Home) Compose Home host: third child of the
-         FrameLayout, AFTER the WebView, never reordering the
-         TextureView/WebView pair (the player stage-rect contract depends
-         on that order). GONE by default; shown only when the composeHome
-         flag is on (MainActivity.onCreate). The WebView stays mounted and
-         keeps loading the page underneath — it still owns Details, Search,
-         Player and Settings. -->
+    <!-- (Phase 1 native Home) Compose Home host: second child of the
+         FrameLayout, AFTER the player surface. GONE by default; shown
+         when Home is the visible screen (MainActivity.onCreate). -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/compose_home"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- (Phase 2 native Browse) Compose Browse host: fourth child of the
-         FrameLayout, AFTER compose_home, never reordering the
-         TextureView/WebView pair. GONE by default; shown only when the
-         composeBrowse flag is on and a Browse destination is active.
-         Home and Browse keep separate views/ViewModels/back stacks. -->
+    <!-- (Phase 2 native Browse) Compose Browse host: third child of the
+         FrameLayout, AFTER compose_home. GONE by default; shown when a
+         Browse destination is active. Home and Browse keep separate
+         views/ViewModels/back stacks. -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/compose_browse"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- (Phase 3 native Account & Settings) Compose Account host: fifth child
-         of the FrameLayout, AFTER compose_browse, never reordering the
-         TextureView/WebView pair. GONE by default; shown only when the
-         composeAccountSettings flag is on and an Account destination is active.
-         Account keeps its own view/ViewModel/back stack. -->
+    <!-- (Phase 3 native Account & Settings) Compose Account host: fourth
+         child of the FrameLayout, AFTER compose_browse. GONE by default;
+         shown when an Account destination is active. Account keeps its
+         own view/ViewModel/back stack. -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/compose_account"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- (Phase 4 native Providers) Compose Providers host: sixth child of
-         the FrameLayout, AFTER compose_account, never reordering the
-         TextureView/WebView pair. GONE by default; shown only when the
-         composeProviders flag is on and a Providers destination is active.
-         Providers keeps its own view/ViewModel/back stack. -->
+    <!-- (Phase 4 native Providers) Compose Providers host: fifth child of
+         the FrameLayout, AFTER compose_account. GONE by default; shown
+         when a Providers destination is active. Providers keeps its own
+         view/ViewModel/back stack. -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/compose_providers"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- (Phase 5B native Player) Compose Player host: seventh child of
-         the FrameLayout, AFTER compose_providers, never reordering the
-         TextureView/WebView pair. GONE by default; shown only when the
-         composePlayer flag is on and the page reports the player stage
-         visible (bridge playerStage). The WebView stays mounted underneath
-         and keeps owning playback, Details/Search/Settings; the TextureView
-         video shows through the page's transparent stage hole and this
-         view draws Nuvio's controls above it. When the flag is off, nothing
-         here runs and the WebView player is exactly as today. -->
+    <!-- (Phase 5B native Player) Compose Player host: sixth child of
+         the FrameLayout, AFTER compose_providers. GONE by default; shown
+         when the native player enters (enterNativePlayer). The TextureView
+         video shows beneath and this view draws Nuvio's controls above it. -->
     <androidx.compose.ui.platform.ComposeView
         android:id="@+id/compose_player"
         android:layout_width="match_parent"

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Zayn Play (v1.0.3). The approved preview is shown in a WebView,
-     with the streaming engine behind it. -->
+<!-- Zayn Play (v1.0.3). The approved preview UI is native Compose
+     (Phase 6), with the streaming engine behind it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Google Fonts (Hind Siliguri / Montserrat / Sora) load from the web;
@@ -59,9 +59,8 @@
             </intent-filter>
         </activity>
 
-        <!-- The app itself: one WebView showing the approved preview UI.
-             uiMode is handled in-app (no activity restart on theme change),
-             so the WebView's prefers-color-scheme updates live. -->
+        <!-- The app itself: native Compose UI (Phase 6).
+             uiMode is handled in-app (no activity restart on theme change). -->
         <activity
             android:name=".MainActivity"
             android:exported="false"

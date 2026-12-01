@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
  * - gesture indicator SAME side as the swipe: brightness LEFT, volume
  *   RIGHT (PlayerGestureOverlay.kt) — user-confirmed 2026-12-01 ~22:35
  *   IST ("Nuvio-র মতোই থাকুক"); the old opposite-side rule stays true
- *   ONLY for the WebView fallback player.
+ *   ONLY for the (removed) WebView player.
  * - hold-to-speed long-press at 2x (GestureActions.kt activateHoldToSpeed;
  *   Nuvio's holdToSpeedValue setting defaults to 2x — Zayn has no such
  *   setting, so 2x is the fixed value)
@@ -61,7 +61,7 @@ internal class ZaynPlayerRuntime(
     var errorMessage by mutableStateOf<String?>(null)
     var initialLoadCompleted by mutableStateOf(false)
 
-    // ---- Metadata (from MainActivity's DOM read of the WebView page) ----
+    // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
     var streamTitle by mutableStateOf("")
     var providerName by mutableStateOf("")
@@ -140,6 +140,14 @@ internal class ZaynPlayerRuntime(
     var sourceLinks by mutableStateOf<List<ZaynPlayerLink>>(emptyList())
     var sourcesLoading by mutableStateOf(false)
     var sourcesError by mutableStateOf<String?>(null)
+    // (Phase 6) Server feed: MainActivity fills this when a play starts
+    // (auto mode) or on demand (manual mode / Sources tap). The Sources
+    // action shows whenever sources are available for this play, even
+    // before the list arrives (loading state); the panel itself shows
+    // the honest empty state when the list is empty.
+    var sourcesAvailable by mutableStateOf(false)
+    var onServerSelected: ((ZaynPlayerLink) -> Unit)? = null
+    var onSourcesRequested: (() -> Unit)? = null
 
     // ---- PiP ----
     var isInPip by mutableStateOf(false)
@@ -749,8 +757,21 @@ internal class ZaynPlayerRuntime(
 
     fun playNextEpisode() {
         // No-op until the episode feed exists: Zayn's next-episode play
-        // needs the episode's opaque episodeData (page JS memory), which
-        // the native player cannot see yet. See the port report.
+        // needs the episode's opaque episodeData, which the native
+        // player cannot see yet (episode feed not ported in Phase 6 —
+        // see the migration report).
+    }
+
+    /** Open the Sources panel; fetch the list on demand when empty. */
+    fun requestSourcesPanel() {
+        if (sourceLinks.isEmpty()) onSourcesRequested?.invoke()
+        showSourcesPanel = true
+    }
+
+    /** Server tap in the Sources panel: close it, re-play from that server. */
+    fun selectServer(link: ZaynPlayerLink) {
+        showSourcesPanel = false
+        onServerSelected?.invoke(link)
     }
 
     // ---- Back handling: dismiss the topmost panel/modal first ----

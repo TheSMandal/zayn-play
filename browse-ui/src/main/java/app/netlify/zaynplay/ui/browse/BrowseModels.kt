@@ -18,12 +18,12 @@ import org.json.JSONObject
  * app today, so there is no Categories destination here — List parity +
  * display-only details genre chips IS the whole of genre browsing.
  * Q6: hand-rolled state machine, no navigation-compose.
- * Q12: one `composeBrowse` flag for all Browse screens.
+ * Q12: (Phase 6) superseded — no flag; Browse is always native.
  */
 
-/** Navigation out of Compose Browse into the existing WebView screens. */
+/** Navigation out of Compose Browse into the other native screens. */
 sealed class BrowseNav {
-    /** Play via the existing openComposePlayer seam — never call `play` directly. */
+    /** Play via the native player starter (MainActivity) — never call `play` directly. */
     data class Play(
         val item: HomeItem,
         val resumeSec: Int,
@@ -114,10 +114,10 @@ fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
     mainUrl = o.optString("mainUrl", ""),
 )
 
-/** Healed-titles store bridge (Q4 decision (i)): the store lives in WebView
- * localStorage (`zayn-healed-titles`, key `prov|url`, max 500). MainActivity
- * implements this via evaluateJavascript — the same trick readSavedProvider
- * uses for `zayn-provider`. No schema change, no native store. */
+/** Healed-titles store bridge (Q4 decision (i)): the store lives in the
+ * native EngineStore (`healedTitles` setting, key `prov|url`, max 500)
+ * since Phase 6 (was WebView localStorage `zayn-healed-titles`).
+ * MainActivity implements this from the settings snapshot. */
 interface HealedTitlesBridge {
     /** Whole store as JSON (`prov|url` → {t, s, ty, at}), or null when unreadable. */
     suspend fun readAll(): JSONObject?
