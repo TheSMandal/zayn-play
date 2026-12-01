@@ -1,0 +1,399 @@
+package app.netlify.zaynplay.ui.account
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathFillType
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * (v2.1.22) SMOKY NOIR — the full-layout preview
+ * (cloud/preview-smoky-noir-full-layout.html, 8 phones) and Settings
+ * design #19 (cloud/settings-designs-20-smoky-noir.html, #19
+ * 'Tiles + List'), applied in Kotlin/Compose. This file replaces
+ * SettingsFrosted.kt (v2.1.20/2.1.21) ENTIRELY: no Frosted Glass
+ * token may appear in this build — see the theme grep proof in
+ * REPORT.md (Smoky hex present, Frosted hex zero).
+ *
+ * Tokens below are the preview's EXACT dark values, verbatim:
+ *  mesh --bg: radial-gradient(320px 220px at 20% 5%, #7c2d12, transparent 70%),
+ *    radial-gradient(300px 200px at 85% 30%, #451a03, transparent 70%),
+ *    radial-gradient(280px 220px at 50% 95%, #1c0a00, transparent 70%), base #0a0a0f
+ *  card glass rgba(255,255,255,.06); ink #f5f5f4; muted #b8b8c4
+ *  accents #fb923c / #f59e0b; line rgba(255,255,255,.14)
+ *  blur 16px; radii: phone 22px, rows card 16px, list sheet 18px, nav 999px
+ *  active nav pill: linear-gradient(90deg, #ff2d20, #ff7a18), white text
+ *  solid red #e8261c (tag pill, login CTA); star gold #fbbf24;
+ *  downloaded green #4ade80; provider tile sky #0ea5e9
+ *  avatar gradient #ff8a3d -> #e8261c (Settings #19 .av2, 84px, 38px/800)
+ *  Settings #19 icons: Feather stroke icons, 22px, stroke #fb923c,
+ *    2px amber underline, no chip background (`.ic-under`)
+ *
+ * DARK ONLY: the preview is dark-only (no light variant is specified
+ * anywhere in it). No light Smoky tokens are invented here. In light
+ * mode the screens keep their existing v2.1.21 standard light
+ * palettes/layouts; the Smoky mesh + tokens apply in dark mode only
+ * (isSystemInDarkTheme(), the app's existing mechanism).
+ *
+ * NOT REPRODUCIBLE (see REPORT.md — listed, never approximated):
+ *  - CSS backdrop-filter: blur(16px). Compose has no backdrop blur.
+ *    The glass fills use the preview's exact rgba values over the mesh
+ *    drawn behind in the same tree; the blur itself is absent.
+ *  - CSS box-shadows (nav 0 10px 26px rgba(0,0,0,.4), avatar glow).
+ *    Compose elevation shadows are not the CSS shadow; none is drawn.
+ *  - A light-mode Smoky variant (no preview spec exists for it).
+ */
+data class SmokyTokens(
+    val meshBase: Color,
+    val blobEmber: Color,
+    val blobDeep: Color,
+    val blobDark: Color,
+    val ink: Color,
+    val muted: Color,
+    val desc: Color,
+    val glassCard: Color,
+    val glassSurface: Color,
+    val line: Color,
+    val lineStrong: Color,
+    val line20: Color,
+    val amber: Color,
+    val amber2: Color,
+    val redOrange1: Color,
+    val redOrange2: Color,
+    val solidRed: Color,
+    val badgeRed2: Color,
+    val star: Color,
+    val green: Color,
+    val providerBlue: Color,
+    val avatarFrom: Color,
+    val avatarTo: Color,
+)
+
+/** The preview's exact dark Smoky tokens. Call only in dark mode. */
+fun smokyDarkTokens(): SmokyTokens = SmokyTokens(
+    meshBase = Color(0xFF0A0A0F),
+    blobEmber = Color(0xFF7C2D12),
+    blobDeep = Color(0xFF451A03),
+    blobDark = Color(0xFF1C0A00),
+    ink = Color(0xFFF5F5F4),
+    muted = Color(0xFFB8B8C4),
+    desc = Color(0xFFD6D6E2),
+    glassCard = Color.White.copy(alpha = 0.06f),
+    glassSurface = Color.White.copy(alpha = 0.06f),
+    line = Color.White.copy(alpha = 0.14f),
+    lineStrong = Color.White.copy(alpha = 0.16f),
+    line20 = Color.White.copy(alpha = 0.20f),
+    amber = Color(0xFFFB923C),
+    amber2 = Color(0xFFF59E0B),
+    redOrange1 = Color(0xFFFF2D20),
+    redOrange2 = Color(0xFFFF7A18),
+    solidRed = Color(0xFFE8261C),
+    badgeRed2 = Color(0xFFFF3B30),
+    star = Color(0xFFFBBF24),
+    green = Color(0xFF4ADE80),
+    providerBlue = Color(0xFF0EA5E9),
+    avatarFrom = Color(0xFFFF8A3D),
+    avatarTo = Color(0xFFE8261C),
+)
+
+/** The Smoky colours as an AccountPalette (dark mode only). bg is
+ * Transparent: the mesh is drawn behind the screen, never painted over. */
+fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
+    AccountPalette(
+        bg = Color.Transparent,
+        card = tokens.glassCard,
+        text = tokens.ink,
+        muted = tokens.muted,
+        accent = tokens.amber,
+        accentText = tokens.amber,
+        danger = Color(0xFFEF5350),
+        green = tokens.green,
+        border = tokens.line,
+    )
+
+/** Gradient mesh background: base #0a0a0f + the three preview radial
+ * blobs (320x220 @20%/5% ember, 300x200 @85%/30% deep, 280x220 @50%/95%
+ * dark), each fading to transparent at 70%. */
+@Composable
+fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxSize().background(tokens.meshBase)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            fun blob(cxF: Float, cyF: Float, rw: Dp, rh: Dp, color: Color) {
+                val cx = w * cxF
+                val cy = h * cyF
+                val radius = maxOf(rw.toPx(), rh.toPx())
+                val brush = Brush.radialGradient(
+                    colors = listOf(color, Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = radius,
+                )
+                drawOval(
+                    brush = brush,
+                    topLeft = Offset(cx - rw.toPx(), cy - rh.toPx()),
+                    size = Size(rw.toPx() * 2f, rh.toPx() * 2f),
+                )
+            }
+            blob(0.20f, 0.05f, 160.dp, 110.dp, tokens.blobEmber)
+            blob(0.85f, 0.30f, 150.dp, 100.dp, tokens.blobDeep)
+            blob(0.50f, 0.95f, 140.dp, 110.dp, tokens.blobDark)
+        }
+    }
+}
+
+/** One glass container (preview rows card: radius 16px, 1px line
+ * border) — the Settings sub-page card shape. Callers add their own
+ * outer padding; inner padding is 16dp. */
+@Composable
+fun SmokySettingsCard(pal: AccountPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(pal.card, RoundedCornerShape(16.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+    ) { content() }
+}
+
+// ---- Exact Feather icons (preview SVGs, verbatim path data) ----
+// The preview's icons are Feather stroke icons (24x24 viewBox,
+// stroke-width 2, round caps/joins). They are rendered here from the
+// SAME path data via PathParser — no redrawn substitute, no text
+// glyph. Circles from the SVGs are converted to two-arc paths
+// (M{cx-r} {cy}a{r} {r} 0 1 0 {2r} 0a{r} {r} 0 1 0 {-2r} 0z).
+private const val FEATHER_HOME =
+    "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10"
+private const val FEATHER_SEARCH =
+    "M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0z M21 21l-4.35-4.35"
+private const val FEATHER_BOOKMARK =
+    "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"
+private const val FEATHER_DOWNLOAD =
+    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"
+private const val FEATHER_SETTINGS =
+    "M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0z " +
+        "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+private const val FEATHER_SLIDERS =
+    "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"
+private const val FEATHER_GRID =
+    "M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z"
+private const val FEATHER_PLAY_CIRCLE =
+    "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M10 8l6 4-6 4z"
+private const val FEATHER_FILM =
+    "M4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z " +
+        "M7 2v20 M17 2v20 M2 12h20 M2 7h5 M2 17h5 M17 17h5 M17 7h5"
+private const val FEATHER_EYE =
+    "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0z"
+private const val FEATHER_GLOBE =
+    "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M2 12h20 " +
+        "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"
+private const val FEATHER_INFO =
+    "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M12 16v-4 M12 8h.01"
+
+enum class SmokyIconKind {
+    HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
+    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO,
+}
+
+private fun SmokyIconKind.pathData(): String = when (this) {
+    SmokyIconKind.HOME -> FEATHER_HOME
+    SmokyIconKind.SEARCH -> FEATHER_SEARCH
+    SmokyIconKind.LIBRARY -> FEATHER_BOOKMARK
+    SmokyIconKind.DOWNLOADS -> FEATHER_DOWNLOAD
+    SmokyIconKind.SETTINGS -> FEATHER_SETTINGS
+    SmokyIconKind.SLIDERS -> FEATHER_SLIDERS
+    SmokyIconKind.GRID -> FEATHER_GRID
+    SmokyIconKind.PLAY_CIRCLE -> FEATHER_PLAY_CIRCLE
+    SmokyIconKind.FILM -> FEATHER_FILM
+    SmokyIconKind.EYE -> FEATHER_EYE
+    SmokyIconKind.GLOBE -> FEATHER_GLOBE
+    SmokyIconKind.INFO -> FEATHER_INFO
+}
+
+/** One Feather stroke icon, exact preview geometry. */
+@Composable
+fun SmokyIcon(kind: SmokyIconKind, color: Color, size: Dp = 21.dp, modifier: Modifier = Modifier) {
+    val vector = remember(kind, color) {
+        ImageVector.Builder(
+            name = "feather-${kind.name.lowercase()}",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(kind.pathData()).toNodes(),
+            pathFillType = PathFillType.NonZero,
+            stroke = SolidColor(color),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ).build()
+    }
+    Icon(
+        painter = rememberVectorPainter(image = vector),
+        contentDescription = null,
+        tint = Color.Unspecified,
+        modifier = modifier.size(size),
+    )
+}
+
+/** Settings #19 menu icon: 44x44 transparent box, 22px amber Feather
+ * icon, 2px amber underline (`.ic-under .ic`). No chip background,
+ * no border, no radius — exactly as #19 specifies. */
+@Composable
+fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .border(
+                width = 0.dp,
+                color = Color.Transparent,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        SmokyIcon(kind, color, size = 22.dp)
+        // 2px amber underline, full box width, at the bottom edge.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(color),
+        )
+    }
+}
+
+/** Settings #19 centred avatar: 84px circle, gradient #ff8a3d ->
+ * #e8261c, white initial 38px weight 800 (`.s-centre .av2`). The
+ * gallery's ring shadow is NOT drawn (box-shadow not reproducible —
+ * see file header). */
+@Composable
+fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(84.dp)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFFFF8A3D), Color(0xFFE8261C)),
+                ),
+                CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(initial, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+/** Bottom dock as the preview's floating pill (`.nav` + `.n-float`):
+ * radius 999px, glass card bg, 1px line border, margins 14px top /
+ * 22px sides / 16px bottom, padding 8px/6px; items are a 21px Feather
+ * icon over an 11px label (gap 3px); the active item is a white-text
+ * pill on the #ff2d20 -> #ff7a18 gradient (padding 8px/16px). The
+ * CSS box-shadow is NOT drawn (see file header). Every item navigates
+ * — a non-working button never ships. */
+@Composable
+fun SmokyDock(
+    active: String,
+    onHome: () -> Unit,
+    onSearch: () -> Unit,
+    onLibrary: () -> Unit,
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
+    muted: Color,
+    glassCard: Color,
+    line: Color,
+    gradient1: Color,
+    gradient2: Color,
+) {
+    Box(
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(glassCard, RoundedCornerShape(999.dp))
+                .border(1.dp, line, RoundedCornerShape(999.dp))
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SmokyDockItem("Home", SmokyIconKind.HOME, active == "home", muted, gradient1, gradient2, onHome)
+            SmokyDockItem("Search", SmokyIconKind.SEARCH, active == "search", muted, gradient1, gradient2, onSearch)
+            SmokyDockItem("Library", SmokyIconKind.LIBRARY, active == "library", muted, gradient1, gradient2, onLibrary)
+            SmokyDockItem("Downloads", SmokyIconKind.DOWNLOADS, active == "downloads", muted, gradient1, gradient2, onDownloads)
+            SmokyDockItem("Settings", SmokyIconKind.SETTINGS, active == "settings", muted, gradient1, gradient2, onSettings)
+        }
+    }
+}
+
+@Composable
+private fun SmokyDockItem(
+    label: String,
+    icon: SmokyIconKind,
+    active: Boolean,
+    muted: Color,
+    gradient1: Color,
+    gradient2: Color,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .then(
+                if (active) Modifier.background(
+                    Brush.horizontalGradient(listOf(gradient1, gradient2)),
+                ) else Modifier,
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        SmokyIcon(icon, if (active) Color.White else muted, size = 21.dp)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = if (active) Color.White else muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Normal,
+        )
+    }
+}
+
+/** Dark-mode gate for the Smoky theme (existing mechanism). */
+@Composable
+fun isSmokyDark(): Boolean = isSystemInDarkTheme()
