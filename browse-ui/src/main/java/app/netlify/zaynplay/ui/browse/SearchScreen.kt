@@ -15,9 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,7 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,42 +68,57 @@ fun SearchScreen(
     // top 10dp).
     Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
         // (v2.1.22) No header bar — the preview's Search phone starts
-        // with the search pill itself (`.sch`: radius 999px, 1px line
-        // border, 18px magnifier, 13.5px muted text). System Back /
-        // the dock still navigate away. The pill uses M3 TextField's
-        // default inner padding (preview 11/14px) — see REPORT.md.
-        // Placeholder: 'Search in <provider>…' when a provider is
-        // selected (preview tab context), else the global hint.
-        TextField(
+        // with the search pill itself. System Back / the dock still
+        // navigate away. Placeholder: 'Search in <provider>…' when a
+        // provider is selected (preview tab context), else the
+        // global hint.
+        // (v2.1.23 Fix 7) Search pill EXACTLY like Home's
+        // SearchButton (HomeScreen.kt): same Box (fillMaxWidth,
+        // 16/16 outer padding, clip 999, panel bg, 1dp lineStrong
+        // border, inner padding h14/v11) and same Row (18dp icon +
+        // 8dp spacer + 14sp text). Top stays 10dp per the Fix 6
+        // Home-alignment rule (this pill IS the page's first
+        // element; Home's own 14dp sits below its AppBar). One code
+        // path covers global Search AND Provider Search — only the
+        // state + hint differ. BasicTextField, NOT M3 TextField: M3
+        // enforces a 56dp min height + its own content padding, so
+        // it can never be Home's ~42dp pill; BasicTextField types
+        // exactly the same (value / onValueChange / singleLine /
+        // cursor) with Home's layout. Still a working text field —
+        // typing, cursor and keyboard are unchanged.
+        BasicTextField(
             value = state.query,
             onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
-            placeholder = {
-                Text(
-                    text = when {
-                        providerScope -> BrowseStrings.PSEARCH_HINT
-                        provider != null -> BrowseStrings.searchInProvider(provider.name)
-                        else -> BrowseStrings.SEARCH_HINT
-                    },
-                    color = pal.ink2,
-                )
-            },
-            leadingIcon = { SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp) },
             singleLine = true,
+            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+            cursorBrush = SolidColor(BrowseAccent),
+            decorationBox = { innerTextField ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (state.query.isEmpty()) {
+                            Text(
+                                text = when {
+                                    providerScope -> BrowseStrings.PSEARCH_HINT
+                                    provider != null -> BrowseStrings.searchInProvider(provider.name)
+                                    else -> BrowseStrings.SEARCH_HINT
+                                },
+                                color = pal.ink2,
+                                fontSize = 14.sp,
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = pal.panel,
-                unfocusedContainerColor = pal.panel,
-                focusedTextColor = pal.ink,
-                unfocusedTextColor = pal.ink,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = BrowseAccent,
-            ),
-            shape = RoundedCornerShape(999.dp),
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp),
+                .clip(RoundedCornerShape(999.dp))
+                .background(pal.panel)
+                .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
+                .padding(horizontal = 14.dp, vertical = 11.dp),
         )
         Spacer(modifier = Modifier.height(8.dp))
         if (!providerScope) {
