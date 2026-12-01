@@ -3,6 +3,7 @@ package app.netlify.zaynplay.ui.browse
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -65,16 +66,25 @@ data class BrowsePalette(
     val ink: Color,
     val ink2: Color,
     val cardBorder: Color,
+    // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
+    // dark (Smoky), the existing red-orange in light.
+    val gradient1: Color = Color(0xFFFF2D20),
+    val gradient2: Color = Color(0xFFFF7A18),
 )
 
+// (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
+// v2.1.21 dark values are superseded — the preview is dark-only and
+// light mode keeps BrowseLightPalette unchanged below.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF0A0A10),
-    panel = Color(0xFF14161D),
-    panel2 = Color(0xFF1D2029),
-    line = Color(0xFF262A35),
-    ink = Color(0xFFF4F6F9),
-    ink2 = Color(0xFF9AA5B5),
-    cardBorder = Color(0x14FFFFFF),
+    bg = Color.Transparent,
+    panel = Color.White.copy(alpha = 0.06f),
+    panel2 = Color.White.copy(alpha = 0.06f),
+    line = Color.White.copy(alpha = 0.14f),
+    ink = Color(0xFFF5F5F4),
+    ink2 = Color(0xFFB8B8C4),
+    cardBorder = Color.White.copy(alpha = 0.14f),
+    gradient1 = Color(0xFFFF2D20),
+    gradient2 = Color(0xFFFF7A18),
 )
 
 val BrowseLightPalette = BrowsePalette(
@@ -230,59 +240,60 @@ fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
 }
 
 /** Bottom dock for Browse roots (Home / Search / Library). WebView dock is hidden with the WebView. */
+/** (v2.1.22) The preview's floating 5-item dock (`.nav` +
+ * `.n-float`): Feather icons + 11px labels, radius 999px, margins
+ * 14/22/16px, glass card bg, 1px line border, active = white text on
+ * the #ff2d20 -> #ff7a18 gradient pill. The v2.1.21 3-item text dock
+ * is deleted — the preview has 5 items everywhere it shows a dock,
+ * and Details now gets one too (Home active, per the preview).
+ * Every item navigates. */
 @Composable
 fun BrowseDock(
     pal: BrowsePalette,
-    current: String, // "home" | "search" | "library"
+    current: String, // "home" | "search" | "library" | "downloads" | "settings" | ""
     onHome: () -> Unit,
     onSearch: () -> Unit,
     onLibrary: () -> Unit,
+    onDownloads: () -> Unit,
+    onSettings: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(pal.panel)
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DockButton(BrowseStrings.HOME, current == "home", pal, onHome)
-        DockButton(BrowseStrings.SEARCH_TITLE, current == "search", pal, onSearch)
-        DockButton(BrowseStrings.LIBRARY_TAB, current == "library", pal, onLibrary)
-    }
-}
-
-@Composable
-private fun DockButton(label: String, on: Boolean, pal: BrowsePalette, onClick: () -> Unit) {
-    val bg = if (on) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else null
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .then(if (bg != null) Modifier.background(bg) else Modifier.background(Color.Transparent))
-            .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (on) Color.White else pal.ink2,
-            fontSize = 14.sp,
-            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-        )
-    }
+    val dark = isSystemInDarkTheme()
+    SmokyBrowseDock(
+        pal = pal,
+        tokens = if (dark) smokyBrowseTokens() else null,
+        current = current,
+        onHome = onHome,
+        onSearch = onSearch,
+        onLibrary = onLibrary,
+        onDownloads = onDownloads,
+        onSettings = onSettings,
+    )
 }
 
 /** Genre chip — display-only, never tappable (audit §4.4). */
 @Composable
 fun GenreChip(pal: BrowsePalette, text: String) {
+    // (v2.1.22) Preview `.dchip`: padding 8/15px, radius 999px,
+    // border rgba(255,255,255,.2), bg rgba(255,255,255,.05),
+    // 13.5px weight 600 — in dark mode. Light mode keeps the
+    // v2.1.21 chip (panel2 bg, line border, 12px).
+    val dark = isSystemInDarkTheme()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(pal.panel2)
-            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (dark) Color.White.copy(alpha = 0.05f) else pal.panel2)
+            .border(
+                1.dp,
+                if (dark) Color.White.copy(alpha = 0.20f) else pal.line,
+                RoundedCornerShape(999.dp),
+            )
+            .padding(horizontal = 15.dp, vertical = 8.dp),
     ) {
-        Text(text = text, color = pal.ink, fontSize = 12.sp)
+        Text(
+            text = text, color = pal.ink,
+            fontSize = if (dark) 13.5.sp else 12.sp,
+            fontWeight = if (dark) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 
@@ -366,12 +377,16 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember) {
                     .background(pal.panel2),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = initials, color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                // (v2.1.22) Preview `.ca`: 56px circle, 17px/800 initials
+                // (the preview's per-person mock gradient colours carry
+                // no rule for which person gets which colour — the
+                // native glass tile stands, listed in REPORT.md).
+                Text(text = initials, color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = cast.name, color = pal.ink, fontSize = 11.sp,
+            text = cast.name, color = pal.ink, fontSize = 11.5.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         if (cast.role.isNotBlank()) {
