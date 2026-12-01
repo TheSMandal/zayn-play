@@ -6,9 +6,8 @@ import androidx.appcompat.app.AppCompatDelegate
 /**
  * App theme choice (Settings > Layout > App theme: System / Dark / Light).
  *
- * Single source of truth for the NATIVE side: the WebView owns the setting
- * (localStorage `zayn-theme-pref`) and pushes every change through the
- * ZaynAppNative bridge (MainActivity.setThemePref), which stores it here.
+ * Single source of truth: the setting lives in the EngineStore
+ * (`themePref` key); MainActivity.setThemePref stores it here.
  * SplashActivity reads it before super.onCreate so the splash resolves
  * the right night/light resources; MainActivity does the same, falling
  * back to FOLLOW_SYSTEM when nothing is stored yet.
