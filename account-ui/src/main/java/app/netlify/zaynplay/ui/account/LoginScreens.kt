@@ -1,18 +1,30 @@
 package app.netlify.zaynplay.ui.account
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,164 +32,590 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.accountui.R
 
 /**
- * (Phase 3) Login + Mobile OTP screens.
+ * (Phase 5B) Hero Poster login restyle — gallery design #1, 100% exact.
+ * Source: workspace/zaynplay-build/cloud/auth-pages-20-v2.html, section 1
+ * "Hero Poster" (`.v-hero` + shared `.phone.flush` / `.pad` / `.btn` /
+ * `.btn.ghost` / `.ptitle` / `label.f` / `input.f` / `.hint` / `.switch` /
+ * `.photo` / `.sex` / `.otp` rules). Every value below is copied from that
+ * CSS, not reinterpreted: poster gradient #ff5147 -> #E8261C -> #b3000c
+ * (135deg, stops 0/50/100%), poster padding 36/24/28px, logo 96px, name
+ * 26px bold, tagline 11px / 3px letter-spacing / bold, poster line 14px
+ * (margin-top 14px), form pad 28px/24px, ptitle 18px bold (margin-bottom
+ * 18px), labels 13px bold (margin 14px 0 6px), fields 12px/14px padding,
+ * 12px radius, 15px text, buttons 13px padding, 12px radius, 15px bold,
+ * margin-top 16px, hint 12px/18px line-height, switch 13px (margin-top
+ * 16px), photo tile 56px dashed circle, sex options 11px padding, 10px
+ * radius, OTP boxes 12px padding, 22px bold, 10px radius, 8px gap.
  *
- * Source: the `#setup` auth overlay (HTML:2420-2504, panels welcome /
- * login / signup / OTP; Split Screen design #7). No Guest anywhere;
- * Google login REMOVED 2026-11-29 — OTP-only sign-in (audit §2.1).
+ * Dark/light tokens are the gallery :root values (NOT the shared
+ * AccountPalette greens — AccountComponents.kt is untouched, so the
+ * other Account screens keep their exact colours):
+ *   dark:  page #0A0A0F, field #0A0A0F, field-bd #26262F, text #FFFFFF,
+ *          muted #A7A7B3, red-text #FF6B61, ok #4ADE80
+ *   light: page #F2F3F5, field #F2F3F5, field-bd #D1D5DB, text #14141C,
+ *          muted #4B5563, red-text #C81E14, ok #15803D
+ *   primary red #E8261C both modes (white button text, 4.44:1 — accepted,
+ *   same as the approved v1 palette). All other text 4.5+.
+ *
+ * Behaviour is UNCHANGED: same auth flow, same OTP logic, same bridge
+ * calls, same boot routing, same double-back-to-exit (system Back).
+ * Only the visuals of the 4 login screens (Welcome/Login/Signup/OTP)
+ * are restyled. The logo is ic_logo_mark (Logo #1 "Crimson Play",
+ * copied byte-identical from :app into this module's res/drawable).
+ *
+ * Deliberate, owner-visible deviations from the static gallery mock
+ * (the mock is a fixed-height card; a real phone is not):
+ *  1. Welcome content is CENTRED vertically (owner rule, 2026-12-01):
+ *     the whole poster+form block sits in the middle of the screen,
+ *     not pinned to the top. Login/Signup/OTP stay top-aligned.
+ *  2. Status-bar + navigation-bar insets are respected
+ *     (statusBarsPadding/navigationBarsPadding): MainActivity sets
+ *     edge-to-edge (setDecorFitsSystemWindows false), so without this
+ *     the header renders under the status bar (owner screenshot
+ *     1000202591_0_qqb7.jpg). The poster therefore starts one status
+ *     bar below the screen top, then its 36px padding.
+ *  3. No on-screen "Back" button (the gallery has none): system Back
+ *     still double-backs to exit in boot-login mode. This also removes
+ *     the double-tap exit path the owner hit on the Phase-5A Welcome
+ *     screen. The onBack parameter is kept (unused) so AccountUiHost
+ *     needs no change.
+ *  4. Error / busy lines are kept (functional, not depicted in the
+ *     static mock): error in the gallery red-text, status in muted.
+ *  5. Sex defaults to "male" (LoginUiState default) — the gallery
+ *     sample shows Male selected, so this matches with no change.
+ *  6. OTP hint reads "Code sent to <email> • Expires in 10 minutes"
+ *     (gallery wording; the 10-minute expiry is the gallery's claim,
+ *     not re-verified against the server here).
+ *  7. Verify stays disabled while failed/verifying or the code is
+ *     short (pre-existing rule, audit §3.1); disabled = 50% alpha.
+ *  8. The photo-ADDED state has no gallery equivalent (the mock only
+ *     shows the empty tile): it keeps "Photo added" + Remove, restyled.
+ */
+
+/** Hero Poster tokens (gallery :root), per theme. */
+private data class HeroPalette(
+    val pageBg: Color,
+    val field: Color,
+    val fieldBd: Color,
+    val text: Color,
+    val muted: Color,
+    val redText: Color,
+    val ok: Color,
+)
+
+private val HeroRed = Color(0xFFE8261C)
+
+private fun heroPalette(dark: Boolean): HeroPalette =
+    if (dark) {
+        HeroPalette(
+            pageBg = Color(0xFF0A0A0F),
+            field = Color(0xFF0A0A0F),
+            fieldBd = Color(0xFF26262F),
+            text = Color.White,
+            muted = Color(0xFFA7A7B3),
+            redText = Color(0xFFFF6B61),
+            ok = Color(0xFF4ADE80),
+        )
+    } else {
+        HeroPalette(
+            pageBg = Color(0xFFF2F3F5),
+            field = Color(0xFFF2F3F5),
+            fieldBd = Color(0xFFD1D5DB),
+            text = Color(0xFF14141C),
+            muted = Color(0xFF4B5563),
+            redText = Color(0xFFC81E14),
+            ok = Color(0xFF15803D),
+        )
+    }
+
+/** Gallery `.v-hero .poster`: gradient, 36/24/28 padding, centred. */
+@Composable
+private fun HeroPoster(pal: HeroPalette) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        0.0f to Color(0xFFFF5147),
+                        0.5f to HeroRed,
+                        1.0f to Color(0xFFB3000C),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                )
+            }
+            .padding(top = 36.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(R.drawable.ic_logo_mark),
+                contentDescription = "Zayn Play logo",
+                modifier = Modifier.size(96.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Zayn Play", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "ONE APPS EVERY UNIVERSE",
+                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = 3.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Text("Watch everything you love", color = Color.White, fontSize = 14.sp)
+        }
+    }
+}
+
+/** Gallery `.phone .pad`: 28px vertical, 24px sides. */
+@Composable
+private fun HeroPad(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 28.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
+    ) { content() }
+}
+
+/** Gallery `.ptitle`: 18px bold, margin-bottom 18px, centred. */
+@Composable
+private fun HeroTitle(text: String, pal: HeroPalette) {
+    Text(
+        text,
+        color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
+    )
+}
+
+/** Gallery `.btn`: red, 13px padding, 12px radius, 15px bold, margin-top 16px. */
+@Composable
+private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) HeroRed else HeroRed.copy(alpha = 0.5f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+}
+
+/** Gallery `.btn.ghost`: transparent, 1px field-border, card-text colour. */
+@Composable
+private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Transparent)
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+}
+
+/** Gallery `label.f` (13px bold, margin 14px 0 6px) + `input.f` (12/14px padding, 12px radius, 15px). */
+@Composable
+private fun HeroField(
+    pal: HeroPalette,
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    Text(
+        label,
+        color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp),
+    )
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        cursorBrush = SolidColor(pal.text),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(pal.field, RoundedCornerShape(12.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        decorationBox = { innerTextField ->
+            Box {
+                if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
+                innerTextField()
+            }
+        },
+    )
+}
+
+/** Gallery `.hint`: 12px, 18px line-height, muted, centred. */
+@Composable
+private fun HeroHint(pal: HeroPalette, text: String, top: androidx.compose.ui.unit.Dp = 12.dp, bottom: androidx.compose.ui.unit.Dp = 0.dp) {
+    Text(
+        text,
+        color = pal.muted, fontSize = 12.sp, lineHeight = 18.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = top, bottom = bottom),
+    )
+}
+
+/** Gallery `.switch`: 13px muted, margin-top 16px, centred; action in red-text bold. */
+@Composable
+private fun HeroSwitch(pal: HeroPalette, prefix: String, action: String, onActionClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(prefix, color = pal.muted, fontSize = 13.sp)
+        Text(
+            action,
+            color = pal.redText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable { onActionClick() },
+        )
+    }
+}
+
+/** Error line (not in the gallery mock — kept functional, gallery red-text). */
+@Composable
+private fun HeroErrorText(pal: HeroPalette, text: String) {
+    Text(
+        text,
+        color = pal.redText, fontSize = 14.sp, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 24.dp, end = 24.dp),
+    )
+}
+
+/** Status line (not in the gallery mock — kept functional, muted). */
+@Composable
+private fun HeroStatusText(pal: HeroPalette, text: String) {
+    Text(
+        text,
+        color = pal.muted, fontSize = 14.sp, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, start = 24.dp, end = 24.dp),
+    )
+}
+
+/** Gallery `.sex`: two options, 11px padding, 10px radius, 14px bold; selected = red bg + white text. */
+@Composable
+private fun HeroSexRow(pal: HeroPalette, sex: String, onSexChange: (String) -> Unit) {
+    Text(
+        "Sex",
+        color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HeroSexOption(pal, "Male", selected = sex == "male") { onSexChange("male") }
+        HeroSexOption(pal, "Female", selected = sex == "female") { onSexChange("female") }
+    }
+}
+
+@Composable
+private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) HeroRed else Color.Transparent)
+            .border(1.dp, if (selected) HeroRed else pal.fieldBd, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) Color.White else pal.text,
+            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+private fun Modifier.dashedCircleBorder(color: Color, strokeWidth: androidx.compose.ui.unit.Dp = 2.dp): Modifier =
+    this.drawBehind {
+        val w = strokeWidth.toPx()
+        drawCircle(
+            color = color,
+            radius = (size.minDimension - w) / 2f,
+            style = Stroke(width = w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)),
+        )
+    }
+
+/** Gallery `.photo`: 56px dashed circle tile + "Add photo [Optional]" + sub line. */
+@Composable
+private fun HeroPhotoTile(pal: HeroPalette, hasPhoto: Boolean, onAdd: () -> Unit, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .clickable(enabled = !hasPhoto, onClick = onAdd),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(56.dp).dashedCircleBorder(pal.fieldBd),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (hasPhoto) "✓" else "+", color = pal.muted, fontSize = 26.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (hasPhoto) "Photo added" else "Add photo",
+                    color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp,
+                )
+                if (!hasPhoto) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Optional",
+                        color = pal.ok, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .border(1.dp, pal.ok, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (hasPhoto) {
+                Text(
+                    "Remove",
+                    color = pal.redText, fontSize = 12.sp,
+                    modifier = Modifier.clickable { onRemove() },
+                )
+            } else {
+                Text("Add a photo or leave it empty", color = pal.muted, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Gallery `.otp`: 6 boxes, 8px gap, 12px padding, 22px bold, 10px radius.
+ * One BasicTextField drives the boxes (same otp.code state as before —
+ * setOtpCode still filters digits and takes 6); the inner text is
+ * invisible (alpha 0) and only the boxes render.
+ */
+@Composable
+private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) -> Unit) {
+    BasicTextField(
+        value = code,
+        onValueChange = onCodeChange,
+        singleLine = true,
+        textStyle = TextStyle(color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        cursorBrush = SolidColor(Color.Transparent),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        decorationBox = { innerTextField ->
+            Box {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (i in 0 until 6) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(pal.field, RoundedCornerShape(10.dp))
+                                .border(1.dp, pal.fieldBd, RoundedCornerShape(10.dp))
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                code.getOrNull(i)?.toString() ?: "",
+                                color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Box(modifier = Modifier.alpha(0f)) { innerTextField() }
+            }
+        },
+    )
+}
+
+/**
+ * (Phase 3) Login + Mobile OTP screens; (Phase 5A) the ONLY boot-time
+ * authentication interface — the legacy WebView auth overlay was
+ * removed and MainActivity shows this Login (Welcome mode) at boot for
+ * a signed-out user. Welcome / Login / Signup / OTP, OTP-only sign-in.
+ * No Guest anywhere; Google login REMOVED 2026-11-29.
  * The OTP code lives only in the OTP text-field state (audit §3.5).
+ * (Phase 5B) Restyled to gallery design #1 Hero Poster (see header).
+ * onBack is kept for signature stability — the gallery has no on-screen
+ * Back button; system Back still double-backs to exit in boot-login mode.
  */
 @Composable
 fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val state = vm.uiState.value.login
+    val hero = heroPalette(isSystemInDarkTheme())
     val scroll = rememberScrollState()
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(hero.pageBg)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
+        // vertically. The Box centres the scrollable column when it is
+        // shorter than the screen; when it is taller it fills the screen
+        // and scrolls from the top. Login/Signup stay top-aligned.
+        contentAlignment = if (state.mode == "welcome") Alignment.Center else Alignment.TopCenter,
     ) {
-        Text("Zayn Play", color = pal.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("Sign in with OTP", color = pal.muted, fontSize = 15.sp)
-        Spacer(Modifier.height(24.dp))
-        when (state.mode) {
-            "signup" -> SignupForm(pal, vm)
-            "login" -> LoginForm(pal, vm)
-            else -> {
-                AccountCard(pal) {
-                    Column {
-                        Text("Welcome", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Sign in to sync your settings, library and progress across devices.",
-                            color = pal.muted, fontSize = 14.sp,
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        AccountPrimaryButton(pal, "Log in") {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            HeroPoster(hero)
+            when (state.mode) {
+                "signup" -> SignupForm(hero, vm)
+                "login" -> LoginForm(hero, vm)
+                else -> {
+                    HeroPad {
+                        HeroTitle("Welcome to Zayn Play", hero)
+                        HeroPrimaryButton(hero, "Log in") {
                             vm.setLoginField(state.copy(mode = "login", error = null))
                         }
-                        Spacer(Modifier.height(10.dp))
-                        AccountSecondaryButton(pal, "Sign up") {
+                        HeroGhostButton(hero, "Sign up") {
                             vm.setLoginField(state.copy(mode = "signup", error = null))
                         }
+                        HeroHint(hero, "Log in takes you to the login screen.\nSign up creates a new account.")
                     }
                 }
             }
+            if (!state.error.isNullOrBlank()) HeroErrorText(hero, state.error)
+            if (state.busy) HeroStatusText(hero, "Sending code…")
         }
-        ErrorText(pal, state.error)
-        if (state.busy) StatusText(pal, "Sending code…")
-        Spacer(Modifier.height(16.dp))
-        TextButton(onClick = onBack) { Text("Back", color = pal.accentText) }
     }
 }
 
 @Composable
-private fun LoginForm(pal: AccountPalette, vm: AccountViewModel) {
+private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
     var email by remember(state.email) { mutableStateOf(state.email) }
-    AccountCard(pal) {
-        Column {
-            Text("Log in", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = email, onValueChange = { email = it },
-                label = { Text("Email") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(16.dp))
-            AccountPrimaryButton(pal, "Send OTP") {
-                if (!AccountStrings.validEmail(email.trim())) {
-                    vm.setLoginField(state.copy(error = "Please check the email address."))
-                    return@AccountPrimaryButton
-                }
-                vm.setLoginField(state.copy(email = email.trim(), error = null))
-                vm.requestOtp(email.trim(), "login", isSignup = false)
+    HeroPad {
+        HeroTitle("Welcome back", pal)
+        HeroField(
+            pal = pal,
+            label = "Email",
+            value = email,
+            onValueChange = { email = it },
+            placeholder = "you@example.com",
+            keyboardType = KeyboardType.Email,
+        )
+        HeroPrimaryButton(pal, "Log in") {
+            if (!AccountStrings.validEmail(email.trim())) {
+                vm.setLoginField(state.copy(error = "Please check the email address."))
+                return@HeroPrimaryButton
             }
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { vm.setLoginField(state.copy(mode = "signup", error = null)) }) {
-                Text("New here? Sign up", color = pal.accentText)
-            }
+            vm.setLoginField(state.copy(email = email.trim(), error = null))
+            vm.requestOtp(email.trim(), "login", isSignup = false)
+        }
+        HeroSwitch(pal, "New here? ", "Sign up") {
+            vm.setLoginField(state.copy(mode = "signup", error = null))
         }
     }
 }
 
 @Composable
-private fun SignupForm(pal: AccountPalette, vm: AccountViewModel) {
+private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
     var name by remember { mutableStateOf(state.name) }
     var email by remember { mutableStateOf(state.email) }
     var mobile by remember { mutableStateOf(state.mobile) }
     var dob by remember { mutableStateOf(state.dob) }
     var sex by remember { mutableStateOf(state.sex) }
-    AccountCard(pal) {
-        Column {
-            Text("Sign up", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = email, onValueChange = { email = it },
-                label = { Text("Email") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = mobile, onValueChange = { mobile = it },
-                label = { Text("Mobile number") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Sex: ", color = pal.text, fontSize = 15.sp)
-                TextButton(onClick = { sex = "male" }) {
-                    Text(if (sex == "male") "● Male" else "○ Male", color = pal.accentText)
-                }
-                TextButton(onClick = { sex = "female" }) {
-                    Text(if (sex == "female") "● Female" else "○ Female", color = pal.accentText)
-                }
+    HeroPad {
+        HeroTitle("Create your account", pal)
+        // (Phase 5A) Optional signup photo (the HTML signup panel had
+        // it first, top): staged in the ViewModel, persisted
+        // locally-only at OTP verify — never sent to the server.
+        HeroPhotoTile(
+            pal = pal,
+            hasPhoto = state.photo.isNotBlank(),
+            onAdd = { vm.requestSignupPhoto() },
+            onRemove = { vm.clearSignupPhoto() },
+        )
+        HeroField(pal, "Name", name, { name = it }, "Your name")
+        HeroField(
+            pal = pal,
+            label = "Email",
+            value = email,
+            onValueChange = { email = it },
+            placeholder = "you@example.com",
+            keyboardType = KeyboardType.Email,
+        )
+        HeroHint(pal, "OTP will verify this email", top = 6.dp)
+        HeroField(
+            pal = pal,
+            label = "Mobile number",
+            value = mobile,
+            onValueChange = { mobile = it },
+            placeholder = "+91 98765 43210",
+            keyboardType = KeyboardType.Phone,
+        )
+        HeroSexRow(pal, sex) { sex = it }
+        HeroField(
+            pal = pal,
+            label = "Date of birth",
+            value = dob,
+            onValueChange = { dob = it },
+            placeholder = "DD / MM / YYYY",
+            keyboardType = KeyboardType.Number,
+        )
+        HeroPrimaryButton(pal, "Send OTP") {
+            // Validation mirrors zpAuthSubmitSignup (HTML:6796-6815):
+            // name ≤100, mobile 7–15 digits, DOB DD/MM/YYYY→ISO.
+            if (name.trim().isBlank() || name.length > 100) {
+                vm.setLoginField(state.copy(error = "Please enter your name."))
+                return@HeroPrimaryButton
             }
-            OutlinedTextField(
-                value = dob, onValueChange = { dob = it },
-                label = { Text("Date of birth (DD/MM/YYYY)") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
+            if (!AccountStrings.validMobile(mobile.trim())) {
+                vm.setLoginField(state.copy(error = "Please enter a valid mobile number."))
+                return@HeroPrimaryButton
+            }
+            if (AccountStrings.dobToIso(dob).isBlank()) {
+                vm.setLoginField(state.copy(error = "Please enter a valid date of birth (DD / MM / YYYY)."))
+                return@HeroPrimaryButton
+            }
+            if (!AccountStrings.validEmail(email.trim())) {
+                vm.setLoginField(state.copy(error = "Please check the email address."))
+                return@HeroPrimaryButton
+            }
+            vm.setLoginField(
+                state.copy(name = name.trim(), email = email.trim(), mobile = mobile.trim(), dob = dob.trim(), sex = sex, error = null),
             )
-            Spacer(Modifier.height(16.dp))
-            AccountPrimaryButton(pal, "Send OTP") {
-                // Validation mirrors zpAuthSubmitSignup (HTML:6796-6815):
-                // name ≤100, mobile 7–15 digits, DOB DD/MM/YYYY→ISO.
-                if (name.trim().isBlank() || name.length > 100) {
-                    vm.setLoginField(state.copy(error = "Please enter your name."))
-                    return@AccountPrimaryButton
-                }
-                if (!AccountStrings.validMobile(mobile.trim())) {
-                    vm.setLoginField(state.copy(error = "Please enter a valid mobile number."))
-                    return@AccountPrimaryButton
-                }
-                if (AccountStrings.dobToIso(dob).isBlank()) {
-                    vm.setLoginField(state.copy(error = "Please enter a valid date of birth (DD / MM / YYYY)."))
-                    return@AccountPrimaryButton
-                }
-                if (!AccountStrings.validEmail(email.trim())) {
-                    vm.setLoginField(state.copy(error = "Please check the email address."))
-                    return@AccountPrimaryButton
-                }
-                vm.setLoginField(
-                    state.copy(name = name.trim(), email = email.trim(), mobile = mobile.trim(), dob = dob.trim(), sex = sex, error = null),
-                )
-                vm.requestOtp(email.trim(), "signup", isSignup = true)
-            }
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { vm.setLoginField(state.copy(mode = "login", error = null)) }) {
-                Text("Already have an account? Log in", color = pal.accentText)
-            }
+            vm.requestOtp(email.trim(), "signup", isSignup = true)
+        }
+        HeroSwitch(pal, "Already have an account? ", "Log in") {
+            vm.setLoginField(state.copy(mode = "login", error = null))
         }
     }
 }
@@ -185,40 +623,35 @@ private fun SignupForm(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val otp = vm.uiState.value.otp
+    val hero = heroPalette(isSystemInDarkTheme())
     val scroll = rememberScrollState()
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(hero.pageBg)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Text("Enter OTP", color = pal.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text("A 6-digit code was sent to ${otp.email}", color = pal.muted, fontSize = 14.sp)
-        Spacer(Modifier.height(24.dp))
-        AccountCard(pal) {
-            Column {
-                OutlinedTextField(
-                    value = otp.code,
-                    onValueChange = { vm.setOtpCode(it) },
-                    label = { Text("6-digit code") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                if (otp.sending) StatusText(pal, "Sending code…")
-                if (otp.sent) StatusText(pal, "Code sent — check your email (also check spam).")
-                ErrorText(pal, otp.error)
-                Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            HeroPoster(hero)
+            HeroPad {
+                HeroTitle("Enter verification code", hero)
+                HeroHint(hero, "Code sent to ${otp.email} • Expires in 10 minutes", top = 0.dp, bottom = 4.dp)
+                HeroOtpBoxes(hero, otp.code) { vm.setOtpCode(it) }
+                if (otp.sending) HeroStatusText(hero, "Sending code…")
+                if (otp.sent) HeroStatusText(hero, "Code sent — check your email (also check spam).")
+                if (!otp.error.isNullOrBlank()) HeroErrorText(hero, otp.error)
                 // Verify is disabled on failed (audit §3.1) — the user must request again.
-                AccountPrimaryButton(
-                    pal, if (otp.verifying) "Verifying…" else "Verify",
+                HeroPrimaryButton(
+                    hero, if (otp.verifying) "Verifying…" else "Verify",
                     enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
                 ) { vm.verifyOtp() }
-                Spacer(Modifier.height(10.dp))
-                AccountSecondaryButton(pal, "Resend code") { vm.resendOtp() }
+                HeroSwitch(hero, "Did not get the code? ", "Resend code") { vm.resendOtp() }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        TextButton(onClick = onBack) { Text("Back", color = pal.accentText) }
     }
 }

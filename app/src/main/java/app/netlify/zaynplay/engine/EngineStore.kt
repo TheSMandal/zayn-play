@@ -45,6 +45,11 @@ class EngineStore(private val context: Context) : HomeSettings {
         private const val KEY_PROV_HEALTH = "zayn/provHealth"
         private const val KEY_PROV_HEALTH_DETAIL = "zayn/provHealthDetail"
         private const val KEY_MIGRATED = "zayn/migrated"
+        /** Last-known MainAPI names per plugin ("<repoId>|<internalName>" ->
+            ["Netflix", ...]), remembered while loaded. Deliberately NOT
+            a setting: it is engine bookkeeping, not user configuration,
+            so it stays out of SETTING_DEFAULTS / the settings UI. */
+        private const val KEY_PROVIDER_API_NAMES = "zayn/providerApiNames"
 
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
@@ -86,7 +91,7 @@ class EngineStore(private val context: Context) : HomeSettings {
          * falls back silently: the key is no longer in the schema, so
          * settingsSet rejects it as unknown_setting, settingsSnapshot
          * never reports it, and no code reads it — no migration needed.
-         * ADDED keys: profileName, profileBg (setup profile, P17-25),
+         * ADDED keys: profileName, profileBg (profile, P17-25),
          * primaryColor (was localStorage-only, P16-09), lastBackup +
          * benene (were in-memory only, F-7/F-8).
          */
@@ -157,12 +162,12 @@ class EngineStore(private val context: Context) : HomeSettings {
             // DoH failure no longer breaks downloads — the v0.2.2
             // reason for the old system default no longer applies.
             "dns" to "cloudflare",
-            // (v1.0.18 P17-25) Setup profile, persisted (was in-memory).
+            // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
             // (v2.1.1) Profile photo, persisted as a downscaled JPEG
-            // data URL (max ~256px, written by the setup/profile editor).
-            // Without a key the setup upload was in-memory only and the
+            // data URL (max ~256px, written by the profile editor).
+            // Without a key the profile upload was in-memory only and the
             // photo was lost on finish — the V2.1.1 profile fix.
             "profilePhoto" to "",
             // (v1.0.18 P16-09) Primary colour, persisted (was
@@ -194,6 +199,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
             "jsdelivrProxy" to false,
+            // (repo-fix-2 §9) Old→new repo-id map from the identity
+            // migration, {"oldRepoId": "newRepoId"}. The JS side reads
+            // it via settingsGet at boot and rewrites its saved
+            // 'zayn-provider' key (and FEED_MEM keys) from the old id
+            // to the canonical id, so Home does not fall back to the
+            // first sorted provider after a migration re-keys a repo
+            // (E3). Written only by migrateRepoIdentity; never shown.
+            "repoIdRemap" to JSONObject(),
             // (Phase 1 native Home) Opt-in flag for the Compose Home screen.
             // Default FALSE: the working WebView Home stays the default for
             // every install. No Settings row in Phase 1; flipped only by an
@@ -340,6 +353,8 @@ class EngineStore(private val context: Context) : HomeSettings {
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
             "providerPin" to { v -> v is JSONObject },
+            // (repo-fix-2 §9) repoIdRemap is an object of old→new id strings.
+            "repoIdRemap" to { v -> v is JSONObject },
             "jsdelivrProxy" to { v -> isBool(v) },
             // (Phase 1 native Home) composeHome is a plain boolean flag.
             "composeHome" to { v -> isBool(v) },
@@ -442,7 +457,8 @@ class EngineStore(private val context: Context) : HomeSettings {
     /**
      * Validate + persist one setting.
      * @return null on success, else an error code from the bridge set:
-     *   "unknown_setting" | "invalid_value".
+     *   "unknown_setting" | "invalid_value" | "write_failed" (the
+     *   DataStore write did not land — W8-W1, do not report success).
      */
     /**
      * (v1.0.18 P16-04) Validate without writing, so backup import can
@@ -459,7 +475,13 @@ class EngineStore(private val context: Context) : HomeSettings {
     fun setSetting(key: String, value: Any?): String? {
         validateSetting(key, value)?.let { return it }
         val wrapped = JSONObject().put("v", value).toString()
-        prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)
+        // (whole-app audit W8-W1) A failed DataStore write must NOT
+        // report success: setWrapper returns false and already rolled
+        // the cache back. The bridge maps any other code to
+        // err("unknown", "Could not save <key>"), so the failure is
+        // surfaced to the caller instead of silently reverting on the
+        // next launch.
+        if (!prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)) return "write_failed"
         // The theme has ONE derived cache for the pre-onCreate splash
         // read (ThemePrefs, file `zaynplay`): mirror the source value
         // into it here, the single writer. The DataStore value is the
@@ -474,7 +496,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         return null
     }
 
-    /** Reset every setting to its schema default (redo-setup). The
+    /** Reset every setting to its schema default (settings reset). The
         provider maps, library, progress and downloads are untouched —
         a settings reset must never wipe the user's data. */
     fun resetSettingsToDefaults(): Int {
@@ -560,6 +582,60 @@ class EngineStore(private val context: Context) : HomeSettings {
         upsertProviderField(repoId, providerName) { it.copy(autoOff = autoOff) }
     }
 
+    /** (repo-fix-2 OFF-2 closure) Delete one provider row
+        ("<repoId>|<name>"). The ON-expansion sites use this instead of
+        writing the plugin-name row false: a present row with on=false
+        is then unambiguously an explicit OFF written while the plugin
+        was unloaded (see ZaynEngine.providerEntries), so the re-read
+        mirror can force the plugin's per-API rows OFF when it loads
+        again without ever touching a plugin whose ON state was just
+        expanded. The single-row DELETE already exists in the DAO
+        (ProviderDao.delete); this only exposes it through the store. */
+    fun deleteProviderRow(repoId: String, providerName: String) {
+        synchronized(mapLock) {
+            ZaynDatabase.get(context).providerDao().delete("$repoId|$providerName")
+        }
+    }
+
+    /** (repo-fix-2 OFF-2 closure) Last-known MainAPI names for one
+        plugin, remembered while it was loaded. The manifest /
+        last-good wrappers carry no per-API names (SitePlugin has no
+        such field — verified against the live plugins.json), so an OFF
+        on a collapsed (unloaded) row can only resolve its per-API
+        rows from this map. Empty when the plugin never loaded under
+        this build — the providerEntries mirror is the backstop then. */
+    fun providerApiNames(repoId: String, internalName: String): List<String> {
+        val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return emptyList()
+        return try {
+            val arr = JSONObject(raw).optJSONArray("$repoId|$internalName") ?: return emptyList()
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Remember a plugin's MainAPI names (call while it is loaded).
+        No-op when the stored names already match, so the frequent
+        providerEntries re-reads do not rewrite prefs every time. */
+    fun rememberProviderApiNames(repoId: String, internalName: String, apiNames: List<String>) {
+        if (apiNames.isEmpty()) return
+        val key = "$repoId|$internalName"
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES)
+            val obj = try {
+                if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            val current = obj.optJSONArray(key)?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            if (current.toSet() == apiNames.toSet()) return
+            obj.put(key, JSONArray(apiNames))
+            prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+        }
+    }
+
     /** Last health probe result for a provider ("ok" / "fail"), or null. */
     fun providerHealth(repoId: String, providerName: String): String? =
         providerRow(repoId, providerName)?.health
@@ -623,6 +699,139 @@ class EngineStore(private val context: Context) : HomeSettings {
     /** Drop all provider state for one repo (called on repoRemove). */
     fun clearRepoState(repoId: String) {
         room.deleteProvidersForRepo(repoId)
+    }
+
+    /** (repo fix §4) Re-key every provider row of one repo id onto
+     * another (identity migration): rows for a dropped duplicate
+     * spelling move to the canonical id. Merge when the target row
+     * already exists — ON / autoOff survive if either spelling had
+     * them; health keeps the target's value, falling back to the
+     * dropped row's. The embedded repoId inside healthDetail JSON is
+     * rewritten too. Idempotent: re-running finds no rows under the
+     * old id and does nothing. Only folds rows whose canonical URLs
+     * are identical — a repo that is genuinely present is never
+     * touched (its id differs, so its rows do not match the prefix). */
+    fun rekeyProviderRows(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val rows = room.providerRows().filter { it.key.startsWith("$oldRepoId|") }
+            for (old in rows) {
+                val name = old.key.substringAfter("|")
+                val newKey = "$newRepoId|$name"
+                val cur = room.providerRow(newKey)
+                val merged = if (cur == null) {
+                    old.copy(key = newKey, healthDetail = rekeyHealthDetailRepo(old.healthDetail, newRepoId))
+                } else {
+                    cur.copy(
+                        on = cur.on || old.on,
+                        autoOff = cur.autoOff || old.autoOff,
+                        health = cur.health ?: old.health,
+                        healthDetail = rekeyHealthDetailRepo(
+                            if (cur.healthDetail.isNotBlank()) cur.healthDetail else old.healthDetail,
+                            newRepoId,
+                        ),
+                        updatedAt = maxOf(cur.updatedAt, old.updatedAt),
+                    )
+                }
+                room.upsertProvider(merged)
+            }
+            room.deleteProvidersForRepo(oldRepoId)
+        }
+    }
+
+    private fun rekeyHealthDetailRepo(raw: String, newRepoId: String): String {
+        if (raw.isBlank()) return raw
+        return try {
+            val j = JSONObject(raw)
+            if (j.has("repoId")) j.put("repoId", newRepoId)
+            j.toString()
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
+    /** (whole-app audit W8-W10) Re-key custom-site rows of one repo id
+     * onto another (identity migration): cloned sites are keyed
+     * "<repoId>|<siteName>", so a fold that only re-keys provider rows
+     * orphans them — the site vanishes from its provider. Same shape
+     * as rekeyProviderRows: move the row when the canonical id has no
+     * site of that name; when it already does, keep the canonical row
+     * and drop the duplicate-spelling one. Idempotent: a re-run finds
+     * no rows under the old id. Called from migrateRepoIdentity's fold
+     * loop (ZaynEngine.kt) next to rekeyProviderRows — see the
+     * coordinator's patch note, this file only owns the helper. */
+    fun rekeyCustomSites(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val rows = room.customSitesMap()
+            var changed = false
+            val out = JSONObject()
+            // Pass 1: keep every row that is not under the dropped id.
+            var keys = rows.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) out.put(k, rows.opt(k))
+            }
+            // Pass 2: move dropped-id rows onto the canonical id,
+            // unless the canonical id already has that site.
+            keys = rows.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) continue
+                changed = true
+                val newKey = "$newRepoId|" + k.substringAfter("|")
+                if (!out.has(newKey)) out.put(newKey, rows.opt(k))
+            }
+            if (changed) room.setCustomSites(out)
+        }
+    }
+
+    /** (whole-app audit W8-W11) Re-key the providerApiNames map
+     * ("<repoId>|<internalName>" -> [names]) from a dropped duplicate
+     * id to the canonical id. Without it the OFF-2 per-API mirror
+     * loses its names map for the folded repo and falls back to the
+     * providerEntries re-read. When both spellings have names for the
+     * same plugin, the lists merge (deduped, canonical first).
+     * Idempotent: a re-run finds no keys under the old id. Called
+     * from migrateRepoIdentity's fold loop (ZaynEngine.kt) next to
+     * rekeyProviderRows — see the coordinator's patch note. */
+    fun rekeyProviderApiNames(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return
+            val obj = try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                return
+            }
+            var changed = false
+            val out = JSONObject()
+            // Pass 1: keep every entry that is not under the dropped id.
+            var keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) out.put(k, obj.opt(k))
+            }
+            // Pass 2: merge dropped-id entries into their canonical keys.
+            keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) continue
+                changed = true
+                val newKey = "$newRepoId|" + k.substringAfter("|")
+                val merged = JSONArray()
+                val seen = mutableSetOf<String>()
+                for (arr in listOf(out.optJSONArray(newKey), obj.optJSONArray(k))) {
+                    if (arr == null) continue
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optString(i)
+                        if (n.isNotBlank() && seen.add(n)) merged.put(n)
+                    }
+                }
+                out.put(newKey, merged)
+            }
+            if (changed) prefs.setWrapper(KEY_PROVIDER_API_NAMES, out.toString())
+        }
     }
 
     // ---- Phase C: JSON-object maps (library / progress / downloads /

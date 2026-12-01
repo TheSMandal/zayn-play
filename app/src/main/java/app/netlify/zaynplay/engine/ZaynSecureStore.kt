@@ -63,8 +63,23 @@ class ZaynSecureStore(context: Context) {
         }
     }
 
-    fun putAccount(provider: String, entry: JSONObject) {
-        prefs?.edit()?.putString(provider, entry.toString())?.apply()
+    /** @return true when the entry reached the encrypted store's disk.
+     * (whole-app audit W8-W2) The cloud token write is SYNCHRONOUS
+     * (commit) — captureToken's read-back then proves durability, not
+     * just the in-memory map: with the old async apply(), a process
+     * death before the flush landed signed the user out despite the
+     * verified sign-in. Other providers keep apply() (their writes are
+     * not durability-gated); a failed commit is logged so it is
+     * visible instead of silent. */
+    fun putAccount(provider: String, entry: JSONObject): Boolean {
+        val editor = prefs?.edit()?.putString(provider, entry.toString()) ?: return false
+        if (provider == "cloud") {
+            val ok = editor.commit()
+            if (!ok) EngineLogger.log("store", "secure: commit failed for $provider")
+            return ok
+        }
+        editor.apply()
+        return true
     }
 
     fun removeAccount(provider: String) {

@@ -73,29 +73,47 @@ class ZaynPrefsStore private constructor(private val context: Context) {
 
     fun getWrapper(fullKey: String): String? = cache[fullKey]
 
-    fun setWrapper(fullKey: String, wrapper: String) {
+    /** @return true when the value reached the DataStore file.
+     * (whole-app audit W8-W1) The old shape wrote the cache first and
+     * swallowed a disk failure inside try/catch while returning
+     * normally — callers (EngineStore.setSetting) then reported
+     * success for a write that reverts on next launch. A failed disk
+     * write now ALSO rolls the cache back to its previous value, so
+     * the in-memory state never claims "saved" for a value the disk
+     * does not hold, and returns false so the caller can surface it. */
+    fun setWrapper(fullKey: String, wrapper: String): Boolean {
+        val previous = cache[fullKey]
         cache[fullKey] = wrapper
-        try {
+        return try {
             runBlocking {
                 dataStore.edit { prefs ->
                     prefs[stringPreferencesKey(fullKey)] = wrapper
                 }
             }
+            true
         } catch (e: Exception) {
+            if (previous == null) cache.remove(fullKey) else cache[fullKey] = previous
             EngineLogger.log("store", "prefs: write failed for $fullKey: ${e.message}")
+            false
         }
     }
 
-    fun removeWrapper(fullKey: String) {
+    /** @return true when the removal reached the DataStore file. Same
+     * cache-rollback rule as setWrapper (W8-W1). */
+    fun removeWrapper(fullKey: String): Boolean {
+        val previous = cache[fullKey]
         cache.remove(fullKey)
-        try {
+        return try {
             runBlocking {
                 dataStore.edit { prefs ->
                     prefs.remove(stringPreferencesKey(fullKey))
                 }
             }
+            true
         } catch (e: Exception) {
+            if (previous != null) cache[fullKey] = previous
             EngineLogger.log("store", "prefs: remove failed for $fullKey: ${e.message}")
+            false
         }
     }
 

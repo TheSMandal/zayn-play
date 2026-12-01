@@ -74,6 +74,29 @@ object ZaynCrashHandler {
         }
     }
 
+    /** (whole-app audit W8-W12) Read the latest crash report for the
+     * in-app surface (Settings → Log / About): the file the handler
+     * writes was never read by anything in this build, so the 1-second
+     * exit had no in-app evidence path. Returns the report text,
+     * bounded to the first [maxBytes] bytes (the header lines —
+     * stackHash, app version, time, exception — plus the top of the
+     * trace are the useful part; the file itself is capped at 64 KB),
+     * or null when there is no report. The dispatch case is
+     * `crashReport` in ZaynEngine.call (see the coordinator's patch
+     * note): `{ok:true, text}` here, `{ok:false, code:
+     * "no_crash_report"}` when this returns null. */
+    fun readLatestReport(context: Context, maxBytes: Int = 8 * 1024): String? {
+        return try {
+            val file = File(context.applicationContext.cacheDir, "crashes/latest-crash.txt")
+            if (!file.exists()) return null
+            val bytes = file.readBytes()
+            val head = if (bytes.size > maxBytes) bytes.copyOf(maxBytes) else bytes
+            String(head, Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun stackHash(throwable: Throwable): String {
         val frames = throwable.stackTrace.take(5)
             .joinToString("\n") { "${it.className}.${it.methodName}:${it.lineNumber}" }

@@ -19,8 +19,13 @@ import org.json.JSONObject
  * (Kotlin String.hashCode — the JVM Java hash. The same call in this
  * file therefore produces the same id for the same url + apiName.)
  *
- * Library statuses: watching | plantowatch | completed | onhold |
- * dropped (upstream WatchType names, lower-cased for the bridge).
+ * Library statuses: watching | plantowatch | completed | added
+ * (upstream WatchType names, lower-cased for the bridge; 'added' is
+ * the generic long-press "Add to library" status, distinct from the
+ * explicit Plan-to-Watch 'plantowatch'). 'onhold' / 'dropped' were
+ * removed 2026-12-01 (user decision): no UI writes them any more and
+ * STATUSES rejects them, but rows stored with those statuses before
+ * the removal still read back through library() and render under All.
  * (v1.0.14 G1) Resume positions are keyed by CONTENT, not by title:
  * progressKey(url, providerName, ep) = bookmarkId(url, providerName)
  * (+ "#ep:<n>" for episodes). Title-keyed storage leaked across
@@ -39,7 +44,7 @@ class ZaynLibrary(private val store: EngineStore) {
             return url.replace(mainUrl, "").replace("/", "").hashCode()
         }
 
-        val STATUSES = setOf("watching", "plantowatch", "completed", "onhold", "dropped")
+        val STATUSES = setOf("watching", "plantowatch", "completed", "added")
     }
 
     fun library(): JSONObject {
@@ -119,6 +124,15 @@ class ZaynLibrary(private val store: EngineStore) {
      * id), and from the play-start auto-add (watching — v1.0.21 ITEM 8
      * REVERSAL of P11-01 "Playing a title never adds it", per Samim
      * 2026-11-28: watched -> Watching, finished -> Completed).
+     *
+     * Return contract (fix-combined, library-tabs §3): success returns
+     * {"status": <clean status>, "id": <effective id actually stored>}.
+     * The id is the collision-suffixed "<id>-<hash>" when a bookmark-id
+     * collision forced a suffix, otherwise the plain bookmark id. The
+     * bridge (ZaynEngine.librarySet) passes this object through to JS
+     * unchanged, so JS can store the effective id in LIB_IDS. Failure
+     * (blank url / unknown status) returns {"status": null} with no id;
+     * remove returns {"status": null, "id": <id actually removed>}.
      */
     fun librarySet(
         url: String,
@@ -133,8 +147,11 @@ class ZaynLibrary(private val store: EngineStore) {
         if (url.isBlank()) return JSONObject().put("status", JSONObject.NULL)
         var id = bookmarkId(url, providerName).toString()
         if (status == "remove") {
-            store.removeMapEntry(EngineStore.KEY_LIBRARY, id)
-            return JSONObject().put("status", JSONObject.NULL)
+            // (fix-combined) A collision-suffixed row is unreachable by
+            // the plain id — resolve it first so remove actually removes.
+            val target = resolveStoredId(id) ?: id
+            store.removeMapEntry(EngineStore.KEY_LIBRARY, target)
+            return JSONObject().put("status", JSONObject.NULL).put("id", target)
         }
         val clean = status.lowercase()
         if (clean !in STATUSES) return JSONObject().put("status", JSONObject.NULL)
@@ -164,38 +181,58 @@ class ZaynLibrary(private val store: EngineStore) {
             .put("addedAt", kept?.optLong("addedAt", now) ?: now)
             .put("updatedAt", now)
         store.putMapEntry(EngineStore.KEY_LIBRARY, id, entry)
-        return JSONObject().put("status", clean)
+        return JSONObject().put("status", clean).put("id", id)
+    }
+
+    /**
+     * (fix-combined, library-tabs §3) Resolve the stored library key
+     * for a plain bookmark id. Exact match wins; otherwise fall back to
+     * a collision-suffixed key "<id>-<hash>" (v1.0.16 P11-04), so a set
+     * by plain id reaches a suffixed row instead of silently no-oping.
+     * With several suffixed variants the most recently updated wins —
+     * a plain id alone cannot disambiguate them. Returns null when no
+     * row exists under the plain id or any suffixed variant.
+     */
+    private fun resolveStoredId(id: String): String? {
+        val map = store.readJsonMap(EngineStore.KEY_LIBRARY)
+        if (map.has(id)) return id
+        val prefix = "$id-"
+        var best: String? = null
+        var bestUpdated = Long.MIN_VALUE
+        val keys = map.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (!k.startsWith(prefix)) continue
+            val updated = map.optJSONObject(k)?.optLong("updatedAt", 0) ?: 0
+            if (best == null || updated >= bestUpdated) {
+                best = k
+                bestUpdated = updated
+            }
+        }
+        return best
     }
 
     /** (v0.2.11) C-16: set a library entry's status by bookmark id —
-        the playback-end call carries the id only, no URL. */
+        the playback-end call carries the id only, no URL. A plain id
+        also reaches a collision-suffixed row via resolveStoredId
+        (fix-combined); the returned "id" is the stored key actually
+        written, so JS learns the effective id. */
     fun librarySetById(id: String, status: String): JSONObject {
         if (status.lowercase() == "remove") {
-            store.removeMapEntry(EngineStore.KEY_LIBRARY, id)
-            return JSONObject().put("status", JSONObject.NULL)
+            val target = resolveStoredId(id) ?: id
+            store.removeMapEntry(EngineStore.KEY_LIBRARY, target)
+            return JSONObject().put("status", JSONObject.NULL).put("id", target)
         }
         val clean = status.lowercase()
         if (clean !in STATUSES) return JSONObject().put("status", JSONObject.NULL)
-        val entry = store.mapEntry(EngineStore.KEY_LIBRARY, id)
+        val target = resolveStoredId(id)
+            ?: return JSONObject().put("status", JSONObject.NULL)
+        val entry = store.mapEntry(EngineStore.KEY_LIBRARY, target)
             ?: return JSONObject().put("status", JSONObject.NULL)
         entry.put("status", clean)
         entry.put("updatedAt", System.currentTimeMillis())
-        store.putMapEntry(EngineStore.KEY_LIBRARY, id, entry)
-        return JSONObject().put("status", clean)
-    }
-
-    /** Mark completed when playback ends near the end. Only marks an
-        entry already in the library — never creates one. (Since
-        v1.0.21 ITEM 8 the play-start auto-add normally creates the
-        entry first, so this guard rarely bites; it still guards the
-        case where the auto-add write failed.) */
-    fun markCompleted(url: String, providerName: String) {
-        if (url.isBlank()) return
-        val id = bookmarkId(url, providerName).toString()
-        val entry = store.mapEntry(EngineStore.KEY_LIBRARY, id) ?: return
-        entry.put("status", "completed")
-        entry.put("updatedAt", System.currentTimeMillis())
-        store.putMapEntry(EngineStore.KEY_LIBRARY, id, entry)
+        store.putMapEntry(EngineStore.KEY_LIBRARY, target, entry)
+        return JSONObject().put("status", clean).put("id", target)
     }
 
     /**

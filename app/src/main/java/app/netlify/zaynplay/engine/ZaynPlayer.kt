@@ -90,6 +90,17 @@ class ZaynPlayer(
     // hasActiveMedia() (bridge IO thread) — it must be volatile.
     @Volatile private var player: ExoPlayer? = null
     private var textureView: TextureView? = null
+    /** (repo-fix-2 stale frame) True while the current play has not yet
+     *  rendered a frame. A TextureView keeps the previous title's last
+     *  frame after stop(), so the surface must stay hidden until THIS
+     *  stream's first frame. Armed at stop + at play start, cleared in
+     *  onRenderedFirstFrame. MainActivity consults it before showing
+     *  the surface, so the hole never opens onto the old frame.
+     *  Main-thread only: written in the posted play/stop blocks and
+     *  the player listener, read from MainActivity's main-thread
+     *  stage code. */
+    var awaitingFirstFrame = false
+        private set
     private var cache: SimpleCache? = null
     // (v1.0.28 E-F2) SimpleCache built once off-main: warmCache()
     // (called from playActive, on the bridge IO thread) builds it on
@@ -607,6 +618,12 @@ class ZaynPlayer(
             // frame; that proves decoding, NOT display (see the comment
             // above onRenderedFirstFrame).
             diag("L8", "First Frame Decoded", "decoded-not-displayed")
+            // (repo-fix-2 stale frame) This IS the new stream's first
+            // frame: the hole may open now — clear the gate and show the
+            // surface before emitting, so MainActivity's forward + stage
+            // re-report see the surface already visible.
+            awaitingFirstFrame = false
+            textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
         }
 
@@ -1009,6 +1026,15 @@ class ZaynPlayer(
         // on the main thread. Fixed names, max 2 files, no accumulation.
         val prewrittenSubtitleFile = if (subtitleText != null) writeSubtitleFile(subtitleText) else null
         mainHandler.post {
+            // (repo-fix-2 stale frame) Arm the gate + hide the surface for
+            // the new play: the TextureView still holds the previous
+            // title's last frame, and it must stay hidden until THIS
+            // stream's first frame (cleared in onRenderedFirstFrame).
+            // INVISIBLE keeps the view attached + laid out, so the
+            // SurfaceTexture still exists and the prepare gate below
+            // still sees a valid surface; only the compositing is off.
+            awaitingFirstFrame = true
+            textureView?.visibility = View.INVISIBLE
             // (v1.0.4) A changed Buffering level rebuilds the player here
             // (LoadControl is build-time); the new play starts fresh
             // anyway, so nothing in progress is disturbed.
@@ -1120,9 +1146,13 @@ class ZaynPlayer(
             if (preferredAudioLang != null) tspBuilder.setPreferredAudioLanguage(preferredAudioLang)
             if (capH > 0) tspBuilder.setMaxVideoSize(Int.MAX_VALUE, capH)
             p.trackSelectionParameters = tspBuilder.build()
-            // (v1.0.9) Belt-and-braces: make the framework create the
-            // SurfaceTexture promptly, before prepare.
-            textureView?.visibility = View.VISIBLE
+            // (repo-fix-2 stale frame) NO View.VISIBLE here: the surface
+            // stays INVISIBLE (armed above) until this stream's first
+            // frame clears the gate in onRenderedFirstFrame — showing it
+            // now would expose the previous title's last frame. The old
+            // belt-and-braces VISIBLE (v1.0.9, "create the SurfaceTexture
+            // promptly") is unnecessary: INVISIBLE keeps the view attached,
+            // so the SurfaceTexture already exists.
             // (v1.0.12 §3) Prepare gate: wait (bounded — poll every 100 ms,
             // up to 1500 ms) for a valid, non-degenerate SurfaceTexture,
             // then prepare REGARDLESS and log whether the gate passed.
@@ -1695,6 +1725,13 @@ class ZaynPlayer(
                 player?.stop()
                 player?.clearMediaItems()
             } catch (e: Exception) { }
+            // (repo-fix-2 stale frame) The TextureView still holds this
+            // title's last frame after stop(): hide it at once and arm
+            // the gate, so no later stage-open can re-expose it before
+            // the NEXT play's first frame. The stage-close (GONE) still
+            // follows from the page; INVISIBLE only covers the gap.
+            awaitingFirstFrame = true
+            textureView?.visibility = View.INVISIBLE
         }
     }
 

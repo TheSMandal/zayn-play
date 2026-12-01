@@ -57,12 +57,9 @@ class ZaynAccounts(private val store: EngineStore) {
         return null // key absent -> caller returns the plain not-available error
     }
 
-    fun loginComplete(provider: String, redirectUrl: String, payload: String?): JSONObject {
-        // No login flow can complete without a key; a redirect arriving
-        // here anyway is a plain failure, never a crash.
-        EngineLogger.log("accounts", "loginComplete $provider ignored (no key)")
-        return JSONObject().put("loggedIn", false)
-    }
+    // (audit P2 #50 / W7-14) loginComplete deleted with its dispatch
+    // case: it always returned loggedIn:false and the shipped page
+    // never called it — no login flow can complete without a key.
 
     fun logout(provider: String): JSONObject {
         store.removeAccount(provider)

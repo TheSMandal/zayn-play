@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
+import okhttp3.Dispatcher
 import okhttp3.Headers
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.OkHttpClient
@@ -38,6 +39,12 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     val baseClient = OkHttpClient.Builder()
         .followRedirects(true)
         .followSslRedirects(true)
+        // (combined fix) OkHttp's default Dispatcher caps 5 requests per
+        // host — the real bottleneck behind the JS enrichment concurrency
+        // of 8: 32 cards took ~7 sequential waves natively, not 4. 16
+        // covers the JS 8 plus the type-correction pass and other
+        // traffic on the same host. Total cap stays the 64 default.
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .apply {
             if (ignoreSSL) {
                 ignoreAllSSLErrors()

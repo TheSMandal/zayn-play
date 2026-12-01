@@ -15,7 +15,8 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper
  * persisted preference is real: it is stored in the host DataStore
  * under upstream's own key, exactly as upstream's getter/setter do.
  * The class itself is a plain class here (upstream extends IPlayer,
- * which is not vendored) — no plugin instantiates it or calls any
+ * which is vendored since fix-audit but has no live implementation
+ * in this app) — no plugin instantiates it or calls any
  * instance member.
  */
 class CS3IPlayer {

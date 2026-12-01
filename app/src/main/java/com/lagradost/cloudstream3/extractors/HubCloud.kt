@@ -11,9 +11,19 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import io.ktor.http.Url
 
-class HubCloud : ExtractorApi() {
+/**
+ * (audit W10 HubCloud) The old `mainUrl = "https://hubcloud.*"`
+ * could never prefix-match — the `*` is literal — so HubCloud
+ * resolved only via loadExtractor's Levenshtein fallback (ratio 94).
+ * The base now carries one concrete mirror and each further mirror
+ * is its own registered extractor (the Dood-family pattern). The
+ * three domains are the ones the whole-app audit exercised
+ * (hubcloud.io / .one / .lol); HubCloud rotates mirrors, so any
+ * other TLD still resolves through the unchanged fuzzy fallback.
+ */
+open class HubCloud : ExtractorApi() {
     override val name = "Hub-Cloud"
-    override val mainUrl = "https://hubcloud.*"
+    override val mainUrl = "https://hubcloud.io"
     override val requiresReferer = false
 
     override suspend fun getUrl(
@@ -206,4 +216,17 @@ class HubCloud : ExtractorApi() {
             parts.takeLast(3).joinToString(".")
         }
     }
+}
+
+/** (audit W10 HubCloud) Concrete HubCloud mirrors, one registered
+ * extractor each (same pattern as the Dood-family aliases above).
+ * Only mainUrl differs — the handler, name and getUrl are inherited
+ * unchanged, and the URL handling is host-agnostic (base URL is
+ * derived from the real URL at runtime). */
+class HubCloudOne : HubCloud() {
+    override val mainUrl = "https://hubcloud.one"
+}
+
+class HubCloudLol : HubCloud() {
+    override val mainUrl = "https://hubcloud.lol"
 }

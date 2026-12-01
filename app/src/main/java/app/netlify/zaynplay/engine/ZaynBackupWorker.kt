@@ -17,7 +17,14 @@ import java.util.concurrent.TimeUnit
  * scheduled backup is byte-identical to a manual one. `never` cancels
  * the work. The schedule is (re)applied whenever the frequency or the
  * folder changes (ZaynEngine.settingsSet) and once per app launch
- * (MainActivity, KEEP policy — no duplicate work).
+ * (MainActivity).
+ *
+ * (whole-app audit W8-W8) UPDATE, not KEEP: KEEP means "if the work
+ * already exists, keep it and ignore the new request" — so a
+ * backupFreq change weekly→daily silently kept the old weekly
+ * cadence while the settings comment promised it "takes effect at
+ * once". UPDATE replaces the existing periodic work with the new
+ * interval; the unique name still guarantees no duplicate work.
  *
  * The worker needs no network and no charging constraint: a backup is
  * a local JSON write. It does not wake the user and does not touch
@@ -66,7 +73,7 @@ object ZaynBackupScheduler {
             val req = PeriodicWorkRequestBuilder<ZaynBackupWorker>(days, TimeUnit.DAYS)
                 .addTag("zayn-backup")
                 .build()
-            wm.enqueueUniquePeriodicWork(UNIQUE_NAME, ExistingPeriodicWorkPolicy.KEEP, req)
+            wm.enqueueUniquePeriodicWork(UNIQUE_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
             EngineLogger.log("backup", "auto-backup scheduled every $days day(s)")
         } catch (e: Exception) {
             EngineLogger.log("backup", "auto-backup schedule failed: ${e.message}")

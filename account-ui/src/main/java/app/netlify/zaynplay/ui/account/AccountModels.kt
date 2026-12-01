@@ -61,6 +61,10 @@ sealed class AccountNav {
     object PickRestoreFile : AccountNav()
     /** Profile photo: ask MainActivity to open the system image picker. */
     object PickProfilePhoto : AccountNav()
+    /** (Phase 5A) Boot-login Back at the Login root (UI Back button):
+     * MainActivity double-backs to exit — never Home, never a
+     * deleted screen. */
+    object ExitApp : AccountNav()
 }
 
 /** An Account destination. Encodable to JSON for process-death restore. */
