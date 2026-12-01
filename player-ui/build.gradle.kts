@@ -74,6 +74,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // (v2.1.23) Reuse :home-ui's PosterImage/PosterLoader for the
+    // player loading-screen backdrop (OpeningOverlay): the codebase's
+    // proven poster loader (OkHttp 4.12.0 + BitmapFactory, disk +
+    // memory cache — no Coil anywhere in this repo). :home-ui has no
+    // project dependencies, so this creates no module cycle.
+    implementation(project(":home-ui"))
     // (V1.0.4) Patched coroutines-core, NOT the Maven artifact: byte-identical
     // to kotlinx-coroutines-core-jvm 1.8.1 (Maven SHA-1
     // 00bb0e192bd7c2b6b8217440d36e9758e377e450) except BuildersKt.class gains
