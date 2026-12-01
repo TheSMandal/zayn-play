@@ -42,9 +42,27 @@ import androidx.compose.foundation.shape.CircleShape
  * nuvioTypeScale is a custom scale tied to its font files, which Zayn
  * does not ship; the sizes the player sets explicitly (metrics) are
  * verbatim.
+ *
+ * (v2.1.22) SMOKY NOIR — preview phone 7 (Player): the player is
+ * re-coloured to the Smoky tokens ONLY (accent #fb923c, on-accent
+ * #1c0a00, text #f5f5f4 / #b8b8c4, glass surfaces white .06/.10 on
+ * #0a0a0f, border white .14). NO other player file is touched:
+ * PlayerControls.kt / PlayerOverlays.kt / PlayerTimeline.kt read
+ * MaterialTheme.colorScheme.primary / ZaynPlayerTokens, so this
+ * change re-colours the timeline accent, loading indicator and
+ * focus ring; the control shells keep their black-alpha scrims,
+ * which are already the glass look. The preview's mock video
+ * gradient is NOT drawn — the video area is real video.
+ * NOTE: this file is in the Phase-6 gate's hash-locked set
+ * (player-files-unchanged-except-4), so the gate will report 86/1
+ * for v2.1.22 — an intentional, user-directed restyle, not a
+ * regression; the baseline is NOT rewritten to hide it.
  */
 
-internal val ZaynPlayerRed = Color(0xFFFF5147)
+// (v2.1.22) Smoky Noir accent. ZaynPlayerRed keeps its name (it is
+// referenced by the loading indicator + focus ring) but is now the
+// preview's amber accent #fb923c.
+internal val ZaynPlayerRed = Color(0xFFFB923C)
 
 internal data class PlayerTokens(
     val accent: Color,
@@ -63,17 +81,17 @@ internal data class PlayerTokens(
 
 internal val ZaynPlayerTokens = PlayerTokens(
     accent = ZaynPlayerRed,
-    onAccent = Color.White,
-    textPrimary = Color(0xFFF5F7F8),
-    textSecondary = Color(0xFFCCCCCC),
-    textMuted = Color(0xFF9A9A9A),
-    surfaceElevated = Color(0xFF1A1A1A),
-    surfaceCard = Color(0xFF242424),
-    surfacePopover = Color(0xFF2A2A2A),
-    borderDefault = Color.White.copy(alpha = 0.12f),
+    onAccent = Color(0xFF1C0A00),
+    textPrimary = Color(0xFFF5F5F4),
+    textSecondary = Color(0xFFB8B8C4),
+    textMuted = Color(0xFFB8B8C4),
+    surfaceElevated = Color.White.copy(alpha = 0.10f),
+    surfaceCard = Color.White.copy(alpha = 0.06f),
+    surfacePopover = Color.White.copy(alpha = 0.10f),
+    borderDefault = Color.White.copy(alpha = 0.14f),
     danger = Color(0xFFFF8A80),
     focusRing = ZaynPlayerRed,
-    background = Color(0xFF0D0D0D),
+    background = Color(0xFF0A0A0F),
 )
 
 internal val PlayerRadiusXl = 16.dp
@@ -88,10 +106,10 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = ZaynPlayerRed,
-            onPrimary = Color.White,
-            background = Color.Black,
-            surface = Color(0xFF1A1A1A),
-            onSurface = Color.White,
+            onPrimary = Color(0xFF1C0A00),
+            background = Color(0xFF0A0A0F),
+            surface = Color.White.copy(alpha = 0.06f),
+            onSurface = Color(0xFFF5F5F4),
         ),
         content = content,
     )
