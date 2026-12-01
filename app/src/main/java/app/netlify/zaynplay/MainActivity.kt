@@ -2265,15 +2265,18 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 1 native Home) Compose Home flag: new EngineStore schema key
-     * `composeHome`, default FALSE. Read straight from the DataStore (this
+     * `composeHome`. Read straight from the DataStore (this
      * runs before EngineStore exists in onCreate) — the same pattern
-     * formFactor() uses for `layout`. Absent key → false, so the working
-     * WebView Home stays the default for every install.
+     * formFactor() uses for `layout`. TEST BRANCH ONLY: absent key ->
+     * true, so the native Home mounts on a fresh/upgraded install (the
+     * SETTING_DEFAULTS entry is never consulted by this read path).
+     * A stored wrapper value is still honoured when present.
+     * (PR branch keeps absent key -> false.)
      */
     private fun useComposeHome(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeHome")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
@@ -2281,14 +2284,17 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 2 native Browse) Compose Browse flag: new EngineStore schema
-     * key `composeBrowse`, default FALSE. Same read pattern as
-     * useComposeHome. Absent key → false, so the working WebView Browse
-     * screens stay the default for every install.
+     * key `composeBrowse`. Same read pattern as
+     * useComposeHome. TEST BRANCH ONLY: absent key -> true, so the native
+     * Browse screens mount on a fresh/upgraded install (the
+     * SETTING_DEFAULTS entry is never consulted by this read path).
+     * A stored wrapper value is still honoured when present.
+     * (PR branch keeps absent key -> false.)
      */
     private fun useComposeBrowse(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeBrowse")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
@@ -2296,15 +2302,17 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 3 native Account & Settings) Compose Account flag: new
-     * EngineStore schema key `composeAccountSettings`, default FALSE.
-     * Same read pattern as useComposeHome / useComposeBrowse. Absent
-     * key -> false, so the working WebView Account screens stay the
-     * default for every install.
+     * EngineStore schema key `composeAccountSettings`.
+     * Same read pattern as useComposeHome / useComposeBrowse. TEST
+     * BRANCH ONLY: absent key -> true, so the native Account screens
+     * mount on a fresh/upgraded install (the SETTING_DEFAULTS entry is
+     * never consulted by this read path). A stored wrapper value is
+     * still honoured when present. (PR branch keeps absent key -> false.)
      */
     private fun useComposeAccountSettings(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeAccountSettings")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
@@ -2312,15 +2320,18 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 4 native Providers) Compose Providers flag: new EngineStore
-     * schema key `composeProviders`, default FALSE. Same read pattern as
+     * schema key `composeProviders`. Same read pattern as
      * useComposeHome / useComposeBrowse / useComposeAccountSettings.
-     * Absent key -> false, so the working WebView Providers pages stay
-     * the default for every install.
+     * TEST BRANCH ONLY: absent key -> true, so the native Providers
+     * pages mount on a fresh/upgraded install (the SETTING_DEFAULTS
+     * entry is never consulted by this read path). A stored wrapper
+     * value is still honoured when present. (PR branch keeps absent
+     * key -> false.)
      */
     private fun useComposeProviders(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeProviders")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
@@ -2328,15 +2339,17 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 5B native Player Controls) Compose Player flag: new
-     * EngineStore schema key `composePlayer`, default FALSE. Same read
-     * pattern as useComposeProviders. Absent key -> false, so the
-     * working WebView player controls stay the default for every
-     * install.
+     * EngineStore schema key `composePlayer`. Same read pattern as
+     * useComposeProviders. TEST BRANCH ONLY: absent key -> true, so the
+     * native player mounts on a fresh/upgraded install (the
+     * SETTING_DEFAULTS entry is never consulted by this read path).
+     * A stored wrapper value is still honoured when present.
+     * (PR branch keeps absent key -> false.)
      */
     private fun useComposePlayer(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composePlayer")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
