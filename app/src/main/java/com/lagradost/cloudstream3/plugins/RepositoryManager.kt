@@ -14,7 +14,6 @@ import com.lagradost.cloudstream3.json
 import com.lagradost.cloudstream3.utils.AppUtils
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
-import com.lagradost.cloudstream3.mvvm.safeAsync
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginSanitizedFileName
 import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
 import kotlinx.coroutines.CancellationException
@@ -201,21 +200,28 @@ object RepositoryManager {
         return if (fixedUrl.contains("^https?://".toRegex())) {
             fixedUrl
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
-            safeAsync {
-                if (fixedUrl.startsWith("!")) {
-                    val response = app.get("https://py.md/${fixedUrl.removePrefix("!")}", allowRedirects = false)
-                    val url = response.headers["Location"] ?: return@safeAsync null
-                    if (url.startsWith("https://py.md/404")) return@safeAsync null
-                    if (url.removeSuffix("/") == "https://py.md") return@safeAsync null
-                    return@safeAsync canonicalRepoUrl(url)
-                } else {
-                    val response = app.get("https://cutt.ly/${fixedUrl}", allowRedirects = false)
-                    val url = response.headers["Location"] ?: return@safeAsync null
-                    if (url.startsWith("https://cutt.ly/404")) return@safeAsync null
-                    if (url.removeSuffix("/") == "https://cutt.ly") return@safeAsync null
-                    return@safeAsync canonicalRepoUrl(url)
-                }
+            // (repo-fix-3 A8) The shortcode leg distinguishes "the
+            // redirector did not answer" from "unknown shortcode": a
+            // transport failure on the redirector GET (timeout / DNS /
+            // TLS — all IOExceptions) throws RepoUrlException
+            // ("shortcode_unreachable") so repoAdd reports it verbatim
+            // instead of collapsing it to repo_not_found; a redirector
+            // answer with no (or an invalid) Location still returns
+            // null -> repo_not_found. The old safeAsync swallowed
+            // EVERY throw — including coroutine cancellation — to null.
+            // repo_url_not_raw / repo_url_malformed above are untouched.
+            val isPy = fixedUrl.startsWith("!")
+            val shortUrl = if (isPy) "https://py.md/${fixedUrl.removePrefix("!")}" else "https://cutt.ly/$fixedUrl"
+            val invalidPrefix = if (isPy) "https://py.md/404" else "https://cutt.ly/404"
+            val homeUrl = if (isPy) "https://py.md" else "https://cutt.ly"
+            val response = try {
+                app.get(shortUrl, allowRedirects = false)
+            } catch (e: java.io.IOException) {
+                logError(e)
+                throw RepoUrlException("shortcode_unreachable", "The shortcode service did not answer — check your connection and try again")
             }
+            val url = response.headers["Location"]
+            if (url == null || url.startsWith(invalidPrefix) || url.removeSuffix("/") == homeUrl) null else canonicalRepoUrl(url)
         } else null
     }
 
@@ -371,10 +377,28 @@ object RepositoryManager {
         }
     }
 
-    /** GET a repo/manifest URL. Throws RepoLoadException (NETWORK / HTTP). */
+    /** GET a repo/manifest URL. Throws RepoLoadException (NETWORK / HTTP).
+     * (repo-fix-3 A4) Explicit 30 s timeout on the manifest /
+     * plugin-list path only. Established first: `app` is built in
+     * MainActivity.kt:31 as Requests(...) with the default
+     * defaultTimeOut = 0L (Requests.kt:89), and custom() applies a
+     * timeout as call/connect/read/write ONLY when it is > 0
+     * (Requests.kt:133-139) — so fetchText ran on OkHttp defaults
+     * (10 s connect/read/write, no call timeout) and a >10 s stall
+     * killed a mid-body read. timeout = 30 (seconds) lifts the
+     * per-read stall tolerance to 30 s and caps the whole call at
+     * 30 s, matching the shortest JS cap (rebuild 30 s) so a stalled
+     * fetch fails fast and the JS retry can heal it. fetchText is
+     * used ONLY by fetchRepository (manifest) and parsePlugins
+     * (plugin list) — no other path's timeout changes. Trade-off,
+     * stated: a manifest/plugin list that needs >30 s TOTAL at a
+     * steady trickle (not a stall) now fails where the old 10 s
+     * read timeout would have let it through; the live repo's
+     * plugins.json is 9,953 B (~6 s at the screenshot's 1.7 KB/s),
+     * so it is unaffected. */
     private suspend fun fetchText(url: String): String {
         val response = try {
-            app.get(convertRawGitUrl(url), cacheTime = 15, cacheUnit = TimeUnit.MINUTES)
+            app.get(convertRawGitUrl(url), cacheTime = 15, cacheUnit = TimeUnit.MINUTES, timeout = 30)
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }

@@ -77,6 +77,15 @@ class ZaynDownloads(
         const val CONTRACT_VERSION = 1
         /** (v1.0.16 P10-08) Max simultaneous downloads; the rest queue. */
         const val MAX_CONCURRENT = 2
+        /** (repo-fix-3 B5) Orphan-sweep recursion bounds: max depth
+            below a top-level entry, and max total entries sized in
+            one sweep. The download tree is shallow (per-download
+            dirs + HLS segment files); the caps only stop a
+            pathological tree from recursing unboundedly. Hitting a
+            cap undercounts the advisory orphanBytes — orphanSweep
+            never deletes anything. */
+        private const val ORPHAN_SWEEP_MAX_DEPTH = 8
+        private const val ORPHAN_SWEEP_MAX_ENTRIES = 10_000
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -279,14 +288,24 @@ class ZaynDownloads(
         }
         val orphanFiles = JSONArray()
         var orphanBytes = 0L
-        fun dirSize(f: File): Long {
+        // (repo-fix-3 B5) Bounded recursion: depth cap + visited-entry
+        // cap, symlinks never followed. A huge HLS tree or a symlink
+        // loop used to recurse unboundedly (a loop recursed to
+        // StackOverflowError). Caps only undercount the advisory
+        // orphanBytes — orphanSweep never deletes anything.
+        var orphanSizedEntries = 0
+        fun dirSize(f: File, depth: Int): Long {
             if (!f.exists()) return 0
+            if (orphanSizedEntries >= ORPHAN_SWEEP_MAX_ENTRIES) return 0
+            orphanSizedEntries++
+            if (java.nio.file.Files.isSymbolicLink(f.toPath())) return 0
             if (f.isFile) return f.length()
-            return f.listFiles()?.sumOf { dirSize(it) } ?: 0
+            if (depth >= ORPHAN_SWEEP_MAX_DEPTH) return 0
+            return f.listFiles()?.sumOf { dirSize(it, depth + 1) } ?: 0
         }
         dir.listFiles()?.forEach { f ->
             if (f.absolutePath !in knownPaths) {
-                val bytes = dirSize(f)
+                val bytes = dirSize(f, 0)
                 orphanBytes += bytes
                 orphanFiles.put(
                     JSONObject().put("name", f.name).put("bytes", bytes)

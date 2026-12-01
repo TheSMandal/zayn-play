@@ -192,6 +192,18 @@ class ZaynEngine(
     // serialise instead of interleaving store writes. A second tap
     // never gets err("busy") — supersede lives on the load job.
     private val providerSetOnLocks = ConcurrentHashMap<String, Mutex>()
+    // (repo-fix-3 A5) Per-repo single-flight on repoProviders (same
+    // shape as providerSetOnLocks): concurrent fetches for one repo
+    // (rebuild + open + retry on a cold cache) serialise on a
+    // per-repo Mutex instead of each running a full manifest fetch.
+    // The waiter then hits the warm 15-min repoCache, so it returns
+    // fast without a second network fetch. Keyed by canonical repo
+    // id, so different URL spellings of the same repo share one
+    // flight. readDedupMethods membership was NOT the mechanism:
+    // dedup is keyed by requestId, and two concurrent JS calls
+    // carry different ids, so it could never collapse them (it
+    // only replays a cached ok reply to a retried identical id).
+    private val repoProvidersLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile
     var engineReady: Boolean = false
         private set
@@ -819,7 +831,14 @@ class ZaynEngine(
                 // the TimeoutCancellationException to a "timeout" reply.
                 "repoAdd" -> withTimeout(120_000) { repoAdd(params.optString("input", "")) }
                 "repoRemove" -> withTimeout(60_000) { repoRemove(params.optString("repoId", "")) }
-                "repoProviders" -> repoProviders(params.optString("repoId", ""))
+                // (repo-fix-3 A5) Bound to the longest JS cap
+                // (firstRead 120 s; rebuild uses 30 s): a hung
+                // manifest fetch now ENDS natively instead of
+                // running past the JS timer with its late reply
+                // dropped ("Engine timed out — try again" with no
+                // native cancellation). Single-flight lives in
+                // repoProviders itself.
+                "repoProviders" -> withTimeout(120_000) { repoProviders(params.optString("repoId", "")) }
                 "providerSetOn" -> withTimeout(120_000) {
                     providerSetOn(
                         params.optString("repoId", ""),
@@ -851,10 +870,21 @@ class ZaynEngine(
                     params.optString("repoId", ""),
                     params.optString("providerName", ""),
                 )))
-                "providerTest" -> providerTest(
-                    params.optString("repoId", ""),
-                    params.optString("providerName", ""),
-                )
+                // (repo-fix-3 A7) Bound to the JS 180 s cap: a
+                // timed-out native download must not keep running
+                // and starve the next Test All job. Safe to cancel:
+                // the download writes to a ".part" file and only
+                // publishes the finished .cs3 by atomic move after
+                // size/hash checks (RepositoryManager), so a kill
+                // mid-write leaves a resumable partial, never a
+                // corrupt .cs3 — and cancellation propagates
+                // (never relabelled) through downloadPluginDetailed.
+                "providerTest" -> withTimeout(180_000) {
+                    providerTest(
+                        params.optString("repoId", ""),
+                        params.optString("providerName", ""),
+                    )
+                }
                 "providerHealth" -> ok(JSONObject().put("records", store.providerHealthDetails()))
                 "providerHealthRecord" -> providerHealthRecord(params)
                 "providerHealthCheck" -> providerHealthCheck(params.optBoolean("onlyOn", true))
@@ -942,8 +972,20 @@ class ZaynEngine(
                     ok(JSONObject().put("cleared", true))
                 }
                 // ---- Phase C: downloads (E22–E25) ----
-                "downloads" -> ok(downloads.downloads())
-                "storageInfo" -> ok(downloads.storageInfo())
+                // (repo-fix-3 B5) Bound to the JS 30 s default
+                // (engineCall timeoutMs || 30000): a wedged native
+                // call now fails as "timeout" instead of relying
+                // solely on the JS timer. Limit, stated honestly:
+                // these three are synchronous blocking code (Room /
+                // StatFs / file walk) with no suspension point
+                // inside, so the timeout is delivered when the
+                // call returns — a truly wedged blocking call
+                // cannot be pre-empted mid-flight by coroutine
+                // cancellation. orphanSweep's own work is now
+                // finite (depth/file-count caps, no symlinks), so
+                // its 30 s bound is real.
+                "downloads" -> withTimeout(30_000) { ok(downloads.downloads()) }
+                "storageInfo" -> withTimeout(30_000) { ok(downloads.storageInfo()) }
                 "downloadStart" -> downloadStart(params)
                 "downloadControl" -> ok(
                     downloads.control(
@@ -1016,7 +1058,11 @@ class ZaynEngine(
                 // (v1.0.18 P17-21) Real settings reset (confirm lives in JS).
                 "settingsReset" -> ok(settingsReset())
                 // (v1.0.18 P16-13) Orphan download sweep / delete.
-                "orphanSweep" -> ok(downloads.orphanSweep())
+                // (repo-fix-3 B5) 30 s bound, as downloads /
+                // storageInfo above. The sweep itself is now finite
+                // (depth/file-count caps, symlinks skipped in
+                // ZaynDownloads), so this bound is real.
+                "orphanSweep" -> withTimeout(30_000) { ok(downloads.orphanSweep()) }
                 "orphanDelete" -> ok(downloads.orphanDelete(params.optJSONArray("names") ?: JSONArray()))
                 "logcat" -> ok(
                     JSONObject().put(
@@ -1228,14 +1274,25 @@ class ZaynEngine(
     suspend fun migrateRepoIdentity() {
         if (!repoIdentityMigrationStarted.compareAndSet(false, true)) return
         try {
-            if (EngineApp.getKey<Boolean>("repoIdentityMigrationV1") == true) return
+            // (repo-fix-3 A9) Versioned flag: V1 was already set by
+            // 99ee6d20's boot (its fold was a no-op under the old
+            // canonicalisation), so an upgrade install never
+            // re-folded to the new jsDelivr identity. The V2 run
+            // re-folds once under the current canonicalisation
+            // rules; a set V1 must not skip it. Failed folds are
+            // still persisted + retried via
+            // repoIdentityMigrationPendingFolds (unchanged), and
+            // the fold itself is idempotent (re-key / move / remap
+            // are no-ops the second time), so the V2 run can
+            // neither wipe nor duplicate repos.
+            if (EngineApp.getKey<Boolean>("repoIdentityMigrationV2") == true) return
             // (repo-fix-2 §9) Folds from the store plus folds whose
             // folder move failed on a previous boot (foldDuplicateRepos
             // already rewrote their stored URLs, so a bare re-run
             // would find nothing to fold).
             val folds = RepositoryManager.foldDuplicateRepos() + pendingMigrationFolds()
             if (folds.isEmpty()) {
-                EngineApp.setKey("repoIdentityMigrationV1", true)
+                EngineApp.setKey("repoIdentityMigrationV2", true)
                 return
             }
             var allMovesOk = true
@@ -1279,7 +1336,7 @@ class ZaynEngine(
                 }
             }
             if (allMovesOk) {
-                EngineApp.setKey("repoIdentityMigrationV1", true)
+                EngineApp.setKey("repoIdentityMigrationV2", true)
                 EngineApp.setKey("repoIdentityMigrationPendingFolds", emptyArray<String>())
             } else {
                 // (repo-fix-2 §9) Do NOT set the flag: the migration
@@ -1378,6 +1435,14 @@ class ZaynEngine(
 
     private suspend fun repoProviders(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
+        val lock = repoProvidersLocks.getOrPut(repoId(repo.url)) { Mutex() }
+        // A dispatch-timeout kill of a waiter cancels only its wait —
+        // the holder's fetch runs on. A kill of the holder releases
+        // the lock and the waiter fetches fresh.
+        return lock.withLock { repoProvidersLocked(repo, repoId) }
+    }
+
+    private suspend fun repoProvidersLocked(repo: RepositoryData, repoId: String): JSONObject {
         // (v0.2.1-o) A failed manifest fetch is no longer flattened to
         // "network_error": network / HTTP / parse failures get distinct
         // codes, so the UI never silently shows an empty provider list.
