@@ -9,6 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,16 +23,18 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -60,6 +63,17 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * content poster FULL-BLEED + dark scrim, title big and centred,
  * loading message small and centred directly below the title, back
  * arrow top-right in a dark circle, NO watermark on loading.
+ * (v2.1.23 exact-match pass vs the APPROVED preview
+ * cloud/player-loading-smoky-noir.html, user-approved 2026-12-02
+ * ~04:46 IST): scrim is the preview's vertical gradient
+ * #0A0A0F .25 @ 0% -> .55 @ 55% -> .78 @ 100%; title 30sp
+ * landscape / 24sp portrait, line-height 1.15, shadow
+ * 0 2px 18px rgba(0,0,0,.6); message 14sp, white .75, 12dp
+ * below the title, letter-spacing .4sp; back button 44dp,
+ * top 14dp / right 14dp from the safe edge, bg rgba(0,0,0,.45),
+ * 1px white .20 border, 24dp glyph; centre block is title +
+ * message ONLY (the preview has no progress element, so the
+ * progress bar was removed; the pulse scale + fade-in stay).
  */
 @Composable
 internal fun OpeningOverlay(
@@ -107,38 +121,46 @@ internal fun OpeningOverlay(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+            // (v2.1.23 exact-match vs approved preview) Vertical
+            // gradient scrim #0A0A0F .25 @ 0% -> .55 @ 55% ->
+            // .78 @ 100% (was a uniform Black 0.55 scrim).
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f)),
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0xFF0A0A0F).copy(alpha = 0.25f),
+                            0.55f to Color(0xFF0A0A0F).copy(alpha = 0.55f),
+                            1.0f to Color(0xFF0A0A0F).copy(alpha = 0.78f),
+                        ),
+                    ),
             )
         }
 
-        val titleFontSize = if (maxWidth < 600.dp) 30.sp else 42.sp
+        // (v2.1.23 exact-match vs approved preview) Title size by
+        // ORIENTATION, not by width bucket: landscape 30sp,
+        // portrait 24sp (was <600dp -> 30sp, >=600dp -> 42sp, so
+        // a landscape phone showed 42sp against the preview's 30px).
+        val isLandscape = maxWidth > maxHeight
+        val titleFontSize = if (isLandscape) 30.sp else 24.sp
 
         PlayerBackButton(
             onClick = onBack,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
-                .padding(top = 20.dp, start = horizontalSafePadding, end = horizontalSafePadding + 20.dp),
-            containerColor = Color.Black.copy(alpha = 0.3f),
+                .padding(top = 14.dp, start = horizontalSafePadding, end = horizontalSafePadding + 14.dp)
+                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
+            containerColor = Color.Black.copy(alpha = 0.45f),
             contentColor = Color.White,
             buttonSize = 44.dp,
             iconSize = 24.dp,
             contentDescription = PlayerStrings.CLOSE_PLAYER,
         )
 
-        val targetProgress = progress?.coerceIn(0f, 1f)
-        val animatedProgress by animateFloatAsState(
-            targetValue = targetProgress ?: 0f,
-            animationSpec = tween(
-                durationMillis = if ((targetProgress ?: 0f) >= 0.999f) 160 else 400,
-                easing = LinearEasing,
-            ),
-            label = "openingOverlayP2pProgress",
-        )
-        val progressActive = targetProgress != null
+        // (v2.1.23) The approved preview has no progress element
+        // (centre block = title + message only), so the `progress`
+        // param is accepted for API compatibility but not drawn.
         Layout(
             modifier = Modifier
                 .fillMaxSize()
@@ -153,10 +175,18 @@ internal fun OpeningOverlay(
                             maxLines = 2,
                             style = MaterialTheme.typography.displayMedium.copy(
                                 fontSize = titleFontSize,
+                                // Approved preview, exact: line-height
+                                // 1.15 + text-shadow 0 2px 18px
+                                // rgba(0,0,0,.6).
+                                lineHeight = titleFontSize * 1.15f,
                                 fontWeight = FontWeight.ExtraBold,
+                                shadow = Shadow(
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    offset = Offset(0f, 2f),
+                                    blurRadius = 18f,
+                                ),
                             ),
                             modifier = Modifier
-                                .padding(horizontal = 24.dp)
                                 .graphicsLayer {
                                     alpha = contentAlpha
                                     scaleX = contentScale
@@ -170,8 +200,7 @@ internal fun OpeningOverlay(
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val showHorizontalProgress = progressActive
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Crossfade(
                         targetState = message?.takeIf { it.isNotBlank() },
                         animationSpec = tween(260),
@@ -184,37 +213,21 @@ internal fun OpeningOverlay(
                             if (loadingMessage != null) {
                                 Text(
                                     text = loadingMessage,
-                                    color = Color.White.copy(alpha = 0.72f),
+                                    // Approved preview, exact: 14sp,
+                                    // white .75, letter-spacing .4sp
+                                    // (was labelMedium 12sp, white .72).
+                                    color = Color.White.copy(alpha = 0.75f),
                                     textAlign = TextAlign.Center,
                                     maxLines = 2,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        letterSpacing = 0.4.sp,
+                                    ),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp),
+                                        .fillMaxWidth(),
                                 )
                             }
-                        }
-                    }
-                    if (showHorizontalProgress) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(240.dp)
-                                .height(4.dp)
-                                .background(
-                                    color = Color.White.copy(alpha = 0.2f),
-                                    shape = RoundedCornerShape(2.dp),
-                                ),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(animatedProgress)
-                                    .height(4.dp)
-                                    .background(
-                                        color = Color.White.copy(alpha = 0.85f),
-                                        shape = RoundedCornerShape(2.dp),
-                                    ),
-                            )
                         }
                     }
                 }
