@@ -449,10 +449,16 @@ internal fun ZaynPlayerScreen(
                     }
                 }
 
-                // ---- THE ONE ZAYN ADDITION: watermark, drawn last, always visible. ----
-                PlayerWatermark(
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                )
+                // ---- THE ONE ZAYN ADDITION: watermark, drawn last. ----
+                // (v2.1.23) Only once the player interface is actually
+                // up (initialLoadCompleted): on the server loading
+                // screen the watermark must NOT show. Look/size/
+                // position unchanged when it does show.
+                if (runtime.initialLoadCompleted) {
+                    PlayerWatermark(
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                }
             }
         }
     }
