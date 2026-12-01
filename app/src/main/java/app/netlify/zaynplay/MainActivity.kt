@@ -11,22 +11,13 @@ import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import android.view.WindowManager
-import android.webkit.ConsoleMessage
-import android.webkit.JavascriptInterface
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.view.ActionMode
 import android.view.TextureView
 import android.view.View
@@ -57,6 +48,7 @@ import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
+import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeNav
 import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
@@ -74,6 +66,7 @@ import app.netlify.zaynplay.ui.providers.ProvidersNav
 import app.netlify.zaynplay.ui.providers.ProvidersUiHost
 import app.netlify.zaynplay.ui.providers.ProvidersViewModel
 import app.netlify.zaynplay.ui.player.PlayerEngine
+import app.netlify.zaynplay.ui.player.ZaynPlayerLink
 import app.netlify.zaynplay.ui.player.PlayerUiHost
 import app.netlify.zaynplay.ui.player.PlayerViewModel
 import app.netlify.zaynplay.ui.player.ZaynPictureInPictureManager
@@ -82,119 +75,64 @@ import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.plugins.PluginManager
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.coroutines.resume
 
 /**
- * Zayn Play (v1.0.3).
+ * Zayn Play — 100% native UI (Phase 6).
  *
- * The app shows the approved preview (assets/zaynplay-app.html),
- * shown in a single WebView. Phase B of the engine phase ports the
- * CloudStream engine core (vendored, decoupled — see
- * app/netlify/zaynplay/engine/ZaynEngine.kt): the "ZaynEngineNative"
- * bridge now implements E1–E11 + E26–E28 (repos, providers, home feed,
- * search, details, settings, update check). Player / downloads /
- * accounts / updater are still engine_not_ready (Phase C). No
- * CloudStream UI anywhere — the page is the approved preview only.
+ * Every user-facing screen is native Kotlin + Compose (home-ui,
+ * browse-ui, account-ui, providers-ui, player-ui); there is no WebView
+ * and no HTML app UI. The CloudStream engine core (vendored, decoupled
+ * — see app/netlify/zaynplay/engine/ZaynEngine.kt) is unchanged, and
+ * all engine calls go through ZaynEngine.call directly from Kotlin.
+ * The native player starter in this file (startNativePlay) is the port
+ * of the old page-JS startStream / playFromServer flow.
  */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
-
-    // (Phase 1 native Home) Compose Home host + state. The flag is read
-    // once in onCreate (useComposeHome); the ViewModel exists only when
-    // the flag is on. composeDetourActive tracks a Compose → WebView
-    // navigation (details/search/player/...); the page calls
-    // onWebViewHome() on go('home'), which restores Compose Home.
+    // (Phase 6) All five Compose hosts are always mounted — there are no
+    // flags and no WebView detours. One screen is visible at a time
+    // (showOnly); the player sits on top while a video is playing and
+    // returns to the screen it came from (playerReturnView).
     private lateinit var composeHomeView: ComposeView
     private var homeViewModel: HomeViewModel? = null
-    // (Phase 2 native Browse) Compose Browse host + state. Same pattern as
-    // Home: the flag is read once in onCreate (useComposeBrowse); the
-    // ViewModel exists only when the flag is on. composeBrowseDetourActive
-    // tracks a Browse → WebView navigation (player/settings); the page
-    // calls onWebViewBrowse() on go('search'|'psearch'|'list'|'details'|
-    // 'library'), which restores Compose Browse.
     private lateinit var composeBrowseView: ComposeView
     private var browseViewModel: BrowseViewModel? = null
-    // (Phase 3 native Account & Settings) Compose Account host + state.
-    // Same pattern as Home/Browse: the flag is read once in onCreate
-    // (useComposeAccountSettings); the ViewModel exists only when the
-    // flag is on. composeAccountDetourActive tracks an Account -> WebView
-    // navigation (player / Providers page); the page calls
-    // onWebViewAccount() on go('settings'|'downloads'), which restores
-    // Compose Account.
     private lateinit var composeAccountView: ComposeView
     private var accountViewModel: AccountViewModel? = null
-    private var composeAccountSettingsEnabled = false
-    private var composeAccountDetourActive = false
     private var lastAccountBackPress = 0L
     // (Phase 5A native boot login) True while the native Compose Login is
     // the boot entry point for a signed-out user (fresh install, sign-out,
     // session expiry). While true, Back on the Login root double-backs to
     // exit — it must never take a signed-out user Home. Persisted across
-    // recreation like the other Compose detour flags; cleared on sign-in
-    // (showComposeHomeFromAccount) and by AccountViewModel.goHome().
+    // recreation like the other Compose state; cleared on sign-in
+    // (showHome) and by AccountViewModel.goHome().
     private var bootLoginActive = false
-    // (Phase 4 native Providers) Compose Providers host + state. Same
-    // pattern as Home/Browse/Account: the flag is read once in onCreate
-    // (useComposeProviders); the ViewModel exists only when the flag is
-    // on. composeProvidersDetourActive tracks a Providers -> WebView
-    // navigation (Home / Settings when those flags are off); the page
-    // calls onWebViewProviders() from ZP_openSettings('g-provider'),
-    // which restores Compose Providers.
     private lateinit var composeProvidersView: ComposeView
     private var providersViewModel: ProvidersViewModel? = null
-    private var composeProvidersEnabled = false
-    private var composeProvidersDetourActive = false
     private var lastProvidersBackPress = 0L
-    // (Phase 5B native Player Controls) Compose Player host + state. Same
-    // pattern as Providers: the flag is read once in onCreate
-    // (useComposePlayer); the ViewModel exists only when the flag is on.
-    // The ComposeView stays GONE until onPlayerStageRect reports the
-    // stage visible; the TextureView still renders the video behind the
-    // page's transparent hole. Flag OFF = the WebView controls exactly
-    // as today (no CSS injection, no event routing).
     private lateinit var composePlayerView: ComposeView
     private var playerViewModel: PlayerViewModel? = null
-    private var composePlayerEnabled = false
     private var playerPipManager: ZaynPictureInPictureManager? = null
-    private var nativePlayerCssInjected = false
-    private var composeBrowseEnabled = false
-    private var composeBrowseDetourActive = false
     private var lastBrowseBackPress = 0L
-    private var composeHomeEnabled = false
-    private var composeDetourActive = false
-    /** D2: native double-back timestamp for Compose Home (JS goBack's "বের হতে আবার Back চাপুন" twin). */
+    /** Native double-back timestamp for Compose Home (same toast as every other root). */
     private var lastComposeBackPress = 0L
 
-    // (audit P2 #43 / W1-2) Native double-back timestamp for the
-    // pre-JS window: Back before the page defines ZaynApp must toast
-    // "press again to exit" like every other root, not finish at once.
-    private var lastEarlyBackPress = 0L
-
-    // (audit P2 #46d / W7-12) Last theme mode pushed into the page,
-    // so onResume skips the re-persist when the mode is unchanged.
-    // Reset on every page load start (a fresh page has applied
-    // nothing yet) — see onPageStarted.
-    private var lastPushedThemeMode: String? = null
-
     // Engine bridge (phase B): the store behind settingsGet/settingsSet,
-    // the real dispatcher (ZaynEngine), an IO coroutine scope for bridge
-    // work, and the in-flight calls by id.
+    // the real dispatcher (ZaynEngine), and an IO coroutine scope for
+    // engine work.
     private lateinit var engineStore: EngineStore
     private lateinit var zaynEngine: ZaynEngine
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val engineJobs = ConcurrentHashMap<String, Job>()
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
@@ -202,31 +140,14 @@ class MainActivity : AppCompatActivity() {
     private var systemVolumeObserver: ContentObserver? = null
     private var lastSystemVolumeFrac = -1f
 
-    // (v1.0.20 P20-B5) Queued engine events: pushEngineEvent used to
-    // evaluateJavascript("window.__zaynEvent && ...") with no queue —
-    // if the page's JS had not defined __zaynEvent yet, the event was
-    // silently dropped. The pluginsChanged{ready:true} boot trigger is
-    // the only 'boot' update-check caller, so one dropped event meant
-    // no update check that day. Events now queue until the page is
-    // ready (onPageFinished, or a readiness probe), then flush in
-    // order. Queue is capped (oldest non-pluginsChanged dropped first).
-    private val pendingEngineEvents = ArrayDeque<Pair<String, JSONObject>>()
-    private var pageJsReady = false
-
     // Phase C player (P0 overlay, engine-design.md §5.5/§7.2): a
-    // chrome-less TextureView ExoPlayer renders into, positioned over the
-    // WebView's player stage from the rect the page reports. No native
-    // controls — every control stays HTML.
+    // chrome-less TextureView ExoPlayer renders into, sized to the full
+    // window while a play is active (enterNativePlayer) and GONE
+    // otherwise. The Compose player controls draw above it.
     //
     // TextureView (not SurfaceView) is deliberate: a SurfaceView lives on
-    // its own layer — behind the window it would be hidden by the
-    // WebView, above it (ZOrderOnTop/MediaOverlay) it would cover the
-    // HTML controls inside the stage. A TextureView composites as a
-    // normal View BELOW the WebView, so the HTML controls draw above the
-    // video and stay tappable; the page punches a transparent hole in
-    // the stage (body / #scr-player / .stage-video backgrounds off,
-    // poster hidden) while the surface is visible, and the WebView
-    // background is set transparent for the same window.
+    // its own layer and cannot composite under Compose controls the way
+    // a TextureView can as a normal View in this FrameLayout.
     private lateinit var playerSurface: TextureView
     private lateinit var zaynPlayer: ZaynPlayer
     // (v1.0.10 L1) Frame-arrival probe state: see startFrameProbe().
@@ -248,24 +169,33 @@ class MainActivity : AppCompatActivity() {
     // auto-resume — product decision pending).
     private var wasPlayingAtPause = false
     private lateinit var zaynDownloads: ZaynDownloads
-    private var lastStageRect: JSONObject? = null
-    // (v1.0.5 A1/A4) Last KNOWN-GOOD stage rect (visible=true, non-degenerate):
-    // the native side re-applies this on config change / playerState instead
-    // of trusting one possibly-false page report for the rest of the session.
-    private var lastGoodStageRect: JSONObject? = null
-    // (v1.0.5 A1) The WebView background colour actually in effect (there is
-    // no getter) — logged with every playerStage report.
-    private var lastWebViewBgColor: Int = Color.TRANSPARENT
+    // (Phase 6 native player starter) The play in progress, if any:
+    // identity for progress saving + the last play params for server
+    // re-play. playerReturnView is the Compose screen the player was
+    // entered from; exit restores it (Home when null).
+    private var currentPlay: CurrentPlay? = null
+    private var lastPlayParams: JSONObject? = null
+    private var starterJob: Job? = null
+    private var starterToken = 0
+    private var starterInFlightTitle: String? = null
+    private var lastProgressSaveMs = 0L
+    private var playerReturnView: View? = null
+
+    /** Identity of the current play (JS TITLES entry, native form). */
+    private data class CurrentPlay(
+        val title: String,
+        val url: String,
+        val providerName: String,
+        val poster: String,
+        val epKey: String,
+        val isSeries: Boolean,
+        val releaseInfo: String?,
+    )
 
     // True while the player is fullscreen: the immersive hide must be
     // re-applied after every rotation / focus change / resume, because the
     // window re-layout on configuration change drops the hidden bars.
     private var isPlayerFullscreen = false
-    // (v1.0.18 P16-04) Restore-file picker: the WebView file input
-    // (backup restore) has no DownloadListener/file chooser without
-    // onShowFileChooser + an ActivityResultLauncher.
-    private var fileChooserCallback: ValueCallback<Array<android.net.Uri>>? = null
-    private lateinit var fileChooserLauncher: ActivityResultLauncher<String>
     private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
     private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
 
@@ -277,20 +207,14 @@ class MainActivity : AppCompatActivity() {
         // from SplashActivity; idempotent).
         ZaynCrashHandler.install(this)
         // FIX 5: follow the STORED app theme choice (System/Dark/Light);
-        // FOLLOW_SYSTEM only when nothing is stored yet. The WebView's
-        // prefers-color-scheme then matches the app theme, and the in-app
-        // theme setting switches the UI live.
+        // FOLLOW_SYSTEM only when nothing is stored yet. The UI then
+        // follows the app theme, and the in-app theme setting switches
+        // the UI live.
         ThemePrefs.applyStoredNightMode(this)
         super.onCreate(savedInstanceState)
-        // (v1.0.18 P16-04) Register before the WebView can open a file
-        // input (registerForActivityResult must run before STARTED).
-        fileChooserLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-            fileChooserCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
-            fileChooserCallback = null
-        }
         // (Phase 3 native Account & Settings) Restore file picker + profile
         // photo picker for the Compose Account screens (same
-        // register-before-STARTED rule as the WebView file chooser).
+        // register-before-STARTED rule).
         restoreFileLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri == null) return@registerForActivityResult
             try {
@@ -324,20 +248,19 @@ class MainActivity : AppCompatActivity() {
             val name = accountViewModel?.settingString("profileName", "Zayn") ?: "Zayn"
             accountViewModel?.saveProfile(name, dataUrl, removePhoto = false)
         }
-        // Edge-to-edge for the whole app (v0.1.5): the page lays out behind
+        // Edge-to-edge for the whole app (v0.1.5): the UI lays out behind
         // the status bar on every screen — content starts at the very top
         // edge and the status icons float over it. The theme already makes
         // the status bar transparent and the nav bar app_bg; this only stops
-        // the system from pushing the WebView below the status bar. (The
+        // the system from pushing the UI below the status bar. (The
         // player still hides the bars entirely via setImmersiveMode.)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         // Fullscreen video must reach every edge, including the punch-hole
         // camera cutout (v0.1.6): Android's default cutout mode insets the
         // window on the cutout edge in landscape — a black strip on the
-        // left where the camera sits — even though the page itself lays out
-        // full-bleed (the WebView is match_parent and the player stage was
-        // measured at 0,0,2400,1080 in headless Chrome). SHORT_EDGES lets
+        // left where the camera sits — even though the UI itself lays out
+        // full-bleed. SHORT_EDGES lets
         // the window draw into the cutout on the short edges, so the video
         // covers the whole screen; the camera dot itself simply covers a
         // few pixels of video, as in every fullscreen video app.
@@ -350,431 +273,17 @@ class MainActivity : AppCompatActivity() {
         applyStatusBarIconAppearance()
         // (v2.1.14) Phone stays fixed portrait; tablet follows the sensor
         // through all four orientations; TV stays fixed landscape.
-        // The page gets the same form factor (?form=...) so it can switch
-        // to the tablet / TV layout.
+        // The form factor also drives the Compose layouts (tablet / TV).
         val form = formFactor()
         requestedOrientation = formOrientation(form)
-        // (Phase 1 native Home) Read the flag here, before setContentView
-        // (same read-before-store pattern as formFactor()/layout); it is
-        // only *applied* after zaynEngine exists, below.
-        composeHomeEnabled = useComposeHome()
-        composeBrowseEnabled = useComposeBrowse()
-        composeAccountSettingsEnabled = useComposeAccountSettings()
-        composeProvidersEnabled = useComposeProviders()
-        composePlayerEnabled = useComposePlayer()
         setContentView(R.layout.activity_main)
 
-        webView = findViewById(R.id.webview)
-        setWebViewBackground(currentBackgroundColor())
         // (combined fix) The nav-bar colour comes only from the theme,
         // applied once at window creation, and nothing ever repaints it —
         // a light nav bar survived a flip to dark (#F2F3F7 strip). Paint
-        // it from the same resolved night/day colour as the WebView bg.
+        // it from the same resolved night/day colour as the app background.
         window.navigationBarColor = currentBackgroundColor()
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            textZoom = 100
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        }
-        // (v1.0.25 E) Long-press text selection OFF (native backstop; the
-        // primary layer is the global CSS user-select:none rule in
-        // zaynplay-app.html). Consuming the View long-click stops the
-        // WebView's built-in long-press -> selection path. Touch/pointer
-        // dispatch to JS is untouched, so the pointerdown-timer holds
-        // (provider pin, volume hold, hold-2x) and the long-press menus
-        // keep firing. If this ever proved to swallow a JS hold on the
-        // phone, delete this one line — the CSS layer still covers
-        // display text on its own.
-        webView.setOnLongClickListener { true }
-        webView.webViewClient = object : WebViewClient() {
-            // (audit P1 #30 / W7-7 + P2 #46a + P2 #46d) A new page is
-            // loading: the old page's JS is gone, so queued engine
-            // events must WAIT for the new page's __zaynEvent instead
-            // of flushing into a page without it and being dropped
-            // (pageJsReady stayed true across ReloadApp — there was no
-            // "= false" anywhere). The stale read-reply cache is
-            // cleared for the same reason (JS _seq restarts at 0), and
-            // the last-pushed theme is forgotten so the next resume
-            // push re-applies it to the fresh page.
-            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                pageJsReady = false
-                lastPushedThemeMode = null
-                if (::zaynEngine.isInitialized) zaynEngine.clearReadDedup()
-            }
 
-            // (v1.0.20 P20-B5) The page's scripts have run by now, so
-            // window.__zaynEvent exists — flush any engine events queued
-            // while the page was still loading.
-            override fun onPageFinished(view: WebView?, url: String?) {
-                pageJsReady = true
-                flushPendingEngineEvents()
-                // (Phase 1 native Home) The page's JS has booted: re-read
-                // providers (first-sight default-ON flips may have landed)
-                // and adopt the saved provider (localStorage zayn-provider)
-                // so Compose and WebView agree on the current tab.
-                if (composeHomeEnabled) {
-                    homeViewModel?.onPageReady()
-                }
-                if (composeHomeEnabled || composeBrowseEnabled) {
-                    readSavedProvider()
-                }
-            }
-
-            // Sample links inside the UI (provider sites, repo pages) open
-            // in the browser; the app UI itself stays in the WebView.
-            // The zaynplay://auth redirect is the OAuth capture path
-            // (design §5.8 Accounts): it stays in-app and is handed to
-            // the bridge as an authRedirect event.
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?,
-            ): Boolean {
-                val url = request?.url ?: return false
-                if (url.scheme == "zaynplay" && url.host == "auth") {
-                    val provider = url.getQueryParameter("provider") ?: ""
-                    val code = url.getQueryParameter("code") ?: ""
-                    pushEngineEvent(
-                        "authRedirect",
-                        JSONObject()
-                            .put("provider", provider)
-                            .put("redirectUrl", url.toString())
-                            .put("code", code),
-                    )
-                    EngineLogger.log("accounts", "auth redirect captured for $provider")
-                    return true
-                }
-                if (url.scheme == "http" || url.scheme == "https") {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
-                    return true
-                }
-                // (v2.1.1) About's Email row uses a mailto: link — without
-                // this the WebView tries to load it and shows an error
-                // page. Hand it to the mail app like http(s) links.
-                if (url.scheme == "mailto") {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
-                    return true
-                }
-                return false
-            }
-        }
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
-                message?.let { Log.d("ZaynPlay", "${it.sourceId()}:${it.lineNumber()} ${it.message()}") }
-                return true
-            }
-
-            // (v1.0.18 P16-04) Without this, the backup-restore file
-            // input does nothing when tapped (no chooser ever opens).
-            override fun onShowFileChooser(
-                view: WebView?,
-                filePathCallback: ValueCallback<Array<android.net.Uri>>?,
-                fileChooserParams: FileChooserParams?,
-            ): Boolean {
-                fileChooserCallback?.onReceiveValue(null)
-                fileChooserCallback = filePathCallback
-                return try {
-                    fileChooserLauncher.launch("*/*")
-                    true
-                } catch (e: Exception) {
-                    fileChooserCallback = null
-                    false
-                }
-            }
-        }
-
-        // True fullscreen for the player: the page rotates the activity to
-        // real landscape via setOrientationLandscape and hides the Android
-        // status/nav bars through setFullscreen here, so the video covers
-        // the whole screen. (Named ZaynAppNative — the page already defines
-        // its own window.ZaynApp object for back navigation.)
-        webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun setFullscreen(on: Boolean) {
-                runOnUiThread {
-                    isPlayerFullscreen = on
-                    setImmersiveMode(on)
-                }
-            }
-
-            // (Phase 1 native Home) The page calls this from go('home') so
-            // the activity knows the WebView is back at Home and can
-            // restore Compose Home after a detour (details/search/player).
-            // Runs on the JS bridge thread — hop to main. No-op unless the
-            // flag is on and a detour is active, so WebView mode is
-            // untouched.
-            @JavascriptInterface
-            fun onWebViewHome() {
-                runOnUiThread { restoreComposeHome() }
-            }
-
-            // (Phase 2 native Browse) The page calls this from go() for
-            // search|psearch|list|details|library so the activity knows
-            // the WebView is back on a Browse screen and can restore
-            // Compose Browse after a detour (player/settings). No-op
-            // unless the flag is on and a Browse detour is active, so
-            // WebView mode is untouched.
-            @JavascriptInterface
-            fun onWebViewBrowse(route: String) {
-                runOnUiThread { restoreComposeBrowse(route) }
-            }
-
-            // (Phase 3 native Account & Settings) NEW dedicated hook
-            // (coordinator decision D2): the page calls this from go()
-            // for settings|downloads so the activity knows the WebView is
-            // back on an Account screen and can restore Compose Account
-            // after a detour (player / Providers page). onWebViewBrowse
-            // was NOT extended. Guarded in the HTML; no-op unless the
-            // flag is on and an Account detour is active.
-            @JavascriptInterface
-            fun onWebViewAccount(route: String) {
-                runOnUiThread { restoreComposeAccount(route) }
-            }
-
-            // (Phase 4 native Providers) NEW dedicated hook: the page
-            // calls this from ZP_openSettings('g-provider') so the
-            // activity knows the WebView opened the Providers page and
-            // can restore Compose Providers after a detour (Home /
-            // Settings when those flags are off). It is NOT called from
-            // go() — a plain go('settings') cannot tell the hub from the
-            // Providers sub-page, and ZP_openSettings is the one caller
-            // that knows. Guarded in the HTML; no-op unless the flag is
-            // on and a Providers detour is active.
-            @JavascriptInterface
-            fun onWebViewProviders() {
-                runOnUiThread { restoreComposeProviders() }
-            }
-
-            // (Phase 5A native boot login) The WebView calls this from
-            // zpShowLoginPage() (sign-out / session-expired / signed-out
-            // boot) so a signed-out user lands on the native Compose
-            // Welcome/Login instead of the deleted WebView auth overlay.
-            // It only shows the login screen — no preferences are cleared
-            // here (sign-out / expiry already cleared the session).
-            @JavascriptInterface
-            fun showNativeLogin() {
-                runOnUiThread { this@MainActivity.showNativeLogin() }
-            }
-
-            // (audit P2 #43 / W1-4) Hide-login path for a late
-            // signed-in verdict: the page's 3 s boot fallback can show
-            // the native login to a signed-in user when the JS
-            // signed-in hint is gone AND cloudStatus is slow. When
-            // cloudStatus later lands signed-in, the page calls this
-            // (instead of forcing an OTP re-sign-in) and the login is
-            // dismissed back to Home. Gated on the NATIVE token: a
-            // signed-out user (or a user mid-OTP with no valid token)
-            // is never yanked out of the login, and it only acts while
-            // the boot login is the thing showing. Contract for the
-            // JS side: call only from the boot-fallback recovery path,
-            // once, when cloudStatus lands signed-in after the
-            // fallback login was shown.
-            @JavascriptInterface
-            fun dismissBootLoginIfSignedIn() {
-                runOnUiThread {
-                    if (!bootLoginActive) return@runOnUiThread
-                    val signedIn = try { zaynEngine.cloudSignedIn() } catch (e: Exception) { false }
-                    if (signedIn) showComposeHomeFromAccount()
-                }
-            }
-
-            @JavascriptInterface
-            fun setOrientationLandscape(on: Boolean) {
-                runOnUiThread {
-                    // Exiting fullscreen restores the form-appropriate
-                    // orientation (v0.1.5): portrait on a phone, landscape
-                    // on a tablet / TV — the old unconditional PORTRAIT
-                    // forced the whole app portrait on tablet/TV. Uses
-                    // the same formFactor() detection as onCreate, so
-                    // phone behaviour is unchanged.
-                    // (v2.1.13 F) While playing, SENSOR_LANDSCAPE — NOT fixed
-                    // LANDSCAPE: fixed landscape locks to ONE landscape
-                    // direction, so a 180° flip to reverse landscape never
-                    // rotated the player. Sensor landscape follows the
-                    // device between landscape and reverse-landscape even
-                    // when the system auto-rotate setting is OFF (the sensor
-                    // is read directly, not the setting) — and it can NEVER
-                    // produce portrait: only the two landscape directions
-                    // are in its allowed set. The exit path below restores
-                    // the form orientation (v2.1.14: tablet → sensor, all
-                    // four directions — a portrait tablet stays portrait
-                    // after leaving the player).
-                    requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        else formOrientation(formFactor())
-                    // (v1.0.5 A1/A5) Log what was requested AND what the
-                    // configuration actually is — V1.0.4 proved the
-                    // landscape request did not take effect on Samim's
-                    // vivo (portrait screenshot with .fs applied) and the
-                    // log could not say why. If the ROM ignores the
-                    // request, re-assert sensor landscape after 600 ms
-                    // (v2.1.13 F: the primary request is already
-                    // SENSOR_LANDSCAPE, so this only repeats it) and log
-                    // the outcome either way.
-                    EngineLogger.log(
-                        "player",
-                        "orientation landscape=$on requestedOrientation=$requestedOrientation " +
-                            "configOrientation=${resources.configuration.orientation}",
-                    )
-                    if (on) {
-                        window.decorView.postDelayed({
-                            if (isPlayerFullscreen &&
-                                resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
-                            ) {
-                                EngineLogger.log(
-                                    "player",
-                                    "orientation fallback: still portrait 600ms after LANDSCAPE request, " +
-                                        "trying SENSOR_LANDSCAPE",
-                                )
-                                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                EngineLogger.log(
-                                    "player",
-                                    "orientation check: configOrientation=${resources.configuration.orientation} " +
-                                        "after LANDSCAPE request",
-                                )
-                            }
-                        }, 600)
-                    }
-                }
-            }
-
-            @JavascriptInterface
-            fun setThemePref(pref: String) {
-                // FIX 5: the WebView pushes every theme change here
-                // (System/Dark/Light) so the next cold start's splash
-                // follows the app's theme, not just the system setting.
-                // Stored for SplashActivity/MainActivity to read; applied
-                // live too so the running activity's native chrome
-                // (nav bar, WebView background) follows at once — no
-                // recreation: MainActivity handles uiMode config changes.
-                if (pref == "system" || pref == "dark" || pref == "light") {
-                    ThemePrefs.store(this@MainActivity, pref)
-                    runOnUiThread {
-                        AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(pref))
-                        // (combined fix) Repaint the nav bar with the
-                        // just-applied night mode (see onCreate note) and
-                        // push the new theme into the WebView — it never
-                        // hears about a native-side change otherwise.
-                        window.navigationBarColor = currentBackgroundColor()
-                        pushThemeToWebView()
-                    }
-                }
-            }
-
-            @JavascriptInterface
-            fun reloadApp() {
-                // (v1.0.18 P17-13) The layout pick (phone/tablet/tv) only
-                // takes effect on a fresh load: reload() would keep the
-                // old ?form= query, so re-load with the current form.
-                // (v1.0.21) A layout pick must also switch ORIENTATION:
-                // a Tablet (or TV) pick on a phone forces landscape,
-                // a Phone pick forces portrait — the same rule onCreate
-                // applies (v2.1.14: a tablet pick follows the sensor
-                // through all four orientations). Without this the page
-                // would reload into the tablet CSS while the Activity
-                // stayed portrait.
-                // configChanges includes orientation, so this rotates
-                // the existing activity instead of recreating it.
-                runOnUiThread {
-                    val form = formFactor()
-                    requestedOrientation = formOrientation(form)
-                    webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
-                }
-            }
-
-            @JavascriptInterface
-            fun openBatterySettings() {
-                // (v1.0.18 P17-21) The Battery row used to toast and do
-                // nothing. This opens the system Battery-optimization
-                // list, where the user finds Zayn Play and sets
-                // "Don't optimize".
-                try {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                } catch (e: Exception) {
-                    EngineLogger.log("settings", "openBatterySettings failed: ${ZaynLogRedactor.redactText(e.message)}")
-                }
-            }
-
-            @JavascriptInterface
-            fun exitApp() {
-                // (v1.0.18 P17-09) Confirm-exit: the in-app confirm sheet
-                // (zpConfirm) cannot return a value to the synchronous
-                // back-press path, so a confirmed exit finishes here.
-                runOnUiThread { finish() }
-            }
-
-            @JavascriptInterface
-            fun setStatusBarDarkIcons(dark: Boolean) {
-                runOnUiThread {
-                    WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = dark
-                }
-            }
-
-            @JavascriptInterface
-            fun setWindowBrightness(value: Float) {
-                // Phase C: the brightness gesture drives the activity
-                // window brightness while the player is open (a native
-                // video surface has no per-view filter). -1 restores the
-                // system brightness. The page calls this only while the
-                // player screen is open; exitPlayerCleanup restores -1.
-                runOnUiThread {
-                    val attrs = window.attributes
-                    attrs.screenBrightness = if (value < 0) {
-                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                    } else {
-                        value.coerceIn(0.01f, 1.0f)
-                    }
-                    window.attributes = attrs
-                }
-            }
-
-            @JavascriptInterface
-            fun getSystemBrightness(): Float {
-                // (v1.0.22 C ITEM 7) The player brightness state must
-                // reflect the SYSTEM value: the window override in force,
-                // else the system setting (0..255). -1 when unreadable
-                // (the page keeps its own value).
-                return try {
-                    val win = window.attributes.screenBrightness
-                    if (win >= 0f) win.coerceIn(0f, 1f)
-                    else {
-                        val sys = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
-                        if (sys < 0) -1f else (sys / 255f).coerceIn(0f, 1f)
-                    }
-                } catch (e: Exception) {
-                    -1f
-                }
-            }
-
-            @JavascriptInterface
-            fun getSystemVolume(): Float {
-                // (v1.0.22 C ITEM 8) STREAM_MUSIC as the source of truth,
-                // 0..1. -1 when unreadable (the page keeps its own value).
-                return try {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1f
-                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                    am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-                } catch (e: Exception) {
-                    -1f
-                }
-            }
-        }, "ZaynAppNative")
-
-        // Engine bridge (phase B, engine-design.md §4.2): a second
-        // interface, "ZaynEngineNative", with one async entry point. call()
-        // arrives on a WebView thread and returns at once — the work runs on
-        // the IO coroutine scope and the reply is posted to the main thread,
-        // which is the only thread allowed to call evaluateJavascript. The
-        // existing "ZaynAppNative" 4 methods above are untouched.
         // Engine init: the DataStore-backed EngineApp shim, the NiceHttp
         // client (Conscrypt + 50 MB cache + DNS from settings), the
         // api-level context for WebViewResolver, then the initial plugin
@@ -837,12 +346,10 @@ class MainActivity : AppCompatActivity() {
         // (v1.0.10 L3) playerFirstFrame tells the activity to re-report
         // the stage rect NOW, so the page-hole state is captured AT the
         // first frame.
-        // (repo-fix-2 stale frame) It is ALSO a page event now: forwarded
-        // to __zaynEvent so the page can hide its loading screen on the
-        // real first frame instead of the play reply. NOTE: the page has
-        // no playerFirstFrame handler yet (verified 2026-12-01) — until
-        // JS adds the case, the forwarded event is a no-op in the page;
-        // the surface gate above already fixes the visible stale frame.
+        // (repo-fix-2 stale frame) It is ALSO a native player event now:
+        // forwarded to the Compose player so it can lift its loading
+        // overlay on the real first frame instead of the play reply.
+        // The surface gate above already fixes the visible stale frame.
         val playerEventCallback: (String, JSONObject) -> Unit = { type, data ->
             // (Phase 5B native Player) Route engine player events to the
             // native Compose player when it is mounted. Posted to the UI
@@ -853,17 +360,21 @@ class MainActivity : AppCompatActivity() {
                 // (v1.0.20 P21-B3) First-frame timing: the engine logs
                 // request -> first frame for the current play session.
                 if (::zaynEngine.isInitialized) zaynEngine.noteFirstFrame()
-                runOnUiThread {
-                    if (::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "window.__zaynReportStage && window.__zaynReportStage()",
-                            null,
-                        )
-                    }
-                }
                 pushEngineEvent("playerFirstFrame", data)
             } else {
-                if (type == "playerState") reassertVideoHole()
+                if (type == "playerState") {
+                    reassertNativeStage()
+                    // (Phase 6) Progress saving lived in the page JS
+                    // (onEnginePlayerState: every 5 s while playing).
+                    // Native replacement, same rule: playing + pos > 0.
+                    if (data.optBoolean("playing", false) && data.optInt("posSec", 0) > 0) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastProgressSaveMs > 5000) {
+                            lastProgressSaveMs = now
+                            saveCurrentProgress()
+                        }
+                    }
+                }
                 pushEngineEvent(type, data)
             }
         }
@@ -879,13 +390,7 @@ class MainActivity : AppCompatActivity() {
         }
         zaynPlayer.setTextureView(playerSurface)
         zaynDownloads = ZaynDownloads(this, engineStore) { type, data -> pushEngineEvent(type, data) }
-        zaynEngine = ZaynEngine(this, engineStore, zaynPlayer, zaynDownloads, engineScope, { type, data -> pushEngineEvent(type, data) }, { rect ->
-            onPlayerStageRect(rect)
-        }, clearWebViewCache = {
-            // (v1.0.18 P16-06) WebView.clearCache must run on the UI
-            // thread; the engine invokes this from cacheClear.
-            runOnUiThread { webView.clearCache(true) }
-        })
+        zaynEngine = ZaynEngine(this, engineStore, zaynPlayer, zaynDownloads, engineScope, { type, data -> pushEngineEvent(type, data) })
         // (v1.0.18 P17-20) (Re-)schedule the auto-backup once per
         // launch from the stored backupFreq/backupFolder.
         ZaynBackupScheduler.schedule(this)
@@ -945,151 +450,61 @@ class MainActivity : AppCompatActivity() {
             // "only on the JS schedule / Settings / manual tap" line
             // above no longer applies to app updates.
         }
-        webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun call(id: String, method: String, json: String) {
-                val job = engineScope.launch {
-                    val params = try {
-                        JSONObject(json)
-                    } catch (e: Exception) {
-                        engineReply(id, engineError("invalid_input", "Bad request"))
-                        return@launch
-                    }
-                    // (v1.0.14 P4/F4) Feed-lifecycle logging: name the
-                    // provider for homeFeed so the log shows WHICH feed is
-                    // loading. Only the providerName field is read — never
-                    // the full params JSON (it can carry tokens/URLs).
-                    val _prov = if (method == "homeFeed") " provider=${params.optString("providerName", "?")}" else ""
-                    EngineLogger.log("bridge", "$method id=$id$_prov")
-                    // (v1.0.2) The native side must ALWAYS reply. A native
-                    // timeout used to cancel this coroutine (homeFeed
-                    // rethrows CancellationException) and skip engineReply,
-                    // so JS heard nothing until its own 150 s timer — the
-                    // Home skeleton spun with no error for up to 150 s.
-                    // (v1.0.22 D ITEM 10 / spec §4) A cancelled call
-                    // used to reply "timeout" for EVERY cancellation —
-                    // including a user cancel — so the UI misreported
-                    // "cancelled" as "timed out". Only a genuine
-                    // withTimeout expiry (TimeoutCancellationException)
-                    // replies "timeout"; any other
-                    // CancellationException is a user cancel and
-                    // replies "cancelled". A JS side that already
-                    // timed out ignores the late reply (__zaynReply
-                    // is a no-op once pending is deleted).
-                    val response = try {
-                        // (v1.0.12 §7) Thread the bridge id through so
-                        // play() can log it and dedup a repeated id.
-                        zaynEngine.call(method, params, id)
-                    } catch (e: TimeoutCancellationException) {
-                        engineError("timeout", "Engine timed out — try again")
-                    } catch (e: CancellationException) {
-                        engineError("cancelled", "Cancelled")
-                    }
-                    engineJobs.remove(id)
-                    engineReply(id, response)
+
+
+        // (Phase 6) All five Compose screens are always mounted — no flags,
+        // no WebView underneath. Home is the default screen; Browse /
+        // Account / Providers mount GONE until shown; the Player mounts
+        // GONE until a play enters it (enterNativePlayer).
+        val hvm = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    @Suppress("UNCHECKED_CAST")
+                    return HomeViewModel(zaynEngine, engineStore, form, ::onComposeNavigate) as T
                 }
-                engineJobs[id] = job
-            }
-
-            @JavascriptInterface
-            fun cancel(id: String) {
-                engineJobs.remove(id)?.cancel()
-            }
-        }, "ZaynEngineNative")
-
-        // The native splash already showed (?bootsplash=0 skips the
-        // in-WebView splash so the user is not shown it twice).
-        webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
-
-        // (Phase 1 native Home) Flag read BEFORE setContentView (see
-        // useComposeHome); applied here, after zaynEngine exists. When on,
-        // the WebView is hidden and Compose Home takes the screen — but the
-        // page still loads underneath: it owns Details/Search/Player/
-        // Settings and the JS state the navigation seam needs. When off,
-        // nothing here runs and behaviour is exactly v2.1.18.
-        if (composeHomeEnabled) {
-            val vm = ViewModelProvider(
-                this,
-                object : ViewModelProvider.Factory {
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return HomeViewModel(zaynEngine, engineStore, form, ::onComposeNavigate) as T
-                    }
-                },
-            )[HomeViewModel::class.java]
-            homeViewModel = vm
-            vm.onProviderSelected = ::syncJsProvider
-            composeHomeView = findViewById(R.id.compose_home)
-            // D1: re-point after ViewModel recreation (activity recreation
-            // reuses the retained VM, whose engine/onNavigate/form may be stale).
-            vm.onNavigate = ::onComposeNavigate
-            vm.updateEngine(zaynEngine)
-            vm.formFactor = form
-            // D13: a recreated activity restores the detour (JS Home), not Compose Home.
-            val restoredDetour = savedInstanceState?.getBoolean("composeDetourActive", false) == true
-            if (restoredDetour) {
-                composeDetourActive = true
-                composeHomeView.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            } else {
-                webView.visibility = View.GONE
-                composeHomeView.visibility = View.VISIBLE
-            }
-            // D13: process-death tab restore (VM retention covers plain recreation).
-            savedInstanceState?.getString("composeSelectedKey")?.let { vm.applySavedProvider(it) }
-            HomeUiHost.attach(composeHomeView, vm)
+            },
+        )[HomeViewModel::class.java]
+        homeViewModel = hvm
+        hvm.onProviderSelected = { key ->
+            // (Phase 6) Native saved-provider store (was WebView localStorage
+            // `zayn-provider`). A stored key survives backup/restore; a
+            // missing key falls back to the first provider in Home.
+            engineStore.setSetting("savedProvider", key)
         }
+        composeHomeView = findViewById(R.id.compose_home)
+        hvm.onNavigate = ::onComposeNavigate
+        hvm.updateEngine(zaynEngine)
+        hvm.formFactor = form
+        readSavedProvider()
+        savedInstanceState?.getString("composeSelectedKey")?.let { hvm.applySavedProvider(it) }
+        HomeUiHost.attach(composeHomeView, hvm)
 
-        // (Phase 2 native Browse) Flag read BEFORE setContentView (see
-        // useComposeBrowse); applied here, after zaynEngine exists. When
-        // on, the Browse ComposeView is mounted but stays GONE until a
-        // Browse destination is shown (dock tab, Home See All/search, or
-        // the go() restore hook). When off, nothing here runs.
-        if (composeBrowseEnabled) {
-            val bvm = ViewModelProvider(
-                this,
-                object : ViewModelProvider.Factory {
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return BrowseViewModel(zaynEngine, engineStore, form, ::onComposeBrowseNavigate) as T
-                    }
-                },
-            )[BrowseViewModel::class.java]
-            browseViewModel = bvm
-            bvm.onNavigate = ::onComposeBrowseNavigate
-            bvm.updateEngine(zaynEngine)
-            bvm.formFactor = form
-            bvm.healedBridge = healedTitlesBridge
-            composeBrowseView = findViewById(R.id.compose_browse)
-            // Process-death restore: a Browse detour (WebView visible) wins;
-            // otherwise a saved Browse stack restores the Browse screen.
-            val restoredBrowseDetour = savedInstanceState?.getBoolean("composeBrowseDetourActive", false) == true
-            val restoredBrowseStack = savedInstanceState?.getString("composeBrowseStack")
-                ?.let { BrowseDestination.decodeStack(it) }.orEmpty()
-            if (restoredBrowseDetour) {
-                composeBrowseDetourActive = true
-                composeBrowseView.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            } else if (restoredBrowseStack.isNotEmpty()) {
-                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-                webView.visibility = View.GONE
-                composeBrowseView.visibility = View.VISIBLE
-                bvm.restoreStack(restoredBrowseStack)
-            }
-            BrowseUiHost.attach(composeBrowseView, bvm)
+        val bvm = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    @Suppress("UNCHECKED_CAST")
+                    return BrowseViewModel(zaynEngine, engineStore, form, ::onComposeBrowseNavigate) as T
+                }
+            },
+        )[BrowseViewModel::class.java]
+        browseViewModel = bvm
+        bvm.onNavigate = ::onComposeBrowseNavigate
+        bvm.updateEngine(zaynEngine)
+        bvm.formFactor = form
+        bvm.healedBridge = healedTitlesBridge
+        composeBrowseView = findViewById(R.id.compose_browse)
+        readSavedProvider()
+        val restoredBrowseStack = savedInstanceState?.getString("composeBrowseStack")
+            ?.let { BrowseDestination.decodeStack(it) }.orEmpty()
+        if (restoredBrowseStack.isNotEmpty()) {
+            composeHomeView.visibility = View.GONE
+            composeBrowseView.visibility = View.VISIBLE
+            bvm.restoreStack(restoredBrowseStack)
         }
+        BrowseUiHost.attach(composeBrowseView, bvm)
 
-        // (Phase 3 native Account & Settings, Phase 5A native boot login)
-        // Flag read BEFORE setContentView (see useComposeAccountSettings);
-        // applied here, after zaynEngine exists. Browse shape, not Home
-        // shape: the Account ComposeView is mounted but stays GONE until
-        // an Account destination is shown (Settings/Downloads/Login from
-        // the dock or a Home/Browse detour). (Phase 5A) The mount is NO
-        // LONGER gated on the flag: the native Login is the boot entry
-        // point for a signed-out user, so the ViewModel must exist even
-        // when the flag is off. The flag still gates the
-        // Settings/Downloads/Profile detours (showAccountView /
-        // restoreComposeAccount) exactly as before.
         val avm = ViewModelProvider(
             this,
             object : ViewModelProvider.Factory {
@@ -1104,34 +519,26 @@ class MainActivity : AppCompatActivity() {
         avm.updateEngine(zaynEngine)
         avm.formFactor = form
         composeAccountView = findViewById(R.id.compose_account)
-        val restoredAccountDetour = savedInstanceState?.getBoolean("composeAccountDetourActive", false) == true
         val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
             ?.let { AccountDestination.decodeStack(it) }.orEmpty()
         val restoredBootLogin = savedInstanceState?.getBoolean("bootLoginActive", false) == true
-        if (restoredAccountDetour) {
-            composeAccountDetourActive = true
-            composeAccountView.visibility = View.GONE
-            webView.visibility = View.VISIBLE
-        } else if (restoredAccountStack.isNotEmpty()) {
-            if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-            webView.visibility = View.GONE
+        if (restoredAccountStack.isNotEmpty()) {
+            composeHomeView.visibility = View.GONE
+            composeBrowseView.visibility = View.GONE
             composeAccountView.visibility = View.VISIBLE
             avm.restoreStack(restoredAccountStack)
         }
         // (Phase 5A) Rotation / process death mid-OTP: the boot-login
-        // state survives recreation like the other Compose detour
-        // flags, so the user is not dropped to WebView Home. A
-        // restored stack already made the view visible above; only
-        // re-show Login when no stack survived the kill.
+        // state survives recreation like the other Compose state, so the
+        // user is not dropped to Home. A restored stack already made the
+        // view visible above; only re-show Login when no stack survived.
         if (restoredBootLogin) {
             bootLoginActive = true
             avm.bootLoginMode = true
-            if (restoredAccountStack.isEmpty() && !restoredAccountDetour) {
-                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+            if (restoredAccountStack.isEmpty()) {
+                composeHomeView.visibility = View.GONE
+                composeBrowseView.visibility = View.GONE
                 if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-                webView.visibility = View.GONE
                 composeAccountView.visibility = View.VISIBLE
                 avm.navigateTo(AccountDestination.Login)
             }
@@ -1140,112 +547,90 @@ class MainActivity : AppCompatActivity() {
 
         // (Phase 5A) Boot login decision, once the engine exists: the
         // encrypted-store token is the synchronous signed-in truth, so
-        // no bridge round-trip is needed. Signed-in -> nothing (the
-        // WebView boots to Home as today); signed-out -> native Compose
-        // Login on top of the WebView Home underneath. Skipped when a
-        // boot-login state was just restored (handled in the mount
-        // above) — decideBootLogin guards that itself.
+        // no bridge round-trip is needed. Signed-in -> nothing (Compose
+        // Home is the boot screen); signed-out -> native Compose Login.
         decideBootLogin()
 
-        // (Phase 4 native Providers) Flag read BEFORE setContentView
-        // (see useComposeProviders); applied here, after zaynEngine
-        // exists. Account shape, not Home shape: the Providers
-        // ComposeView is mounted but stays GONE until a Providers
-        // destination is shown (Settings Providers row, Home "Open
-        // Provider" via ZP_openSettings, or the ZP_openSettings hook).
-        // When off, nothing here runs.
-        if (composeProvidersEnabled) {
-            val pvm = ViewModelProvider(
-                this,
-                object : ViewModelProvider.Factory {
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return ProvidersViewModel(zaynEngine, engineStore, form, ::onComposeProvidersNavigate) as T
-                    }
-                },
-            )[ProvidersViewModel::class.java]
-            providersViewModel = pvm
-            pvm.onNavigate = ::onComposeProvidersNavigate
-            pvm.updateEngine(zaynEngine)
-            pvm.formFactor = form
-            composeProvidersView = findViewById(R.id.compose_providers)
-            val restoredProvidersDetour = savedInstanceState?.getBoolean("composeProvidersDetourActive", false) == true
-            val restoredProvidersStack = savedInstanceState?.getString("composeProvidersStack")
-                ?.let { ProvidersDestination.decodeStack(it) }.orEmpty()
-            if (restoredProvidersDetour) {
-                composeProvidersDetourActive = true
-                composeProvidersView.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-            } else if (restoredProvidersStack.isNotEmpty()) {
-                if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-                if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-                webView.visibility = View.GONE
-                composeProvidersView.visibility = View.VISIBLE
-                pvm.restoreStack(restoredProvidersStack)
-            }
-            ProvidersUiHost.attach(composeProvidersView, pvm)
-        }
-
-        // (Phase 5B native Player Controls) Flag read BEFORE setContentView
-        // (see useComposePlayer); applied here, after zaynEngine exists.
-        // Providers shape: the ComposeView is mounted but stays GONE until
-        // onPlayerStageRect reports the stage visible. When off, nothing
-        // here runs and the WebView player is untouched.
-        if (composePlayerEnabled) {
-            val playerEngine = object : PlayerEngine {
-                override suspend fun call(method: String, params: JSONObject): JSONObject {
-                    return zaynEngine.call(method, params, null)
+        val pvm = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    @Suppress("UNCHECKED_CAST")
+                    return ProvidersViewModel(zaynEngine, engineStore, form, ::onComposeProvidersNavigate) as T
                 }
+            },
+        )[ProvidersViewModel::class.java]
+        providersViewModel = pvm
+        pvm.onNavigate = ::onComposeProvidersNavigate
+        pvm.updateEngine(zaynEngine)
+        pvm.formFactor = form
+        composeProvidersView = findViewById(R.id.compose_providers)
+        val restoredProvidersStack = savedInstanceState?.getString("composeProvidersStack")
+            ?.let { ProvidersDestination.decodeStack(it) }.orEmpty()
+        if (restoredProvidersStack.isNotEmpty()) {
+            composeHomeView.visibility = View.GONE
+            composeBrowseView.visibility = View.GONE
+            composeAccountView.visibility = View.GONE
+            composeProvidersView.visibility = View.VISIBLE
+            pvm.restoreStack(restoredProvidersStack)
+        }
+        ProvidersUiHost.attach(composeProvidersView, pvm)
+
+        val playerEngine = object : PlayerEngine {
+            override suspend fun call(method: String, params: JSONObject): JSONObject {
+                return zaynEngine.call(method, params, null)
             }
-            val plvm = ViewModelProvider(
-                this,
-                object : ViewModelProvider.Factory {
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return PlayerViewModel(playerEngine) as T
-                    }
-                },
-            )[PlayerViewModel::class.java]
-            playerViewModel = plvm
-            composePlayerView = findViewById(R.id.compose_player)
-            composePlayerView.visibility = View.GONE
-            // Toolbar / opening-overlay Back re-dispatches through the
-            // normal Back path: the player branch pops panels first, then
-            // falls through to the page's goBack() (exitPlayerCleanup).
-            PlayerUiHost.attach(composePlayerView, plvm) {
-                onBackPressedDispatcher.onBackPressed()
-            }
-            playerPipManager = ZaynPictureInPictureManager(
-                activity = this,
-                scope = plvm.viewModelScope,
-                onTogglePlayback = { plvm.togglePlayback() },
-                onPausePlayback = { plvm.pausePlayback() },
-            )
-            playerPipManager?.register()
+        }
+        val plvm = ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    @Suppress("UNCHECKED_CAST")
+                    return PlayerViewModel(playerEngine) as T
+                }
+            },
+        )[PlayerViewModel::class.java]
+        playerViewModel = plvm
+        composePlayerView = findViewById(R.id.compose_player)
+        composePlayerView.visibility = View.GONE
+        // Toolbar / opening-overlay Back re-dispatches through the
+        // normal Back path: the player branch pops panels first, then
+        // exits the player (exitNativePlayer).
+        PlayerUiHost.attach(composePlayerView, plvm) {
+            onBackPressedDispatcher.onBackPressed()
+        }
+        plvm.onServerSelected = { link -> replayFromServer(link) }
+        plvm.onSourcesRequested = { fetchSourcesForCurrentPlay() }
+        playerPipManager = ZaynPictureInPictureManager(
+            activity = this,
+            scope = plvm.viewModelScope,
+            onTogglePlayback = { plvm.togglePlayback() },
+            onPausePlayback = { plvm.pausePlayback() },
+        )
+        playerPipManager?.register()
+
+        // Home is the default screen. A restored stack above already made
+        // its view visible; otherwise show Home — unless the boot login
+        // is showing (decideBootLogin / restoredBootLogin).
+        if (!bootLoginActive && composeAccountView.visibility != View.VISIBLE &&
+            composeBrowseView.visibility != View.VISIBLE &&
+            composeProvidersView.visibility != View.VISIBLE
+        ) {
+            composeHomeView.visibility = View.VISIBLE
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // (Phase 5B native Player) The native player sits on top of
-                // the WebView, so its Back goes first: pop a panel/modal,
-                // otherwise fall through to the page's goBack()
-                // (exitPlayerCleanup) below. The ComposeView is visible
-                // only while the stage is open.
-                if (composePlayerEnabled &&
-                    ::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE
-                ) {
+                // (Phase 6) Every screen is native: Back pops the topmost
+                // panel/modal, then the module back stack, then (at a
+                // module root) double-backs to exit. No JS back path exists.
+                if (::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE) {
                     val plvm = playerViewModel
                     if (plvm != null && plvm.popBack()) return
+                    exitNativePlayer()
+                    return
                 }
-                // (Phase 4 native Providers) On a Compose Providers screen
-                // the WebView is hidden, so its JS goBack() never sees the
-                // press — pop the Compose Providers back stack (clean pop,
-                // one destination per press); at the Providers root, native
-                // double-back-to-exit (same toast as the JS root path).
-                if (composeProvidersEnabled && !composeProvidersDetourActive &&
-                    ::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE
-                ) {
+                if (::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE) {
                     val pvm = providersViewModel
                     if (pvm != null && pvm.popBack()) return
                     val now = SystemClock.uptimeMillis()
@@ -1258,18 +643,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                // (Phase 3 native Account & Settings) On a Compose Account
-                // screen the WebView is hidden, so its JS goBack() never
-                // sees the press — pop the Compose Account back stack
-                // (clean pop, one destination per press — the two-level
-                // Settings back of the WebView, audit §11.1); at the
-                // Account root, native double-back-to-exit (same toast).
-                // (Phase 5A) Also covers the boot-login visible state:
-                // the Account view is always mounted now, and the Login
-                // root double-backs to exit (same toast) — never Home.
-                if ((composeAccountSettingsEnabled || bootLoginActive) && !composeAccountDetourActive &&
-                    ::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE
-                ) {
+                if (::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE) {
                     val avm = accountViewModel
                     if (avm != null && avm.popBack()) return
                     val now = SystemClock.uptimeMillis()
@@ -1282,14 +656,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                // (Phase 2 native Browse) On a Compose Browse screen the
-                // WebView is hidden, so its JS goBack() never sees the
-                // press — pop the Compose Browse back stack (clean pop,
-                // Q11); at the Browse root, native double-back-to-exit
-                // (same toast as the JS root path).
-                if (composeBrowseEnabled && !composeBrowseDetourActive &&
-                    ::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE
-                ) {
+                if (::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE) {
                     val bvm = browseViewModel
                     if (bvm != null && bvm.popBack()) return
                     val now = SystemClock.uptimeMillis()
@@ -1302,12 +669,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                // D2: on Compose Home the WebView is hidden, so its JS
-                // goBack() never sees the press — native double-back here
-                // (same toast as the JS root path).
-                if (composeHomeEnabled && !composeDetourActive &&
-                    ::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE
-                ) {
+                if (::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE) {
                     val now = SystemClock.uptimeMillis()
                     if (now - lastComposeBackPress < 2000) {
                         isEnabled = false
@@ -1318,66 +680,37 @@ class MainActivity : AppCompatActivity() {
                     }
                     return
                 }
-                // Let the UI handle Back first (close a sheet, or go Home);
-                // only leave the app when the UI is already on Home.
-                // (audit P2 #43 / W1-2) The three-way reply keeps the
-                // old behaviour exactly once the page JS is up
-                // ('handled' = JS took the press; 'exit' = JS is on its
-                // Home root and wants out) and fixes the pre-JS window:
-                // a missing ZaynApp used to evaluate to false and finish
-                // on ONE press with no toast. 'notready' now runs the
-                // native double-back toast instead — first press toasts,
-                // second within 2 s exits.
-                webView.evaluateJavascript("window.ZaynApp ? (ZaynApp.goBack() ? 'handled' : 'exit') : 'notready'") { result ->
-                    val verdict = result?.trim('"') ?: "notready"
-                    if (verdict == "handled") return@evaluateJavascript
-                    if (verdict == "exit") {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                        return@evaluateJavascript
-                    }
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastEarlyBackPress < 2000) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    } else {
-                        lastEarlyBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
-                    }
+                // No Compose view is visible (should not happen): treat
+                // as the Home root — double-back to exit.
+                val now = SystemClock.uptimeMillis()
+                if (now - lastComposeBackPress < 2000) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                } else {
+                    lastComposeBackPress = now
+                    Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
                 }
             }
         })
     }
-
-    /** D13: persist the Compose detour + selected tab across recreation / process death. */
+    /** Persist the Compose stacks across recreation / process death. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (composeHomeEnabled) {
-            outState.putBoolean("composeDetourActive", composeDetourActive)
-            homeViewModel?.uiState?.value?.selectedKey?.let { outState.putString("composeSelectedKey", it) }
+        homeViewModel?.uiState?.value?.selectedKey?.let { outState.putString("composeSelectedKey", it) }
+        browseViewModel?.uiState?.value?.backStack?.let { stack ->
+            if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
         }
-        if (composeBrowseEnabled) {
-            outState.putBoolean("composeBrowseDetourActive", composeBrowseDetourActive)
-            browseViewModel?.uiState?.value?.backStack?.let { stack ->
-                if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
-            }
-        }
-        // (Phase 5A) The Account view is always mounted now, so its
-        // stack is saved whenever it exists — not only when the
-        // Settings flag is on. bootLoginActive rides with it so a
-        // mid-OTP kill restores the boot login, not WebView Home.
+        // The Account view is always mounted, so its stack is saved
+        // whenever it exists. bootLoginActive rides with it so a
+        // mid-OTP kill restores the boot login, not Home.
         if (::composeAccountView.isInitialized) {
-            outState.putBoolean("composeAccountDetourActive", composeAccountDetourActive)
             outState.putBoolean("bootLoginActive", bootLoginActive)
             accountViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
             }
         }
-        if (composeProvidersEnabled) {
-            outState.putBoolean("composeProvidersDetourActive", composeProvidersDetourActive)
-            providersViewModel?.uiState?.value?.backStack?.let { stack ->
-                if (stack.isNotEmpty()) outState.putString("composeProvidersStack", ProvidersDestination.encodeStack(stack))
-            }
+        providersViewModel?.uiState?.value?.backStack?.let { stack ->
+            if (stack.isNotEmpty()) outState.putString("composeProvidersStack", ProvidersDestination.encodeStack(stack))
         }
     }
 
@@ -1390,22 +723,13 @@ class MainActivity : AppCompatActivity() {
             "player",
             "config changed orientation=${newConfig.orientation} fullscreen=$isPlayerFullscreen",
         )
-        // Night mode changed (system theme switch): repaint the WebView
-        // background; the page itself re-themes live via matchMedia.
-        // (v1.0.5 A2) NEVER repaint opaque while the player is fullscreen:
-        // the old unconditional reset hid the video on every rotation /
-        // theme change and recovery depended entirely on a page re-report.
-        // While fullscreen, re-apply the hole from the last known-good
-        // rect at once instead of waiting for the page.
+        // Night mode changed (system theme switch): repaint the nav bar
+        // with the resolved night/day colour. (Phase 6: no WebView
+        // background to repaint; Compose re-themes live.)
         if (isPlayerFullscreen) {
-            reassertVideoHole()
+            reassertNativeStage()
         } else {
-            setWebViewBackground(currentBackgroundColor())
-            // (combined fix) Repaint the nav bar on every config change
-            // (system theme flip): it was set once at window creation
-            // and a light nav bar stayed light after the page went dark.
             window.navigationBarColor = currentBackgroundColor()
-            pushThemeToWebView()
         }
         // The rotation re-lays the window and drops the immersive hide:
         // re-hide the bars while the player is fullscreen (posted so it
@@ -1413,11 +737,11 @@ class MainActivity : AppCompatActivity() {
         if (isPlayerFullscreen) {
             setImmersiveMode(true)
             window.decorView.post { if (isPlayerFullscreen) setImmersiveMode(true) }
-            // The stage moved: ask the page to re-report its rect so the
-            // native video surface follows the new layout.
-            webView.evaluateJavascript("window.__zaynReportStage && window.__zaynReportStage()", null)
+            // The stage moved: the native video surface is fullscreen, so
+            // re-apply its full-window rect after layout.
+            window.decorView.post { if (isPlayerFullscreen) reassertNativeStage() }
             // (v1.0.14 G3) Rotation can lose the SurfaceTexture while the
-            // hole looks fine — verify it 200 ms after layout and recover
+            // surface looks fine — verify it 200 ms after layout and recover
             // if it is gone (postSurfaceCheck does both, either engine).
             postSurfaceCheck()
         }
@@ -1435,11 +759,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        // FIX 6: pause the WebView with the activity — its JS timers and
-        // rendering stop while the user is in another app, so nothing
-        // keeps running (or playing) in the background.
-        webView.onPause()
-        webView.pauseTimers()
         // (v1.0.14 G2) Remember whether playback was playing BEFORE
         // pausing, so onResume can surface the paused state.
         wasPlayingAtPause = ::zaynPlayer.isInitialized && zaynPlayer.isPlaying()
@@ -1456,19 +775,6 @@ class MainActivity : AppCompatActivity() {
         // (v0.2.6) Re-point CommonActivity at this activity on every
         // resume, so plugins always see the live one.
         CommonActivity.setActivityInstance(this)
-        // FIX 6: resume the WebView's rendering as soon as the activity
-        // returns, so the last screen repaints at once instead of leaving
-        // a black frame (window/WebView background) while it catches up.
-        // The activity was never pausing the WebView before, so a warm
-        // return from Recents showed black until the WebView redrew.
-        webView.onResume()
-        webView.resumeTimers()
-        // (combined fix) Re-sync the theme into the WebView on every
-        // resume: a native-side change while backgrounded (or a system
-        // flip the page's matchMedia listener missed) otherwise leaves
-        // the page on the old theme. Harmless no-op before the page
-        // defines zpApplyNativeTheme.
-        pushThemeToWebView()
         // Returning to the activity (e.g. after the transient bars were
         // swiped in, or after another app) must not leave the status bar
         // visible over fullscreen video.
@@ -1479,8 +785,7 @@ class MainActivity : AppCompatActivity() {
         // must not leave the hole closed — re-assert it and re-report the
         // stage rect while fullscreen.
         if (isPlayerFullscreen) {
-            reassertVideoHole()
-            webView.evaluateJavascript("window.__zaynReportStage && window.__zaynReportStage()", null)
+            reassertNativeStage()
             // (v1.0.14 G2) Verify the surface itself, not just the hole: a
             // texture lost while backgrounded is never detected otherwise.
             // (v1.0.14 G3 shape, reused here.)
@@ -1492,7 +797,7 @@ class MainActivity : AppCompatActivity() {
                 val snapshot = if (::zaynPlayer.isInitialized) zaynPlayer.stateSnapshot() else null
                 if (snapshot != null) {
                     EngineLogger.log("player", "activity resume — was playing at pause, surfacing paused state (tap to resume)")
-                    pushEngineEvent("playerState", snapshot)
+                    playerViewModel?.onEngineEvent("playerState", snapshot)
                 }
             }
         }
@@ -1503,166 +808,35 @@ class MainActivity : AppCompatActivity() {
         // (Phase 5B native Player) Unregister the PiP RemoteAction receiver.
         playerPipManager?.unregister()
         stopSystemVolumeObserver()
-        // Engine bridge: drop in-flight calls and stop the IO scope.
-        engineJobs.values.forEach { it.cancel() }
-        engineJobs.clear()
+        // Stop the IO scope (in-flight engine calls cancel with it).
         engineScope.cancel()
         // Phase C: release the player + stop downloads.
         if (::zaynPlayer.isInitialized) zaynPlayer.release()
         if (::zaynDownloads.isInitialized) zaynDownloads.shutdown()
-        // (v1.0.28 item 7) Explicit WebView destroy on activity
-        // destroy ONLY — never on backgrounding (that would lose
-        // session / scroll state). Interfaces removed first. No
-        // cache clear on launch/transition anywhere: login, session
-        // and storage must survive (no fetch-reduction was found that
-        // is provably safe, so none was made — see IMPLEMENT doc).
-        if (::webView.isInitialized) {
-            try {
-                webView.removeJavascriptInterface("ZaynEngineNative")
-                webView.removeJavascriptInterface("ZaynAppNative")
-                webView.destroy()
-            } catch (e: Exception) {
-            }
-        }
         super.onDestroy()
     }
 
     /**
      * Engine bridge dispatcher (phase B): all methods live in ZaynEngine
      * (E1–E11 + E26–E28 real; the rest engine_not_ready until Phase C).
-     * Runs on the IO coroutine scope — never on the WebView thread, never
-     * on main.
+     * Runs on the IO coroutine scope — never on the main thread.
      */
     private fun engineError(code: String, message: String): JSONObject =
         JSONObject().put("ok", false).put("code", code).put("message", message)
 
-    /** Push a one-way engine event into the page (window.__zaynEvent).
-     * (v1.0.20 P20-B5) Events queue until the page signals readiness:
-     * every event is enqueued first, then delivered in order as soon
-     * as __zaynEvent exists — so a pluginsChanged fired before the
-     * page's JS loads can no longer vanish silently. A readiness probe
-     * re-attempts delivery on every push while the page is not ready;
-     * onPageFinished flushes the queue. */
-    // (v1.0.22 C ITEM 8) System volume, both ways: the player writes
-    // STREAM_MUSIC (see ZaynPlayer applySystemVolume) and
-    // this observer reports outside changes (hardware buttons / system
-    // UI) back into the page + both engines' snapshots. The page handler
-    // (__zaynSystemVolume) updates UI only and never calls back into the
-    // engine, so the echo of the player's own write cannot loop.
-    private fun systemVolumeFraction(am: AudioManager): Float {
-        return try {
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-        } catch (e: Exception) {
-            -1f
-        }
-    }
-
-    private fun startSystemVolumeObserver() {
-        if (systemVolumeObserver != null) return
-        val am = try {
-            getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        } catch (e: Exception) {
-            null
-        } ?: return
-        lastSystemVolumeFrac = systemVolumeFraction(am)
-        systemVolumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                val frac = systemVolumeFraction(am)
-                if (frac < 0f || frac == lastSystemVolumeFrac) return
-                lastSystemVolumeFrac = frac
-                if (::zaynPlayer.isInitialized) zaynPlayer.onSystemVolumeChanged(frac)
-                runOnUiThread {
-                    if (::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "window.__zaynSystemVolume && window.__zaynSystemVolume($frac)",
-                            null,
-                        )
-                    }
-                }
-            }
-        }
-        try {
-            contentResolver.registerContentObserver(
-                Settings.System.CONTENT_URI,
-                true,
-                systemVolumeObserver!!,
-            )
-        } catch (e: Exception) {
-            systemVolumeObserver = null
-            EngineLogger.log("player", "system volume observer register failed ${ZaynLogRedactor.redactText(e.message)}")
-        }
-    }
-
-    private fun stopSystemVolumeObserver() {
-        systemVolumeObserver?.let {
-            try {
-                contentResolver.unregisterContentObserver(it)
-            } catch (e: Exception) {
-            }
-        }
-        systemVolumeObserver = null
-    }
-
+    /**
+     * (Phase 6) Engine event fan-out — native only. The page's
+     * `window.__zaynEvent` channel is gone with the WebView; the only
+     * native subscriber is the Compose player (playerState /
+     * playerTracksChanged / subtitleCues / playerFirstFrame /
+     * playerEnded). Every other event (pluginsChanged, downloads, ...)
+     * is consumed by the ViewModels calling the engine directly, so
+     * there is no queue and no readiness probe any more.
+     */
     private fun pushEngineEvent(name: String, data: JSONObject) {
-        // (v1.0.14 P4 rank 5) Stamp the bridge version on every event so
-        // the page can ignore events from a mismatched bridge.
         if (!data.has("v")) data.put("v", 1)
         runOnUiThread {
-            if (!::webView.isInitialized) return@runOnUiThread
-            enqueueEngineEvent(name, data)
-            if (pageJsReady) {
-                flushPendingEngineEvents()
-                return@runOnUiThread
-            }
-            webView.evaluateJavascript("typeof window.__zaynEvent === 'function' ? '1' : '0'") { result ->
-                runOnUiThread {
-                    if (!::webView.isInitialized) return@runOnUiThread
-                    if (result?.trim('"') == "1") {
-                        pageJsReady = true
-                        flushPendingEngineEvents()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun deliverEngineEvent(name: String, data: JSONObject) {
-        webView.evaluateJavascript(
-            "window.__zaynEvent && window.__zaynEvent(${JSONObject.quote(name)}, $data)",
-            null,
-        )
-    }
-
-    private fun enqueueEngineEvent(name: String, data: JSONObject) {
-        if (pendingEngineEvents.size >= 64) {
-            // Drop the oldest droppable event first; pluginsChanged is
-            // the boot trigger and is never dropped for a newer event.
-            val idx = pendingEngineEvents.indexOfFirst { it.first != "pluginsChanged" }
-            if (idx >= 0) pendingEngineEvents.removeAt(idx) else pendingEngineEvents.removeFirst()
-        }
-        pendingEngineEvents.addLast(name to data)
-    }
-
-    private fun flushPendingEngineEvents() {
-        if (!::webView.isInitialized) return
-        while (pendingEngineEvents.isNotEmpty()) {
-            val (name, data) = pendingEngineEvents.removeFirst()
-            deliverEngineEvent(name, data)
-        }
-    }
-
-    /** Post a bridge reply to the main thread, then into the page. */
-    private fun engineReply(id: String, response: JSONObject) {
-        // (v1.0.14 P4 rank 9) A reply into a finishing/destroyed activity
-        // is a WebView call into a dead page — skip it (the JS side has
-        // already timed out or gone away with the activity).
-        if (isFinishing || isDestroyed) return
-        val idJson = JSONObject.quote(id)
-        runOnUiThread {
-            if (::webView.isInitialized) {
-                webView.evaluateJavascript("window.__zaynReply($idJson, $response)", null)
-            }
+            playerViewModel?.onEngineEvent(name, data)
         }
     }
 
@@ -1684,237 +858,357 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * P0 overlay positioning (engine-design.md §5.5/§7.2).
-     *
-     * The page reports the player stage rect in CSS px plus the viewport
-     * size (window.innerWidth/innerHeight). The scale from CSS px to
-     * physical px is webView.width / viewportWidth — exact for any
-     * viewport configuration, no density guess. The surface is visible ONLY
-     * while the page says the player is open and fullscreen; otherwise
-     * it is GONE (never a black rectangle over the UI). The last rect is
-     * kept so a rotation can re-apply it once the page re-reports.
+     * (Phase 6) Native player stage — no page, no stage-hole contract.
+     * The video surface is fullscreen while a play is active:
+     * enterNativePlayer() sizes the TextureView to the full window,
+     * rotates to sensor landscape and shows the Compose controls;
+     * exitNativePlayer() stops playback, saves progress and restores
+     * the previous screen. The b5b34bb6 SurfaceTexture rule is kept:
+     * surfaceTargetVisibility() still gates VISIBLE/INVISIBLE on the
+     * first frame. enter/exit are main-thread-only.
      */
-    private fun onPlayerStageRect(rect: JSONObject) {
-        lastStageRect = rect
-        runOnUiThread {
-            if (!::playerSurface.isInitialized || !::webView.isInitialized) return@runOnUiThread
-            val visible = rect.optBoolean("visible", false)
-            val x = rect.optDouble("x", 0.0)
-            val y = rect.optDouble("y", 0.0)
-            val w = rect.optDouble("w", 0.0)
-            val h = rect.optDouble("h", 0.0)
-            val vw = rect.optDouble("vw", 0.0)
-            val vh = rect.optDouble("vh", 0.0)
-            if (!visible) {
-                playerSurface.visibility = View.GONE
-                // (Phase 5B native Player) Stage closed: hide the native
-                // controls and remove the runtime CSS that hides the
-                // page's own controls.
-                updateComposePlayerVisibility(false)
-                // The page repaints its own backgrounds; restore the
-                // WebView background so a transparent hole never shows the
-                // window behind the UI.
-                if (::webView.isInitialized) setWebViewBackground(currentBackgroundColor())
-                // (combined fix) Same repaint for the nav bar: the theme
-                // path restores the WebView bg here, and the nav bar must
-                // follow the same resolved night/day colour.
-                window.navigationBarColor = currentBackgroundColor()
-                // (v1.0.5 A1) Log the FULL payload on every call — V1.0.4
-                // logged method + id only, so whether the last on-phone
-                // report was visible=true or false was unknowable.
-                EngineLogger.log(
-                    "playerStage",
-                    "visible=false x=$x y=$y w=$w h=$h vw=$vw vh=$vh " +
-                        "fsOn=${rect.optBoolean("fsOn", false)} stg=${rect.optBoolean("stg", false)} " +
-                        "scrId=${rect.optString("scrId", "")} nativeVideo=${rect.optBoolean("nativeVideo", false)} " +
-                        "surface=GONE webViewBg=#%08X".format(lastWebViewBgColor),
-                )
-                return@runOnUiThread
-            }
-            // (v1.0.12 §10) Skip-if-unchanged: an identical rect with the
-            // visibility already correct and the probe already running is a
-            // no-op — return after logging nothing. (The D4 probe-start log
-            // below fires only when the probe actually restarts, so it is
-            // not lost: a reopened stage has the surface GONE, which fails
-            // the visibility condition and never skips.)
-            val lastGood = lastGoodStageRect
-            if (lastGood != null && frameProbeRunning &&
-                Math.abs(x - lastGood.optDouble("x", 0.0)) <= 1 &&
-                Math.abs(y - lastGood.optDouble("y", 0.0)) <= 1 &&
-                Math.abs(w - lastGood.optDouble("w", 0.0)) <= 1 &&
-                Math.abs(h - lastGood.optDouble("h", 0.0)) <= 1 &&
-                Math.abs(vw - lastGood.optDouble("vw", 0.0)) <= 1 &&
-                Math.abs(vh - lastGood.optDouble("vh", 0.0)) <= 1 &&
-                playerSurface.visibility == View.VISIBLE &&
-                lastWebViewBgColor == Color.TRANSPARENT
-            ) {
-                return@runOnUiThread
-            }
-            // Transparent WebView background while the surface shows, so
-            // the page's transparent stage hole reveals the video below.
-            if (::webView.isInitialized) setWebViewBackground(Color.TRANSPARENT)
-            // (v1.0.9) No raw-Surface attach here: the view is attached
-            // via setVideoTextureView in ZaynPlayer.ensurePlayer; a
-            // setVideoSurface call would remove Media3's listener.
-            // (v1.0.4) The surface must be shown whenever the page says
-            // the player is open, even if this report's rect is degenerate
-            // (a 0-size rect used to leave it GONE while the page showed
-            // the player as open). Positioning follows on the next report.
-            // (repo-fix-2 stale frame) Shown = VISIBLE only once the
-            // current play's first frame has rendered; until then
-            // INVISIBLE, so the hole never opens onto the previous
-            // title's last frame.
-            playerSurface.visibility = surfaceTargetVisibility()
-            // (Phase 5B native Player) Stage open: show the native
-            // controls (flag on only) and hide the page's own controls
-            // with a runtime <style> so they are never visible-but-dead.
-            updateComposePlayerVisibility(true)
-            // (v1.0.11 D4) Log probe start on EVERY stage-open, even when
-            // the probe is already running from an earlier play: the old
-            // code logged only on a texId change, so a running probe left
-            // no line in the log and the L1 negative rested on inference.
-            EngineLogger.log(
-                "player",
-                "player texture frame probe started alreadyRunning=$frameProbeRunning",
-            )
-            // (v1.0.10 L1) Start the frame-arrival probe now that the stage
-            // is open (it stops itself when the surface goes GONE).
-            startFrameProbe()
-            // (v1.0.8) Post-stage-open surface-state check (see postSurfaceCheck).
-            postSurfaceCheck()
-            // (v1.0.5 A4) A degenerate rect must NOT leave the surface at
-            // its 1dp×1dp XML size: apply the last known-good rect, or the
-            // full WebView size when no good rect exists yet.
-            val degenerate = vw <= 0 || vh <= 0 || webView.width <= 0 || w <= 0 || h <= 0
-            if (degenerate) {
-                val good = lastGoodStageRect
-                if (good != null && webView.width > 0) {
-                    applyStageRect(good)
-                } else if (webView.width > 0 && webView.height > 0) {
-                    applyStageRectPx(0, 0, webView.width, webView.height)
-                }
-                EngineLogger.log(
-                    "playerStage",
-                    "visible=true DEGENERATE x=$x y=$y w=$w h=$h vw=$vw vh=$vh " +
-                        "fsOn=${rect.optBoolean("fsOn", false)} stg=${rect.optBoolean("stg", false)} " +
-                        "scrId=${rect.optString("scrId", "")} nativeVideo=${rect.optBoolean("nativeVideo", false)} " +
-                        "fell back to lastGoodRect=${good != null} " +
-                        // (v1.0.11 D4) Hardware acceleration at stage-open:
-                        // a TextureView draws nothing in a software window.
-                        "hwAccel window=${window.decorView.isHardwareAccelerated} webView=${webView.isHardwareAccelerated} " +
-                        "surface=${surfaceState()} webViewBg=#%08X".format(lastWebViewBgColor),
-                )
-                return@runOnUiThread
-            }
-            lastGoodStageRect = rect
-            applyStageRect(rect)
-            EngineLogger.log(
-                "playerStage",
-                "visible=true x=$x y=$y w=$w h=$h vw=$vw vh=$vh " +
-                    "fsOn=${rect.optBoolean("fsOn", false)} stg=${rect.optBoolean("stg", false)} " +
-                    "scrId=${rect.optString("scrId", "")} nativeVideo=${rect.optBoolean("nativeVideo", false)} " +
-                    // (v1.0.11 D4) Hardware acceleration at stage-open:
-                    // a TextureView draws nothing in a software window.
-                    "hwAccel window=${window.decorView.isHardwareAccelerated} webView=${webView.isHardwareAccelerated} " +
-                    "surface=${surfaceState()} webViewBg=#%08X".format(lastWebViewBgColor),
-            )
-        }
+    private fun enterNativePlayer(play: CurrentPlay) {
+        playerReturnView = currentVisibleComposeView()
+        isPlayerFullscreen = true
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        setImmersiveMode(true)
+        val decor = window.decorView
+        val w = decor.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = decor.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        applyStageRectPx(0, 0, w, h)
+        playerSurface.visibility = surfaceTargetVisibility()
+        showOnly(composePlayerView)
+        playerViewModel?.setMetadata(
+            title = play.title,
+            streamTitle = play.title,
+            providerName = play.providerName,
+            releaseInfo = play.releaseInfo,
+            seasonNumber = null,
+            episodeNumber = null,
+            episodeTitle = null,
+            artworkUrl = play.poster.takeIf { it.isNotBlank() },
+            isSeries = play.isSeries,
+        )
+        playerViewModel?.setSourcesAvailable(true)
+        playerViewModel?.onStageVisible()
+        startFrameProbe()
+        postSurfaceCheck()
     }
 
-    /**
-     * (Phase 5B native Player) Show/hide the native Compose player with
-     * the stage rect. When showing, inject a runtime <style> that hides
-     * the page's own player controls (they would otherwise sit above the
-     * video but below the ComposeView — visible yet dead) and read the
-     * title metadata from the page DOM (the stage rect carries geometry
-     * only). When hiding, remove the style so the fallback is exactly
-     * as today. Flag OFF = no-op. The HTML file is untouched; the style
-     * element lives only in the live DOM.
-     */
-    private fun updateComposePlayerVisibility(visible: Boolean) {
-        if (!composePlayerEnabled) return
-        if (!::composePlayerView.isInitialized) return
-        val plvm = playerViewModel
-        if (visible) {
-            if (composePlayerView.visibility != View.VISIBLE) {
-                composePlayerView.visibility = View.VISIBLE
-                plvm?.onStageVisible()
+    private fun exitNativePlayer(stopPlayback: Boolean = true) {
+        // (Phase 6) Port of JS exitPlayerCleanup (zaynplay-app.html:8891):
+        // save progress, stop the player (unless PiP keeps it playing),
+        // restore the system brightness + the form orientation, hide the
+        // surface + controls, and return to the screen the player came
+        // from (Home when there is none).
+        val wasFullscreen = isPlayerFullscreen
+        if (wasFullscreen) saveCurrentProgress()
+        val inPip = playerViewModel?.isInPip == true
+        if (stopPlayback && !inPip && ::zaynEngine.isInitialized) {
+            engineScope.launch {
+                runCatching {
+                    zaynEngine.call("playerControl", JSONObject().put("action", "stop"), null)
+                }
             }
-            if (!nativePlayerCssInjected) {
-                nativePlayerCssInjected = true
-                webView.evaluateJavascript(
-                    "(function(){var s=document.getElementById('zayn-native-player');" +
-                        "if(!s){s=document.createElement('style');s.id='zayn-native-player';" +
-                        "s.textContent='#scr-player .v-top,#scr-player .v-center,#scr-player .v-bottom,#scr-player .vshade,#scr-player .tap-zone,#scr-player .seek-pill,#scr-player .time-pill,#scr-player .rate-pill,#scr-player .gesture-pill,#scr-player .vol-rail,#scr-player .skip-intro,#scr-player .up-next,#scr-player .v-watermark,#scr-player #sub-overlay,#scr-player .p-err-banner,#srv-load-screen{display:none !important}';" +
-                        "document.head.appendChild(s);} return 'ok';})()",
-                    null,
-                )
-                readPlayerMetadata()
-            }
+        }
+        val attrs = window.attributes
+        attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = attrs
+        isPlayerFullscreen = false
+        requestedOrientation = formOrientation(formFactor())
+        setImmersiveMode(false)
+        playerSurface.visibility = View.GONE
+        playerViewModel?.setSourcesAvailable(false)
+        playerViewModel?.setSources(emptyList())
+        val target = playerReturnView
+        playerReturnView = null
+        currentPlay = null
+        lastPlayParams = null
+        if (target != null) {
+            showOnly(target)
+            if (target == composeHomeView) homeViewModel?.onReturnedToHome()
         } else {
-            if (composePlayerView.visibility != View.GONE) {
-                composePlayerView.visibility = View.GONE
-            }
-            if (nativePlayerCssInjected) {
-                nativePlayerCssInjected = false
-                webView.evaluateJavascript(
-                    "(function(){var s=document.getElementById('zayn-native-player');if(s){s.remove();} return 'ok';})()",
-                    null,
-                )
+            showHome()
+        }
+    }
+
+    /** Show one Compose screen, hide the other four. Main thread only. */
+    private fun showOnly(view: View) {
+        if (::composeHomeView.isInitialized) composeHomeView.visibility = if (composeHomeView == view) View.VISIBLE else View.GONE
+        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = if (composeBrowseView == view) View.VISIBLE else View.GONE
+        if (::composeAccountView.isInitialized) composeAccountView.visibility = if (composeAccountView == view) View.VISIBLE else View.GONE
+        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = if (composeProvidersView == view) View.VISIBLE else View.GONE
+        if (::composePlayerView.isInitialized) composePlayerView.visibility = if (composePlayerView == view) View.VISIBLE else View.GONE
+    }
+
+    private fun currentVisibleComposeView(): View? {
+        if (::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE) return composeHomeView
+        if (::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE) return composeBrowseView
+        if (::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE) return composeAccountView
+        if (::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE) return composeProvidersView
+        return null
+    }
+
+    /** Home from anywhere (dock Home, sign-in completed, player exit). Main thread only. */
+    private fun showHome() {
+        bootLoginActive = false
+        accountViewModel?.bootLoginMode = false
+        if (!::composeHomeView.isInitialized) return
+        showOnly(composeHomeView)
+        readSavedProvider(allowOverride = true)
+        homeViewModel?.onReturnedToHome()
+    }
+
+    /**
+     * (Phase 6) Native player starter — port of the page-JS startStream /
+     * playFromServer / enterPlayerNow flow (old zaynplay-app.html:
+     * openPlayer :5079, playFromServer :9660, startStream :9752,
+     * enterPlayerNow :9644). Same engine calls, same params, same order:
+     * external player first (PB.player), Manual mode resolves `links`
+     * and shows the server sheet, Auto resolves `play` (the engine ranks
+     * the fastest server itself). The player screen opens first with the
+     * loading overlay up; a failed start exits it and toasts the engine
+     * error. Duplicate-play guard + supersede token mirror the JS.
+     */
+    private fun startNativePlay(item: HomeItem, resumeSec: Int, episodeData: String?, episodeKey: String) {
+        if (starterInFlightTitle == item.title && starterJob?.isActive == true) return
+        val token = ++starterToken
+        starterInFlightTitle = item.title
+        val isSeries = item.type.equals("series", ignoreCase = true)
+        val releaseInfo = if (item.year.isNotBlank()) "${if (isSeries) "Series" else "Movie"} • ${item.year}" else null
+        val play = CurrentPlay(
+            title = item.title,
+            url = item.url,
+            providerName = item.providerName,
+            poster = item.poster,
+            epKey = episodeKey,
+            isSeries = isSeries,
+            releaseInfo = releaseInfo,
+        )
+        currentPlay = play
+        lastPlayParams = buildPlayParams(item, episodeData, episodeKey, resumeSec)
+        starterJob = engineScope.launch {
+            try {
+                val params = lastPlayParams ?: return@launch
+                var externalLaunched = false
+                // External player first (JS startStream).
+                if (engineStore.getSettingString("player", "internal") == "external") {
+                    val d0 = runCatching { zaynEngine.call("externalPlay", params, null) }.getOrNull()
+                    if (token != starterToken) return@launch
+                    if (d0?.optBoolean("launched", false) == true) {
+                        externalLaunched = true
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    // Fall through to the internal player on failure (JS).
+                }
+                if (externalLaunched) {
+                    currentPlay = null
+                    lastPlayParams = null
+                } else {
+                    withContext(Dispatchers.Main) { enterNativePlayer(play) }
+                    if (engineStore.getSettingString("mode", "auto") == "manual") {
+                        withContext(Dispatchers.Main) { playerViewModel?.setSourcesLoading(true, null) }
+                        val d = runCatching { zaynEngine.call("links", params, null) }.getOrNull()
+                        if (token == starterToken) {
+                            withContext(Dispatchers.Main) {
+                                if (d == null || !d.optBoolean("ok", false)) {
+                                    exitNativePlayer(stopPlayback = false)
+                                    Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    playerViewModel?.setSources(parseLinks(d.optJSONArray("links")))
+                                    playerViewModel?.showSourcesPanel()
+                                }
+                            }
+                        }
+                    } else {
+                        val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
+                        if (token == starterToken && (d == null || !d.optBoolean("ok", false))) {
+                            withContext(Dispatchers.Main) {
+                                exitNativePlayer(stopPlayback = false)
+                                Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        // Success: the video starts; playerState events drive
+                        // the controls, the quality/source labels and
+                        // progress saving.
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (token == starterToken) {
+                    withContext(Dispatchers.Main) {
+                        exitNativePlayer(stopPlayback = false)
+                        Toast.makeText(this@MainActivity, "Could not start playback", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                if (token == starterToken) starterInFlightTitle = null
             }
         }
     }
 
+    private fun startNativeCwPlay(entry: CwEntry) {
+        val item = HomeItem(
+            id = "cw-${entry.base}",
+            title = entry.title,
+            type = "",
+            poster = entry.poster,
+            year = "",
+            rating = null,
+            url = entry.url,
+            apiName = entry.providerName,
+            providerName = entry.providerName,
+            mainUrl = "",
+        )
+        startNativePlay(item, entry.posSec, null, entry.ep)
+    }
+
     /**
-     * (Phase 5B native Player) Read the player title metadata from the
-     * page DOM: #p-title is the title, #p-vsub is "Series • 2024" or
-     * "Movie • 2024" (plus " • source" while a source is playing —
-     * zaynplay-app.html:5023,5383), #stage-img is the artwork (its
-     * placeholder is a data: GIF, filtered out here). The DOM carries no
-     * season/episode numbers, so those stay null — never invented.
+     * (Phase 6) Port of JS playParamsFor (old zaynplay-app.html:9098):
+     * the engine `play` / `links` params for one title. repoId comes from
+     * the loaded provider list when the name resolves (blank keeps the
+     * engine's global fallback, as for old callers); timeoutSec follows
+     * the stored Stream-timeout setting (Instant = 1 s, Unlimited =
+     * 300 s, else the stored seconds); startAtSec is authoritative
+     * (explicit 0 when the title identity is known, like JS).
      */
-    private fun readPlayerMetadata() {
-        val plvm = playerViewModel ?: return
-        if (!::webView.isInitialized) return
-        webView.evaluateJavascript(
-            "(function(){var t=document.getElementById('p-title');return t?t.textContent:'';})()",
-        ) { titleResult ->
-            val title = jsStringResult(titleResult).trim()
-            webView.evaluateJavascript(
-                "(function(){var s=document.getElementById('p-vsub');return s?s.textContent:'';})()",
-            ) { subResult ->
-                val sub = jsStringResult(subResult).trim()
-                webView.evaluateJavascript(
-                    "(function(){var i=document.getElementById('stage-img');var s=i?i.getAttribute('src'):'';return (s&&s.indexOf('data:')===0)?'':s;})()",
-                ) { imgResult ->
-                    val img = jsStringResult(imgResult).trim()
-                    val parts = sub.split("•").map { it.trim() }
-                    val isSeries = parts.firstOrNull()?.equals("Series", ignoreCase = true) == true
-                    val provider = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: ""
-                    plvm.setMetadata(
-                        title = title,
-                        streamTitle = title,
-                        providerName = provider,
-                        releaseInfo = sub.takeIf { it.isNotBlank() && it != "—" },
-                        seasonNumber = null,
-                        episodeNumber = null,
-                        episodeTitle = null,
-                        artworkUrl = img.takeIf { it.isNotBlank() },
-                        isSeries = isSeries,
-                    )
+    private fun buildPlayParams(item: HomeItem, episodeData: String?, episodeKey: String, resumeSec: Int): JSONObject {
+        val p = JSONObject()
+            .put("title", item.title)
+            .put("providerName", item.providerName)
+            .put("url", item.url)
+            .put("type", item.type.ifBlank { "movie" })
+            .put("poster", item.poster)
+        val repoId = homeViewModel?.uiState?.value?.providers
+            ?.firstOrNull { it.name == item.providerName }?.repoId
+            ?: browseViewModel?.uiState?.value?.providers
+                ?.firstOrNull { it.name == item.providerName }?.repoId
+        if (!repoId.isNullOrBlank()) p.put("repoId", repoId)
+        if (episodeData != null) p.put("episodeData", episodeData)
+        val timeout = engineStore.getSettingString("timeout", "30s")
+        p.put(
+            "timeoutSec",
+            when (timeout) {
+                "Instant" -> 1
+                "Unlimited" -> 300
+                else -> timeout.removeSuffix("s").toIntOrNull() ?: 30
+            },
+        )
+        p.put("ep", episodeKey)
+        if (resumeSec > 0 || (item.url.isNotBlank() && item.mainUrl.isNotBlank())) {
+            p.put("startAtSec", resumeSec)
+        }
+        return p
+    }
+
+    private fun parseLinks(arr: JSONArray?): List<ZaynPlayerLink> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<ZaynPlayerLink>()
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONObject(i) ?: continue
+            out.add(
+                ZaynPlayerLink(
+                    index = row.optInt("index", i),
+                    source = row.optString("source", ""),
+                    name = row.optString("name", ""),
+                    url = row.optString("url", ""),
+                    qualityLabel = row.optString("qualityLabel", ""),
+                    type = row.optString("type", ""),
+                ),
+            )
+        }
+        return out
+    }
+
+    private fun playErrorText(reply: JSONObject?): String {
+        return reply?.optString("message", "")?.takeIf { it.isNotBlank() }
+            ?: "Could not start playback"
+    }
+
+    /** Server re-play from the native Sources panel (JS playFromServer(idx, force=true)). */
+    private fun replayFromServer(link: ZaynPlayerLink) {
+        val base = lastPlayParams ?: return
+        val token = ++starterToken
+        starterJob = engineScope.launch {
+            val params = JSONObject(base.toString())
+            // Resume where the current play is (JS re-derived it from the
+            // saved progress); the engine clamps past-the-end itself.
+            val pos = if (::zaynPlayer.isInitialized) zaynPlayer.stateSnapshot().optInt("posSec", 0) else 0
+            if (pos > 0) params.put("startAtSec", pos)
+            params.put("linkIndex", link.index)
+            val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
+            if (token != starterToken) return@launch
+            if (d == null || !d.optBoolean("ok", false)) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
                 }
             }
         }
     }
 
-    /** evaluateJavascript returns a JSON-encoded string literal ("..."
-     *  with escapes); decode it to the plain string. */
-    private fun jsStringResult(result: String?): String {
-        val raw = result?.trim() ?: return ""
-        if (raw == "null") return ""
-        return runCatching {
-            org.json.JSONTokener(raw).nextValue() as? String ?: ""
-        }.getOrDefault("")
+    /** Lazy server list for the Sources panel (JS openSrvSheet: fetch `links` on first open). */
+    private fun fetchSourcesForCurrentPlay() {
+        val vm = playerViewModel ?: return
+        if (vm.hasSources) return
+        val params = lastPlayParams ?: return
+        vm.setSourcesLoading(true, null)
+        engineScope.launch {
+            val d = runCatching { zaynEngine.call("links", params, null) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (d != null && d.optBoolean("ok", false)) {
+                    vm.setSources(parseLinks(d.optJSONArray("links")))
+                } else {
+                    vm.setSourcesLoading(false, playErrorText(d))
+                }
+            }
+        }
+    }
+
+    /**
+     * (Phase 6) Progress saving — port of JS saveProgress (old
+     * zaynplay-app.html:7350), called throttled from playerState events
+     * and once on player exit. Same durable write (progressSet, keyed by
+     * content: url + provider + episode), same finished/keep rule. A
+     * zero position writes nothing, so a failed start can never wipe a
+     * saved resume position.
+     */
+    private fun saveCurrentProgress() {
+        val play = currentPlay ?: return
+        val snapshot = if (::zaynPlayer.isInitialized) zaynPlayer.stateSnapshot() else return
+        val pos = snapshot.optInt("posSec", 0)
+        val dur = snapshot.optInt("durSec", 0)
+        if (pos <= 0) return
+        val finished = dur > 0 && pos >= dur - 30
+        val keep = dur <= 0 || pos < dur - 30
+        val posSec = when {
+            finished -> dur
+            keep -> pos
+            else -> return
+        }
+        engineScope.launch {
+            runCatching {
+                zaynEngine.call(
+                    "progressSet",
+                    JSONObject()
+                        .put("title", play.title)
+                        .put("posSec", posSec)
+                        .put("durSec", dur)
+                        .put("url", play.url)
+                        .put("providerName", play.providerName)
+                        .put("poster", play.poster)
+                        .put("ep", play.epKey)
+                        .put("syn", ""),
+                    null,
+                )
+            }
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -1923,7 +1217,7 @@ class MainActivity : AppCompatActivity() {
         // recents only while the native player is up (API 26-30; API 31+
         // auto-enters via setAutoEnterEnabled in the manager).
         val plvm = playerViewModel
-        if (composePlayerEnabled && ::composePlayerView.isInitialized &&
+        if (::composePlayerView.isInitialized &&
             composePlayerView.visibility == View.VISIBLE && plvm != null
         ) {
             playerPipManager?.onUserLeaveHint(plvm.isPlaying, plvm.videoWidth, plvm.videoHeight)
@@ -1934,19 +1228,6 @@ class MainActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode)
         val inPip = playerPipManager?.onPictureInPictureModeChanged(isInPictureInPictureMode) ?: false
         playerViewModel?.onPictureInPictureModeChanged(inPip)
-    }
-
-    /** Position/size the surface from a stage rect (CSS px -> physical px). */
-    private fun applyStageRect(rect: JSONObject) {
-        val vw = rect.optDouble("vw", 0.0)
-        if (vw <= 0 || webView.width <= 0) return
-        val scale = webView.width / vw
-        applyStageRectPx(
-            (rect.optDouble("x", 0.0) * scale).toInt(),
-            (rect.optDouble("y", 0.0) * scale).toInt(),
-            (rect.optDouble("w", 0.0) * scale).toInt().coerceAtLeast(1),
-            (rect.optDouble("h", 0.0) * scale).toInt().coerceAtLeast(1),
-        )
     }
 
     private fun applyStageRectPx(x: Int, y: Int, w: Int, h: Int) {
@@ -2122,51 +1403,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (v1.0.5 A3) Re-assert the video hole from the last known-good rect,
-     * independently of what the page last reported. Called on every
-     * playerState event while the player is open and on config change
-     * while fullscreen, so one visible=false report — or a missed report
-     * — cannot hide the video for the rest of the session.
+     * (Phase 6) Re-assert the fullscreen video surface from the native
+     * stage state (was: reassertVideoHole from the last page-reported
+     * rect). Called on every playerState event while the player is open
+     * and on config change while fullscreen, so a missed report can
+     * never hide the video for the session. Only repairs when the
+     * visibility or the rect actually disagrees.
      */
-    private fun reassertVideoHole() {
+    private fun reassertNativeStage() {
         runOnUiThread {
             if (!isPlayerFullscreen) return@runOnUiThread
-            if (!::playerSurface.isInitialized || !::webView.isInitialized) return@runOnUiThread
-            val good = lastGoodStageRect ?: return@runOnUiThread
-            // Log ONLY when the re-assert actually repairs something: this
-            // runs on every playerState event (~1/s while playing), and an
-            // unconditional log line would flood EngineLogger's 200-line
-            // ring buffer and drown the play / error / orientation lines.
-            // (repo-fix-2 stale frame) Repair target is the gated
-            // visibility: while the current play has no first frame yet,
-            // INVISIBLE is correct and must NOT be "repaired" to VISIBLE.
+            if (!::playerSurface.isInitialized) return@runOnUiThread
             val targetVis = surfaceTargetVisibility()
+            val decor = window.decorView
+            val w = decor.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val h = decor.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+            val lp = playerSurface.layoutParams as? FrameLayout.LayoutParams
             val needsRepair = playerSurface.visibility != targetVis ||
-                lastWebViewBgColor != Color.TRANSPARENT
-            // (v1.0.12 §10) When nothing needs repair, do nothing: the old
-            // unconditional re-apply re-laid the TextureView on every
-            // playerState (~1/s) for no reason.
+                lp?.width != w || lp?.height != h
             if (!needsRepair) return@runOnUiThread
-            setWebViewBackground(Color.TRANSPARENT)
+            applyStageRectPx(0, 0, w, h)
             playerSurface.visibility = targetVis
-            applyStageRect(good)
-            if (needsRepair) {
-                EngineLogger.log(
-                    "playerStage",
-                    "re-assert hole from lastGoodRect surface=${surfaceState()} " +
-                        "webViewBg=#%08X".format(lastWebViewBgColor),
-                )
-                // (v1.0.8) A repair is a re-open: re-check the surface state after layout.
-                postSurfaceCheck()
-            }
+            EngineLogger.log(
+                "playerStage",
+                "re-assert native stage surface=${surfaceState()}",
+            )
+            postSurfaceCheck()
         }
-    }
-
-    /** (v1.0.5 A1) Single place that changes the WebView background, so the
-     * colour in effect is always known (and loggable — there is no getter). */
-    private fun setWebViewBackground(color: Int) {
-        lastWebViewBgColor = color
-        if (::webView.isInitialized) webView.setBackgroundColor(color)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2184,9 +1447,8 @@ class MainActivity : AppCompatActivity() {
      */
     /**
      * Status-bar icon colour for normal (non-player) screens: dark icons
-     * when the system is in light mode, white icons when dark. The page
-     * overrides this live through setStatusBarDarkIcons() whenever its own
-     * theme (System / Dark / Light) resolves differently from the system.
+     * when the system is in light mode, white icons when dark. The app
+     * theme (System / Dark / Light) resolves against the system mode.
      */
     private fun applyStatusBarIconAppearance() {
         val night = resources.configuration.uiMode and
@@ -2215,46 +1477,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (combined fix) Native -> WebView theme push. The sync direction
-     * never existed: the WebView pushes every pick to native via the
-     * setThemePref bridge, but nothing ever told the page about a
-     * native-side change (bridge pick, Compose pick, system flip), so
-     * the page could sit on the old theme while every native surface
-     * followed the new one. Calls the JS contract
-     * window.zpApplyNativeTheme(mode) with the stored pref
-     * ('system' | 'dark' | 'light'); the `if(...)` guard makes a call
-     * before the page defines it a harmless no-op. Self-posts to the
-     * UI thread: evaluateJavascript must run there, and call sites
-     * include the @JavascriptInterface bridge (binder thread) and the
-     * Compose nav seam (IO thread).
-     */
-    private fun pushThemeToWebView() {
-        runOnUiThread {
-            if (!::webView.isInitialized) return@runOnUiThread
-            // Mirrors ThemePrefs.kt (prefs "zaynplay", key "theme_pref"):
-            // ThemePrefs exposes no read, and this fix touches only
-            // MainActivity.kt + RequestsHelper.kt.
-            val stored = getSharedPreferences("zaynplay", Context.MODE_PRIVATE)
-                .getString("theme_pref", null) ?: "system"
-            val mode = if (stored == "dark" || stored == "light") stored else "system"
-            // (audit P2 #46d / W7-12) Skip the push — and with it the
-            // JS enginePersistSetting('theme') DataStore write + cloud
-            // auto-backup re-arm — when the mode is unchanged since
-            // the last push. Every onResume used to re-persist the
-            // theme. lastPushedThemeMode is reset on every page load
-            // start (onPageStarted), so a fresh page always gets its
-            // push; a real mode change (setThemePref / system flip)
-            // always differs and always pushes.
-            if (mode == lastPushedThemeMode) return@runOnUiThread
-            lastPushedThemeMode = mode
-            webView.evaluateJavascript(
-                "if(window.zpApplyNativeTheme){window.zpApplyNativeTheme(${JSONObject.quote(mode)})}",
-                null,
-            )
-        }
-    }
-
-    /**
      * Orientation for a form factor (v2.1.14): phone stays fixed portrait,
      * TV stays fixed landscape, tablet follows the sensor through ALL FOUR
      * orientations (portrait, portrait upside-down, landscape left/right).
@@ -2271,223 +1493,133 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (Phase 1 native Home) Compose Home flag: new EngineStore schema key
-     * `composeHome`, default FALSE. Read straight from the DataStore (this
-     * runs before EngineStore exists in onCreate) — the same pattern
-     * formFactor() uses for `layout`. Absent key → false, so the working
-     * WebView Home stays the default for every install.
-     */
-    private fun useComposeHome(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeHome")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * (Phase 2 native Browse) Compose Browse flag: new EngineStore schema
-     * key `composeBrowse`, default FALSE. Same read pattern as
-     * useComposeHome. Absent key → false, so the working WebView Browse
-     * screens stay the default for every install.
-     */
-    private fun useComposeBrowse(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeBrowse")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * (Phase 3 native Account & Settings) Compose Account flag: new
-     * EngineStore schema key `composeAccountSettings`, default FALSE.
-     * Same read pattern as useComposeHome / useComposeBrowse. Absent
-     * key -> false, so the working WebView Account screens stay the
-     * default for every install.
-     */
-    private fun useComposeAccountSettings(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeAccountSettings")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * (Phase 4 native Providers) Compose Providers flag: new EngineStore
-     * schema key `composeProviders`, default FALSE. Same read pattern as
-     * useComposeHome / useComposeBrowse / useComposeAccountSettings.
-     * Absent key -> false, so the working WebView Providers pages stay
-     * the default for every install.
-     */
-    private fun useComposeProviders(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeProviders")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * (Phase 5B native Player Controls) Compose Player flag: new
-     * EngineStore schema key `composePlayer`, default FALSE. Same read
-     * pattern as useComposeProviders. Absent key -> false, so the
-     * working WebView player controls stay the default for every
-     * install.
-     */
-    private fun useComposePlayer(): Boolean {
-        return try {
-            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composePlayer")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * (Phase 3 native Account & Settings) Navigation seam: Compose
-     * Account taps navigate into the EXISTING WebView screens only for
-     * Player / Providers page / Home. Play goes through the existing
-     * openComposePlayer seam via engineCall('downloadOpen') in JS —
-     * never a second play path. Theme/layout/battery reuse the same
-     * native behaviour the ZaynAppNative interface already implements
-     * (small private helpers below, same bodies).
+     * (Phase 6) Navigation seams — native-to-native only. Every Compose
+     * module navigates into another Compose screen; there are no WebView
+     * detours any more (no page-JS seams).
+     * Play goes through the native player starter (startNativePlay),
+     * never through a page JS seam. All four seams hop to the main
+     * thread: ViewModels may call onNavigate from Dispatchers.IO.
      */
     private fun onComposeAccountNavigate(nav: AccountNav) {
-        when (nav) {
-            is AccountNav.Go -> when (nav.route) {
-                "home" -> showComposeHomeFromAccount()
-                "settings", "downloads" -> {
-                    showAccountDetour()
-                    showWebViewGo(nav.route)
+        runOnUiThread {
+            when (nav) {
+                is AccountNav.Go -> when (nav.route) {
+                    "home" -> showHome()
+                    "settings" -> showAccountView(AccountDestination.SettingsHub)
+                    "downloads" -> showAccountView(AccountDestination.Downloads)
+                    "providers-webview" -> showProvidersView(ProvidersDestination.List)
+                    else -> Unit
                 }
-                // D1: Providers page stays WebView — open Settings in the
-                // WebView, then the Providers sub-page (ZP_openSettings).
-                // (Phase 4) With composeProviders ON, the Providers page
-                // opens natively instead (the Phase-3 detour becomes
-                // native-to-native); the WebView path below is unchanged.
-                "providers-webview" -> {
-                    if (composeProvidersEnabled) {
-                        showProvidersView(ProvidersDestination.List)
-                    } else {
-                        showAccountDetour()
-                        showWebViewGo("settings")
-                        webView.postDelayed({
-                            evalSeam("window.ZP_openSettings ? window.ZP_openSettings('g-provider') : false")
-                        }, 300)
+                is AccountNav.PlayDownload -> {
+                    engineScope.launch {
+                        val reply = runCatching {
+                            zaynEngine.call("downloadOpen", JSONObject().put("id", nav.downloadId), null)
+                        }.getOrNull()
+                        withContext(Dispatchers.Main) {
+                            if (reply?.optBoolean("playing", false) == true) {
+                                val play = CurrentPlay(
+                                    title = reply.optString("title", ""),
+                                    url = "",
+                                    providerName = "Downloads",
+                                    poster = "",
+                                    epKey = "",
+                                    isSeries = false,
+                                    releaseInfo = null,
+                                )
+                                currentPlay = play
+                                enterNativePlayer(play)
+                            } else {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    reply?.optString("message", "")?.takeIf { it.isNotBlank() } ?: "Download not found",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
                     }
                 }
-                else -> Unit
-            }
-            is AccountNav.PlayDownload -> {
-                showAccountDetour()
-                evalSeam("window.engineCall ? window.engineCall('downloadOpen', {id: ${JSONObject.quote(nav.downloadId)}}) : false")
-            }
-            is AccountNav.OpenBatterySettings -> {
-                try {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                } catch (e: Exception) {
-                    EngineLogger.log("settings", "openBatterySettings failed: ${ZaynLogRedactor.redactText(e.message)}")
+                is AccountNav.OpenBatterySettings -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (e: Exception) {
+                        EngineLogger.log("settings", "openBatterySettings failed: ${ZaynLogRedactor.redactText(e.message)}")
+                    }
                 }
-            }
-            is AccountNav.ReloadApp -> {
-                val form = formFactor()
-                requestedOrientation = formOrientation(form)
-                // (combined fix) This runs on Dispatchers.IO
-                // (AccountViewModel.setSetting fires the nav after its
-                // settingsSet write), so loadUrl must be hopped to the
-                // main thread — same CalledFromWrongThreadException class
-                // as the post-login black screen.
-                runOnUiThread {
-                    webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+                is AccountNav.ReloadApp -> {
+                    // (Phase 6) Layout pick: recreate the activity so the
+                    // new form factor + orientation apply (was: reload the page).
+                    requestedOrientation = formOrientation(formFactor())
+                    recreate()
                 }
-            }
-            is AccountNav.SetThemePref -> {
-                if (nav.pref == "system" || nav.pref == "dark" || nav.pref == "light") {
-                    // (combined fix) This runs on Dispatchers.IO
-                    // (AccountViewModel.setSetting fires the nav after its
-                    // settingsSet write), so setDefaultNightMode must be
-                    // hopped to the main thread — it was called off-thread
-                    // here. The engine-store write already happened in
-                    // AccountViewModel.setSetting; no second write here.
-                    runOnUiThread {
+                is AccountNav.SetThemePref -> {
+                    if (nav.pref == "system" || nav.pref == "dark" || nav.pref == "light") {
+                        // The engine-store write already happened in
+                        // AccountViewModel.setSetting; no second write here.
                         ThemePrefs.store(this@MainActivity, nav.pref)
                         AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(nav.pref))
                         window.navigationBarColor = currentBackgroundColor()
-                        pushThemeToWebView()
                     }
                 }
-            }
-            is AccountNav.PickRestoreFile -> {
-                if (::restoreFileLauncher.isInitialized) restoreFileLauncher.launch("application/json")
-            }
-            is AccountNav.PickProfilePhoto -> {
-                if (::profilePhotoLauncher.isInitialized) profilePhotoLauncher.launch("image/*")
-            }
-            is AccountNav.ExitApp -> {
-                // (Phase 5A) Boot-login Back at the Login root (UI Back
-                // button): double-back-to-exit, same toast as the system
-                // Back path in the dispatcher above. Never Home.
-                val now = SystemClock.uptimeMillis()
-                if (now - lastAccountBackPress < 2000) {
-                    finish()
-                } else {
-                    lastAccountBackPress = now
-                    Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                is AccountNav.PickRestoreFile -> {
+                    if (::restoreFileLauncher.isInitialized) restoreFileLauncher.launch("application/json")
+                }
+                is AccountNav.PickProfilePhoto -> {
+                    if (::profilePhotoLauncher.isInitialized) profilePhotoLauncher.launch("image/*")
+                }
+                is AccountNav.ExitApp -> {
+                    // (Phase 5A) Boot-login Back at the Login root (UI Back
+                    // button): double-back-to-exit, same toast as the system
+                    // Back path in the dispatcher above. Never Home.
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastAccountBackPress < 2000) {
+                        finish()
+                    } else {
+                        lastAccountBackPress = now
+                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
     }
 
     /** (Phase 5A) Show the native Compose Login as the boot /
-     * signed-out entry point. Bypasses the composeAccountSettingsEnabled
-     * flag check for the Login destination ONLY — the flag keeps gating
-     * Settings/Downloads/Profile detours exactly as today
-     * (showAccountView / restoreComposeAccount). Sets bootLoginActive so
-     * Back (system + the Login screen's Back button) double-backs to
-     * exit instead of taking a signed-out user Home. Idempotent: a
-     * second call while Login is already the top destination does not
-     * push a duplicate Login onto the stack. */
+     * signed-out entry point. Sets bootLoginActive so Back (system + the
+     * Login screen's Back button) double-backs to exit instead of taking
+     * a signed-out user Home. Idempotent: a second call while Login is
+     * already the top destination does not push a duplicate Login onto
+     * the stack. */
     private fun showNativeLogin() {
         if (!::composeAccountView.isInitialized) return
         bootLoginActive = true
         accountViewModel?.bootLoginMode = true
-        composeAccountDetourActive = false
         if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
         if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
         if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        webView.visibility = View.GONE
         composeAccountView.visibility = View.VISIBLE
         val stack = accountViewModel?.uiState?.value?.backStack
         if (stack?.lastOrNull() !is AccountDestination.Login) accountViewModel?.navigateTo(AccountDestination.Login)
     }
 
     /** (Phase 5A) Native boot login decision (see the call site in
-     * onCreate, after the Account mount): signed-in -> nothing, the
-     * WebView boots to Home as today; signed-out -> showNativeLogin().
-     * Skipped when a boot-login state was restored, when an Account
-     * detour is active, or when the Account view is already visible
-     * (e.g. a restored Settings stack for a signed-out user — the
-     * boot login must not yank them out of Settings).
+     * onCreate, after the Account mount): signed-in -> nothing, Compose
+     * Home is the boot screen; signed-out -> showNativeLogin().
+     * Skipped when a boot-login state was just restored, or when the
+     * Account view is already visible (e.g. a restored Settings stack
+     * for a signed-out user — the boot login must not yank them out of
+     * Settings).
      * (audit P2 #43 / W1-3) A non-blank token is not proof the
      * session is alive: after the local decision, validate the token
      * against the server in the background (one GET /me). Only a
      * CONFIRMED 401 signs out proactively — validateCloudSession
      * keeps the session on any transport failure — and the decision
      * is then re-run (guards re-checked, login shown only if the
-     * user is still on the plain boot Home). The WebView boots to
-     * Home underneath either way; an expired token now bounces to
-     * login at boot instead of mid-session on the first sync call. */
+     * user is still on the plain boot Home). An expired token now
+     * bounces to login at boot instead of mid-session on the first
+     * sync call. */
     private fun decideBootLogin() {
         if (!::zaynEngine.isInitialized || !::composeAccountView.isInitialized) return
         if (accountViewModel == null) return
         if (bootLoginActive) return
-        if (composeAccountDetourActive) return
         if (composeAccountView.visibility == View.VISIBLE) return
         val signedIn = try { zaynEngine.cloudSignedIn() } catch (e: Exception) { false }
         if (!signedIn) {
@@ -2500,185 +1632,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Shows an Account destination natively (hides WebView + Compose Home/Browse). */
+    /** Shows an Account destination natively (hides every other screen). */
     private fun showAccountView(dest: AccountDestination) {
-        if (!composeAccountSettingsEnabled || !::composeAccountView.isInitialized) return
-        composeAccountDetourActive = false
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        webView.visibility = View.GONE
-        composeAccountView.visibility = View.VISIBLE
+        if (!::composeAccountView.isInitialized) return
+        showOnly(composeAccountView)
         accountViewModel?.navigateTo(dest)
     }
 
-    /** Account -> WebView detour (Player / Providers page / Home). */
-    private fun showAccountDetour() {
-        runOnUiThread {
-            composeAccountDetourActive = true
-            if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-            webView.visibility = View.VISIBLE
-        }
-    }
-
-    /** Account dock Home: Compose Home when it is on, else the WebView Home. */
-    private fun showComposeHomeFromAccount() {
-        runOnUiThread {
-            // (Phase 5A) Sign-in completed: the boot login ends here.
-            bootLoginActive = false
-            accountViewModel?.bootLoginMode = false
-            if (composeHomeEnabled && ::composeHomeView.isInitialized) {
-                composeAccountDetourActive = false
-                composeDetourActive = false
-                webView.visibility = View.GONE
-                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-                if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-                composeAccountView.visibility = View.GONE
-                composeHomeView.visibility = View.VISIBLE
-                readSavedProvider(allowOverride = true)
-                homeViewModel?.onReturnedToHome()
-            } else {
-                showAccountDetour()
-                evalSeam(
-                    "window.ZaynApp && window.ZaynApp.goCompose ? " +
-                        "window.ZaynApp.goCompose(\"home\") : false",
-                )
-                // (combined fix) Re-trigger home title enrichment now the
-                // WebView is visible again: the first pass ran while the
-                // WebView was GONE under the login overlay (empty visible
-                // set, pass consumed) and go('home') sets scrollTop=0 —
-                // already 0 — so no scroll event fires to re-trigger it.
-                // Without this, titles stay blank until the first scroll.
-                // Safe no-op when home is not on screen (JS contract).
-                evalSeam("if(window.zpRetriggerHomeEnrichment){window.zpRetriggerHomeEnrichment()}")
-            }
-        }
-    }
-
-    /** Restores Compose Account after a WebView detour (called from go() for settings|downloads). */
-    private fun restoreComposeAccount(route: String) {
-        if (!composeAccountSettingsEnabled || !composeAccountDetourActive) return
-        if (!::composeAccountView.isInitialized) return
-        composeAccountDetourActive = false
-        composeDetourActive = false
-        composeBrowseDetourActive = false
-        composeProvidersDetourActive = false
-        webView.visibility = View.GONE
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        composeAccountView.visibility = View.VISIBLE
-        val dest: AccountDestination? = when (route) {
-            "settings" -> accountViewModel?.uiState?.value?.backStack
-                ?.lastOrNull { it is AccountDestination.SettingsHub || it is AccountDestination.SettingsPage || it is AccountDestination.Profile || it is AccountDestination.Backup || it is AccountDestination.Restore || it is AccountDestination.Updater }
-                ?: AccountDestination.SettingsHub
-            "downloads" -> AccountDestination.Downloads
-            else -> null
-        }
-        if (dest != null) accountViewModel?.navigateTo(dest)
-    }
-
-    /**
-     * (Phase 4 native Providers) Navigation seam: Compose Providers taps
-     * navigate only to Home / Settings — both natively when their flags
-     * are on, else through the WebView seam. Providers never launches
-     * the player and never opens a WebView screen directly.
-     */
+    /** (Phase 4 native Providers) Navigation seam: Compose Providers taps
+     * navigate only to Home / Settings — both native now. Providers never
+     * launches the player and never opens a WebView screen directly. */
     private fun onComposeProvidersNavigate(nav: ProvidersNav) {
-        // (audit P1 #17 / W7-1) Same hop as the Browse seam: the
-        // Providers detour helpers touch views (showProvidersDetour /
-        // showComposeHomeFromProviders / showComposeSettingsFromProviders)
-        // and must never run on a ViewModel IO thread. The
-        // ProvidersViewModel goHome/goSettings are plain main-thread
-        // functions today, but the hop here makes the seam safe for
-        // any caller, present or future.
         runOnUiThread {
             when (nav) {
                 is ProvidersNav.Go -> when (nav.route) {
-                    "home" -> showComposeHomeFromProviders()
-                    "settings" -> showComposeSettingsFromProviders()
+                    "home" -> showHome()
+                    "settings" -> showAccountView(AccountDestination.SettingsHub)
                     else -> Unit
                 }
             }
         }
     }
 
-    /** Shows a Providers destination natively (hides WebView + Home/Browse/Account). */
+    /** Shows a Providers destination natively (hides every other screen). */
     private fun showProvidersView(dest: ProvidersDestination) {
-        if (!composeProvidersEnabled || !::composeProvidersView.isInitialized) return
-        composeProvidersDetourActive = false
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-        webView.visibility = View.GONE
-        composeProvidersView.visibility = View.VISIBLE
+        if (!::composeProvidersView.isInitialized) return
+        showOnly(composeProvidersView)
         providersViewModel?.navigateTo(dest)
     }
 
-    /** Providers -> WebView detour (Home / Settings when those flags are off). */
-    private fun showProvidersDetour() {
-        composeProvidersDetourActive = true
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-    }
-
-    /** Providers dock Home: Compose Home when it is on, else the WebView Home. */
-    private fun showComposeHomeFromProviders() {
-        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
-            composeProvidersDetourActive = false
-            composeDetourActive = false
-            webView.visibility = View.GONE
-            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-            if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-            composeProvidersView.visibility = View.GONE
-            composeHomeView.visibility = View.VISIBLE
-            readSavedProvider(allowOverride = true)
-            homeViewModel?.onReturnedToHome()
-        } else {
-            showProvidersDetour()
-            evalSeam(
-                "window.ZaynApp && window.ZaynApp.goCompose ? " +
-                    "window.ZaynApp.goCompose(\"home\") : false",
-            )
-        }
-    }
-
-    /** Providers back to Settings: native Account hub when it is on, else the WebView Settings. */
-    private fun showComposeSettingsFromProviders() {
-        if (composeAccountSettingsEnabled && ::composeAccountView.isInitialized) {
-            composeProvidersDetourActive = false
-            showAccountView(AccountDestination.SettingsHub)
-        } else {
-            showProvidersDetour()
-            showWebViewGo("settings")
-        }
-    }
-
-    /** Restores Compose Providers after a WebView detour (called from ZP_openSettings('g-provider')). */
-    private fun restoreComposeProviders() {
-        if (!composeProvidersEnabled || !composeProvidersDetourActive) return
-        if (!::composeProvidersView.isInitialized) return
-        composeProvidersDetourActive = false
-        composeDetourActive = false
-        composeBrowseDetourActive = false
-        composeAccountDetourActive = false
-        webView.visibility = View.GONE
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-        composeProvidersView.visibility = View.VISIBLE
-        // The ViewModel back stack already holds the destination; just
-        // re-enter it so a Repo detail re-loads its providers if needed.
-        providersViewModel?.uiState?.value?.backStack?.lastOrNull()?.let { dest ->
-            if (dest is ProvidersDestination.RepoDetail) providersViewModel?.ensureRepoLoaded(dest.repoId)
-        }
-    }
-
     /** (Phase 3) Downscale a picked profile photo to the same shape as
-     * zpDownscalePhoto (HTML:8629): max ~256 px JPEG data URL, tried at
-     * qualities 0.85 / 0.7 / 0.6, must fit in 200,000 chars
-     * (audit §4.4). Null when undecodable (stages nothing, like
-     * zpProfileCropStage, HTML:14136-14150). */
+     * before: max ~256 px JPEG data URL, tried at qualities 0.85 / 0.7 /
+     * 0.6, must fit in 200,000 chars. Null when undecodable (stages
+     * nothing). */
     private fun downscaleProfilePhoto(uri: android.net.Uri): String? {
         return try {
             val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return null
@@ -2700,358 +1686,129 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (Phase 2 native Browse) Navigation seam: Compose Browse taps navigate
-     * into the EXISTING WebView screens only for Player / Settings /
-     * Downloads / Home. Play goes through the existing openComposePlayer
-     * seam (audit §8) — never a second play path. Episode taps pre-seed
-     * the JS globals pendingEpData/pendingEpKey in the SAME evaluate call
-     * as openComposePlayer, so the episode data cannot race the open.
+     * (Phase 2 native Browse) Navigation seam: Compose Browse taps
+     * navigate into native screens only. Play goes through the native
+     * player starter (startNativePlay) — never a second play path.
      */
     private fun onComposeBrowseNavigate(nav: BrowseNav) {
-        // (audit P1 #17 / W7-1) Hop to the main thread at the seam:
-        // BrowseViewModel.playTrailer() / playFromBeginning() launch
-        // on Dispatchers.IO and call onNavigate from there, and
-        // showBrowseDetour() sets view visibility + evaluateJavascript
-        // (both main-thread-only) with no hop — a
-        // CalledFromWrongThreadException out of the IO launch. The
-        // hop lives HERE (one layer, not both) so ALL callers are
-        // safe, including the main-thread ones (runOnUiThread posts).
-        // Same class as the already-fixed Account ReloadApp /
-        // SetThemePref hop. showBrowsePlayer / showBrowseCwPlayer /
-        // showComposeHomeFromBrowse are only reached via this seam.
+        // Hop to the main thread at the seam: BrowseViewModel.playTrailer()
+        // / playFromBeginning() launch on Dispatchers.IO and call onNavigate
+        // from there, and showOnly() sets view visibility (main-thread-only).
         runOnUiThread {
             when (nav) {
-                is BrowseNav.Play -> showBrowsePlayer(nav.item, nav.resumeSec, nav.episodeData, nav.episodeKey)
-                is BrowseNav.PlayCw -> showBrowseCwPlayer(nav.entry)
+                is BrowseNav.Play -> startNativePlay(nav.item, nav.resumeSec, nav.episodeData, nav.episodeKey)
+                is BrowseNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is BrowseNav.Go -> when (nav.route) {
-                    "home" -> showComposeHomeFromBrowse()
-                    "settings", "downloads" -> {
-                        // (Phase 3) With composeAccountSettings ON, Settings /
-                        // Downloads open natively instead of through the WebView.
-                        if (composeAccountSettingsEnabled) {
-                            showAccountView(if (nav.route == "settings") AccountDestination.SettingsHub else AccountDestination.Downloads)
-                        } else {
-                            showBrowseDetour()
-                            showWebViewGo(nav.route)
-                        }
-                    }
+                    "home" -> showHome()
+                    "settings" -> showAccountView(AccountDestination.SettingsHub)
+                    "downloads" -> showAccountView(AccountDestination.Downloads)
                     else -> Unit
                 }
             }
         }
     }
 
-    /** Shows a Browse destination natively (hides WebView + Compose Home). */
+    /** Shows a Browse destination natively (hides every other screen). */
     private fun showBrowseView(dest: BrowseDestination) {
-        if (!composeBrowseEnabled || !::composeBrowseView.isInitialized) return
-        composeBrowseDetourActive = false
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        webView.visibility = View.GONE
-        composeBrowseView.visibility = View.VISIBLE
-        browseViewModel?.navigateTo(dest)
-    }
-
-    /** Browse → WebView detour (Player / Settings / Downloads). */
-    private fun showBrowseDetour() {
-        composeBrowseDetourActive = true
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-    }
-
-    /** Browse dock Home: Compose Home when it is on, else the WebView Home. */
-    private fun showComposeHomeFromBrowse() {
-        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
-            composeBrowseDetourActive = false
-            composeDetourActive = false
-            webView.visibility = View.GONE
-            composeBrowseView.visibility = View.GONE
-            if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-            composeHomeView.visibility = View.VISIBLE
-            readSavedProvider(allowOverride = true)
-            homeViewModel?.onReturnedToHome()
-        } else {
-            showBrowseDetour()
-            evalSeam(
-                "window.ZaynApp && window.ZaynApp.goCompose ? " +
-                    "window.ZaynApp.goCompose(\"home\") : false",
-            )
-        }
-    }
-
-    private fun showBrowsePlayer(item: app.netlify.zaynplay.ui.home.HomeItem, resumeSec: Int, episodeData: String?, episodeKey: String) {
-        showBrowseDetour()
-        // Episode data is consumed one-shot by playParamsFor (HTML :9896);
-        // it must be set before openPlayer runs — same JS evaluation.
-        val prefix = if (episodeData != null) {
-            "pendingEpData=${JSONObject.quote(episodeData)}; pendingEpKey=${JSONObject.quote(episodeKey)}; "
-        } else ""
-        val js = prefix + "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
-            "window.ZaynApp.openComposePlayer(" +
-            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
-            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
-            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
-            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
-            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}, $resumeSec) : false"
-        evalSeam(js)
-    }
-
-    private fun showBrowseCwPlayer(entry: app.netlify.zaynplay.ui.home.CwEntry) {
-        showBrowseDetour()
-        val id = "cw-${entry.base}"
-        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
-            "window.ZaynApp.openComposePlayer(" +
-            "${JSONObject.quote(id)}, ${JSONObject.quote(entry.title)}, " +
-            "${JSONObject.quote(entry.url)}, ${JSONObject.quote(entry.providerName)}, " +
-            "\"\", \"\", \"\", null, " +
-            "${JSONObject.quote(entry.providerName)}, \"\", ${entry.posSec}) : false"
-        evalSeam(js)
-    }
-
-    /** Restores Compose Browse after a WebView detour (called from go() for a Browse route). */
-    private fun restoreComposeBrowse(route: String) {
-        if (!composeBrowseEnabled || !composeBrowseDetourActive) return
         if (!::composeBrowseView.isInitialized) return
-        composeBrowseDetourActive = false
-        composeDetourActive = false
-        composeProvidersDetourActive = false
-        webView.visibility = View.GONE
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        composeBrowseView.visibility = View.VISIBLE
-        // The user may have switched tabs in the WebView during the detour.
-        readSavedProvider(allowOverride = true)
-        val dest: BrowseDestination? = when (route) {
-            "search" -> BrowseDestination.Search
-            "psearch" -> BrowseDestination.ProviderSearch
-            "library" -> BrowseDestination.Library
-            // List/Details restore to the matching stack entry, if any;
-            // otherwise stay on the current Browse screen.
-            "list" -> browseViewModel?.uiState?.value?.backStack?.lastOrNull { it is BrowseDestination.List }
-            "details" -> browseViewModel?.uiState?.value?.backStack?.lastOrNull { it is BrowseDestination.Details }
-            else -> null
-        }
-        if (dest != null) browseViewModel?.navigateTo(dest)
+        showOnly(composeBrowseView)
+        browseViewModel?.navigateTo(dest)
     }
 
     /**
      * (Phase 1 native Home) Navigation seam: Compose Home taps navigate
-     * into the EXISTING WebView screens. The WebView is shown again and
-     * the page's JS seam (window.ZaynApp.openCompose* / goCompose) does
-     * the routing — Compose never re-implements the JS router.
+     * into native screens only. Browse destinations open natively
+     * (Browse Details is the only details opener — double-fetch rule);
+     * Settings / Downloads open natively; Play goes through the native
+     * player starter.
      */
     private fun onComposeNavigate(nav: HomeNav) {
-        // (Phase 2 native Browse) While composeBrowse is ON, Browse
-        // destinations open natively instead of through the WebView seam —
-        // Browse Details is the only details opener (double-fetch rule).
-        if (composeBrowseEnabled) {
+        runOnUiThread {
             when (nav) {
-                is HomeNav.Details -> {
-                    showBrowseView(BrowseDestination.Details(nav.item))
-                    return
-                }
+                is HomeNav.Details -> showBrowseView(BrowseDestination.Details(nav.item))
+                is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "")
+                is HomeNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is HomeNav.SeeAll -> {
                     val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
                     val idx = nav.kind.toIntOrNull() ?: -1
                     showBrowseView(BrowseDestination.List(nav.kind, key, idx))
-                    return
                 }
                 is HomeNav.Go -> when (nav.route) {
-                    "search" -> {
-                        showBrowseView(BrowseDestination.Search)
-                        return
-                    }
-                    "psearch" -> {
-                        showBrowseView(BrowseDestination.ProviderSearch)
-                        return
-                    }
-                    "library" -> {
-                        showBrowseView(BrowseDestination.Library)
-                        return
-                    }
+                    "home" -> showHome()
+                    "search" -> showBrowseView(BrowseDestination.Search)
+                    "psearch" -> showBrowseView(BrowseDestination.ProviderSearch)
+                    "library" -> showBrowseView(BrowseDestination.Library)
+                    "settings" -> showAccountView(AccountDestination.SettingsHub)
+                    "downloads" -> showAccountView(AccountDestination.Downloads)
+                    else -> Unit
                 }
-                else -> Unit
-            }
-        }
-        // (Phase 3) With composeAccountSettings ON, Settings / Downloads
-        // open natively instead of through the WebView seam.
-        if (composeAccountSettingsEnabled && nav is HomeNav.Go &&
-            (nav.route == "settings" || nav.route == "downloads")
-        ) {
-            showAccountView(if (nav.route == "settings") AccountDestination.SettingsHub else AccountDestination.Downloads)
-            return
-        }
-        when (nav) {
-            is HomeNav.Details -> showWebViewDetails(nav.item)
-            is HomeNav.Play -> showWebViewPlayer(nav.item, nav.resumeSec)
-            is HomeNav.PlayCw -> showWebViewCwPlayer(nav.entry)
-            is HomeNav.SeeAll -> showWebViewList(nav.kind)
-            is HomeNav.Go -> showWebViewGo(nav.route)
-        }
-    }
-
-    private fun showWebView() {
-        composeDetourActive = true
-        // (Phase 3) Guard: composeHomeView is lateinit and exists only
-        // when the composeHome flag is on — an Account/Browse detour
-        // with Home OFF used to crash here on the unguarded access.
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-    }
-
-    private fun evalSeam(js: String) {
-        if (::webView.isInitialized) webView.evaluateJavascript(js, null)
-    }
-
-    private fun showWebViewDetails(item: app.netlify.zaynplay.ui.home.HomeItem) {
-        showWebView()
-        val js = "window.ZaynApp && window.ZaynApp.openComposeTitle ? " +
-            "window.ZaynApp.openComposeTitle(" +
-            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
-            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
-            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
-            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
-            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}) : false"
-        evalSeam(js)
-    }
-
-    private fun showWebViewPlayer(item: app.netlify.zaynplay.ui.home.HomeItem, resumeSec: Int) {
-        showWebView()
-        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
-            "window.ZaynApp.openComposePlayer(" +
-            "${JSONObject.quote(item.id)}, ${JSONObject.quote(item.title)}, " +
-            "${JSONObject.quote(item.url)}, ${JSONObject.quote(item.apiName)}, " +
-            "${JSONObject.quote(item.type)}, ${JSONObject.quote(item.poster)}, " +
-            "${JSONObject.quote(item.year)}, ${item.rating?.toString() ?: "null"}, " +
-            "${JSONObject.quote(item.providerName)}, ${JSONObject.quote(item.mainUrl)}, $resumeSec) : false"
-        evalSeam(js)
-    }
-
-    private fun showWebViewCwPlayer(entry: app.netlify.zaynplay.ui.home.CwEntry) {
-        showWebView()
-        val id = "cw-${entry.base}"
-        val js = "window.ZaynApp && window.ZaynApp.openComposePlayer ? " +
-            "window.ZaynApp.openComposePlayer(" +
-            "${JSONObject.quote(id)}, ${JSONObject.quote(entry.title)}, " +
-            "${JSONObject.quote(entry.url)}, ${JSONObject.quote(entry.providerName)}, " +
-            "\"\", \"\", \"\", null, " +
-            "${JSONObject.quote(entry.providerName)}, \"\", ${entry.posSec}) : false"
-        evalSeam(js)
-    }
-
-    private fun showWebViewList(kind: String) {
-        showWebView()
-        val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
-        val js = "window.ZaynApp && window.ZaynApp.openComposeList ? " +
-            "window.ZaynApp.openComposeList(${JSONObject.quote(kind)}, ${JSONObject.quote(key)}) : false"
-        evalSeam(js)
-    }
-
-    private fun showWebViewGo(route: String) {
-        showWebView()
-        val js = "window.ZaynApp && window.ZaynApp.goCompose ? " +
-            "window.ZaynApp.goCompose(${JSONObject.quote(route)}) : false"
-        evalSeam(js)
-    }
-
-    /** Restores Compose Home after a WebView detour (called from go('home')). */
-    private fun restoreComposeHome() {
-        if (!composeHomeEnabled || !composeDetourActive) return
-        if (!::composeHomeView.isInitialized) return
-        composeDetourActive = false
-        composeBrowseDetourActive = false
-        composeProvidersDetourActive = false
-        webView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        composeHomeView.visibility = View.VISIBLE
-        // D5: re-read the saved provider before the refresh (the user may
-        // have switched tabs in the WebView during the detour).
-        readSavedProvider(allowOverride = true)
-        homeViewModel?.onReturnedToHome()
-    }
-
-    /** D5: reads the saved provider (`zayn-provider` in WebView localStorage)
-     * and hands it to the ViewModel. `allowOverride` is true only on the
-     * restore path — a user's explicit Compose choice wins otherwise. */
-    private fun readSavedProvider(allowOverride: Boolean = false) {
-        if ((!composeHomeEnabled && !composeBrowseEnabled) || !::webView.isInitialized) return
-        webView.evaluateJavascript("localStorage.getItem('zayn-provider')") { result ->
-            val key = result?.trim()?.removeSurrounding("\"")
-                ?.takeIf { it.isNotBlank() && it != "null" }
-            if (key != null) {
-                homeViewModel?.applySavedProvider(key, allowOverride)
-                browseViewModel?.applySavedProvider(key, allowOverride)
             }
         }
     }
 
     /**
-     * (Phase 2 native Browse) Healed-titles bridge (Q4(i)): the store lives
-     * in WebView localStorage (`zayn-healed-titles`, key `prov|url`, max
-     * 500) — the same evaluateJavascript trick readSavedProvider uses for
-     * `zayn-provider`. No schema change, no native store. Reads unwrap the
-     * JSON-quoted evaluateJavascript result; writes merge in JS (never a
-     * blank heal over a real value, oldest evicted by `at` past 500).
+     * (Phase 6) Saved provider, native store (was WebView localStorage
+     * `zayn-provider` in WebView localStorage). The value lives in
+     * the EngineStore `savedProvider` setting now, so it survives
+     * backup/restore and needs no WebView. `allowOverride` is true only
+     * on the restore path — a user's explicit Compose choice wins
+     * otherwise. The repoIdRemap migration still applies, so a provider
+     * re-keyed by migrateRepoIdentity keeps resolving.
+     */
+    private fun readSavedProvider(allowOverride: Boolean = false) {
+        val key = try { engineStore.getSettingString("savedProvider", "") } catch (e: Exception) { "" }
+        if (key.isBlank()) return
+        val remapped = try {
+            val remap = engineStore.settingsSnapshot().optJSONObject("repoIdRemap")
+            val repoId = key.substringBefore("|")
+            if (remap != null && remap.has(repoId)) {
+                remap.optString(repoId) + "|" + key.substringAfter("|", "")
+            } else {
+                key
+            }
+        } catch (e: Exception) {
+            key
+        }
+        homeViewModel?.applySavedProvider(remapped, allowOverride)
+        browseViewModel?.applySavedProvider(remapped, allowOverride)
+    }
+
+    /**
+     * (Phase 6) Healed-titles bridge (was WebView localStorage
+     * `zayn-healed-titles` in WebView localStorage). The
+     * store is the EngineStore `healedTitles` setting now — same shape
+     * (key `prov|url`, max 500, oldest evicted by `at`), same merge rule
+     * (never a blank heal over a real value). No schema change beyond
+     * the new setting key.
      */
     private val healedTitlesBridge = object : HealedTitlesBridge {
-        override suspend fun readAll(): JSONObject? = suspendCancellableCoroutine { cont ->
-            if (!::webView.isInitialized) {
-                cont.resume(null)
-                return@suspendCancellableCoroutine
-            }
-            webView.evaluateJavascript("localStorage.getItem('zayn-healed-titles')") { result ->
-                try {
-                    if (result == null || result == "null" || result.isBlank()) {
-                        cont.resume(null)
-                        return@evaluateJavascript
-                    }
-                    val unwrapped = JSONObject("{\"v\":$result}").optString("v", "")
-                    if (unwrapped.isBlank()) {
-                        cont.resume(null)
-                        return@evaluateJavascript
-                    }
-                    cont.resume(JSONObject(unwrapped))
-                } catch (e: Exception) {
-                    cont.resume(null)
-                }
-            }
+        override suspend fun readAll(): JSONObject? = try {
+            engineStore.settingsSnapshot().optJSONObject("healedTitles")
+        } catch (e: Exception) {
+            null
         }
 
         override fun write(provider: String, url: String, title: String, syn: String, type: String) {
-            if (!::webView.isInitialized) return
-            val js = "(function(){try{" +
-                "var raw=localStorage.getItem('zayn-healed-titles');var m=raw?JSON.parse(raw):{};" +
-                "var k=${JSONObject.quote(provider)}+'|'+${JSONObject.quote(url)};" +
-                "var prev=m[k]||{};" +
-                "var t=${JSONObject.quote(title)}||prev.t||'';" +
-                "var s=${JSONObject.quote(syn)}||prev.s||'';" +
-                "var ty=${JSONObject.quote(type)}||prev.ty||'';" +
-                "if(!t&&!s&&!ty)return;" +
-                "m[k]={t:t,s:s,ty:ty,at:Date.now()};" +
-                "var keys=Object.keys(m);" +
-                "if(keys.length>500){keys.sort(function(a,b){return (m[a].at||0)-(m[b].at||0);});" +
-                "for(var i=0;i<keys.length-500;i++)delete m[keys[i]];}" +
-                "localStorage.setItem('zayn-healed-titles',JSON.stringify(m));" +
-                "}catch(e){}})();"
-            webView.evaluateJavascript(js, null)
+            try {
+                val m = engineStore.settingsSnapshot().optJSONObject("healedTitles")
+                    ?.let { JSONObject(it.toString()) } ?: JSONObject()
+                val k = "$provider|$url"
+                val prev = m.optJSONObject(k) ?: JSONObject()
+                val t = title.ifBlank { prev.optString("t", "") }
+                val s = syn.ifBlank { prev.optString("s", "") }
+                val ty = type.ifBlank { prev.optString("ty", "") }
+                if (t.isBlank() && s.isBlank() && ty.isBlank()) return
+                m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", System.currentTimeMillis()))
+                val keys = m.keys().asSequence().toList()
+                if (keys.size > 500) {
+                    val sorted = keys.sortedBy { m.optJSONObject(it)?.optLong("at", 0L) ?: 0L }
+                    for (i in 0 until keys.size - 500) m.remove(sorted[i])
+                }
+                engineStore.setSetting("healedTitles", m)
+            } catch (e: Exception) {
+                EngineLogger.log("store", "healedTitles write failed: ${ZaynLogRedactor.redactText(e.message)}")
+            }
         }
-    }
-
-    /**
-     * Keeps the hidden WebView's JS Home state in sync with Compose tab
-     * switches: the page re-renders the provider (feed < 5 min old paints
-     * from cache, no network), so its TITLES / currentProvider stay
-     * correct for the psearch and list seams. Fire-and-forget; a
-     * not-yet-loaded page simply ignores the call.
-     */
-    private fun syncJsProvider(key: String) {
-        if (!composeHomeEnabled) return
-        if (!::webView.isInitialized) return
-        webView.evaluateJavascript(
-            "window.ZaynApp && window.ZaynApp.setComposeProvider ? " +
-                "window.ZaynApp.setComposeProvider(${JSONObject.quote(key)}) : false",
-            null,
-        )
     }
 
     /**
