@@ -29,8 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
  * runs inside a composable. Feed caching mirrors the JS `FEED_MEM` rule
  * (inventory §2.3): in-memory only, 5-min freshness, a good cached feed is
  * never overwritten by an empty one. There is NO persisted feed cache in
- * Phase 1 — the JS one lives in WebView localStorage, unreachable from
- * Kotlin — so a cold start always fetches.
+ * Phase 1 — so a cold start always fetches.
  *
  * Feed algorithm (inventory §2.2, `renderProviderProgressive` /
  * `renderProvider` / `renderFeedInto`, HTML :4096-4631): `homeFeedSections`
@@ -91,7 +90,7 @@ data class CwEntry(
     val updatedAt: Long,
 )
 
-/** Navigation out of Compose Home into existing WebView screens. */
+/** Navigation out of Compose Home into the other native screens. */
 sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
     data class Play(val item: HomeItem, val resumeSec: Int) : HomeNav()
@@ -174,7 +173,7 @@ class HomeViewModel(
         engine = e
     }
 
-    /** Fired on every provider change so MainActivity can sync the hidden WebView. */
+    /** Fired on every provider change so MainActivity can persist the saved provider. */
     var onProviderSelected: ((String) -> Unit)? = null
 
     /** In-memory feed cache: provider key → parsed sections + fetch time. */
@@ -367,14 +366,14 @@ class HomeViewModel(
     /** D6: once-only page-ready reload. */
     private var pageReadyReloadDone = false
 
-    /** Called by MainActivity once the page is ready (JS first-sight flips may have landed). */
+    /** Called by MainActivity once the native UI is ready (first-sight flips may have landed). */
     fun onPageReady() {
         if (pageReadyReloadDone) return
         pageReadyReloadDone = true
         loadProviders(force = true)
     }
 
-    /** Saved provider from WebView localStorage (`zayn-provider`), read by MainActivity.
+    /** Saved provider from the native store (`savedProvider` setting), read by MainActivity.
      * D5: `allowOverride` is true only for the restore path (MainActivity reads the
      * saved key after process death) — a user's explicit Compose choice wins otherwise. */
     fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
@@ -836,7 +835,7 @@ class HomeViewModel(
     fun isPlanToWatch(item: HomeItem): Boolean =
         "${item.url}|${item.providerName}" in _uiState.value.planToWatchKeys
 
-    // ---- navigation (out to MainActivity → WebView seam) ----
+    // ---- navigation (out to MainActivity) ----
 
     fun openDetails(item: HomeItem) = onNavigate(HomeNav.Details(item))
     fun playHero(item: HomeItem) = onNavigate(HomeNav.Play(item, resumeSecFor(item)))
@@ -850,7 +849,7 @@ class HomeViewModel(
         _uiState.update { it.copy(showPicker = visible) }
     }
 
-    /** Called when the WebView returns to Home — refresh providers (first-sight flips) + progress. */
+    /** Called when returning to Home — refresh providers (first-sight flips) + progress. */
     fun onReturnedToHome() {
         loadProviders(force = true)
         loadProgress()
