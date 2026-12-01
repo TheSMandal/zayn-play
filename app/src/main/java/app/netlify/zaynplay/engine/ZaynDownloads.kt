@@ -328,17 +328,30 @@ class ZaynDownloads(
         val dir = downloadDir()
         var deleted = 0
         var freedBytes = 0L
+        // (audit W7-11) Shared entry counter for the bounded dirSize
+        // below — the same ORPHAN_SWEEP caps as orphanSweep.
+        var orphanDeleteSizedEntries = 0
         for (i in 0 until names.length()) {
             val name = names.optString(i, "")
             if (name.isBlank() || name.contains("/") || name.contains("..")) continue
             val f = File(dir, name)
             if (!f.exists()) continue
-            fun dirSize(x: File): Long {
+            // (audit W7-11) Bounded exactly like orphanSweep (repo-fix-3
+            // B5): depth cap + visited-entry cap, symlinks never
+            // followed. This copy used to recurse unboundedly — a
+            // symlink loop hit StackOverflowError. The caps only
+            // undercount the advisory freedBytes; orphanDelete deletes
+            // by name, never by size.
+            fun dirSize(x: File, depth: Int): Long {
                 if (!x.exists()) return 0
+                if (orphanDeleteSizedEntries >= ORPHAN_SWEEP_MAX_ENTRIES) return 0
+                orphanDeleteSizedEntries++
+                if (java.nio.file.Files.isSymbolicLink(x.toPath())) return 0
                 if (x.isFile) return x.length()
-                return x.listFiles()?.sumOf { dirSize(it) } ?: 0
+                if (depth >= ORPHAN_SWEEP_MAX_DEPTH) return 0
+                return x.listFiles()?.sumOf { dirSize(it, depth + 1) } ?: 0
             }
-            val bytes = dirSize(f)
+            val bytes = dirSize(f, 0)
             val ok = try {
                 if (f.isDirectory) f.deleteRecursively() else f.delete()
             } catch (e: Exception) {
@@ -387,6 +400,17 @@ class ZaynDownloads(
         if (existing != null && existing.optString("status") == "done") {
             val donePath = existing.optString("path", "")
             if (donePath.isNotBlank() && File(donePath).exists()) return id
+        }
+        // (audit W5-D4) Double-tap start: when a live job already runs
+        // for this id, do NOT rewrite the entry back to `queued` — the
+        // first job keeps running, and the rewrite only flashed
+        // "Queued" and reset the speed accounting (progressStates).
+        // Return the existing job's id: the caller's contract
+        // ({id, queued:true}) is unchanged, and the second tap is a
+        // no-op instead of a competing start.
+        if (existing != null && jobs.containsKey(id)) {
+            val st = existing.optString("status")
+            if (st == "downloading" || st == "queued") return id
         }
         val safeTitle = sanitizeFilename(title.ifBlank { "video" })
         val now = System.currentTimeMillis()
@@ -556,6 +580,7 @@ class ZaynDownloads(
         } finally {
             jobs.remove(id)
             activeCalls.remove(id)
+            lastPushMsById.remove(id)
             pumpQueue()
         }
     }
@@ -634,11 +659,21 @@ class ZaynDownloads(
         st.updatedAt = now
     }
 
-    private var lastPushMs = 0L
+    /** (audit W5-D6) Per-download last-push stamps for the ~2/s
+        progress throttle. One shared var let a second concurrent
+        download (MAX_CONCURRENT = 2) suppress the first's progress
+        inside the 500 ms window, so each row updated at ~1/s instead
+        of ~2/s. Entries are dropped when the job ends (runDownload
+        finally) and on cancel/delete. */
+    private val lastPushMsById = ConcurrentHashMap<String, Long>()
+
     private fun pushProgress(id: String, status: String) {
         val now = System.currentTimeMillis()
-        if (status == "downloading" && now - lastPushMs < 500) return
-        lastPushMs = now
+        if (status == "downloading") {
+            val last = lastPushMsById[id] ?: 0L
+            if (now - last < 500) return
+            lastPushMsById[id] = now
+        }
         val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: return
         onEvent("downloadProgress", downloadItem(entry))
     }
@@ -909,6 +944,7 @@ class ZaynDownloads(
                 cancelCalls(id)
                 jobs.remove(id)?.cancel()
                 progressStates.remove(id)
+                lastPushMsById.remove(id)
                 deleteFilesFor(entry)
                 store.removeMapEntry(EngineStore.KEY_DOWNLOADS, id)
                 try {
@@ -921,6 +957,7 @@ class ZaynDownloads(
                 cancelCalls(id)
                 jobs.remove(id)?.cancel()
                 progressStates.remove(id)
+                lastPushMsById.remove(id)
                 deleteFilesFor(entry)
                 store.removeMapEntry(EngineStore.KEY_DOWNLOADS, id)
                 try {

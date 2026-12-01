@@ -148,7 +148,10 @@ class AccountViewModel(
     companion object {
         private const val MAX_BACK_STACK = 50
         private const val MAX_PHOTO_CHARS = 200_000
-        private const val MAX_SNAPSHOT_BYTES = 1_000_000
+        // (audit W8-W6) Aligned to the JS pre-check (1,048,576 B): the
+        // VM used to refuse at 1,000,000 B, so a 1,000,001–1,048,576 B
+        // snapshot was POSTed by JS and refused by the VM.
+        private const val MAX_SNAPSHOT_BYTES = 1_048_576
     }
 
     private val _uiState = MutableStateFlow(AccountUiState())
@@ -159,6 +162,7 @@ class AccountViewModel(
     private var profileJob: Job? = null
     private var otpJob: Job? = null
     private var syncJob: Job? = null
+    private var syncRetryJob: Job? = null
     private var downloadsJob: Job? = null
     private var updateJob: Job? = null
     private var meFetchedForVisit = false
@@ -232,7 +236,18 @@ class AccountViewModel(
     }
 
     fun popBack(): Boolean {
-        val stack = _uiState.value.backStack
+        // (whole-app audit W9-L-B) Login/Signup are a `mode` inside the
+        // single Login destination, not destinations of their own — so
+        // the stack pop below can never step back from the form. Back
+        // on the Login/Signup form returns to Welcome instead of
+        // falling through to MainActivity's double-back-to-exit. OTP
+        // is a separate destination, so it still pops normally.
+        val state = _uiState.value
+        if (state.login.mode != "welcome" && state.backStack.lastOrNull() is AccountDestination.Login) {
+            _uiState.update { it.copy(login = it.login.copy(mode = "welcome", error = null)) }
+            return true
+        }
+        val stack = state.backStack
         if (stack.size <= 1) return false
         _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
         return true
@@ -297,20 +312,27 @@ class AccountViewModel(
     fun settingBool(key: String, def: Boolean = false): Boolean =
         _uiState.value.settings?.optBoolean(key, def) ?: def
 
+    /** Awaitable settings reload: the same settingsGet + state update
+     * as loadSettings(), but suspending, so callers that must read a
+     * FRESH value — the manual-photo guard in restoreOrUpload
+     * (W8-W4) — can await it instead of racing the fire-and-forget
+     * loadSettings() job. */
+    private suspend fun loadSettingsAwait() {
+        try {
+            val data = callData("settingsGet", JSONObject())
+            val snap = data.optJSONObject("settings") ?: JSONObject()
+            _uiState.update { it.copy(settings = snap, settingsLoaded = true) }
+            applyProfileFromSettings(snap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.update { it.copy(settingsLoaded = true) }
+        }
+    }
+
     fun loadSettings() {
         settingsJob?.cancel()
-        settingsJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val data = callData("settingsGet", JSONObject())
-                val snap = data.optJSONObject("settings") ?: JSONObject()
-                _uiState.update { it.copy(settings = snap, settingsLoaded = true) }
-                applyProfileFromSettings(snap)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.update { it.copy(settingsLoaded = true) }
-            }
-        }
+        settingsJob = viewModelScope.launch(Dispatchers.IO) { loadSettingsAwait() }
     }
 
     /** settingsSet (ZaynEngine.kt:2459-2504 -> EngineStore.setSetting).
@@ -353,23 +375,29 @@ class AccountViewModel(
 
     // ---- auth: status / OTP / sign-in / sign-out ----
 
-    fun refreshSignedIn() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val data = callData("cloudStatus", JSONObject())
-                _uiState.update {
-                    it.copy(
-                        signedIn = data.optBoolean("signedIn", false),
-                        signedInEmail = data.optString("email", ""),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Signed-out is the safe default; the WebView boot path
-                // owns the overlay when the flag is off.
+    /** Awaitable signed-in read: the same cloudStatus + state update
+     * as refreshSignedIn(), but suspending, so the post-login sync job
+     * (W8-W3) can await the flag before fetchMe() instead of racing
+     * it — fetchMe() no-ops while signedIn is still false. */
+    private suspend fun refreshSignedInAwait() {
+        try {
+            val data = callData("cloudStatus", JSONObject())
+            _uiState.update {
+                it.copy(
+                    signedIn = data.optBoolean("signedIn", false),
+                    signedInEmail = data.optString("email", ""),
+                )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Signed-out is the safe default; the WebView boot path
+            // owns the overlay when the flag is off.
         }
+    }
+
+    fun refreshSignedIn() {
+        viewModelScope.launch(Dispatchers.IO) { refreshSignedInAwait() }
     }
 
     /** Request OTP (zpAuthRequestOtp, HTML:6749-6775): the OTP panel is
@@ -528,19 +556,25 @@ class AccountViewModel(
                     Log.d("ZaynPlay", "[postlogin] verifyOtp ok -> goHome ms=${SystemClock.elapsedRealtime() - flipT0}")
                     // Background cloud sync (was awaited above, before
                     // fetchMe): same restoreOrUpload(), same failure
-                    // surfacing, off the login-blocking path. fetchMe()
-                    // stays after it, as before — it reads signedIn,
-                    // which refreshSignedIn() sets asynchronously, so
-                    // the sync's duration is what used to let that
-                    // flag land before fetchMe ran. A fresh sign-in
-                    // supersedes a stale background sync still running.
-                    // Launched on viewModelScope (a sibling of otpJob,
-                    // not its child) so it survives otpJob finishing.
+                    // surfacing, off the login-blocking path.
+                    // (whole-app audit W8-W5) A failed restore schedules
+                    // the +20 s / +50 s retry (retrySync) instead of
+                    // blocking all uploads until relaunch. (W8-W3)
+                    // refreshSignedIn() is AWAITED before fetchMe() now:
+                    // fetchMe() no-ops while signedIn is still false,
+                    // and the sync's duration no longer has to be what
+                    // lets that flag land. A fresh sign-in supersedes a
+                    // stale background sync still running. Launched on
+                    // viewModelScope (a sibling of otpJob, not its
+                    // child) so it survives otpJob finishing.
                     syncJob?.cancel()
+                    syncRetryJob?.cancel()
                     syncJob = viewModelScope.launch(Dispatchers.IO) {
                         val syncT0 = SystemClock.elapsedRealtime()
                         try {
                             restoreOrUpload()
+                            if (restoreFailedInSession) retrySync()
+                            refreshSignedInAwait()
                             fetchMe()
                         } finally {
                             Log.d("ZaynPlay", "[postlogin] background sync done ms=${SystemClock.elapsedRealtime() - syncT0} failed=$restoreFailedInSession")
@@ -867,7 +901,17 @@ class AccountViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(backup = it.backup.copy(busy = true, error = null, restoreResult = null)) }
             try {
-                val data = callData("backupRestore", JSONObject().put("json", jsonText))
+                // (whole-app audit W8-W7) Ghost sign-in: a backup taken
+                // while signed in carries cloudEmail etc. but never a
+                // token, so importing it on a token-less phone makes
+                // the JS side treat cloudEmail alone as signed-in
+                // proof (Home instead of Login, VM disagreeing).
+                // Strip the cloud* identity keys from the snapshot
+                // before import when this device holds no cloud token.
+                // (The cloud-restore path needs no strip: its GET /sync
+                // already proved a token exists.)
+                val stripped = stripCloudIdentityIfTokenless(jsonText)
+                val data = callData("backupRestore", JSONObject().put("json", stripped))
                 val lib = data.optInt("libraryMerged", data.optInt("library", 0))
                 val prog = data.optInt("progressMerged", data.optInt("progress", 0))
                 val dls = data.optInt("downloadsMerged", data.optInt("downloads", 0))
@@ -886,55 +930,128 @@ class AccountViewModel(
         }
     }
 
+    /** (W8-W7) The six cloud* identity keys backupImport applies like
+     * any other setting — while the token is deliberately never in the
+     * file. Returns the JSON with those keys removed from its
+     * `settings` object when the device holds no cloud token, so a
+     * restored signed-in backup cannot resurrect a signed-in display
+     * without a session. Returns the input unchanged when a token
+     * exists, when the JSON is unparseable (backupImport then reports
+     * invalid_backup as before), or when cloudStatus cannot be read
+     * and the in-memory flag still says signed in (fail closed). */
+    private suspend fun stripCloudIdentityIfTokenless(jsonText: String): String {
+        val signedIn = try {
+            refreshSignedInAwait()
+            _uiState.value.signedIn
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.value.signedIn
+        }
+        if (signedIn) return jsonText
+        return try {
+            val json = JSONObject(jsonText)
+            val settings = json.optJSONObject("settings") ?: return jsonText
+            var changed = false
+            for (key in listOf("cloudName", "cloudEmail", "cloudMobile", "cloudSex", "cloudBirthDate", "cloudLastBackup")) {
+                if (settings.has(key)) {
+                    settings.remove(key)
+                    changed = true
+                }
+            }
+            if (!changed) jsonText else json.toString()
+        } catch (e: Exception) {
+            jsonText
+        }
+    }
+
     /** Sign-in auto-restore (zpCloudRestoreOrUpload, HTML:6169-6187 +
      * zpCloudRestore, HTML:6188-6243): GET /sync; 404 -> upload the
      * local snapshot; cloud restore strips `downloads` and strips the
      * photo when the local source is 'manual' (HTML:6208-6216). */
-    private suspend fun restoreOrUpload() {
+    private suspend fun restoreOrUpload(): Boolean {
         try {
             val params = JSONObject()
                 .put("path", "/sync").put("method", "GET").put("body", "").put("auth", true)
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
             if (status == 404) {
-                cloudBackupNow(force = true, quiet = true)
-                return
+                // No cloud snapshot exists, so there is nothing the
+                // upload could overwrite: the restore question is
+                // resolved. Clear the failed flag FIRST —
+                // cloudBackupNow refuses while it stands, which would
+                // deadlock the retry (a failed restore followed by a
+                // 404 would never upload). If the upload itself fails,
+                // the error lands in lastSyncError and Sync-now stays
+                // available to retry it.
+                restoreFailedInSession = false
+                return cloudBackupNow(force = true, quiet = true)
             }
             if (status != 200) {
                 if (status == 401) sessionExpired()
                 restoreFailedInSession = true
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
-                return
+                return false
             }
-            val json = data.optJSONObject("json") ?: return
+            val json = data.optJSONObject("json") ?: return false
             val snapshot = json.optJSONObject("snapshot") ?: json
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
+            // (whole-app audit W8-W4) The manual-photo guard reads
+            // profilePhotoSource — await a FRESH settings snapshot
+            // first: applyUser writes the signup photo + source='manual'
+            // and calls loadSettings() without awaiting it, so the
+            // in-memory snapshot here can still be the pre-signup one
+            // ("") and the cloud photo would overwrite the just-picked
+            // signup photo.
+            loadSettingsAwait()
             val settings = stripped.optJSONObject("settings")
             if (settings != null && settingString("profilePhotoSource", "") == "manual") {
                 settings.remove("profilePhoto")
                 settings.remove("profilePhotoSource")
                 stripped.put("settings", settings)
             }
-            if (stripped.length() == 0) return
+            if (stripped.length() == 0) {
+                // Empty snapshot: nothing to restore, the restore is
+                // resolved — do not leave the session blocked (W8-W5).
+                clearRestoreFailed()
+                return true
+            }
             callData("backupImport", JSONObject().put("json", stripped.toString()))
-            restoreFailedInSession = false
+            clearRestoreFailed()
             loadSettings()
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             restoreFailedInSession = true
             _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Could not reach the Zayn Play server")) }
+            return false
         }
     }
 
-    /** Retry sync (zpCloudRetrySync, HTML:6333-6365): +20 s / +50 s delays. */
+    /** (W8-W5) A successful restore/upload clears the failed flag AND
+     * the recorded error, so Sync-now and the sign-out upload work
+     * again in the same session instead of only after a relaunch. */
+    private fun clearRestoreFailed() {
+        restoreFailedInSession = false
+        _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = null)) }
+    }
+
+    /** Retry sync (zpCloudRetrySync, HTML:6333-6365): +20 s / +50 s delays.
+     * (whole-app audit W8-W5) This had zero callers — a failed
+     * post-sign-in restore blocked every upload for the session. It is
+     * now scheduled from the post-login sync job when restoreOrUpload()
+     * fails. Single-flight: a new schedule cancels a pending one. */
     fun retrySync() {
-        viewModelScope.launch(Dispatchers.IO) {
+        syncRetryJob?.cancel()
+        syncRetryJob = viewModelScope.launch(Dispatchers.IO) {
             delay(20_000L)
-            restoreOrUpload()
+            if (restoreOrUpload()) toast("Cloud sync recovered ✓")
             delay(50_000L)
-            if (restoreFailedInSession) restoreOrUpload()
+            if (restoreFailedInSession) {
+                if (restoreOrUpload()) toast("Cloud sync recovered ✓")
+            }
         }
     }
 
@@ -1145,8 +1262,25 @@ class AccountViewModel(
                 // Banner gate (isStoredAppUpdateNewer, HTML:11324-11329):
                 // stored.versionCode > installedVersionCode — never mere
                 // record existence.
+                // (whole-app audit W9-U-C) When the installed versionCode
+                // is UNKNOWN (0 — engineStatus failed or has not landed),
+                // NEVER claim "up to date": fail OPEN like the JS banner
+                // (HTML:10305-10308 shows the banner when installed is
+                // unknown). A record is shown as an update; with no
+                // record at all the check errors instead of lying.
                 val installed = _uiState.value.update.installedVersionCode
-                val newer = record.versionCode > installed && installed > 0
+                if (installed == 0L && !available) {
+                    _uiState.update {
+                        it.copy(
+                            update = it.update.copy(
+                                checking = false,
+                                error = AccountStrings.updateCheckError("unknown_installed_version"),
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                val newer = if (installed == 0L) available else record.versionCode > installed
                 _uiState.update {
                     it.copy(
                         update = it.update.copy(

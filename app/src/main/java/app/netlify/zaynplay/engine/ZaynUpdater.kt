@@ -438,6 +438,21 @@ class ZaynUpdater(
             else -> APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
                 ?: asset.optString("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
         }
+        // (audit W9-U-B) Fail closed: a ZIP release whose body has no
+        // `APK SHA-256:` line would otherwise install with NO hash
+        // check — verifyApk skips the hash when expectedSha256 is null
+        // (:257-259). A ZIP's asset `digest` is the ZIP file's hash
+        // and must never stand in for the extracted APK's, so there is
+        // no fallback: report a named error instead of an installable
+        // record. Only gates an actual update (remoteVc >
+        // installedCode); an up-to-date install reports normally below.
+        if (isZip && apkSha256 == null && remoteVc > installedCode) {
+            return JSONObject()
+                .put("updateAvailable", false)
+                .put("latestVersion", remoteName)
+                .put("latestVersionCode", remoteVc)
+                .put("error", "missing_zip_hash")
+        }
         val available = remoteVc > installedCode
         val out = JSONObject()
             .put("updateAvailable", available)
@@ -632,6 +647,17 @@ class ZaynUpdater(
             }
         }
         val isZip = url.endsWith(".zip", ignoreCase = true)
+        // (audit W9-U-B) Fail closed at the download leg too: a ZIP URL
+        // with no expected APK hash (no `APK SHA-256:` line in the
+        // release body) must never reach verifyApk with a null hash —
+        // that would install the extracted APK without any hash check.
+        // The checkUpdate gate above normally prevents such a record
+        // from existing; this is the enforcement point for
+        // direct/legacy callers.
+        if (isZip && expApkSha == null) {
+            EngineLogger.log("updater", "ZIP download refused: no APK SHA-256 in release body")
+            return JSONObject().put("started", false).put("error", "missing_zip_hash")
+        }
         val apkFile = File(context.cacheDir, "ZaynPlay.apk")
         val zipFile = File(context.cacheDir, "ZaynPlay.zip")
         // (v1.0.20 P20-B9) A verified cached APK for this update is

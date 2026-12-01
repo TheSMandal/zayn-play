@@ -29,6 +29,9 @@ object AccountStrings {
         "network_error" -> "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন"
         "rate_limited" -> "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন"
         "no_usable_asset" -> "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন"
+        // (whole-app audit W9-U-C) Installed versionCode unknown (0):
+        // the check cannot say "up to date" — fail open, not silent.
+        "unknown_installed_version" -> "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন"
         else -> "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন"
     }
 
@@ -59,7 +62,11 @@ object AccountStrings {
         return if (p.size == 3) "${p[2]}/${p[1]}/${p[0]}" else iso
     }
 
-    /** DD/MM/YYYY -> ISO (zpAuthDobToIso, HTML:6651-6664). Returns "" when invalid. */
+    /** DD/MM/YYYY -> ISO (zpAuthDobToIso, HTML:6651-6664). Returns "" when invalid.
+     * (whole-app audit W9-L-D) Real calendar-date validation, mirroring
+     * the server (cloud/worker.js isValidBirthDate): impossible dates
+     * (31/02, 31/04, ...) and future dates are rejected, so the user
+     * gets the error before the OTP request instead of a server 400. */
     fun dobToIso(ddmmyyyy: String): String {
         val p = ddmmyyyy.trim().split("/")
         if (p.size != 3) return ""
@@ -70,16 +77,44 @@ object AccountStrings {
         val di = d.toIntOrNull() ?: return ""
         val mi = m.toIntOrNull() ?: return ""
         val yi = y.toIntOrNull() ?: return ""
-        if (di !in 1..31 || mi !in 1..12 || yi !in 1900..2100) return ""
+        if (yi !in 1900..2100) return ""
+        // LocalDate.of throws on impossible day/month combos (Feb 30/31,
+        // Apr 31, month 13, ...) — that throw IS the validation.
+        val date = try {
+            java.time.LocalDate.of(yi, mi, di)
+        } catch (e: java.time.DateTimeException) {
+            return ""
+        }
+        if (date.isAfter(java.time.LocalDate.now())) return ""
         return "$y-$m-$d"
     }
 
-    /** Mobile validation (zpAuthValidMobile, HTML:6646-6650): 7–15 digits. */
+    /** Mobile validation (zpAuthValidMobile, HTML:6646-6650): 7–15 digits.
+     * (whole-app audit W9-L-C) The old check required the raw string to
+     * be digits-only, so it rejected the exact format its own
+     * placeholder shows ("+91 98765 43210"). Mirrors the server
+     * (cloud/worker.js isValidMobileNumber): an optional leading `+`,
+     * digits with spaces/hyphens, 7–15 digits total. The value is sent
+     * as typed (trimmed) — the server stores it as sent. */
     fun validMobile(mobile: String): Boolean {
-        val digits = mobile.filter { it.isDigit() }
-        return digits.length in 7..15 && digits == mobile.trim()
+        val trimmed = mobile.trim()
+        if (!Regex("^\\+?[0-9][0-9\\s-]*$").matches(trimmed)) return false
+        val digits = trimmed.filter { it.isDigit() }
+        return digits.length in 7..15
     }
 
-    fun validEmail(email: String): Boolean =
-        email.contains("@") && email.substringAfter("@").contains(".") && email.length <= 254
+    /** (whole-app audit W9-L-F) The old check accepted "a@." — anything
+     * after `@` containing a `.`. Require a non-empty local part, exactly
+     * one `@`, and a domain with a dot that is neither first nor last
+     * (so "a@." and "a@.com" both fail), no spaces, length ≤ 254. */
+    fun validEmail(email: String): Boolean {
+        if (email.length > 254 || email.any { it.isWhitespace() }) return false
+        val at = email.indexOf('@')
+        if (at <= 0 || at != email.lastIndexOf('@')) return false
+        val domain = email.substring(at + 1)
+        if (domain.isEmpty()) return false
+        val dot = domain.indexOf('.')
+        if (dot <= 0 || dot == domain.length - 1) return false
+        return true
+    }
 }

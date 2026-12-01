@@ -457,7 +457,8 @@ class EngineStore(private val context: Context) : HomeSettings {
     /**
      * Validate + persist one setting.
      * @return null on success, else an error code from the bridge set:
-     *   "unknown_setting" | "invalid_value".
+     *   "unknown_setting" | "invalid_value" | "write_failed" (the
+     *   DataStore write did not land — W8-W1, do not report success).
      */
     /**
      * (v1.0.18 P16-04) Validate without writing, so backup import can
@@ -474,7 +475,13 @@ class EngineStore(private val context: Context) : HomeSettings {
     fun setSetting(key: String, value: Any?): String? {
         validateSetting(key, value)?.let { return it }
         val wrapped = JSONObject().put("v", value).toString()
-        prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)
+        // (whole-app audit W8-W1) A failed DataStore write must NOT
+        // report success: setWrapper returns false and already rolled
+        // the cache back. The bridge maps any other code to
+        // err("unknown", "Could not save <key>"), so the failure is
+        // surfaced to the caller instead of silently reverting on the
+        // next launch.
+        if (!prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)) return "write_failed"
         // The theme has ONE derived cache for the pre-onCreate splash
         // read (ThemePrefs, file `zaynplay`): mirror the source value
         // into it here, the single writer. The DataStore value is the
@@ -740,6 +747,90 @@ class EngineStore(private val context: Context) : HomeSettings {
             j.toString()
         } catch (_: Exception) {
             raw
+        }
+    }
+
+    /** (whole-app audit W8-W10) Re-key custom-site rows of one repo id
+     * onto another (identity migration): cloned sites are keyed
+     * "<repoId>|<siteName>", so a fold that only re-keys provider rows
+     * orphans them — the site vanishes from its provider. Same shape
+     * as rekeyProviderRows: move the row when the canonical id has no
+     * site of that name; when it already does, keep the canonical row
+     * and drop the duplicate-spelling one. Idempotent: a re-run finds
+     * no rows under the old id. Called from migrateRepoIdentity's fold
+     * loop (ZaynEngine.kt) next to rekeyProviderRows — see the
+     * coordinator's patch note, this file only owns the helper. */
+    fun rekeyCustomSites(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val rows = room.customSitesMap()
+            var changed = false
+            val out = JSONObject()
+            // Pass 1: keep every row that is not under the dropped id.
+            var keys = rows.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) out.put(k, rows.opt(k))
+            }
+            // Pass 2: move dropped-id rows onto the canonical id,
+            // unless the canonical id already has that site.
+            keys = rows.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) continue
+                changed = true
+                val newKey = "$newRepoId|" + k.substringAfter("|")
+                if (!out.has(newKey)) out.put(newKey, rows.opt(k))
+            }
+            if (changed) room.setCustomSites(out)
+        }
+    }
+
+    /** (whole-app audit W8-W11) Re-key the providerApiNames map
+     * ("<repoId>|<internalName>" -> [names]) from a dropped duplicate
+     * id to the canonical id. Without it the OFF-2 per-API mirror
+     * loses its names map for the folded repo and falls back to the
+     * providerEntries re-read. When both spellings have names for the
+     * same plugin, the lists merge (deduped, canonical first).
+     * Idempotent: a re-run finds no keys under the old id. Called
+     * from migrateRepoIdentity's fold loop (ZaynEngine.kt) next to
+     * rekeyProviderRows — see the coordinator's patch note. */
+    fun rekeyProviderApiNames(oldRepoId: String, newRepoId: String) {
+        if (oldRepoId == newRepoId) return
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return
+            val obj = try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                return
+            }
+            var changed = false
+            val out = JSONObject()
+            // Pass 1: keep every entry that is not under the dropped id.
+            var keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) out.put(k, obj.opt(k))
+            }
+            // Pass 2: merge dropped-id entries into their canonical keys.
+            keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.startsWith("$oldRepoId|")) continue
+                changed = true
+                val newKey = "$newRepoId|" + k.substringAfter("|")
+                val merged = JSONArray()
+                val seen = mutableSetOf<String>()
+                for (arr in listOf(out.optJSONArray(newKey), obj.optJSONArray(k))) {
+                    if (arr == null) continue
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optString(i)
+                        if (n.isNotBlank() && seen.add(n)) merged.put(n)
+                    }
+                }
+                out.put(newKey, merged)
+            }
+            if (changed) prefs.setWrapper(KEY_PROVIDER_API_NAMES, out.toString())
         }
     }
 

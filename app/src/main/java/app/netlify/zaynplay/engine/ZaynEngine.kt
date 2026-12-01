@@ -21,6 +21,7 @@ import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
@@ -141,9 +142,22 @@ class ZaynEngine(
     /** (Phase 5A) Synchronous signed-in truth for the native boot login:
      * ZaynCloud.status() reads the encrypted-store token — no HTTP —
      * so MainActivity can decide the boot entry point as soon as the
-     * engine exists. ZaynCloud itself is untouched. */
+     * engine exists. For the validated (server-checked) truth see
+     * validateCloudSession() below. */
     fun cloudSignedIn(): Boolean =
         try { cloud.status().optBoolean("signedIn", false) } catch (e: Exception) { false }
+
+    /** (audit P2 #43 / W1-3) Proactive session validation at boot:
+     * ZaynCloud.status() is blank-only, so an expired/revoked token
+     * still counts as signed-in until the first authed call 401s
+     * mid-session. Runs one cheap authed GET /me (see
+     * ZaynCloud.validateSession): a CONFIRMED 401 signs out
+     * proactively; any transport failure or other status keeps the
+     * session — a transient network error must never sign the user
+     * out. The stored token carries no expiry field, so the server
+     * check IS the expiry check. */
+    suspend fun validateCloudSession(): Boolean =
+        try { cloud.validateSession() } catch (e: Exception) { true }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
             "updateDownloadProgress",
@@ -321,6 +335,18 @@ class ZaynEngine(
     // must run again. Only ok replies are cached.
     private val readDedup = LinkedHashMap<String, Pair<Long, JSONObject>>()
     private val readDedupMethods = setOf("homeFeed", "homeFeedSection", "homeFeedSections", "search", "details", "repos", "library", "progressAll", "downloads")
+
+    // (audit W7-6 / P2 #46a) Read-reply dedup, cleared on page reload:
+    // the JS _seq restarts at 0 when the page reloads while this cache
+    // persists 60 s, so a post-reload call could be served the
+    // pre-reload reply. MainActivity.onPageStarted calls
+    // clearReadDedup() for every new page load; the cache itself is
+    // unchanged otherwise (in-page it is already near-dead: JS ids
+    // are unique per call).
+    fun clearReadDedup() {
+        synchronized(readDedup) { readDedup.clear() }
+        EngineLogger.log("bridge", "readDedup cleared on page load")
+    }
 
     // (v1.0.20 P21-B3/B4) Playback-start timing: playInternal records
     // the request start + link-resolve duration; noteFirstFrame() (called
@@ -893,33 +919,57 @@ class ZaynEngine(
                 // caller — fall back to the global lookup. A present
                 // repoId scopes the lookup to that repo only and never
                 // serves another repo's same-named provider.
-                "homeFeed" -> homeFeed(
-                    params.optString("repoId", "").takeIf { it.isNotBlank() },
-                    params.optString("providerName", ""),
-                    params.optInt("page", 1),
-                )
+                // (audit P2 #50 / W7-15) Native work bounded to the JS
+                // 150 s wait: the inner APIRepository cap runs to 480 s,
+                // and work past the JS rejection is wasted. Both are
+                // cancellable, so the kill is clean (JS timeout cancels
+                // the native job). Decision recorded: bound, not accept.
+                "homeFeed" -> withTimeout(150_000) {
+                    homeFeed(
+                        params.optString("repoId", "").takeIf { it.isNotBlank() },
+                        params.optString("providerName", ""),
+                        params.optInt("page", 1),
+                    )
+                }
                 // (v1.0.14 P7 F5) Per-section feed: one section per call.
-                "homeFeedSection" -> homeFeedSection(
-                    params.optString("repoId", "").takeIf { it.isNotBlank() },
-                    params.optString("providerName", ""),
-                    params.optInt("page", 1),
-                    params.optInt("sectionIndex", 0),
-                )
+                "homeFeedSection" -> withTimeout(150_000) {
+                    homeFeedSection(
+                        params.optString("repoId", "").takeIf { it.isNotBlank() },
+                        params.optString("providerName", ""),
+                        params.optInt("page", 1),
+                        params.optInt("sectionIndex", 0),
+                    )
+                }
                 "homeFeedSections" -> ok(homeFeedSections(params.optString("repoId", "").takeIf { it.isNotBlank() }, params.optString("providerName", "")))
+                // (audit P1 #15 / W10-1 + W2-S3) Repo-scoped search:
+                // the JS side passes repoId in the engineCall params
+                // (same key as homeFeed); blank means an old caller —
+                // fall back to the global lookup. The all-provider
+                // fan-out was already repo-scoped per (repoId, name)
+                // pair; only the single-provider leg was global.
                 "search" -> search(
                     params.optString("query", ""),
                     if (params.has("providerName") && !params.isNull("providerName")) params.optString("providerName") else null,
                     params.optInt("page", 1),
+                    params.optString("repoId", "").takeIf { it.isNotBlank() },
                 )
                 "details" -> details(
                     params.optString("url", ""),
                     params.optString("providerName", ""),
+                    params.optString("repoId", "").takeIf { it.isNotBlank() },
                 )
                 "settingsGet" -> ok(JSONObject().put("settings", store.settingsSnapshot()))
                 "settingsSet" -> settingsSet(params)
                 "pluginUpdateCheck" -> pluginUpdateCheck(params.optBoolean("manual", false))
                 // ---- Phase C: player (E12–E16) ----
-                "links" -> links(params)
+                // (audit P2 #50 / W7-13) Native work bounded to the JS
+                // 60 s wait: resolveLinks runs to 300 s when the
+                // link-timeout setting is 300, and work past the JS
+                // rejection is wasted. links IS cancellable, so the
+                // kill is clean; the inner legs catch the timeout as an
+                // honest "timeout" result. Decision recorded: bound,
+                // not accept. play() gets its own 90 s bound below.
+                "links" -> withTimeout(60_000) { links(params) }
                 // (v1.0.23 D) Background mirror-probe warming (see
                 // warmLinks): fire-and-forget, replies at once.
                 "warmLinks" -> warmLinks(params)
@@ -931,8 +981,12 @@ class ZaynEngine(
                 "externalPlay" -> externalPlay(params)
                 "playerStage" -> playerStage(params)
                 // ---- Phase C: subtitles (E17–E18) ----
-                "subtitlesSearch" -> subtitlesSearch(params)
-                "subtitlesLoad" -> subtitlesLoad(params.optString("id", ""))
+                // (audit P2 #37 / W7-8) Bound to the JS 30 s wait: the
+                // Addic7ed fetches ride app.get with no timeout (same
+                // trickle gap as the manifest). The dispatch cap kills
+                // the coroutine; app.get is cancellable.
+                "subtitlesSearch" -> withTimeout(30_000) { subtitlesSearch(params) }
+                "subtitlesLoad" -> withTimeout(30_000) { subtitlesLoad(params.optString("id", "")) }
                 // ---- Phase C: library / progress (E19–E21) ----
                 "library" -> ok(library.library())
                 "librarySet" -> librarySet(params)
@@ -995,7 +1049,10 @@ class ZaynEngine(
                 )
                 "downloadOpen" -> downloadOpen(params.optString("id", ""))
                 // ---- Phase C: updater (E29–E30) ----
-                "appUpdateCheck" -> ok(updater.checkUpdate())
+                // (audit P2 #37 / W7-8) Bound to the JS 60 s wait: the
+                // GitHub releases fetch rides app.get with no timeout
+                // (same trickle gap as the manifest).
+                "appUpdateCheck" -> withTimeout(60_000) { ok(updater.checkUpdate()) }
                 "appUpdateDownload" -> ok(
                     updater.downloadUpdate(
                         params.optString("url", ""),
@@ -1014,13 +1071,13 @@ class ZaynEngine(
                 )
                 // ---- Phase C: accounts (E31–E34) ----
                 "accountLoginUrl" -> accountLoginUrl(params.optString("provider", ""))
-                "accountLoginComplete" -> ok(
-                    accounts.loginComplete(
-                        params.optString("provider", ""),
-                        params.optString("redirectUrl", ""),
-                        if (params.has("payload")) params.optString("payload") else null,
-                    ),
-                )
+                // (audit P2 #50 / W7-14) accountLoginComplete deleted:
+                // it was a dead stub that always returned
+                // loggedIn:false (no provider key exists, so no login
+                // flow can ever complete through it) and the shipped
+                // page never calls it (0 hits in zaynplay-app.html).
+                // An unknown_method reply is now the honest answer if
+                // anything ever calls it again.
                 "accountStatus" -> ok(accounts.status())
                 "accountLogout" -> ok(accounts.logout(params.optString("provider", "")))
                 // ---- (v2.1.7) Zayn Play cloud — OTP auth + sync (TRACE-2.1.7) ----
@@ -1069,6 +1126,14 @@ class ZaynEngine(
                         "log",
                         EngineLogger.snapshot().takeLast(params.optInt("lines", 200)).joinToString("\n"),
                     ),
+                )
+                // (fix-audit W8-W12) Surface the in-app crash report:
+                // first 8 KB of cacheDir/crashes/latest-crash.txt, or an
+                // honest no_crash_report when none exists.
+                "crashReport" -> ok(
+                    ZaynCrashHandler.readLatestReport(activity)?.let {
+                        JSONObject().put("ok", true).put("text", it)
+                    } ?: JSONObject().put("ok", false).put("code", "no_crash_report"),
                 )
                 // (v1.0.20 P21-B5) Dedicated perf-ring dump: epoch-ms
                 // perf lines, kept even when the 200-line main ring has
@@ -1314,6 +1379,16 @@ class ZaynEngine(
                     rekeyProviderOrder(oldId, newId)
                 } catch (e: Exception) {
                     EngineLogger.log("repo-migrate", "rekey providerOrder $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    store.rekeyCustomSites(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey custom sites $oldId -> $newId threw ${e.javaClass.simpleName}")
+                }
+                try {
+                    store.rekeyProviderApiNames(oldId, newId)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo-migrate", "rekey api names $oldId -> $newId threw ${e.javaClass.simpleName}")
                 }
                 val movedOk = try {
                     PluginManager.migrateRepoFolder(activity, old.url, canonical.url)
@@ -3027,13 +3102,15 @@ class ZaynEngine(
             .put("sequentialDelayMs", api.sequentialMainPageDelay)
     }
 
-    private suspend fun search(query: String, providerName: String?, page: Int): JSONObject {
+    private suspend fun search(query: String, providerName: String?, page: Int, repoId: String? = null): JSONObject {
         if (query.isBlank()) return err("invalid_input", "Enter a search term")
         // (v1.0.20 P21-B2) Fan-out timing: total + per-provider ms.
         val searchT0 = System.currentTimeMillis()
         fun searchMs() = System.currentTimeMillis() - searchT0
         if (providerName != null) {
-            val api = resolveApi(providerName, null)
+            // (audit P1 #15) Repo-scoped when the caller sends repoId;
+            // null keeps the global fallback for old callers.
+            val api = resolveApi(providerName, null, repoId)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
                 // (v1.0.28 D-F7) Cap the single-provider search at
@@ -3192,9 +3269,11 @@ class ZaynEngine(
         )
     }
 
-    private suspend fun details(url: String, providerName: String): JSONObject {
+    private suspend fun details(url: String, providerName: String, repoId: String? = null): JSONObject {
         if (url.isBlank()) return err("invalid_input", "Missing details link")
-        val api = resolveApi(providerName, null)
+        // (audit P1 #15) Repo-scoped when the caller sends repoId;
+        // null keeps the global fallback for old callers.
+        val api = resolveApi(providerName, null, repoId)
             ?: return err("provider_not_found", "Provider not found")
         // (v1.0.14 P4 rank 8) Native 25 s timeout: without it a hung
         // load() holds the bridge until the JS 30 s timer fires, and the
@@ -3419,7 +3498,9 @@ class ZaynEngine(
         bridgeScope.launch {
             val warmT0 = System.currentTimeMillis()
             try {
-                val api = resolveApi(providerName, null)
+                // (audit P1 #15) Repo-scoped when the caller sends
+                // repoId; null keeps the global fallback for old callers.
+                val api = resolveApi(providerName, null, params.optString("repoId", "").takeIf { it.isNotBlank() })
                 if (api == null) {
                     EngineLogger.log("bridge", "warmLinks provider_not_found provider=$providerName")
                     return@launch
@@ -3500,10 +3581,13 @@ class ZaynEngine(
         return digest.joinToString("") { "%02x".format(it) }.take(16)
     }
 
-    private suspend fun resolveLinks(params: JSONObject): Pair<ResolvedLinks?, String?> {
+    private suspend fun resolveLinks(params: JSONObject, repoId: String? = null): Pair<ResolvedLinks?, String?> {
         val resolveStartMs = System.currentTimeMillis()
         val providerName = params.optString("providerName", "")
-        val api = resolveApi(providerName, null) ?: return null to "provider_not_found"
+        // (audit P1 #15) Repo-scoped when the caller sends repoId
+        // (links dispatch passes it); null keeps the global fallback
+        // for play / downloadStart, which do not send one.
+        val api = resolveApi(providerName, null, repoId) ?: return null to "provider_not_found"
         // (v1.0.23 D) Cold-probe classification (TRACE-1.0.23-LOADLINKS
         // §2a/§8.3): for a CNC mirror provider with no fresh cached API
         // base, a timeout means the play died inside the provider's
@@ -4187,6 +4271,20 @@ class ZaynEngine(
         return ranked
     }
 
+    /** (audit #48) Default User-Agent for direct-OkHttp probe /
+     * manifest requests: they send only the provider's headers, and
+     * a provider that omits UA sends none at all (OkHttp adds no
+     * default UA). Added ONLY when the provider's headers carry no
+     * user-agent (case-insensitive) — a provider-supplied UA is
+     * never overridden. app.get() paths already send one
+     * (Requests defaultHeaders), so they are untouched. */
+    private fun Request.Builder.withDefaultUserAgent(headers: Map<String, String>): Request.Builder {
+        if (headers.keys.none { it.equals("user-agent", ignoreCase = true) }) {
+            header("User-Agent", USER_AGENT)
+        }
+        return this
+    }
+
     private suspend fun measureTtfb(links: List<ExtractorLink>): Map<ExtractorLink, Long?> {
         return coroutineScope {
             links.map { link ->
@@ -4206,8 +4304,10 @@ class ZaynEngine(
                     } else {
                         val ms = try {
                             withTimeout(3000) {
+                                val probeHeaders = ZaynHeaderManager.headersFor(link)
                                 val req = Request.Builder().url(link.url)
-                                    .apply { ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) } }
+                                    .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
+                                    .withDefaultUserAgent(probeHeaders)
                                     .header("Range", "bytes=0-0").build()
                                 com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use {
                                     it.body?.close()
@@ -4283,8 +4383,10 @@ class ZaynEngine(
         }
         return try {
             withTimeout(3000) {
+                val probeHeaders = ZaynHeaderManager.headersFor(link)
                 val req = Request.Builder().url(link.url)
-                    .apply { ZaynHeaderManager.headersFor(link).forEach { (k, v) -> header(k, v) } }
+                    .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
+                    .withDefaultUserAgent(probeHeaders)
                     .header("Range", "bytes=0-0").build()
                 com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use { resp ->
                     val head = ByteArray(2048)
@@ -4436,6 +4538,7 @@ class ZaynEngine(
         return withTimeout(timeoutMs) {
             val req = Request.Builder().url(url)
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .withDefaultUserAgent(headers)
                 .apply {
                     // (v1.0.13 P3-B) Signed URLs: never serve a manifest
                     // fetch from cache, and never store one — a cacheable
@@ -4771,7 +4874,9 @@ class ZaynEngine(
     }
 
     private suspend fun links(params: JSONObject): JSONObject {
-        val (resolved, reason) = resolveLinks(params)
+        // (audit P1 #15) Repo-scoped when the caller sends repoId;
+        // blank keeps the global fallback for old callers.
+        val (resolved, reason) = resolveLinks(params, params.optString("repoId", "").takeIf { it.isNotBlank() })
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
@@ -4817,7 +4922,15 @@ class ZaynEngine(
             EngineLogger.log("player", "play dedup request=$requestId — returning cached reply (one-use, consumed)")
             return cached
         }
-        val result = playMutex.withLock { playInternal(params, requestId) }
+        // (audit P2 #36 / W7-4) Native bound matching the 90 s JS
+        // wait: resolveLinks runs to 300 s when the link-timeout
+        // setting is 300, and play is NOT cancellable from JS — a
+        // stuck play used to hold playMutex past the JS rejection and
+        // queue every later play behind it. The kill releases the
+        // mutex (withLock releases on cancellation) and surfaces as
+        // the MainActivity "timeout" reply. Default-safe today
+        // (30 s -> worst 60 s < 90 s); the bound holds at 300.
+        val result = withTimeout(90_000) { playMutex.withLock { playInternal(params, requestId) } }
         if (requestId != null) {
             lastPlayRequestId = requestId
             lastPlayResult = result
@@ -5662,11 +5775,26 @@ class ZaynEngine(
         return count
     }
 
-    /** Size of a file or directory tree (bytes). Shared by cacheClear / cacheSize. */
-    private fun dirSize(f: File): Long {
+    /** Size of a file or directory tree (bytes). Shared by cacheClear / cacheSize.
+     * (audit P2 #46c / W7-11) Bounded: max depth 16, max 20,000
+     * entries, symlinks never followed — a symlink loop used to
+     * recurse until StackOverflowError. A cut-off subtree counts
+     * as 0 for the part below the cut (logged once per call site
+     * only via the caller's own log line); the total stays a
+     * lower bound, never an invented number. */
+    private fun dirSize(f: File): Long = dirSizeBounded(f, 0, IntArray(1))
+
+    private fun dirSizeBounded(f: File, depth: Int, seen: IntArray): Long {
         if (!f.exists()) return 0
+        if (seen[0] >= 20_000 || depth > 16) return 0
+        seen[0]++
         if (f.isFile) return f.length()
-        return f.listFiles()?.sumOf { dirSize(it) } ?: 0
+        return try {
+            if (java.nio.file.Files.isSymbolicLink(f.toPath())) return 0
+            f.listFiles()?.sumOf { dirSizeBounded(it, depth + 1, seen) } ?: 0
+        } catch (e: Exception) {
+            0
+        }
     }
 
     private fun deleteContents(f: File) {
@@ -5734,8 +5862,19 @@ class ZaynEngine(
         val webViewCacheBytesBefore = webViewCacheBytes()
         val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
         // Release the player first (its SimpleCache lives in cacheDir).
-        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-            player.clearCache { cont.resume(Unit) }
+        // (audit P2 #46b / W7-10) The clearCache callback wait is
+        // bounded at 10 s: a callback that never fires used to leave
+        // the bridge call unanswered (JS times out at 30 s, the
+        // native job lingers). A timeout logs and the clear carries
+        // on without the player's bytes — the rest of the clear is
+        // still real work, not a reason to fail the whole call.
+        val cacheCleared = withTimeoutOrNull(10_000) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                player.clearCache { cont.resume(Unit) }
+            }
+        }
+        if (cacheCleared == null) {
+            EngineLogger.log("cache", "cacheClear player.clearCache callback timed out after 10 s — continuing without it")
         }
         posterCache.clear()
         clearWebViewCache?.invoke()
@@ -6012,8 +6151,17 @@ class ZaynEngine(
         // still resolves offline. A genuinely empty list (repo with
         // no plugins) is NOT null and never falls back — stale rows
         // must not resurrect removed providers.
+        // (audit P0 #1 remainder / W7-3) The fetch leg is bounded at
+        // 30 s here, inside findWrapper, so EVERY caller is bounded:
+        // providerTest's bare call was the missing leg (fix-repo3
+        // bounded the dispatch at 180 s and the manifest fetch at
+        // 30 s, but a stalled getRepoPlugins could still eat the
+        // whole 180 s). A timeout returns null exactly like the
+        // catch path below, so it falls back to lastGoodWrappers.
+        // providerSetOn's own 30 s wrap and the load job's call are
+        // unchanged in behaviour — the inner bound is the same value.
         val wrappers = try {
-            RepositoryManager.getRepoPlugins(repo)
+            withTimeoutOrNull(30_000) { RepositoryManager.getRepoPlugins(repo) }
         } catch (e: Exception) {
             null
         } ?: RepositoryManager.lastGoodWrappers(repo.url) ?: return null

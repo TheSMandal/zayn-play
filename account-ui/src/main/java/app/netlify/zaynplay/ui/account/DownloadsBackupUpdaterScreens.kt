@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,11 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -190,10 +196,41 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
 fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val update = vm.uiState.value.update
     val record = update.record
+    // (audit W9-U-D) Installed version, read live from PackageManager —
+    // never a hardcoded literal (the old "v2.1.18 (versionCode 2118)"
+    // line went stale on the next bump). Falls back to the engine's
+    // installedVersionCode, then to a bare name when both are unknown.
+    val context = LocalContext.current
+    val installedVersionLine = remember(update.installedVersionCode) {
+        try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "Zayn Play v${info.versionName ?: "?"} (versionCode $code)"
+        } catch (e: Exception) {
+            null
+        } ?: if (update.installedVersionCode > 0) {
+            "Zayn Play (versionCode ${update.installedVersionCode})"
+        } else {
+            "Zayn Play"
+        }
+    }
     SettingsScaffold(pal, vm, "Updater", onBack) {
         AccountCard(pal) {
             Column {
-                Text("Zayn Play v2.1.18 (versionCode 2118)", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(installedVersionLine, color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Installed versionCode: ${update.installedVersionCode}",
@@ -217,7 +254,26 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         vm.downloadUpdate()
                     }
                     Spacer(Modifier.height(10.dp))
-                    AccountSecondaryButton(pal, "আবার বসান (Reinstall)") { vm.installUpdate() }
+                    // (audit W9-U-E) Reinstall is disabled while a
+                    // download or install runs: installUpdate() starts
+                    // with updateJob?.cancel(), so a mid-download tap
+                    // cancelled the download job and restarted it from
+                    // scratch. AccountSecondaryButton takes no `enabled`
+                    // param (its file is owned by another worker), so
+                    // the disabled state is rendered here with a
+                    // disabled OutlinedButton in the same shape; the
+                    // label inherits the dimmed disabled content
+                    // colour (no explicit colour, so it greys out).
+                    if (update.downloading || update.installing) {
+                        OutlinedButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("আবার বসান (Reinstall)", fontSize = 15.sp) }
+                    } else {
+                        AccountSecondaryButton(pal, "আবার বসান (Reinstall)") { vm.installUpdate() }
+                    }
                 } else {
                     StatusText(pal, update.statusText ?: "Tap below to check for updates.")
                     Spacer(Modifier.height(8.dp))

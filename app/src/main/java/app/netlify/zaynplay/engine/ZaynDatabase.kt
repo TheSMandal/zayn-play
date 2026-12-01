@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import org.json.JSONObject
 
 /**
@@ -58,6 +60,14 @@ data class DownloadRow(
     @PrimaryKey val id: String,
     val json: String,
     val updatedAt: Long,
+    /** (audit W5-D3) Stable creation stamp, copied from the entry
+        JSON's `addedAt` on write. ORDER BY addedAt is what keeps the
+        list in chronological order: REPLACE upserts re-row (new
+        rowid) and setStatus rewrites the row every 500 ms while a
+        download runs, so neither rowid nor updatedAt is a stable
+        order key. 0 for rows whose JSON carries no addedAt (legacy
+        rows); the 1->2 migration backfills them from the JSON. */
+    val addedAt: Long = 0L,
 )
 
 /**
@@ -140,7 +150,12 @@ interface ProgressDao {
 
 @Dao
 interface DownloadDao {
-    @Query("SELECT * FROM downloads")
+    /** (audit W5-D3) ORDER BY addedAt: without it the list churns —
+        REPLACE upsert re-rows and setStatus rewrites the active row
+        every 500 ms, so the downloading row sank to the end on every
+        re-render. addedAt is preserved across rewrites (ZaynDownloads
+        keeps the existing stamp), so this order is stable. */
+    @Query("SELECT * FROM downloads ORDER BY addedAt ASC, id ASC")
     fun getAll(): List<DownloadRow>
 
     @Query("SELECT * FROM downloads WHERE id = :id")
@@ -215,7 +230,7 @@ interface CustomSiteDao {
         LibraryRow::class, ProgressRow::class, DownloadRow::class,
         ProviderRow::class, LastLinkRow::class, CustomSiteRow::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class ZaynDatabase : RoomDatabase() {
@@ -230,6 +245,39 @@ abstract class ZaynDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ZaynDatabase? = null
 
+        /** (audit W5-D3) 1 -> 2: add the stable `addedAt` order column
+            to `downloads` and backfill it from each row's entry JSON
+            (the JSON has carried `addedAt` since v1.0.16 P10, so
+            pre-existing rows backfill exactly; a row whose JSON has no
+            addedAt keeps 0 and sorts first, then gains its real stamp
+            on its next putMapEntry write). */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN addedAt INTEGER NOT NULL DEFAULT 0")
+                val cursor = db.query("SELECT id, json FROM downloads")
+                try {
+                    val idIdx = cursor.getColumnIndex("id")
+                    val jsonIdx = cursor.getColumnIndex("json")
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(idIdx)
+                        val addedAt = try {
+                            JSONObject(cursor.getString(jsonIdx)).optLong("addedAt", 0L)
+                        } catch (e: Exception) {
+                            0L
+                        }
+                        if (addedAt > 0) {
+                            db.execSQL(
+                                "UPDATE downloads SET addedAt = ? WHERE id = ?",
+                                arrayOf<Any>(addedAt, id),
+                            )
+                        }
+                    }
+                } finally {
+                    cursor.close()
+                }
+            }
+        }
+
         fun get(context: Context): ZaynDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -241,6 +289,7 @@ abstract class ZaynDatabase : RoomDatabase() {
                     // bridge contract; the tables are small single-row
                     // upserts, never whole-map rewrites.
                     .allowMainThreadQueries()
+                    .addMigrations(MIGRATION_1_2)
                     .build().also { INSTANCE = it }
             }
         }
@@ -350,7 +399,20 @@ class ZaynRoomStore(context: Context) {
                     db.progressDao().pruneToNewest(PROGRESS_CAP)
                 }
             }
-            EngineStore.KEY_DOWNLOADS -> db.downloadDao().upsert(DownloadRow(entryId, entry.toString(), at))
+            EngineStore.KEY_DOWNLOADS -> {
+                // (audit W5-D3) Keep the column and the entry JSON in
+                // agreement: a row whose JSON has no addedAt gains the
+                // write time as its stamp, so it never stays 0 and
+                // never re-derives a different stamp on a later read.
+                val addedAt = entry.optLong("addedAt", 0L).takeIf { it > 0 } ?: now
+                if (entry.optLong("addedAt", 0L) <= 0) {
+                    try {
+                        entry.put("addedAt", addedAt)
+                    } catch (e: Exception) {
+                    }
+                }
+                db.downloadDao().upsert(DownloadRow(entryId, entry.toString(), at, addedAt))
+            }
             EngineStore.KEY_LAST_LINK -> db.lastLinkDao().upsert(LastLinkRow(entryId, entry.toString(), at))
             else -> {
                 EngineLogger.log("store", "room: putMapEntry unknown key $key")

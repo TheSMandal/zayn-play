@@ -402,6 +402,16 @@ object RepositoryManager {
         } catch (e: java.io.IOException) {
             throw RepoLoadException(RepoLoadError.NETWORK, cause = e)
         }
+        // (audit #49) One cache-hit log line on the manifest path:
+        // the 50 MiB HTTP disk cache exists (RequestsHelper.kt:47-54)
+        // but whether it actually serves manifest hits was unproven
+        // — response.cacheResponse != null is the OkHttp verdict.
+        // No URL is logged (repo URLs are public, but the verdict +
+        // code is all the question needs).
+        EngineLogger.log(
+            "repo",
+            "manifest fetch cache=${if (response.okhttpResponse.cacheResponse != null) "hit" else "miss"} code=${response.code}",
+        )
         if (!response.isSuccessful) {
             throw RepoLoadException(RepoLoadError.HTTP, httpCode = response.code)
         }

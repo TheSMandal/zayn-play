@@ -1,6 +1,5 @@
 package com.lagradost.cloudstream3.network
 
-import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -17,9 +16,14 @@ import okhttp3.Response
  * implements okhttp3.Interceptor and passes requests straight
  * through (chain.proceed), so a provider that NEEDS a bypass will
  * get the site's real 403/503 at content/link time instead of
- * failing to load. getCookieHeaders returns whatever cookies this
- * stub has saved for the host (none, unless a caller saved them
- * via the map) and parseCookieMap keeps upstream's parsing shape.
+ * failing to load.
+ *
+ * (audit W10-4) The cookie-replay half is DELETED, not left as a
+ * dead promise: `savedCookies` was never written anywhere in the
+ * tree (no call sites; WebViewResolver has no cookie handoff), so
+ * `getCookieHeaders` always returned empty headers. No plugin can
+ * now believe cookie replay works. `parseCookieMap` stays: it is a
+ * pure static parser in upstream's shape, with no state behind it.
  */
 class CloudflareKiller : Interceptor {
     companion object {
@@ -31,29 +35,6 @@ class CloudflareKiller : Interceptor {
                 (split.getOrNull(0)?.trim() ?: "") to (split.getOrNull(1)?.trim() ?: "")
             }.filter { it.key.isNotBlank() && it.value.isNotBlank() }
         }
-    }
-
-    val savedCookies: MutableMap<String, Map<String, String>> = mutableMapOf()
-
-    /**
-     * Gets the headers with cookies for the url (no WebView user
-     * agent here — upstream's came from WebViewResolver).
-     */
-    fun getCookieHeaders(url: String): Headers {
-        val host = try {
-            java.net.URI(url).host
-        } catch (_: Exception) {
-            null
-        }
-        val cookies = host?.let { savedCookies[it] } ?: emptyMap()
-        val builder = Headers.Builder()
-        if (cookies.isNotEmpty()) {
-            builder.add(
-                "Cookie",
-                cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-            )
-        }
-        return builder.build()
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {

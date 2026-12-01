@@ -118,6 +118,8 @@ import com.lagradost.cloudstream3.extractors.HglinkTo
 import com.lagradost.cloudstream3.extractors.HgplayCDN
 import com.lagradost.cloudstream3.extractors.Hotlinger
 import com.lagradost.cloudstream3.extractors.HubCloud
+import com.lagradost.cloudstream3.extractors.HubCloudLol
+import com.lagradost.cloudstream3.extractors.HubCloudOne
 import com.lagradost.cloudstream3.extractors.Hxfile
 import com.lagradost.cloudstream3.extractors.HlsWish
 import com.lagradost.cloudstream3.extractors.HubuCloud
@@ -913,14 +915,18 @@ suspend fun loadExtractor(
         if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
+                return true
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
                 if (e is CancellationException) {
                     throw e
                 }
+                // (audit W10-2) A matched extractor that throws must not
+                // consume the URL: fall through to the next candidate
+                // (e.g. the next alias sharing this mainUrl) instead of
+                // returning true with no links.
             }
-            return true
         }
     }
 
@@ -934,14 +940,16 @@ suspend fun loadExtractor(
         ) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
+                return true
             } catch (e: Exception) {
                 logError(e)
                 // Rethrow if we have timed out
                 if (e is CancellationException) {
                     throw e
                 }
+                // (audit W10-2) Same fall-through as the prefix loop
+                // above: a throwing fuzzy match must not consume the URL.
             }
-            return true
         }
     }
 
@@ -1290,6 +1298,8 @@ val extractorApis: AtomicMutableList<ExtractorApi> = atomicListOf(
     Videzz(),
     CloudMailRu(),
     HubCloud(),
+    HubCloudOne(),
+    HubCloudLol(),
     VkExtractor(),
     Bysezejataos(),
     ByseSX(),

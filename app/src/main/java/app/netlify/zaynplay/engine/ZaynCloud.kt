@@ -54,6 +54,40 @@ class ZaynCloud(
         }
     }
 
+    /**
+     * (audit P2 #43 / W1-3) Validate the stored token against the
+     * server (one cheap authed GET /me). The stored entry carries
+     * no expiry field, so the server check IS the expiry check.
+     * Returns true = session usable, false = confirmed signed-out.
+     * ONLY a confirmed 401 signs out (and clears the token):
+     * a transport failure or any other status keeps the session —
+     * a transient network error must never sign the user out, and
+     * a 401 here is a confirmed auth failure, not a guess.
+     * Callers: boot validation only (ZaynEngine.validateCloudSession
+     * via MainActivity.decideBootLogin); the reactive 401 path in
+     * JS (zpCloudSessionExpired) is unchanged.
+     */
+    suspend fun validateSession(): Boolean {
+        val token = store.accountEntry(PROVIDER)?.optString("token", "") ?: ""
+        if (token.isBlank()) return false
+        val reply = http(JSONObject().put("path", "/me").put("method", "GET").put("auth", true))
+        if (reply.optBoolean("ok", false)) {
+            val status = reply.optJSONObject("data")?.optInt("status", -1) ?: -1
+            if (status == 200) return true
+            if (status == 401) {
+                EngineLogger.log("cloud", "validateSession: 401 on /me — token expired/revoked, signing out proactively")
+                signOut()
+                return false
+            }
+            // Any other HTTP status: not a confirmed auth failure —
+            // keep the session; the next authed call decides.
+            return true
+        }
+        // Transport failure (cloud_unreachable) or store failure:
+        // never sign out on a failure to reach the server.
+        return true
+    }
+
     /** Clear the local cloud session (native token + nothing else). */
     fun signOut(): JSONObject {
         store.removeAccount(PROVIDER)
