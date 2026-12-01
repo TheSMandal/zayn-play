@@ -232,7 +232,7 @@ internal fun FoldControls(
                 background = ZaynPlayerTokens.accentBrush(),
             ) {
                 if (playbackSnapshot.isLoading) {
-                    PlayerLoadingIndicator(color = Color.White, modifier = Modifier.size(PlayerIconXxl))
+                    PlayerLoadingIndicator(modifier = Modifier.size(PlayerIconXxl))
                 } else {
                     Icon(
                         imageVector = if (playbackSnapshot.isPlaying) PlayerIcons.pause else PlayerIcons.play,
