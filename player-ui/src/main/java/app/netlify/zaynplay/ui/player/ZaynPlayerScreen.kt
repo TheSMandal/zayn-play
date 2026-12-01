@@ -242,8 +242,10 @@ internal fun ZaynPlayerScreen(
                             runtime.refreshTracks()
                             runtime.showAudioModal = true
                         },
-                        onSourcesClick = runtime.sourceLinks.takeIf { it.isNotEmpty() }?.let {
-                            { runtime.showSourcesPanel = true }
+                        onSourcesClick = if (runtime.sourcesAvailable) {
+                            { runtime.requestSourcesPanel() }
+                        } else {
+                            null
                         },
                         onEpisodesClick = runtime.episodes.takeIf { it.isNotEmpty() }?.let {
                             { runtime.showEpisodesPanel = true }
@@ -401,7 +403,7 @@ internal fun ZaynPlayerScreen(
                             sources = runtime.sourceLinks,
                             loading = runtime.sourcesLoading,
                             error = runtime.sourcesError,
-                            onSelect = { runtime.showSourcesPanel = false },
+                            onSelect = { runtime.selectServer(it) },
                             onDismiss = { runtime.showSourcesPanel = false },
                         )
                     }
