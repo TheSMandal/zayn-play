@@ -45,6 +45,11 @@ class EngineStore(private val context: Context) : HomeSettings {
         private const val KEY_PROV_HEALTH = "zayn/provHealth"
         private const val KEY_PROV_HEALTH_DETAIL = "zayn/provHealthDetail"
         private const val KEY_MIGRATED = "zayn/migrated"
+        /** Last-known MainAPI names per plugin ("<repoId>|<internalName>" ->
+            ["Netflix", ...]), remembered while loaded. Deliberately NOT
+            a setting: it is engine bookkeeping, not user configuration,
+            so it stays out of SETTING_DEFAULTS / the settings UI. */
+        private const val KEY_PROVIDER_API_NAMES = "zayn/providerApiNames"
 
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
@@ -194,6 +199,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             "providerOrder" to emptyList<String>(),
             "providerPin" to JSONObject(),
             "jsdelivrProxy" to false,
+            // (repo-fix-2 §9) Old→new repo-id map from the identity
+            // migration, {"oldRepoId": "newRepoId"}. The JS side reads
+            // it via settingsGet at boot and rewrites its saved
+            // 'zayn-provider' key (and FEED_MEM keys) from the old id
+            // to the canonical id, so Home does not fall back to the
+            // first sorted provider after a migration re-keys a repo
+            // (E3). Written only by migrateRepoIdentity; never shown.
+            "repoIdRemap" to JSONObject(),
             // (Phase 1 native Home) Opt-in flag for the Compose Home screen.
             // Default FALSE: the working WebView Home stays the default for
             // every install. No Settings row in Phase 1; flipped only by an
@@ -340,6 +353,8 @@ class EngineStore(private val context: Context) : HomeSettings {
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
             "providerPin" to { v -> v is JSONObject },
+            // (repo-fix-2 §9) repoIdRemap is an object of old→new id strings.
+            "repoIdRemap" to { v -> v is JSONObject },
             "jsdelivrProxy" to { v -> isBool(v) },
             // (Phase 1 native Home) composeHome is a plain boolean flag.
             "composeHome" to { v -> isBool(v) },
@@ -558,6 +573,60 @@ class EngineStore(private val context: Context) : HomeSettings {
 
     fun setProviderAutoOff(repoId: String, providerName: String, autoOff: Boolean) {
         upsertProviderField(repoId, providerName) { it.copy(autoOff = autoOff) }
+    }
+
+    /** (repo-fix-2 OFF-2 closure) Delete one provider row
+        ("<repoId>|<name>"). The ON-expansion sites use this instead of
+        writing the plugin-name row false: a present row with on=false
+        is then unambiguously an explicit OFF written while the plugin
+        was unloaded (see ZaynEngine.providerEntries), so the re-read
+        mirror can force the plugin's per-API rows OFF when it loads
+        again without ever touching a plugin whose ON state was just
+        expanded. The single-row DELETE already exists in the DAO
+        (ProviderDao.delete); this only exposes it through the store. */
+    fun deleteProviderRow(repoId: String, providerName: String) {
+        synchronized(mapLock) {
+            ZaynDatabase.get(context).providerDao().delete("$repoId|$providerName")
+        }
+    }
+
+    /** (repo-fix-2 OFF-2 closure) Last-known MainAPI names for one
+        plugin, remembered while it was loaded. The manifest /
+        last-good wrappers carry no per-API names (SitePlugin has no
+        such field — verified against the live plugins.json), so an OFF
+        on a collapsed (unloaded) row can only resolve its per-API
+        rows from this map. Empty when the plugin never loaded under
+        this build — the providerEntries mirror is the backstop then. */
+    fun providerApiNames(repoId: String, internalName: String): List<String> {
+        val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return emptyList()
+        return try {
+            val arr = JSONObject(raw).optJSONArray("$repoId|$internalName") ?: return emptyList()
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Remember a plugin's MainAPI names (call while it is loaded).
+        No-op when the stored names already match, so the frequent
+        providerEntries re-reads do not rewrite prefs every time. */
+    fun rememberProviderApiNames(repoId: String, internalName: String, apiNames: List<String>) {
+        if (apiNames.isEmpty()) return
+        val key = "$repoId|$internalName"
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES)
+            val obj = try {
+                if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            val current = obj.optJSONArray(key)?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            if (current.toSet() == apiNames.toSet()) return
+            obj.put(key, JSONArray(apiNames))
+            prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+        }
     }
 
     /** Last health probe result for a provider ("ok" / "fail"), or null. */

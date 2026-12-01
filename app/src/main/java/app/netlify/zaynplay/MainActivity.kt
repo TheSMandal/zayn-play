@@ -766,10 +766,15 @@ class MainActivity : AppCompatActivity() {
         // (v1.0.5 A3) Re-assert the video hole on every playerState event
         // while the player is open, so one visible=false report — or a
         // missed report — cannot leave the surface GONE for the session.
-        // (v1.0.10 L3) playerFirstFrame is NOT a page event: it tells the
-        // activity to re-report the stage rect NOW, so the page-hole state
-        // is captured AT the first frame. It is intercepted here and never
-        // pushed into the page's __zaynEvent handler.
+        // (v1.0.10 L3) playerFirstFrame tells the activity to re-report
+        // the stage rect NOW, so the page-hole state is captured AT the
+        // first frame.
+        // (repo-fix-2 stale frame) It is ALSO a page event now: forwarded
+        // to __zaynEvent so the page can hide its loading screen on the
+        // real first frame instead of the play reply. NOTE: the page has
+        // no playerFirstFrame handler yet (verified 2026-12-01) — until
+        // JS adds the case, the forwarded event is a no-op in the page;
+        // the surface gate above already fixes the visible stale frame.
         val playerEventCallback: (String, JSONObject) -> Unit = { type, data ->
             if (type == "playerFirstFrame") {
                 // (v1.0.20 P21-B3) First-frame timing: the engine logs
@@ -783,6 +788,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                pushEngineEvent("playerFirstFrame", data)
             } else {
                 if (type == "playerState") reassertVideoHole()
                 pushEngineEvent(type, data)
@@ -811,6 +817,13 @@ class MainActivity : AppCompatActivity() {
         // launch from the stored backupFreq/backupFolder.
         ZaynBackupScheduler.schedule(this)
         engineScope.launch {
+            // (repo-fix-2, shape 10 / D2) Boot plugin-load timing: this
+            // phase (migration + .cs3 load + initAll) gates the first
+            // feed via pluginsChanged{ready:true}, so a slow/hung
+            // plugin load shows as a late Home. One perf line names
+            // the phase; D1 (login flip) and D3 (feed fetch) have
+            // their own lines ([postlogin] / homeFeed … ms=).
+            val bootPluginsT0 = SystemClock.elapsedRealtime()
             // (repo fix §4) One-off repo-identity migration: fold stored
             // duplicate repos (same canonical URL) into one, re-keying
             // Room rows + providerOrder and moving plugin folders to the
@@ -846,6 +859,7 @@ class MainActivity : AppCompatActivity() {
                 zaynEngine.markReady()
                 pushEngineEvent("pluginsChanged", JSONObject().put("ready", true))
             }
+            EngineLogger.logPerf("boot", "[boot] plugins ready ms=${SystemClock.elapsedRealtime() - bootPluginsT0} error=${pluginLoadError != null}")
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
             // (scheduleBootPluginCheck — throttled to once a day, 15 s
@@ -1509,6 +1523,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** (repo-fix-2 stale frame) The surface may only show once the
+     *  current play has rendered a frame: the TextureView keeps the
+     *  previous title's last frame after stop(), and an ungated VISIBLE
+     *  at stage-open re-exposed it before the new stream's first frame.
+     *  ZaynPlayer owns the flag (armed at stop/play, cleared on first
+     *  frame); INVISIBLE keeps the layout size, so the prepare gate +
+     *  stage rect still work while hidden. */
+    private fun surfaceTargetVisibility(): Int =
+        if (::zaynPlayer.isInitialized && zaynPlayer.awaitingFirstFrame) View.INVISIBLE else View.VISIBLE
+
     /**
      * P0 overlay positioning (engine-design.md §5.5/§7.2).
      *
@@ -1578,11 +1602,15 @@ class MainActivity : AppCompatActivity() {
             // (v1.0.9) No raw-Surface attach here: the view is attached
             // via setVideoTextureView in ZaynPlayer.ensurePlayer; a
             // setVideoSurface call would remove Media3's listener.
-            // (v1.0.4) The surface must be VISIBLE whenever the page says
+            // (v1.0.4) The surface must be shown whenever the page says
             // the player is open, even if this report's rect is degenerate
             // (a 0-size rect used to leave it GONE while the page showed
             // the player as open). Positioning follows on the next report.
-            playerSurface.visibility = View.VISIBLE
+            // (repo-fix-2 stale frame) Shown = VISIBLE only once the
+            // current play's first frame has rendered; until then
+            // INVISIBLE, so the hole never opens onto the previous
+            // title's last frame.
+            playerSurface.visibility = surfaceTargetVisibility()
             // (v1.0.11 D4) Log probe start on EVERY stage-open, even when
             // the probe is already running from an earlier play: the old
             // code logged only on a texId change, so a running probe left
@@ -1722,8 +1750,10 @@ class MainActivity : AppCompatActivity() {
      * Polling SurfaceTexture.getTimestamp() instead: the timestamp changes
      * only when a new frame is queued to the texture, which is exactly the
      * proof L1 needs, with zero behaviour change. First 5 frames, then
-     * every 100th (same throttle as briefed). Runs only while the surface
-     * is VISIBLE; stops itself when it goes GONE.
+     * every 100th (same throttle as briefed). Runs while the surface is
+     * VISIBLE or INVISIBLE (repo-fix-2: the first-frame gate hides it
+     * until the new stream renders, and frames still queue to the
+     * texture while hidden); stops itself when it goes GONE.
      */
     private fun startFrameProbe() {
         if (frameProbeRunning) return
@@ -1734,7 +1764,7 @@ class MainActivity : AppCompatActivity() {
             override fun run() {
                 if (!frameProbeRunning) return
                 if (!::playerSurface.isInitialized ||
-                    playerSurface.visibility != View.VISIBLE
+                    playerSurface.visibility == View.GONE
                 ) {
                     frameProbeRunning = false
                     return
@@ -1834,14 +1864,18 @@ class MainActivity : AppCompatActivity() {
             // runs on every playerState event (~1/s while playing), and an
             // unconditional log line would flood EngineLogger's 200-line
             // ring buffer and drown the play / error / orientation lines.
-            val needsRepair = playerSurface.visibility != View.VISIBLE ||
+            // (repo-fix-2 stale frame) Repair target is the gated
+            // visibility: while the current play has no first frame yet,
+            // INVISIBLE is correct and must NOT be "repaired" to VISIBLE.
+            val targetVis = surfaceTargetVisibility()
+            val needsRepair = playerSurface.visibility != targetVis ||
                 lastWebViewBgColor != Color.TRANSPARENT
             // (v1.0.12 §10) When nothing needs repair, do nothing: the old
             // unconditional re-apply re-laid the TextureView on every
             // playerState (~1/s) for no reason.
             if (!needsRepair) return@runOnUiThread
             setWebViewBackground(Color.TRANSPARENT)
-            playerSurface.visibility = View.VISIBLE
+            playerSurface.visibility = targetVis
             applyStageRect(good)
             if (needsRepair) {
                 EngineLogger.log(

@@ -3004,7 +3004,14 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            enrichment (post-login stall: the first pass was consumed while
            the WebView was hidden under the login overlay). */
         if (name === 'library'){ try{ if (typeof refreshLibrary === 'function') refreshLibrary(); }catch(e){} }
-        if (name === 'home'){ try{ if (typeof window.zpRetriggerHomeEnrichment === 'function') window.zpRetriggerHomeEnrichment(); }catch(e){} }
+        if (name === 'home'){
+          try{ if (typeof window.zpRetriggerHomeEnrichment === 'function') window.zpRetriggerHomeEnrichment(); }catch(e){}
+          /* (repo fix 2, shape 6) Returning Home re-syncs the tab set
+             from ST.provOn (a toggle/delete/load-done on another page
+             must not leave a stale or missing tab) — a no-op when
+             nothing changed. */
+          try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(); }catch(e){}
+        }
         var tab = TAB_FOR[name] || name;
         var tabs = document.querySelectorAll('#phone .tabbar button[data-go]');
         for (var j=0;j<tabs.length;j++) tabs[j].classList.toggle('on', tabs[j].getAttribute('data-go') === tab);
@@ -3475,7 +3482,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         try {
           var pr;
           if (st.kind === 'section'){
-            pr = engineHomeFeedSection(p.name, nextPage, st.sectionIndex);
+            pr = engineHomeFeedSection(p.name, nextPage, st.sectionIndex, keyRepoId(st.providerKey));
             var m1 = window.ZaynEngine && window.ZaynEngine._lastByMethod;
             if (m1 && m1['homeFeedSection']) st.callId = m1['homeFeedSection'];
           } else {
@@ -3485,7 +3492,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                while the fresh feed loads). The list page is a separate
                read with its own token guard; it is cancelled by callId
                in cancelListLoad. Same 150 s wait as engineHomeFeed. */
-            pr = engineCall('homeFeed', { providerName: p.name, page: nextPage }, 150000);
+            pr = engineCall('homeFeed', { providerName: p.name, page: nextPage, repoId: keyRepoId(st.providerKey) }, 150000);
             var m2 = window.ZaynEngine && window.ZaynEngine._lastByMethod;
             if (m2 && m2['homeFeed']) st.callId = m2['homeFeed'];
           }
@@ -3769,7 +3776,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         try{ ZP_PREFETCH_TOK++; }catch(e){} /* a switch cancels any in-flight idle prefetch */
         var tok = ++feedToken;
         var feed = null, feedErr = null;
-        try { feed = await engineHomeFeed(p.name, 1); } catch (e) { feedErr = e; }
+        try { feed = await engineHomeFeed(p.name, 1, keyRepoId(key)); } catch (e) { feedErr = e; }
         if (tok !== feedToken || currentProvider !== key) return;
         /* (v1.0.2) Empty success is a failure (upstream HomeViewModel:
            "No homepage responses"): count the items — an ok feed with
@@ -3923,7 +3930,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            and lengths only, never the title text, never a URL/token. */
         var _titled = 0, _firstTitleLen = -1;
         ((sec && sec.items) || []).forEach(function(it){
-          var t = engineItemToTitle(it, p.name, mainUrl);
+          var t = engineItemToTitle(it, p.name, mainUrl, sec.name);
           applyHealedTitle(it.id, t); /* (v1.0.24 D ITEM 1) healed title survives re-render */
           if (_firstTitleLen < 0) _firstTitleLen = (t.title || '').length;
           if (t.title && t.title.trim()) _titled++;
@@ -4020,7 +4027,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         var p = PROVIDERS[key]; if (!p || !p._prog) return;
         var st = p._prog;
         var f = null, ferr = null;
-        try { f = await engineHomeFeedSection(p.name, 1, sectionIndex); } catch (e) { ferr = e; }
+        try { f = await engineHomeFeedSection(p.name, 1, sectionIndex, keyRepoId(key)); } catch (e) { ferr = e; }
         if (tok !== feedToken || currentProvider !== key || !p._prog || p._prog.tok !== tok) return;
         if (!f || !f.sections || !f.sections.length){ ferr = ferr || { code: 'no_content' }; }
         if (ferr){
@@ -4068,7 +4075,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         cancelListLoad(); /* (v1.0.15 P8 rank 7) provider switch cancels any in-flight list page load too */
         var tok = ++feedToken;
         var list = null, listErr = null;
-        try { list = await engineHomeFeedSections(p.name); } catch (e) { listErr = e; }
+        try { list = await engineHomeFeedSections(p.name, keyRepoId(key)); } catch (e) { listErr = e; }
         if (tok !== feedToken) return;
         /* Single-section (Disney) or list failure → the existing
            whole-feed path, unchanged. Same single engineHomeFeed call,
@@ -4175,7 +4182,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         feed.sections.forEach(function(sec){
           var sk = [];
           (sec.items || []).forEach(function(it){
-            var t = engineItemToTitle(it, p.name, mainUrl);
+            var t = engineItemToTitle(it, p.name, mainUrl, sec.name);
             applyHealedTitle(it.id, t); /* (v1.0.24 D ITEM 1) healed title survives re-render */
             TITLES[it.id] = t; indexTitle(it.id, t); keys.push(it.id); sk.push(it.id);
             if (t.type === 'series') series.push(it.id); else movies.push(it.id);
@@ -4964,14 +4971,14 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (typeof applyShowInfo === 'function') applyShowInfo();
         if (typeof applySubtitleStyle === 'function') applySubtitleStyle();
         if (!t) return;
-        document.getElementById('p-vsub').textContent = (t.type === 'series' ? 'Series' : 'Movie') + ' • ' + t.genre + ' • ' + t.year;
+        document.getElementById('p-vsub').textContent = (t.type === 'series' ? 'Series' : 'Movie') + ' • ' + t.year; /* (repo fix 2) t.genre IS the mapped type — printing it after 'Movie'/'Series' duplicated the label ('Movie • movie'). */
         if (ST.health && currentProvider && ST.health[currentProvider] === 'bad') document.getElementById('p-vsub').textContent += ' — ⚠ সমস্যা আছে';
         curBaseSub = document.getElementById('p-vsub').textContent;
         var _stageImg = document.getElementById('stage-img');
         posterFallbackImg(_stageImg);
         _stageImg.src = t.poster || POSTER_FALLBACK;
         _stageImg.alt = title + ' video frame';
-        document.getElementById('p-info-sub').textContent = t.year + ' • ' + t.genre + ' • ' + t.dur + ' • English subtitle available.';
+        document.getElementById('p-info-sub').textContent = [t.year, t.genre, t.dur, 'English subtitle available.'].filter(function(s){ return s && String(s).trim(); }).join(' • '); /* (repo fix 2) genre may now be honestly blank — skip empty segments instead of printing ' •  • '. */
         document.getElementById('p-meta').innerHTML =
           '<span>' + t.year + '</span><span>' + t.dur + '</span><span class="star">' + t.star + '</span><span>' + t.genre + '</span>';
         renderSynopsis(document.getElementById('p-syn'), t.syn);
@@ -5037,6 +5044,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            openPlayer; openPlayer's reset above must not wipe it. */
         if (pendingEpKey){ curEpKey = pendingEpKey; pendingEpKey = ''; }
         if (startAt > 0){ resumeSeek = startAt; resumeSeekFor = progKey(title, id); }
+        /* (repo fix 2, player stale frame) A new play starts at 0:00 with
+           no known duration — the previous title's TOTAL/cur must never
+           survive into it (the old total was still showing under the new
+           title at 0:00). The real duration arrives from the engine state
+           as usual. */
+        TOTAL = 0; cur = 0; if (typeof renderTime === 'function') renderTime();
         /* (v1.0.4) Beautiful "Server Loading" animation FIRST — the player
            screen opens only once the server is ready (enterPlayerNow,
            called from playFromServer / the Manual branch below). */
@@ -5212,6 +5225,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           if (name === 'pluginsChanged'){ /* (v1.0.24 L ITEM 4 P0-3) Boot update check FIRST: it is initiated before the home feed rebuilds, so a new release paints its banner from this launch's check result — not from the previous run's record. */ if (typeof runAppUpdateCheck === 'function') runAppUpdateCheck('boot'); rebuildCatalog(); return; }
           if (name === 'subtitleCues'){ showSubtitleCue(data && data.text ? data.text : ''); return; }
           if (name === 'playerState'){ onEnginePlayerState(data); return; }
+          /* (repo-fix-2 stale-frame follow-up) Native forwards
+             playerFirstFrame (ZaynPlayer onRenderedFirstFrame via
+             MainActivity.pushEngineEvent) — hide the buffer overlay
+             exactly on the first frame, so the hole never shows the
+             plain window background instead of the poster. */
+          if (name === 'playerFirstFrame'){ if (typeof hideBuffer === 'function') hideBuffer(); return; }
           if (name === 'playerError'){ onEnginePlayerError(data); return; }
           if (name === 'playerRetry'){ onEnginePlayerRetry(data); return; }
           if (name === 'playerTracksChanged'){ if (typeof refreshPlayerTracks === 'function') refreshPlayerTracks(); return; }
@@ -5564,8 +5583,45 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }catch(e){}
       }
       var _zpDeviceLangDone = false; /* (v2.1.8) device-locale default runs once per boot */
+      /* (repo fix 2, shape 9) Migration repo-id remap: native writes
+         settings.repoIdRemap {oldId: newId} when it re-keys a repo.
+         Rewrite the saved provider key + feed-cache keys at boot so the
+         user's saved tab survives the migration instead of orphaning to
+         the first tab. Idempotent; the mapping is kept (not auto-cleared). */
+      function zpApplyRepoIdRemap(set){
+        try{
+          var remap = (set && set.repoIdRemap) || null;
+          if (!remap || typeof remap !== 'object') return;
+          window.ZP_REPO_ID_REMAP = window.ZP_REPO_ID_REMAP || {};
+          Object.keys(remap).forEach(function(oldId){
+            var newId = remap[oldId];
+            if (!newId || newId === oldId) return;
+            window.ZP_REPO_ID_REMAP[oldId] = newId;
+            try{
+              var _saved = localStorage.getItem('zayn-provider');
+              if (_saved && _saved.indexOf(oldId + '|') === 0) localStorage.setItem('zayn-provider', newId + _saved.slice(oldId.length));
+            }catch(e){}
+            try{
+              Object.keys(FEED_MEM).forEach(function(k){
+                if (k.indexOf(oldId + '|') !== 0) return;
+                var _nk = newId + k.slice(oldId.length);
+                FEED_MEM[_nk] = FEED_MEM[k]; delete FEED_MEM[k];
+                /* persisted twin of this FEED_MEM entry (feedCacheKey) */
+                try{
+                  if (typeof feedCacheKey === 'function'){
+                    var _oldCk = feedCacheKey(k), _newCk = feedCacheKey(_nk);
+                    var _v = localStorage.getItem(_oldCk);
+                    if (_v != null){ localStorage.setItem(_newCk, _v); localStorage.removeItem(_oldCk); }
+                  }
+                }catch(e2){}
+              });
+            }catch(e){}
+          });
+        }catch(e){}
+      }
       function applyEngineSettings(set){
         try{
+          try{ if (set && set.repoIdRemap) zpApplyRepoIdRemap(set); }catch(e){}
           var _insts = (typeof window !== 'undefined' && window.__v31Instances) || [];
           _insts.forEach(function(inst){
             Object.keys(set || {}).forEach(function(k){ if (k in inst.set) inst.set[k] = (k === 'media') ? normMediaList(set[k]) : set[k]; });
@@ -6204,11 +6260,17 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          DIAGNOSIS-provider-toggle). This returns ALL keys sharing
          the entry's internalName (same match predicate), so the row
          can be keyed to the plugin and the toggle can flip every API. */
-      function zpProvKeysFor(entry){
+      function zpProvKeysFor(entry, repoId){
         var out = [];
         try{
           if (typeof ST === 'undefined' || !ST || !ST.provList) return out;
-          var ids = Object.keys(ST.provList);
+          /* (repo fix 2, shape 4) Repo-scoped: only this repo's rows.
+             A same-named plugin in another repo must never be mirrored.
+             Callers pass the repo id (or the entry carries repoId); the
+             unscoped scan survives only as a fallback for callers that
+             cannot name a repo. */
+          var rid = repoId || (entry && entry.repoId) || null;
+          var ids = rid ? [rid] : Object.keys(ST.provList);
           for (var i = 0; i < ids.length; i++){
             var rows = ST.provList[ids[i]] || [];
             for (var j = 0; j < rows.length; j++){
@@ -6256,44 +6318,16 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           /* The apply is running for real now (signed in, catalog
              present) — the pending flag is consumed. */
           ZP_PROV._pendingApply = false;
-          var seen = {}, entries = [];
-          Object.keys(ST.provList).forEach(function(rid){
-            (ST.provList[rid] || []).forEach(function(r){
-              var k = r.internalName || r.name || '';
-              if (k && !seen[k]){ seen[k] = 1; entries.push({ internalName: r.internalName || '', name: r.name || '', repoId: rid }); }
-            });
-          });
-          /* (v2.1.12 P0) One providerHasRow check PER API key: a key
-             with no local row is a never-touched API and gets flipped
-             ON by its own API name — never by plugin name, so an
-             explicitly-OFF sibling is never dragged along. */
-          var checks = [];
-          entries.forEach(function(entry){
-            zpProvKeysFor(entry).forEach(function(key){
-              var li = key.indexOf('|');
-              checks.push(engineCall('providerHasRow', { repoId: key.slice(0, li), providerName: key.slice(li + 1) }).then(function(d){
-                return (d && d.exists) ? null : key;
-              }).catch(function(){ return null; }));
-            });
-          });
-          return Promise.all(checks).then(function(list){
-            var flips = list.filter(function(k){ return !!k; });
-            if (!flips.length){ return Promise.resolve(rebuildCatalog()).then(function(){ zpProvRefreshSettings(); }); }
-            var seq = Promise.resolve();
-            flips.forEach(function(key){
-              seq = seq.then(function(){
-                var li = key.indexOf('|');
-                return engineCall('providerSetOn', { repoId: key.slice(0, li), providerName: key.slice(li + 1), on: true }, 120000).then(function(d){
-                  try{
-                    ST.provOn[key] = !!(d && d.on);
-                    if (d && d.autoOff) ST.autoOff[key] = true; else delete ST.autoOff[key];
-                    if (typeof markRecentToggle === 'function') markRecentToggle(key);
-                  }catch(e){}
-                }).catch(function(){});
-              });
-            });
-            return seq.then(function(){ return rebuildCatalog(); }).then(function(){ zpProvRefreshSettings(); });
-          });
+          /* (repo fix 2, user 2026-12-01) NO auto-ON any more: a provider
+             with no local Room row starts OFF and stays OFF until the user
+             turns it on — a newly added repo's providers must never flip
+             ON by themselves, on the add path or on a later boot. The old
+             v2.1.11/v2.1.12 providerHasRow fan-out + providerSetOn on:true
+             flip is deleted. A provider the user turned ON keeps its Room
+             row, and the bridge defaults a row-less provider to OFF
+             (ZaynEngine providerRowJson: row?.on ?: false), so nothing
+             here needs to write state at all — just rebuild + refresh. */
+          return Promise.resolve(rebuildCatalog()).then(function(){ zpProvRefreshSettings(); });
         }catch(e){ try{ if (typeof rebuildCatalog === 'function') rebuildCatalog(); }catch(e2){} return Promise.resolve(); }
       }
       window.ZP_PROV = ZP_PROV;
@@ -6370,18 +6404,42 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (raw === 'Movie' || raw === 'AnimeMovie') return 'movie';
         return ''; /* proves neither movie nor series: no label, never a false one */
       }
-      function engineItemToTitle(it, provName, mainUrl){
+      /* (repo fix 2, user 2026-12-01) Section-aware typing: the CNC plugin
+         sends type Anime for every home/search item, so the bare type field
+         cannot tell a movie from a series. The section NAME is the
+         provider's own signal — a "Movies" section holds movies, a "TV
+         Series" section holds series. Movie words win over series words
+         ("Drama Movies" is movies). A bare "Anime" section is ambiguous
+         and proves nothing. */
+      function sectionTypeFor(name){
+        var n = String(name || '').toLowerCase();
+        if (!n) return '';
+        if (n.indexOf('movie') >= 0 || n.indexOf('film') >= 0 || n.indexOf('cinema') >= 0) return 'movie';
+        if (n.indexOf('series') >= 0 || n.indexOf('tv show') >= 0 || n.indexOf('tv series') >= 0 || n.indexOf('show') >= 0 || n.indexOf('season') >= 0 || n.indexOf('episode') >= 0 || n.indexOf('drama') >= 0 || n.indexOf('cartoon') >= 0) return 'series';
+        return '';
+      }
+      function engineItemToTitle(it, provName, mainUrl, sectionName){
         /* (v2.1.12) The feed type is mapped through typeLabelFor, so an
            already-mapped 'series'/'movie' (search merge) passes back
            unchanged, and Cartoon/OVA/AsianDrama agree with the genre
            (series) instead of disagreeing with it (movie). Unknown
-           types still default to 'movie', as before. */
-        var type = typeLabelFor(it.type) || 'movie';
+           types still default to 'movie', as before. (repo fix 2) The
+           section name, when it speaks, outranks the plugin type: the
+           CNC plugin labels every item Anime, which typeLabelFor maps
+           to 'series' — that is what painted every movie as a series.
+           The displayed genre NEVER claims a type the data does not
+           prove: a bare Anime item in a nameless section shows no type
+           label at all (enrichment still corrects it later from the
+           episode list, via zpApplyTypeCorrection). */
+        var secTy = sectionTypeFor(sectionName);
+        var mapped = typeLabelFor(it.type);
+        var type = secTy || mapped || 'movie';
+        var genre = secTy || ((it.type === 'Anime') ? '' : mapped);
         return {
           title: cleanTitle(it.title), poster: it.poster || '', tag: (it.type || '').toUpperCase(),
           year: (it.year != null) ? String(it.year) : '',
           dur: '', star: (it.rating != null) ? '★ ' + Number(it.rating).toFixed(1) : '',
-          type: type, genre: typeLabelFor(it.type), syn: '', cast: [],
+          type: type, genre: genre, syn: '', cast: [],
           prov: provName, parent: provName, siteUrl: mainUrl || '',
           url: it.url, apiName: it.apiName, engine: true
         };
@@ -6778,7 +6836,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             if (!p) continue;
             if (zpFeedIsFresh(p)) continue; /* already fresh — nothing to do */
             var feed = null;
-            try{ feed = await engineCall('homeFeed', { providerName: p.name, page: 1 }, 150000); }catch(e){ feed = null; }
+            try{ feed = await engineCall('homeFeed', { providerName: p.name, page: 1, repoId: keyRepoId(k) }, 150000); }catch(e){ feed = null; }
             if (tok !== ZP_PREFETCH_TOK) return;
             if (!feed || !feed.sections) continue;
             zpSetCachedFeed(p, k, feed, Date.now());
@@ -6793,7 +6851,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           (feed.sections || []).forEach(function(sec){
             (sec.items || []).forEach(function(it){
               if (ids.length >= 10) return;
-              var t = engineItemToTitle(it, p.name, (feed.provider && feed.provider.mainUrl) || p.url);
+              var t = engineItemToTitle(it, p.name, (feed.provider && feed.provider.mainUrl) || p.url, sec.name);
               applyHealedTitle(it.id, t);
               if (t.title && t.title.trim()) return; /* already titled */
               if (healedFor(t.prov, t.url)) return; /* already healed */
@@ -6836,7 +6894,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       function engineRepos(){ return engineCall('repos', {}); }
       function engineRepoProviders(repoId){ return engineCall('repoProviders', { repoId: repoId }); }
-      function engineHomeFeed(providerName, page){ cancelLastCall('homeFeed'); return engineCall('homeFeed', { providerName: providerName, page: page || 1 }, 150000 /* (v0.2.11) A P1: native getMainPage gets 120 s — the JS wait must not kill it at 30 s */); }
+      /* (repo fix 2, shape 4) Provider key -> repo id ('repoId|name').
+         A key without '|' names no repo (legacy global lookup). */
+      function keyRepoId(k){ var i = (k || '').indexOf('|'); return i > 0 ? k.slice(0, i) : ''; }
+      function engineHomeFeed(providerName, page, repoId){ cancelLastCall('homeFeed'); var _p = { providerName: providerName, page: page || 1 }; if (repoId) _p.repoId = repoId; return engineCall('homeFeed', _p, 150000 /* (v0.2.11) A P1: native getMainPage gets 120 s — the JS wait must not kill it at 30 s */); }
       /* (v1.0.14 P7 F5) Per-section feed calls. Section calls are NOT
          cancelled by cancelLastCall (several run concurrently — cancelling
          the previous one would kill a sibling); instead their bridge ids
@@ -6848,15 +6909,17 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (window.ZaynEngine) feedSectionIds.forEach(function(id){ window.ZaynEngine.cancel(id); });
         feedSectionIds = [];
       }
-      function engineHomeFeedSection(providerName, page, sectionIndex){
-        var pr = engineCall('homeFeedSection', { providerName: providerName, page: page || 1, sectionIndex: sectionIndex }, 150000);
+      function engineHomeFeedSection(providerName, page, sectionIndex, repoId){
+        var _p = { providerName: providerName, page: page || 1, sectionIndex: sectionIndex }; if (repoId) _p.repoId = repoId;
+        var pr = engineCall('homeFeedSection', _p, 150000);
         var m = window.ZaynEngine && window.ZaynEngine._lastByMethod;
         if (m && m['homeFeedSection']) feedSectionIds.push(m['homeFeedSection']);
         return pr;
       }
-      function engineHomeFeedSections(providerName){
+      function engineHomeFeedSections(providerName, repoId){
         cancelLastCall('homeFeedSections');
-        return engineCall('homeFeedSections', { providerName: providerName }, 30000);
+        var _p = { providerName: providerName }; if (repoId) _p.repoId = repoId;
+        return engineCall('homeFeedSections', _p, 30000);
       }
       /* (v1.0.17 P14-03) Latest-query tokens, one per search scope.
          The input-value check alone could not tell two fan-outs for the
@@ -10057,6 +10120,17 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            the old restore ran after the row build and .on was only
            applied later, after the homeFeedSections await. */
         if ((!currentProvider || !PROVIDERS[currentProvider]) && Object.keys(PROVIDERS).length){
+          /* (repo fix 2, shape 9) The boot settings promise carries the
+             repo-id remap (applied in applyEngineSettings) — wait for it
+             before reading the saved provider, or a migrated repo's
+             orphaned key falls back to the first tab and the fallback is
+             persisted over the old key. Bounded 3 s: a hung settingsGet
+             must never stall the first catalog build. */
+          try{
+            if (typeof _zpBootSettingsP !== 'undefined' && _zpBootSettingsP && typeof _zpBootSettingsP.then === 'function'){
+              await Promise.race([_zpBootSettingsP, new Promise(function(_res){ setTimeout(_res, 3000); })]);
+            }
+          }catch(e){}
           var _savedProv = null;
           try{ _savedProv = localStorage.getItem('zayn-provider'); }catch(e){}
           currentProvider = (_savedProv && PROVIDERS[_savedProv]) ? _savedProv : sortedProvKeys()[0];
@@ -11976,7 +12050,7 @@ function rLang(inst){
          inside the detail. The plugin walk stays, for the honest
          "N API • M On" sub-line only. */
       plugins.forEach(function(pl){
-        var keys = (typeof window.zpProvKeysFor === 'function') ? window.zpProvKeysFor({ internalName: pl.internalName, name: pl.name }) : [];
+        var keys = (typeof window.zpProvKeysFor === 'function') ? window.zpProvKeysFor({ internalName: pl.internalName, name: pl.name }, r.id) : [];
         var onApi = 0;
         keys.forEach(function(k2){ if (typeof ST !== 'undefined' && ST && ST.provOn && ST.provOn[k2] && !ST.autoOff[k2]) onApi++; });
         apiTotal += keys.length || pl.apiCount;
@@ -12162,13 +12236,14 @@ function rRepo(inst, id){
   var r = repoById(id); /* (v2.1.12 FIX) repoById takes ONE arg (id) — the B5 (inst, id) twin was deleted with the old repo UI, so repoById(inst, id) always returned null and every repo tap showed 'Repo not found' */
   if (!r) return head(v31tr('রিপো'), '') + '<p class="v31-nores">' + v31tr('রিপোটি পাওয়া যায়নি।') + '</p>';
   var ftype = inst.ext.repoType || 'all';
-  /* (v2.1.13 A) Never paint the plugin-name fallback for a repo whose API
-     list has not loaded yet: while it is still loading, names stays empty
-     and the "loading providers…" line below shows instead. A failed bridge
-     read (ST.repoDead) keeps the old notLoaded plugin rows. */
-  var _provLoaded = (typeof ST !== 'undefined' && ST && ST.provList && ST.provList[id] && ST.provList[id].length > 0);
-  var _provFailed = (typeof ST !== 'undefined' && ST && ST.repoDead && ST.repoDead[id]);
-  var names = (_provLoaded || _provFailed) ? orderedProvNames(id, repoProvNames(inst, r, id)) : [];
+  /* (repo fix 2, shape 8) The loading gate is gone: while the API list
+     is still loading, repoProvNames falls back to the manifest's plugin
+     names (entry.plugins), so the page shows the real rows at once
+     instead of an empty list. A row whose bridge row has not loaded yet
+     is marked notLoaded and shows its own load state (see below). */
+  var _provStale = (typeof ST !== 'undefined' && ST && ST.repoStale && ST.repoStale[id]);
+  var _repoErr = (typeof ST !== 'undefined' && ST && ST.repoErr && ST.repoErr[id]) || '';
+  var names = orderedProvNames(id, repoProvNames(inst, r, id));
   /* (v2.1.12) Category strip: ONE compact horizontal-scroll row —
      All + all 18 Preferred Media types, honest per-type counts from
      the repo's real tvTypes. Never a grid card, never a wrapping cloud. */
@@ -12203,12 +12278,22 @@ function rRepo(inst, id){
        ST.provLoading; the poll updates this span in place. */
     var _ld = (typeof ST !== 'undefined' && ST && ST.provLoading && ST.provLoading[id + '|' + p]);
     var _ldHtml = _ld ? '<span class="v31-prov-load" data-prov-load="' + esc(id + '|' + p) + '">' + esc(provLoadText(_ld)) + '</span>' : '';
-    return '<div class="v31-prov"><span class="v31-drag" data-v31-drag="' + esc(id + '|' + p) + '" title="' + esc(v31tr('টেনে সাজান')) + '" aria-label="' + esc(v31tr('টেনে সাজান')) + '">⋮⋮</span>' + provRowLogo(row, p) +
+    /* (repo fix 2, shape 8) Honest collapsed rows: a row whose bridge row
+       has not loaded yet says so (loading… while ON, "load" while OFF)
+       and the row itself is tappable to load it (see the
+       [data-v31-provload] branch). */
+    var _notLoaded = !row || !!row.notLoaded; /* no bridge row at all (still loading) counts as not loaded too */
+    var _loadHtml = '';
+    if (_notLoaded && !_ldHtml){
+      var _onRow = !!(typeof ST !== 'undefined' && ST && ST.provOn[id + '|' + p] && !ST.autoOff[id + '|' + p]);
+      _loadHtml = '<span class="v31-prov-load">' + esc(_onRow ? v31tr('লোড হচ্ছে…') : v31tr('লোড করুন')) + '</span>';
+    }
+    return '<div class="v31-prov"' + (_notLoaded ? ' data-v31-provload="' + esc(p) + '" data-v31-repo="' + id + '"' : '') + '><span class="v31-drag" data-v31-drag="' + esc(id + '|' + p) + '" title="' + esc(v31tr('টেনে সাজান')) + '" aria-label="' + esc(v31tr('টেনে সাজান')) + '">⋮⋮</span>' + provRowLogo(row, p) +
       '<span class="v31-prov-tx"><b>' + esc(p) + (off ? '<span class="v31-off-badge">' + v31tr('অটো-অফ') + '</span>' : '') + '</b>' +
       (meta ? '<span class="v31-prov-meta2">' + esc(meta) + '</span>' : '') + desc +
       '<span class="v31-sent' + (on ? ' on' : ' off') + '">' + ((row && row.noApi) ? (on ? v31tr('ON — সব রিপো যোগ করে') : v31tr('OFF — রিপো যোগ করবে না')) : (on ? v31tr('ON — হোমের ট্যাবে দেখা যাবে') : v31tr('OFF — হোমে দেখা যাবে না'))) + '</span>' + chips + '</span>' +
       '<button class="v31-test-btn" data-v31-provtest="' + esc(p) + '" data-v31-repo="' + id + '">' + v31tr('পরীক্ষা') + '</button>' +
-      '<button class="v31-sw' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" data-v31-provtog="' + esc(p) + '" data-v31-repo="' + id + '" aria-label="' + esc(p) + '"></button>' + _ldHtml + '</div>';
+      '<button class="v31-sw' + (on ? ' on' : '') + '" role="switch" aria-checked="' + on + '" data-v31-provtog="' + esc(p) + '" data-v31-repo="' + id + '" aria-label="' + esc(p) + '"></button>' + _ldHtml + _loadHtml + '</div>';
   }).join('');
   var sites = inst.sites.filter(function(s){
     if (s.repo) return s.repo === id;
@@ -12219,17 +12304,19 @@ function rRepo(inst, id){
       '<span class="v31-prov-tx"><b>' + esc(s.name) + ' <span class="v31-srv-badge fast">' + v31tr('নিজের সাইট') + '</span></b><span>' + esc(s.url) + ' • ' + esc(s.lang) + '</span></span>' +
       '<button class="v31-test-btn" data-v31-sitedel="' + inst.sites.indexOf(s) + '">' + v31tr('বাদ দিন') + '</button></div>';
   }).join('');
-  var _emptyTxt = inst.installed[id] ? v31tr('প্রোভাইডার লোড হচ্ছে… — না এলে রিপোটি আবার খুলুন।') : v31tr('এই রিপোর ভেতরে কোনো প্রোভাইডার নেই।');
+  var _emptyTxt = _repoErr ? _repoErr : (inst.installed[id] ? v31tr('প্রোভাইডার লোড হচ্ছে… — না এলে রিপোটি আবার খুলুন।') : v31tr('এই রিপোর ভেতরে কোনো প্রোভাইডার নেই।'));
   var delLabel = (typeof ST !== 'undefined' && ST && ST.repoDeleting && ST.repoDeleting[id]) ? v31tr('মুছছে…') : ((typeof ST !== 'undefined' && ST.confirmDel === id) ? v31tr('আবার চাপুন — মুছে যাবে') : v31tr('রিপো বাদ দিন'));
   /* (v2.1.13 §D) Detail subtitle = the honest API count (preview #6:
      "20 providers • 1 On" was the state then; the count is live now);
      the extra "N rows • M plugins" meta line is dropped. */
   var _onCount = 0;
   names.forEach(function(_nm){ if (typeof ST !== 'undefined' && ST && ST.provOn && ST.provOn[id + '|' + _nm] && !ST.autoOff[id + '|' + _nm]) _onCount++; });
-  var _sub = (v31Lang() === 'bn') ? (bnNum(names.length) + 'টি প্রোভাইডার • ' + bnNum(_onCount) + 'টি চালু') : (names.length + ' providers • ' + _onCount + ' On');
-  var _showing = _provLoaded ? '<p class="v31-showing">' + ((v31Lang() === 'bn') ? ('দেখানো হচ্ছে ' + bnNum(_shown) + '/' + bnNum(names.length)) : ('Showing ' + _shown + '/' + names.length)) + '</p>' : '';
+  var _total = Math.max(names.length, (typeof repoPlugCount === 'function') ? repoPlugCount(r) : 0);
+  var _sub = (v31Lang() === 'bn') ? (bnNum(_total) + 'টি প্রোভাইডার • ' + bnNum(_onCount) + 'টি চালু') : (_total + ' providers • ' + _onCount + ' On');
+  var _showing = names.length ? '<p class="v31-showing">' + ((v31Lang() === 'bn') ? ('দেখানো হচ্ছে ' + bnNum(_shown) + '/' + bnNum(names.length)) : ('Showing ' + _shown + '/' + names.length)) + '</p>' : '';
+  var _staleNote = (_provStale && names.length) ? '<p class="v31-showing">' + esc(_repoErr || v31tr('তালিকাটি পুরনো — নতুন করে লোড হচ্ছে…')) + '</p>' : '';
   return '<div class="v31-provpage">' + head(r.name, _sub) +
-    _strip + _showing + (provs ? '<div class="v31-card">' + provs + '</div>' : '<p class="v31-nores">' + _emptyTxt + '</p>') +
+    _strip + _showing + _staleNote + (provs ? '<div class="v31-card">' + provs + '</div>' : '<p class="v31-nores">' + _emptyTxt + '</p>') +
     (sites ? secT(v31tr('নিজের যোগ করা সাইট')) + '<div class="v31-card">' + sites + '</div>' : '') +
     '<div class="v31-repo-btns" style="margin-top:14px"><button class="v31-btn ghost" data-v31-go="addsite">' + v31tr('নিজের সাইট যোগ করুন') + '</button>' +
     '<button class="v31-btn danger" data-v31-repodel="' + id + '">' + esc(delLabel) + '</button></div></div>';
@@ -13358,6 +13445,18 @@ function bindInstance(inst){
       v31AfterProvToggle(inst, pr, pn, !curOn, el);
       return;
     }
+    /* (repo fix 2, shape 8) Tap-to-load on a collapsed row: tapping the
+       row itself (not its switch/test/drag handle) turns the provider
+       ON — or, if it is already ON, re-issues ON to restart a stalled
+       load. The switch branch above runs first, so a switch tap never
+       reaches here. */
+    if ((el = ev.target.closest('[data-v31-provload]'))){
+      if (!ev.target.closest('[data-v31-provtog],[data-v31-provtest],[data-v31-drag]')){
+        var _pr = el.getAttribute('data-v31-repo'), _pn = el.getAttribute('data-v31-provload');
+        if (_pr && _pn) v31AfterProvToggle(inst, _pr, _pn, true, null);
+      }
+      return;
+    }
     /* (v2.1.11) Add repo: repo.json URL or shortcode via the native
        repoAdd bridge (idempotent — an already-installed repo just
        returns it). Honest toasts; the catalog + provider page
@@ -13399,7 +13498,7 @@ function bindInstance(inst){
           }catch(e){}
           render(inst, true);
           if (typeof zpRefreshRepoRows === 'function'){
-            zpRefreshRepoRows(d.repo.id, inst).then(function(){
+            zpRefreshRepoRows(d.repo.id, inst, { firstRead: true }).then(function(){
               if (typeof zpProvApply === 'function') zpProvApply();
               render(inst, true);
             });
@@ -13475,6 +13574,10 @@ function bindInstance(inst){
           if (ST.repoDead) delete ST.repoDead[_rid];
           Object.keys(ST.provOn || {}).forEach(function(k){ if (k.indexOf(_rid + '|') === 0){ delete ST.provOn[k]; delete ST.autoOff[k]; delete ST.health[k]; if (ST.healthDetail) delete ST.healthDetail[k]; } });
         }
+        /* (repo fix 2, shape 6) The deleted repo's tabs must leave Home
+           at once — rebuild the tab set from ST.provOn (no full
+           rebuild). */
+        try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(_rid); }catch(e){}
         /* (v2.1.12 P1) The deleted repo may be the open detail page —
            go back to the list instead of re-rendering a dead page. */
         var _cur = inst.stack[inst.stack.length - 1];
@@ -13521,8 +13624,19 @@ function bindInstance(inst){
          fallback rows) and re-rendered only after the rebuild landed. */
       var _goRepo = function(){ nav(inst, 'repo', roid); };
       try{
-        if (typeof ST !== 'undefined' && ST && (!ST.provList[roid] || !ST.provList[roid].length) && typeof rebuildCatalog === 'function'){
-          rebuildCatalog().then(_goRepo, _goRepo);
+        /* (repo fix 2, shape 7) Reopening a repo re-reads it (first
+           read: 120 s cap + one retry) not only when the list is empty
+           but also when the last read died (repoDead) or the list holds
+           only notLoaded placeholders — after an add-timeout + retry-
+           timeout, rebuildCatalog re-reads the manifest, so the list
+           holds one placeholder row and the old empty-only guard skipped
+           the re-fetch, leaving repoDead set forever. One re-fetch per
+           open; a successful re-fetch clears repoDead. */
+        var _rows = (typeof ST !== 'undefined' && ST && ST.provList) ? ST.provList[roid] : null;
+        var _onlyPlaceholders = !!(_rows && _rows.length) && _rows.every(function(r){ return r && r.notLoaded; });
+        var _needsRefetch = !_rows || !_rows.length || (ST.repoDead && ST.repoDead[roid]) || _onlyPlaceholders;
+        if (typeof ST !== 'undefined' && ST && _needsRefetch && typeof zpRefreshRepoRows === 'function'){
+          zpRefreshRepoRows(roid, inst, { firstRead: true }).then(_goRepo, _goRepo);
         } else _goRepo();
       }catch(e){ _goRepo(); }
       return;
@@ -13772,7 +13886,7 @@ function bindInstance(inst){
       /* (v2.1.11) No server list any more: resolve the plugin's API
          keys straight from the local catalog (ST.provList). */
       if (typeof window.zpProvKeysFor === 'function'){
-        var keys = window.zpProvKeysFor({ internalName: pn, name: pn });
+        var keys = window.zpProvKeysFor({ internalName: pn, name: pn }, pr);
         if (keys && keys.length){
           for (var j = 0; j < keys.length; j++){
             if (typeof ST !== 'undefined' && ST && ST.provOn[keys[j]] && !ST.autoOff[keys[j]]) return true;
@@ -13793,22 +13907,115 @@ function bindInstance(inst){
     if (ld.state === 'loading') return 'লোড হচ্ছে…';
     return '';
   }
+  /* (repo fix 2, shape 6) Home refresh from the already-known ST.provOn:
+     rebuild JUST the PROVIDERS tab set (same filters as
+     rebuildCatalogInner — skip autoOff / noApi / NSFW-only when NSFW is
+     off) and re-attach FEED_MEM, then rebuild the #prov-row DOM. No
+     full rebuildCatalog, no health sweep, no refetch. When the key set
+     is unchanged and the displayed provider is still valid, this is a
+     no-op. When the displayed provider vanished or its ON state
+     changed, re-select (saved key, else first tab) and re-run the feed;
+     when the displayed provider itself newly became a tab, re-run its
+     feed. */
+  function zpHomeRefreshFromST(repoId){
+    try{
+      if (typeof PROVIDERS === 'undefined' || typeof ST === 'undefined' || !ST) return;
+      var _oldKeys = Object.keys(PROVIDERS).sort();
+      var _new = {};
+      Object.keys(ST.provOn || {}).forEach(function(key){
+        if (!ST.provOn[key] || ST.autoOff[key]) return;
+        var li = key.indexOf('|'), rid = key.slice(0, li), pn = key.slice(li + 1);
+        var list = (ST.provList && ST.provList[rid]) || [], meta = null;
+        for (var j = 0; j < list.length; j++) if (list[j].name === pn) meta = list[j];
+        if (meta && meta.noApi) return;
+        if (meta && meta.types && meta.types.length && typeof nsfwOn === 'function' && !nsfwOn() && meta.types.every(function(t){ return t === 'NSFW'; })) return;
+        var repoName = '';
+        (ST.list || []).forEach(function(o){ if (o.id === rid) repoName = o.name; });
+        _new[key] = { name: pn, internalName: (meta && meta.internalName) || '', parent: repoName, url: (meta && meta.mainUrl) || '', lang: (meta && meta.lang) || '',
+          flag: '🌐', types: (meta && meta.types) || [], hasSettings: !!(meta && meta.hasSettings),
+          color: PALETTE[hashStr(pn) % PALETTE.length], hero: null, heroTag: repoName.toUpperCase(),
+          trending: [], series: [], movies: [] };
+      });
+      var _newKeys = Object.keys(_new).sort();
+      var _same = _oldKeys.length === _newKeys.length;
+      if (_same){ for (var _i = 0; _i < _oldKeys.length; _i++) if (_oldKeys[_i] !== _newKeys[_i]){ _same = false; break; } }
+      var _curInNew = !!(typeof currentProvider !== 'undefined' && currentProvider && _new[currentProvider]);
+      var _curInOld = (typeof currentProvider !== 'undefined' && currentProvider) ? (_oldKeys.indexOf(currentProvider) >= 0) : false;
+      if (_same && _curInNew) return;
+      PROVIDERS = _new;
+      Object.keys(PROVIDERS).forEach(function(_fk){
+        var _fm = (typeof FEED_MEM !== 'undefined') ? FEED_MEM[_fk] : null;
+        if (_fm && _fm.feed){ PROVIDERS[_fk].cachedFeed = _fm.feed; PROVIDERS[_fk].cachedAt = _fm.at || 0; }
+      });
+      var _row = null;
+      try{ _row = document.getElementById('prov-row'); }catch(e){}
+      if (_row){
+        _row.innerHTML = '';
+        try{
+          sortedProvKeys().forEach(function(key){
+            var p = PROVIDERS[key];
+            var b = document.createElement('button');
+            b.setAttribute('data-provider', key);
+            if (key === currentProvider) b.classList.add('on');
+            b.innerHTML = logoHTML(p.parent || p.name, 'sm') + '<span>' + p.name + '</span>' + ((ST.health && ST.health[key] === 'bad') ? '<span class="tab-bad" title="Health check failed">⚠</span>' : '');
+            _row.appendChild(b);
+          });
+        }catch(e){}
+      }
+      try{ if (typeof buildSearchGrid === 'function') buildSearchGrid(); }catch(e){}
+      if (!_curInNew){
+        var _saved = null;
+        try{ _saved = localStorage.getItem('zayn-provider'); }catch(e){}
+        currentProvider = (_saved && PROVIDERS[_saved]) ? _saved : ((typeof sortedProvKeys === 'function' && sortedProvKeys()[0]) || null);
+        if (currentProvider && typeof renderProviderProgressive === 'function') renderProviderProgressive(currentProvider);
+        else if (typeof showHomeEmpty === 'function') showHomeEmpty();
+        return;
+      }
+      /* The displayed provider newly became a tab (turned ON from the
+         detail page) — re-run its feed so Home shows it at once. */
+      if (!_curInOld && typeof renderProviderProgressive === 'function') renderProviderProgressive(currentProvider);
+    }catch(e){}
+  }
+  window.zpHomeRefreshFromST = zpHomeRefreshFromST;
   /* (repo fix §5) Targeted single-repo refresh: re-read ONLY this repo's
      provider rows from the bridge instead of rebuildCatalog(). Used
      after a toggle's background load finishes and after an add. The
-     5 s recent-toggle guard is honoured, like rebuildCatalogInner. */
-  function zpRefreshRepoRows(repoId, inst){
-    return engineCall('repoProviders', { repoId: repoId }, 30000).then(function(d){
+     5 s recent-toggle guard is honoured, like rebuildCatalogInner —
+     unless opts.force (terminal re-reads: a failure revert must paint
+     at once, not 5 s later). opts.firstRead raises the cap to 120 s
+     for a repo's first read (warm re-reads stay 30 s). On timeout the
+     read retries ONCE after 15 s. An empty-success read for a repo
+     that previously had rows is treated as stale, not as "no
+     providers": the last-good rows are kept and the typed error is
+     surfaced instead of eternal "loading…". Failures are typed and
+     visible — never blamed on the user's connection. */
+  function zpRefreshRepoRows(repoId, inst, opts){
+    var force = (opts === true) || (opts && opts.force);
+    var firstRead = !!(opts && opts.firstRead);
+    var retried = !!(opts && opts._retried);
+    var timeoutMs = firstRead ? 120000 : 30000;
+    return engineCall('repoProviders', { repoId: repoId }, timeoutMs).then(function(d){
       try{
         var provs = (d && d.providers) || [];
         ST.provList = ST.provList || {};
+        if (!provs.length && ST.provList[repoId] && ST.provList[repoId].length){
+          /* Empty success for a repo that previously had rows: stale,
+             not empty — keep the last-good rows + entry.plugins and
+             surface the typed failure instead of wiping the page. */
+          ST.repoStale = ST.repoStale || {}; ST.repoStale[repoId] = true;
+          ST.repoErr = ST.repoErr || {}; ST.repoErr[repoId] = (d && d.error) ? engineErrText({ code: d.error }) : 'প্রোভাইডার তালিকা খালি এসেছে — আবার চেষ্টা করুন';
+          if (inst){ try{ syncProvFromST(inst); }catch(e){} }
+          return;
+        }
         ST.provList[repoId] = provs;
         ST.repoDead = ST.repoDead || {}; delete ST.repoDead[repoId];
+        ST.repoStale = ST.repoStale || {}; delete ST.repoStale[repoId];
+        ST.repoErr = ST.repoErr || {}; delete ST.repoErr[repoId];
         var names = [];
         provs.forEach(function(p){
           var key = repoId + '|' + p.name;
           names.push(p.name);
-          var recentT = window.ZP_RECENT_TOGGLE && window.ZP_RECENT_TOGGLE[key] && (Date.now() - window.ZP_RECENT_TOGGLE[key] < 5000);
+          var recentT = !force && window.ZP_RECENT_TOGGLE && window.ZP_RECENT_TOGGLE[key] && (Date.now() - window.ZP_RECENT_TOGGLE[key] < 5000);
           if (!recentT){
             ST.provOn[key] = !!p.on;
             if (p.autoOff) ST.autoOff[key] = true; else delete ST.autoOff[key];
@@ -13821,8 +14028,18 @@ function bindInstance(inst){
         if (entry) entry.plugins = names;
         if (inst){ try{ syncProvFromST(inst); }catch(e){} }
       }catch(e){}
-    }, function(){
-      try{ ST.repoDead = ST.repoDead || {}; ST.repoDead[repoId] = true; }catch(e){}
+    }, function(e){
+      /* One retry after a timeout (+15 s, once) — the retry actually
+         re-fetches; a host-side stall shows up as a named failure. */
+      if (e && e.code === 'timeout' && !retried){
+        setTimeout(function(){
+          zpRefreshRepoRows(repoId, inst, { force: force, firstRead: firstRead, _retried: true }).then(function(){
+            try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(repoId); }catch(e2){}
+            try{ render(inst, true); }catch(e2){}
+          });
+        }, 15000);
+      }
+      try{ ST.repoDead = ST.repoDead || {}; ST.repoDead[repoId] = true; ST.repoErr = ST.repoErr || {}; ST.repoErr[repoId] = engineErrText(e); }catch(e2){}
     });
   }
   /* (repo fix §2) Poll one provider's background load state (~500 ms)
@@ -13838,9 +14055,20 @@ function bindInstance(inst){
       if (job.superseded) return;
       tries++;
       if (tries > 260){
-        if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
-        if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e){} });
-        done();
+        if (job.repolled){
+          /* Second cap: give up for real — refresh (forced, so a late
+             revert paints), Home refresh, then done. */
+          if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
+          if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst, true).then(function(){ try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e){} try{ render(inst, true); }catch(e){} });
+          done();
+          return;
+        }
+        /* First cap (~130 s): the job is still non-terminal — do NOT
+           forget it. Keep the loading state, surface the stuck state,
+           and re-check once after 60 s. */
+        job.repolled = true;
+        try{ toast(inst, pn + ' — ' + v31tr('লোড হচ্ছে…')); }catch(e){}
+        job.timer = setTimeout(tick, 60000);
         return;
       }
       engineCall('providerLoadState', { repoId: pr, providerName: pn }, 10000).then(function(s){
@@ -13867,7 +14095,7 @@ function bindInstance(inst){
           toast(inst, pn + testReasonText(code));
         }
         if (typeof zpRefreshRepoRows === 'function'){
-          zpRefreshRepoRows(pr, inst).then(function(){ try{ syncProvFromST(inst); render(inst, true); }catch(e){} });
+          zpRefreshRepoRows(pr, inst, true).then(function(){ try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e){} try{ syncProvFromST(inst); render(inst, true); }catch(e){} });
         } else { try{ render(inst, true); }catch(e){} }
         done();
       }, function(){
@@ -13875,7 +14103,7 @@ function bindInstance(inst){
         errors++;
         if (errors >= 5){
           if (typeof ST !== 'undefined' && ST && ST.provLoading) delete ST.provLoading[key];
-          if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e){} });
+          if (typeof zpRefreshRepoRows === 'function') zpRefreshRepoRows(pr, inst, true).then(function(){ try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e){} try{ render(inst, true); }catch(e){} });
           done();
           return;
         }
@@ -13917,7 +14145,7 @@ function bindInstance(inst){
       if (!nowOn) delete ST.autoOff[key];
       try{
         if (typeof window.zpProvKeysFor === 'function'){
-          var _keys0 = window.zpProvKeysFor({ internalName: pn, name: pn });
+          var _keys0 = window.zpProvKeysFor({ internalName: pn, name: pn }, pr);
           for (var _j0 = 0; _j0 < _keys0.length; _j0++){ ST.provOn[_keys0[_j0]] = !!nowOn; if (!nowOn) delete ST.autoOff[_keys0[_j0]]; }
         }
       }catch(e){}
@@ -13950,7 +14178,7 @@ function bindInstance(inst){
              re-render below already shows the right row state. */
           try{
             if (typeof window.zpProvKeysFor === 'function'){
-              var _keys = window.zpProvKeysFor({ internalName: pn, name: pn });
+              var _keys = window.zpProvKeysFor({ internalName: pn, name: pn }, pr);
               for (var _j = 0; _j < _keys.length; _j++){
                 ST.provOn[_keys[_j]] = !!dd.on;
                 if (dd.autoOff) ST.autoOff[_keys[_j]] = true; else delete ST.autoOff[_keys[_j]];
@@ -13963,6 +14191,7 @@ function bindInstance(inst){
             /* OFF: no load job — the state is final. Render once; no
                rebuild, no health sweep (repo fix §5). */
             if (ST.provLoading) delete ST.provLoading[key];
+            try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e){}
             try{ syncProvFromST(inst); render(inst, true); }catch(e){}
             _done();
             return;
@@ -13971,6 +14200,7 @@ function bindInstance(inst){
              dex load runs in the background. Poll the real load state
              (~500 ms) and paint progress on the row in place; the page
              never re-renders per poll, so it stays responsive. */
+          try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e){}
           try{ syncProvFromST(inst); render(inst, true); }catch(e){}
           zpPollProvLoad(inst, pr, pn, key, job, _done);
         }catch(e){ _done(); }
@@ -13994,7 +14224,7 @@ function bindInstance(inst){
              bridge (the store is the truth — a late native success or a
              revert lands here), then render. */
           if (typeof zpRefreshRepoRows === 'function'){
-            zpRefreshRepoRows(pr, inst).then(function(){ try{ render(inst, true); }catch(e2){} });
+            zpRefreshRepoRows(pr, inst, true).then(function(){ try{ if (typeof window.zpHomeRefreshFromST === 'function') window.zpHomeRefreshFromST(pr); }catch(e2){} try{ render(inst, true); }catch(e2){} });
           } else { try{ render(inst, true); }catch(e2){} }
         }catch(e2){}
         _done();

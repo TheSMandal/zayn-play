@@ -233,20 +233,28 @@ object PluginManager {
      * download restarts from byte 0. The dropped folder is removed
      * only once no .cs3 remains in it.
      */
-    suspend fun migrateRepoFolder(context: Context, oldRepoUrl: String, newRepoUrl: String) {
+    /** Move a repo's downloaded .cs3 files from the old-URL folder to
+     * the canonical-URL folder (identity migration step).
+     * @return true when every file moved (or there was nothing to
+     * move); false when at least one .cs3 failed to move — the caller
+     * (migrateRepoIdentity) must NOT mark the migration done then, and
+     * retries the fold next boot. A failed file keeps its record
+     * pointing at the old path, so the plugin still loads from there.
+     * (repo-fix-2 §9) */
+    suspend fun migrateRepoFolder(context: Context, oldRepoUrl: String, newRepoUrl: String): Boolean {
         val oldFolder = getPluginSanitizedFileName(oldRepoUrl)
         val newFolder = getPluginSanitizedFileName(newRepoUrl)
-        if (oldFolder == newFolder) return
+        if (oldFolder == newFolder) return true
         val extensionsDir = File(context.filesDir, ONLINE_PLUGINS_FOLDER)
         val oldDir = File(extensionsDir, oldFolder)
-        if (!oldDir.exists()) return
+        if (!oldDir.exists()) return true
         val newDir = File(extensionsDir, newFolder)
+        var failed = 0
         lock.withLock {
             val plugins = getPluginsOnline().toMutableList()
             fun recordFor(path: String) = plugins.firstOrNull { it.filePath == path }
             var moved = 0
             var kept = 0
-            var failed = 0
             val files = try { oldDir.listFiles()?.toList() ?: emptyList() } catch (_: Exception) { emptyList() }
             for (file in files) {
                 if (!file.isFile) continue
@@ -295,6 +303,7 @@ object PluginManager {
             }
             EngineLogger.log("repo-migrate", "folder $oldFolder -> $newFolder: moved=$moved kept=$kept failed=$failed")
         }
+        return failed == 0
     }
 
     /**

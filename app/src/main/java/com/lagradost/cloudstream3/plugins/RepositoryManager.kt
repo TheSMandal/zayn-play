@@ -109,7 +109,7 @@ object RepositoryManager {
         getKey<Array<RepositoryData>>("PREBUILT_REPOSITORIES") ?: emptyArray()
     }
     private val GH_REGEX =
-        Regex("^https://raw.githubusercontent.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/(.*)$")
+        Regex("^https?://raw.githubusercontent.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/(.*)$")
 
 
     /** Returns a SHA-256 string of the file content.
@@ -132,9 +132,23 @@ object RepositoryManager {
     /* Convert raw.githubusercontent.com urls to cdn.jsdelivr.net if enabled in settings.
      * (v0.2.1-e) jsDelivr wants gh/<user>/<repo>@<branch>/<path>. The old code put
      * the whole remainder after @, producing e.g. ...@refs/heads/builds/repo.json
-     * (invalid). Strip a refs/heads/ prefix first, then split branch / path. */
+     * (invalid). Strip a refs/heads/ prefix first, then split branch / path.
+     * (repo-fix-2 §9) Two forms now: convertRawGitUrl is the FETCH form
+     * (honours the jsdelivrProxy setting); convertRawGitUrlForIdentity
+     * is the IDENTITY form (always converts, so raw-vs-jsDelivr is the
+     * SAME repo whether or not fetching goes through jsDelivr — the old
+     * proxy gate let the same repo mint two ids on a default install). */
     fun convertRawGitUrl(url: String): String {
         if (!EngineApp.jsdelivrProxy) return url
+        return convertRawGitUrlAlways(url)
+    }
+
+    /** Identity form of convertRawGitUrl: raw -> jsDelivr regardless of
+     * the proxy setting. Used by canonicalRepoUrl only — fetching still
+     * goes through convertRawGitUrl (the setting) above. */
+    fun convertRawGitUrlForIdentity(url: String): String = convertRawGitUrlAlways(url)
+
+    private fun convertRawGitUrlAlways(url: String): String {
         val match = GH_REGEX.find(url) ?: return url
         val (user, repo, rest) = match.destructured
         val withoutRefs = rest.removePrefix("refs/heads/")
@@ -144,19 +158,48 @@ object RepositoryManager {
         else "https://cdn.jsdelivr.net/gh/$user/$repo@$branch/$path"
     }
 
+    /** A paste the user can fix himself: the code is returned to the UI
+     * verbatim instead of collapsing to repo_not_found (repo-fix-2 §9).
+     * repo_url_not_raw — a github.com web-page link, not a Raw link;
+     * repo_url_malformed — a raw link with no branch segment (its
+     * filename would corrupt into a jsDelivr "@<file>" branch). */
+    class RepoUrlException(val code: String, message: String) : Exception(message)
+
     suspend fun parseRepoUrl(url: String): String? {
-        val fixedUrl = url.trim()
-        return if (fixedUrl.contains("^https?://".toRegex())) {
-            canonicalRepoUrl(fixedUrl)
-        } else if (fixedUrl.contains("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex())) {
-            fixedUrl.replace("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(), "").let {
+        val input = url.trim()
+        // The cs.repo / cloudstreamrepo payload lives IN the query
+        // string, which canonicalisation strips — so this branch is
+        // extracted from the raw input first. Every other branch below
+        // sees the canonical form.
+        if (input.contains("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(RegexOption.IGNORE_CASE))) {
+            return input.replace("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(RegexOption.IGNORE_CASE), "").let {
                 // (v0.2.1-b) The old code returned fixedUrl here — the
                 // STILL-PREFIXED url — when the stripped url already had a
                 // scheme. Return the stripped url (it), not fixedUrl.
-                return@let if (!it.contains("^https?://".toRegex()))
+                return@let if (!it.contains("^https?://".toRegex(RegexOption.IGNORE_CASE)))
                     canonicalRepoUrl("https://${it}")
                 else canonicalRepoUrl(it)
             }
+        }
+        // (repo-fix-2 §9) Canonicalise BEFORE branching: scheme/host
+        // case, trailing slashes, query/fragment and default ports are
+        // normalised first, so an uppercase-scheme paste (HTTPS://…)
+        // takes the URL branch instead of matching nothing and failing
+        // with repo_not_found.
+        val fixedUrl = canonicalRepoUrl(input)
+        // Helpful rejections, checked on the canonical form: a
+        // github.com web link is never a manifest link, and a raw link
+        // whose "branch" is really its filename (…/user/repo/repo.json
+        // -> cdn.jsdelivr.net/gh/user/repo@repo.json) is malformed.
+        val host = fixedUrl.substringAfter("://", "").substringBefore("/").substringBefore("?")
+        if (host == "github.com" || host == "www.github.com") {
+            throw RepoUrlException("repo_url_not_raw", "That is a GitHub web-page link — open the file and use its Raw link")
+        }
+        if (isBranchlessRawUrl(fixedUrl)) {
+            throw RepoUrlException("repo_url_malformed", "That raw link has no branch — use the full Raw link including the branch")
+        }
+        return if (fixedUrl.contains("^https?://".toRegex())) {
+            fixedUrl
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
             safeAsync {
                 if (fixedUrl.startsWith("!")) {
@@ -176,32 +219,56 @@ object RepositoryManager {
         } else null
     }
 
+    /** True for a jsDelivr URL whose @-segment is a filename, not a
+     * branch — i.e. the raw URL it came from had no branch segment
+     * (…/user/repo/repo.json -> …/gh/user/repo@repo.json). A genuine
+     * branch either has a path after it (@main/repo.json) or is not a
+     * filename (@main). */
+    private fun isBranchlessRawUrl(canonicalUrl: String): Boolean {
+        val rest = canonicalUrl.removePrefix("https://cdn.jsdelivr.net/gh/")
+        if (rest == canonicalUrl) return false
+        val at = rest.indexOf('@')
+        if (at < 0) return false
+        val afterAt = rest.substring(at + 1)
+        return !afterAt.contains("/") && afterAt.endsWith(".json", ignoreCase = true)
+    }
+
     /**
-     * (repo fix §4) Canonical repo URL — the ONE spelling a repo is
-     * stored and compared under. Rules, in order: trim; strip a single
-     * trailing "/"; lowercase scheme + host (the path keeps its case —
-     * hosts can be case-sensitive); apply convertRawGitUrl so the
-     * stored form is the fetch form (idempotent: an already-converted
-     * jsDelivr URL passes through unchanged). Two spellings that
-     * differ only by these rules are the SAME repo: dedup, findRepo
-     * and the one-off migration all compare canonical URLs, never raw
-     * strings. repoId() itself is unchanged — it hashes whatever
-     * string it is given; the fix is that it is only ever given
-     * canonical URLs now.
+     * (repo fix §4, repo-fix-2 §9) Canonical repo URL — the ONE spelling
+     * a repo is stored and compared under. Rules, in order: trim; strip
+     * query + fragment (fetch ephemera, never identity); strip ALL
+     * trailing "/" (a loop, not one dropLast — "repo.json//" must merge
+     * too); lowercase scheme + host (the path keeps its case — hosts
+     * can be case-sensitive); strip default ports (:443 on https, :80
+     * on http); apply the raw->jsDelivr conversion as IDENTITY
+     * (convertRawGitUrlForIdentity, regardless of the proxy setting —
+     * the stored form is the identity form, idempotent: an
+     * already-converted jsDelivr URL passes through unchanged). Two
+     * spellings that differ only by these rules are the SAME repo:
+     * dedup, findRepo and the one-off migration all compare canonical
+     * URLs, never raw strings. repoId() itself is unchanged — it
+     * hashes whatever string it is given; the fix is that it is only
+     * ever given canonical URLs now.
      */
     fun canonicalRepoUrl(url: String): String {
         var u = url.trim()
-        if (u.endsWith("/")) u = u.dropLast(1)
+        // Query + fragment first: they are fetch ephemera. (The
+        // cs.repo/?<url> payload is extracted in parseRepoUrl before
+        // this runs, so stripping here cannot eat it.)
+        u = u.substringBefore("?").substringBefore("#")
+        while (u.length > 1 && u.endsWith("/")) u = u.dropLast(1)
         val schemeEnd = u.indexOf("://")
         if (schemeEnd > 0) {
             val scheme = u.substring(0, schemeEnd).lowercase()
             val rest = u.substring(schemeEnd + 3)
             val hostEnd = rest.indexOf('/')
-            val host = (if (hostEnd >= 0) rest.substring(0, hostEnd) else rest).lowercase()
+            var host = (if (hostEnd >= 0) rest.substring(0, hostEnd) else rest).lowercase()
             val path = if (hostEnd >= 0) rest.substring(hostEnd) else ""
+            if (scheme == "https" && host.endsWith(":443")) host = host.dropLast(4)
+            if (scheme == "http" && host.endsWith(":80")) host = host.dropLast(3)
             u = "$scheme://$host$path"
         }
-        return convertRawGitUrl(u)
+        return convertRawGitUrlForIdentity(u)
     }
 
     suspend fun parseRepository(url: String): Repository? {
@@ -261,6 +328,17 @@ object RepositoryManager {
      * fetched successfully (or was removed). */
     fun lastGoodWrappers(url: String): List<PluginWrapper>? {
         synchronized(repoCache) { return lastGoodWrappers[url] }
+    }
+
+    /** (repo-fix-2 §9) Re-key a last-good plugin list onto the
+     * canonical URL at fold time, so the first toggle after the
+     * migration resolves from the last-known-good list instead of
+     * waiting for a fresh manifest fetch. (At boot the map is
+     * normally empty — it is in-memory only — so this is a no-op on
+     * the usual path; it matters whenever a fetch preceded the fold
+     * in the same process.) */
+    fun warmLastGoodWrappers(canonicalUrl: String, wrappers: List<PluginWrapper>) {
+        synchronized(repoCache) { lastGoodWrappers[canonicalUrl] = wrappers }
     }
 
     fun invalidateRepoCache(url: String? = null) {
@@ -829,6 +907,10 @@ object RepositoryManager {
             val kept = mutableListOf<RepositoryData>()
             var changed = false
             for ((canonicalUrl, group) in groups) {
+                // (repo-fix-2 §9) Warm the last-good plugin list under
+                // the canonical key BEFORE the invalidations below wipe
+                // it: the R2 findWrapper fallback must survive the fold.
+                val warm = group.firstNotNullOfOrNull { lastGoodWrappers(it.url) }
                 val survivor = group.first().copy(url = canonicalUrl)
                 if (survivor.url != group.first().url) {
                     folds += RepoFold(group.first(), survivor)
@@ -841,6 +923,7 @@ object RepositoryManager {
                 }
                 for (r in group) invalidateRepoCache(r.url)
                 invalidateRepoCache(canonicalUrl)
+                if (warm != null) warmLastGoodWrappers(canonicalUrl, warm)
             }
             if (!changed) return emptyList()
             setKey(REPOSITORIES_KEY, kept.toTypedArray())

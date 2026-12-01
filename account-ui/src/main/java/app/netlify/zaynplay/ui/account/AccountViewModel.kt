@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.HomeEngine
@@ -38,8 +40,9 @@ import java.util.concurrent.atomic.AtomicLong
  * SECURITY (audit R-1): this ViewModel never logs a cloudHttp body,
  * a settings snapshot, a backup JSON, an OTP code or a token. The
  * bridge already logs only the method name (MainActivity.kt:736-744)
- * and ZaynCloud.http logs only method+path (ZaynCloud.kt:108); no
- * logging is added here at all.
+ * and ZaynCloud.http logs only method+path (ZaynCloud.kt:108). The
+ * only logging here is timing-only perf lines (durations + a boolean,
+ * no payloads) for the post-login flip (repo-fix-2 shape 10 / D1).
  *
  * NO duplicate state (coordinator decision D3): the ViewModel reads
  * only through the bridge arms above. The updater record and
@@ -155,6 +158,7 @@ class AccountViewModel(
     private var settingsJob: Job? = null
     private var profileJob: Job? = null
     private var otpJob: Job? = null
+    private var syncJob: Job? = null
     private var downloadsJob: Job? = null
     private var updateJob: Job? = null
     private var meFetchedForVisit = false
@@ -504,17 +508,44 @@ class AccountViewModel(
                 val status = data.optInt("status", 0)
                 val json = data.optJSONObject("json")
                 if (status == 200 && json != null) {
+                    // (repo-fix-2, shape 10 / D1) Flip first, sync in the
+                    // background: restoreOrUpload() used to be awaited
+                    // here, so a slow/stalled GET /sync (or its 404
+                    // upload) left the login screen up and Home "took
+                    // long to come". The sync still runs with the same
+                    // failure handling — a failed background sync still
+                    // sets restoreFailedInSession + lastSyncError (shown
+                    // in Settings) and retrySync() still retries it —
+                    // it just no longer blocks the flip.
+                    val flipT0 = SystemClock.elapsedRealtime()
                     val user = json.optJSONObject("user")
                     applyUser(user, otp)
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, code = "")) }
                     refreshSignedIn()
-                    // Sign-in auto-restore (zpCloudRestoreOrUpload,
-                    // HTML:6169-6187): 404 -> upload the local snapshot.
-                    restoreOrUpload()
-                    fetchMe()
                     toast("Signed in")
                     // After sign-in the user goes straight home.
                     goHome()
+                    Log.d("ZaynPlay", "[postlogin] verifyOtp ok -> goHome ms=${SystemClock.elapsedRealtime() - flipT0}")
+                    // Background cloud sync (was awaited above, before
+                    // fetchMe): same restoreOrUpload(), same failure
+                    // surfacing, off the login-blocking path. fetchMe()
+                    // stays after it, as before — it reads signedIn,
+                    // which refreshSignedIn() sets asynchronously, so
+                    // the sync's duration is what used to let that
+                    // flag land before fetchMe ran. A fresh sign-in
+                    // supersedes a stale background sync still running.
+                    // Launched on viewModelScope (a sibling of otpJob,
+                    // not its child) so it survives otpJob finishing.
+                    syncJob?.cancel()
+                    syncJob = viewModelScope.launch(Dispatchers.IO) {
+                        val syncT0 = SystemClock.elapsedRealtime()
+                        try {
+                            restoreOrUpload()
+                            fetchMe()
+                        } finally {
+                            Log.d("ZaynPlay", "[postlogin] background sync done ms=${SystemClock.elapsedRealtime() - syncT0} failed=$restoreFailedInSession")
+                        }
+                    }
                 } else {
                     val msg = AccountStrings.authReqError(
                         status,
