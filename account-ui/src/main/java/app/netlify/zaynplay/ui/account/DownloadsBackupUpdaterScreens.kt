@@ -4,12 +4,14 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -100,10 +103,50 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 AccountCard(spal) {
                     Column {
                         Text("Storage", color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Free: ${AccountStrings.formatBytes(dl.freeBytes)}  •  Used: ${AccountStrings.formatBytes(dl.usedBytes)}  •  Total: ${AccountStrings.formatBytes(dl.totalBytes)}",
-                            color = spal.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp),
-                        )
+                        // (v2.1.23 Fix 10) Downloads #4 'Storage Gauge' from the approved
+                        // gallery (cloud/downloads-designs-5.html, phone #4): big usage
+                        // bar (12dp, radius 99, track White .12, fill red-orange
+                        // gradient #FF2D20→#FF7A18, width = used/total) + Used / Free /
+                        // Total row (12.5sp muted, space-between) under it. Values stay
+                        // live from the device; unknown (-1) shows "—" and an empty bar.
+                        // Light mode: the gallery is dark-only, so the track uses the
+                        // app's light line colour (spal.border) instead of White .12,
+                        // which would be invisible on the white card; the fill gradient
+                        // is the same literals in both modes (dark tokens are equal).
+                        val usedFrac = if (dl.totalBytes > 0) {
+                            (dl.usedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (dark) Color.White.copy(alpha = 0.12f) else spal.border),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(usedFrac)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
+                                                if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Used: ${AccountStrings.formatBytes(dl.usedBytes)}", color = spal.muted, fontSize = 12.5.sp)
+                            Text("Free: ${AccountStrings.formatBytes(dl.freeBytes)}", color = spal.muted, fontSize = 12.5.sp)
+                            Text("Total: ${AccountStrings.formatBytes(dl.totalBytes)}", color = spal.muted, fontSize = 12.5.sp)
+                        }
                         if (dl.path.isNotBlank()) {
                             Text(dl.path, color = spal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                         }
