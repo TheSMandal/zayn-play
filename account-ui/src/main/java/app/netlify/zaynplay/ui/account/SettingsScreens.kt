@@ -182,7 +182,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Zayn Play • v2.1.18",
+                "Zayn Play • v2.1.19",
                 color = pal.muted, fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             )
@@ -452,7 +452,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     AccountCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.18 (2118)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.19 (2119)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
