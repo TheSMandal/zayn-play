@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -127,74 +131,127 @@ private fun MultiRow(
 @Composable
 fun SettingsScaffold(
     pal: AccountPalette, vm: AccountViewModel, title: String, onBack: () -> Unit,
+    // (v2.1.20) Frosted Glass #12: true for Settings sub-pages only.
+    // ProfileScreen leaves it false and keeps the standard palette.
+    frosted: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        AccountHeader(pal, title, onBack, onHome = { vm.goHome() })
-        Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
-                .accountContentWidth(vm.formFactor).padding(bottom = 8.dp),
-        ) { content() }
+    // pal.bg is Transparent for the frosted palette, so the mesh drawn
+    // behind shows through; for the standard palette it is the usual bg.
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (frosted) FrostedMeshBackground(frostedTokens())
+        Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+            AccountHeader(pal, title, onBack, onHome = { vm.goHome() })
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .accountContentWidth(vm.formFactor).padding(bottom = 8.dp),
+            ) { content() }
+        }
     }
 }
 
 @Composable
 fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+    // (v2.1.20) Frosted Glass #12 (SettingsFrosted.kt). The standard
+    // palette passed in from AccountUiHost is replaced by the frosted
+    // one for THIS screen only — every other account screen keeps the
+    // standard palette. Rows, labels, filtering and navigation are
+    // unchanged from v2.1.19; only the styling is Frosted Glass.
+    val tokens = frostedTokens()
+    val fpal = frostedSettingsPalette(tokens)
     val state = vm.uiState.value
     var query by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        AccountHeader(pal, "Settings", onBack, onHome = { vm.goHome() })
-        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).accountContentWidth(vm.formFactor)) {
-            // Hub profile card -> profile page (rHub, HTML:12832-12844).
-            AccountCard(pal) {
-                AccountRow(
-                    pal,
-                    state.profile.profileName.ifBlank { "Zayn" },
-                    if (state.signedIn) state.signedInEmail else "Not signed in — tap to sign in",
-                    onClick = {
-                        if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
-                        else vm.navigateTo(AccountDestination.Login)
-                    },
-                )
-            }
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                label = { Text("Search settings") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            val pages = listOf(
-                "General" to "g-gen", "Provider" to "g-provider", "Playback" to "g-play",
-                "Look" to "g-look", "Language" to "g-lang",
-                "Update & Backup" to "g-upd", "About" to "g-about",
-            ).filter { query.isBlank() || it.first.contains(query, ignoreCase = true) }
-            AccountSectionTitle(pal, "Settings")
-            AccountCard(pal) {
-                Column {
-                    pages.forEach { (title, page) ->
-                        AccountRow(pal, title, onClick = { vm.navigateTo(AccountDestination.SettingsPage(page)) })
+    Box(modifier = Modifier.fillMaxSize()) {
+        FrostedMeshBackground(tokens)
+        Column(modifier = Modifier.fillMaxSize()) {
+            FrostedArtHeader(tokens, onBack, onHome = { vm.goHome() })
+            // Sheet overlaps the header by -34px (gallery); the 42dp
+            // spacer at the end keeps the last row clear of the dock.
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .accountContentWidth(vm.formFactor).offset(y = (-34).dp),
+            ) {
+                // Hub profile card -> profile page (rHub, HTML:12832-12844).
+                // Centred avatar (gallery: 96px circle, initial 44px) + name + email.
+                FrostedSettingsCard(fpal) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
+                            else vm.navigateTo(AccountDestination.Login)
+                        },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val name = state.profile.profileName.ifBlank { "Zayn" }
+                        FrostedAvatar(tokens, name.firstOrNull()?.toString() ?: "Z")
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            name,
+                            color = fpal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            if (state.signedIn) state.signedInEmail else "Not signed in — tap to sign in",
+                            color = fpal.muted, fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
                     }
-                    AccountRow(pal, "Profile", "Account details", onClick = { vm.navigateTo(AccountDestination.Profile) })
-                    AccountRow(pal, "Backup", "Save a backup file", onClick = { vm.navigateTo(AccountDestination.Backup) })
-                    AccountRow(pal, "Restore", "Restore from a backup file", onClick = { vm.navigateTo(AccountDestination.Restore) })
-                    AccountRow(pal, "Downloads", "Downloaded videos", onClick = { vm.navigateTo(AccountDestination.Downloads) })
-                    AccountRow(pal, "Updater", "Check for app updates", onClick = { vm.navigateTo(AccountDestination.Updater) })
                 }
+                TextField(
+                    value = query, onValueChange = { query = it },
+                    placeholder = { Text("Search settings... e.g. subtitles, colour, downloads") },
+                    leadingIcon = { FrostedSearchIcon(fpal.muted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = tokens.glassSurface,
+                        unfocusedContainerColor = tokens.glassSurface,
+                        disabledContainerColor = tokens.glassSurface,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                        focusedTextColor = fpal.text,
+                        unfocusedTextColor = fpal.text,
+                        cursorColor = fpal.accent,
+                        focusedPlaceholderColor = fpal.muted,
+                        unfocusedPlaceholderColor = fpal.muted,
+                    ),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                val pages = listOf(
+                    "General" to "g-gen", "Provider" to "g-provider", "Playback" to "g-play",
+                    "Look" to "g-look", "Language" to "g-lang",
+                    "Update & Backup" to "g-upd", "About" to "g-about",
+                ).filter { query.isBlank() || it.first.contains(query, ignoreCase = true) }
+                AccountSectionTitle(fpal, "Settings")
+                FrostedSettingsCard(fpal) {
+                    Column {
+                        pages.forEach { (title, page) ->
+                            AccountRow(fpal, title, onClick = { vm.navigateTo(AccountDestination.SettingsPage(page)) })
+                        }
+                        AccountRow(fpal, "Profile", "Account details", onClick = { vm.navigateTo(AccountDestination.Profile) })
+                        AccountRow(fpal, "Backup", "Save a backup file", onClick = { vm.navigateTo(AccountDestination.Backup) })
+                        AccountRow(fpal, "Restore", "Restore from a backup file", onClick = { vm.navigateTo(AccountDestination.Restore) })
+                        AccountRow(fpal, "Downloads", "Downloaded videos", onClick = { vm.navigateTo(AccountDestination.Downloads) })
+                        AccountRow(fpal, "Updater", "Check for app updates", onClick = { vm.navigateTo(AccountDestination.Updater) })
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Zayn Play • v2.1.20",
+                    color = fpal.muted, fontSize = 13.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                Spacer(Modifier.height(42.dp))
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Zayn Play • v2.1.19",
-                color = pal.muted, fontSize = 13.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            FrostedDock(
+                fpal, "settings",
+                onHome = { vm.goHome() },
+                onSettings = {},
+                onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
+                onLogin = { if (state.signedIn) vm.navigateTo(AccountDestination.Profile) else vm.navigateTo(AccountDestination.Login) },
+                signedIn = state.signedIn,
             )
         }
-        AccountDock(
-            pal, "settings",
-            onHome = { vm.goHome() },
-            onSettings = {},
-            onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
-            onLogin = { if (state.signedIn) vm.navigateTo(AccountDestination.Profile) else vm.navigateTo(AccountDestination.Login) },
-            signedIn = state.signedIn,
-        )
     }
 }
 
@@ -216,29 +273,31 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "logcat" -> "Log"
         else -> "Settings"
     }
-    SettingsScaffold(pal, vm, title, onBack) {
+    // (v2.1.20) Frosted Glass #12 for every Settings sub-page.
+    val fpal = frostedSettingsPalette(frostedTokens())
+    SettingsScaffold(fpal, vm, title, onBack, frosted = true) {
         when (page) {
-            "g-play" -> PlaybackPage(pal, vm)
-            "play-subs" -> SubtitlesPage(pal, vm)
-            "play-gesture" -> GesturePage(pal, vm)
-            "play-cache" -> CachePage(pal, vm)
-            "g-look" -> LookPage(pal, vm)
-            "accent" -> AccentPage(pal, vm)
-            "g-lang" -> LanguagePage(pal, vm)
-            "g-provider" -> ProviderPage(pal, vm)
-            "g-upd" -> UpdateBackupPage(pal, vm)
-            "g-gen" -> GeneralPage(pal, vm)
-            "g-about" -> AboutPage(pal, vm)
-            "disclaimer" -> DisclaimerPage(pal)
-            "logcat" -> LogcatPage(pal, vm)
-            else -> Text("Unknown page", color = pal.text, modifier = Modifier.padding(16.dp))
+            "g-play" -> PlaybackPage(fpal, vm)
+            "play-subs" -> SubtitlesPage(fpal, vm)
+            "play-gesture" -> GesturePage(fpal, vm)
+            "play-cache" -> CachePage(fpal, vm)
+            "g-look" -> LookPage(fpal, vm)
+            "accent" -> AccentPage(fpal, vm)
+            "g-lang" -> LanguagePage(fpal, vm)
+            "g-provider" -> ProviderPage(fpal, vm)
+            "g-upd" -> UpdateBackupPage(fpal, vm)
+            "g-gen" -> GeneralPage(fpal, vm)
+            "g-about" -> AboutPage(fpal, vm)
+            "disclaimer" -> DisclaimerPage(fpal)
+            "logcat" -> LogcatPage(fpal, vm)
+            else -> Text("Unknown page", color = fpal.text, modifier = Modifier.padding(16.dp))
         }
     }
 }
 
 @Composable
 private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             // rPlay (HTML:12868-12894). `player` is UI-removed v1.0.23
             // (audit R-7) — deliberately not offered here.
@@ -265,7 +324,7 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
     // rSubs (HTML:12895-12906) + the EngineStore subtitle keys.
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             PickRow(pal, vm, "subLang", "Subtitle language", options = listOf("Off") + LANGS)
             PickRow(pal, vm, "subFilter", "Which subtitle languages", options = listOf("All") + LANGS)
@@ -282,7 +341,7 @@ private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
 private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
     // rGesture (HTML:12907-12917): seekAmt slider 5–60 step 5.
     // Commit on release (audit U-13: commit event unverified).
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             AccountToggleRow(pal, "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
             AccountToggleRow(pal, "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
@@ -310,7 +369,7 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
     // rCache (HTML:12918-12961): buffer / bufDisk, clearCache row,
     // per-area breakdown from cacheSize().
     val info = vm.uiState.value.cacheInfo
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             PickRow(pal, vm, "buffer", "Buffering", options = listOf("verylow", "low", "normal", "high", "veryhigh"))
             PickRow(pal, vm, "bufDisk", "Disk buffer size", options = listOf("100 MB", "250 MB", "500 MB", "1 GB"))
@@ -336,7 +395,7 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLook (HTML:12962-12980).
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             PickRow(pal, vm, "theme", "Theme", options = listOf("system", "dark", "light"))
             AccountRow(pal, "Accent colour", vm.settingString("primaryColor", "#e8261c"), onClick = { vm.navigateTo(AccountDestination.SettingsPage("accent")) })
@@ -354,7 +413,7 @@ private fun AccentPage(pal: AccountPalette, vm: AccountViewModel) {
     // rAccent (HTML:12981-12989): the 8-colour picker. The accent is
     // the `primaryColor` settings key (HTML:14402).
     val current = vm.settingString("primaryColor", "#e8261c")
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             ACCENTS.forEach { (hex, name) ->
                 Row(
@@ -378,7 +437,7 @@ private fun AccentPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
     // g-lang (HTML:12990-13012): the 11-language list.
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             LANGS.forEach { lang ->
                 val current = vm.settingString("appLang", "English")
@@ -394,7 +453,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
 private fun ProviderPage(pal: AccountPalette, vm: AccountViewModel) {
     // D1 (Phase 3, superseded Phase 6): Providers is native — this
     // row opens the native Providers screens (MainActivity routes it).
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             Text(
                 "Providers are managed on the Providers page.",
@@ -413,7 +472,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     // rUpd (HTML:13563-13580).
     val backup = vm.uiState.value.backup
     val profile = vm.uiState.value.profile
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             AccountRow(pal, "Check for updates", "See if a new version is available", onClick = { vm.navigateTo(AccountDestination.Updater) })
             AccountToggleRow(pal, "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
@@ -436,7 +495,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     // rGen (HTML:13581-13591).
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             PickRow(pal, vm, "dlQuality", "Download quality", options = listOf("Auto", "4K", "2K", "1080p", "720p", "480p"))
             AccountToggleRow(pal, "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
@@ -450,9 +509,9 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
 private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // rAbout (HTML:13619-13649): version row, website/GitHub links,
     // disclaimer, developer Samim Mandal. NO developer email row.
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.19 (2119)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.20 (2120)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
@@ -462,7 +521,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun DisclaimerPage(pal: AccountPalette) {
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Text(
             "Zayn Play is a streaming app. Content is provided by third-party providers; " +
                 "Zayn Play does not host any media. Use is at your own discretion.",
@@ -475,7 +534,7 @@ private fun DisclaimerPage(pal: AccountPalette) {
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLogcat (HTML:13757-13769).
     val text = vm.uiState.value.logcatText
-    AccountCard(pal) {
+    FrostedSettingsCard(pal) {
         Column {
             TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
             Text(
