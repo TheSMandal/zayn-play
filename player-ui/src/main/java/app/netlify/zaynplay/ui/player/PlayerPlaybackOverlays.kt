@@ -12,9 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.skip.NextEpisodeCard
-import app.netlify.zaynplay.ui.player.skip.NextEpisodeInfo
 import app.netlify.zaynplay.ui.player.skip.SkipIntroButton
-import app.netlify.zaynplay.ui.player.skip.SkipInterval
 
 /**
  * (Phase 5B native Player) Playback overlays, ported from Nuvio's
