@@ -25,8 +25,8 @@ import org.json.JSONObject
  *   migration (ZaynMigration) is a key-for-key copy and the bridge
  *   contract (`library` / `progressAll` / `downloads` /
  *   `providerHealthRecord`) does not move.
- * - DAOs are SYNCHRONOUS (no suspend, no room-ktx). The bridge is
- *   synchronous by contract (WebView JS interface + EngineStore's
+ * - DAOs are SYNCHRONOUS (no suspend, no room-ktx). The engine call
+ *   path is synchronous by contract (EngineStore's
  *   getSetting/readJsonMap API), and rewriting every caller to suspend
  *   would touch the play path. `allowMainThreadQueries()` below is the
  *   price: these tables are small maps (a few hundred rows at most) and
