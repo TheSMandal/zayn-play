@@ -771,7 +771,14 @@ internal class ZaynPlayerRuntime(
      *  controls shown and the loading overlay up until the first frame. */
     fun onStageVisible() {
         controlsVisible = true
-        initialLoadCompleted = false
+        // (test build 3) Only re-arm the loading overlay for a genuinely
+        // new play: if a load already completed and playback is still
+        // running, a transient stage re-report must not hide the video
+        // behind the overlay again — no second first frame will come
+        // to lift it.
+        if (!initialLoadCompleted || !snapshot.isPlaying) {
+            initialLoadCompleted = false
+        }
         errorMessage = null
         isEnded = false
         scrubbingPositionMs = null
