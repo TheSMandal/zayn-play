@@ -243,7 +243,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             // flipped only by an explicit settingsSet call. Read at
             // startup in MainActivity (useComposePlayer), applied once,
             // needs an activity recreate.
-            "composePlayer" to false,
+            "composePlayer" to true,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
