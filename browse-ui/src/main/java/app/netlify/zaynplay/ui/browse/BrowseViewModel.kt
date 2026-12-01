@@ -888,7 +888,19 @@ class BrowseViewModel(
                 val c = castArr.optJSONObject(i) ?: continue
                 val name = c.optString("name", "")
                 if (name.isBlank()) continue
-                cast.add(CastMember(name, c.optString("image", ""), c.optString("role", "")))
+                // (v2.1.23 Fix 8) JSON null is NOT the fallback for
+                // optString on Android: the framework org.json returns
+                // the literal "null" for JSONObject.NULL (the bundled
+                // org.json:json jar's NULL check is shadowed by the
+                // framework class at runtime). Guard like score /
+                // trailer in this file, so a null image/role becomes "".
+                cast.add(
+                    CastMember(
+                        name,
+                        if (c.isNull("image")) "" else c.optString("image", ""),
+                        if (c.isNull("role")) "" else c.optString("role", ""),
+                    ),
+                )
             }
         }
         val recs = mutableListOf<HomeItem>()
