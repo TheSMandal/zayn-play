@@ -336,25 +336,25 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         webViewHost = findViewById(R.id.webview_host)
-        // (DIAGNOSTIC diag/webview-settings-bisect — NOT a fix, remove before any
+        // (DIAGNOSTIC diag/webview-clients-bisect — NOT a fix, remove before any
         // release) The WebView is NOT constructed at boot: its <WebView> tag in
         // activity_main.xml is replaced by an empty host FrameLayout, and
         // ensureWebView() builds it lazily — 30 s after launch, or on the first
-        // show, whichever comes first — as a BARE WebView + the settings block
-        // only: no JS interfaces, no clients, no page load, so it stays blank.
-        // Diag-2 proved construction itself is the trigger window; diag-3
-        // (bare construction only) did NOT exit, so raw Chromium init is
-        // exonerated; diag-4 (bare + JS interfaces) did NOT exit, so the
-        // interfaces are exonerated too. This build adds back the settings
-        // block, the next-suspect group. The native boot login
-        // (decideBootLogin -> AccountViewModel.callData -> ZaynEngine.call)
-        // is pure native dispatch (DataStore + OkHttp) and needs no WebView,
-        // so the login page must render and stay open with no WebView at
-        // all. Test: stay on the login page, tap nothing, note the exit
-        // second. Still exits ~30 s -> the settings block is the trigger;
-        // stays open past 30 s -> the trigger is in the remaining wiring
-        // (clients / background / long-click).
-        EngineLogger.log("diag", "DIAGNOSTIC webview-settings-bisect: boot with NO WebView constructed; bare construction + settings in 30s or on first show")
+        // show, whichever comes first — as a BARE WebView + background +
+        // long-click + WebViewClient + WebChromeClient only: no JS interfaces,
+        // no settings, no page load, so it stays blank. Diag-2 proved
+        // construction itself is the trigger window; diag-3 (bare only),
+        // diag-4 (bare + JS interfaces) and diag-5 (bare + settings block)
+        // did NOT exit, so raw Chromium init, the interfaces and the settings
+        // are exonerated. This build adds back the last remaining wiring.
+        // The native boot login (decideBootLogin -> AccountViewModel.callData
+        // -> ZaynEngine.call) is pure native dispatch (DataStore + OkHttp)
+        // and needs no WebView, so the login page must render and stay open
+        // with no WebView at all. Test: stay on the login page, tap nothing,
+        // note the exit second. Still exits ~30 s -> the trigger is in this
+        // last group; stays open past 30 s -> no single group is the trigger
+        // — it is a COMBINATION of groups.
+        EngineLogger.log("diag", "DIAGNOSTIC webview-clients-bisect: boot with NO WebView constructed; bare construction + clients in 30s or on first show")
         webViewHost.postDelayed({ ensureWebView() }, 30_000)
 
         // Engine bridge (phase B, engine-design.md §4.2): a second
@@ -783,7 +783,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Let the UI handle Back first (close a sheet, or go Home);
                 // only leave the app when the UI is already on Home.
-                // (DIAGNOSTIC diag/webview-settings-bisect) No WebView yet:
+                // (DIAGNOSTIC diag/webview-clients-bisect) No WebView yet:
                 // behave as if the page were already on Home.
                 if (!::webView.isInitialized) {
                     isEnabled = false
@@ -1662,58 +1662,134 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * (DIAGNOSTIC diag/webview-settings-bisect — NOT a fix, remove before any
-     * release) Lazily constructs a WebView and applies ONLY the settings
-     * block (12 settings copied verbatim from diag-2): it is built once, the
+     * (DIAGNOSTIC diag/webview-clients-bisect — NOT a fix, remove before any
+     * release) Lazily constructs a WebView and applies ONLY the last
+     * remaining wiring (background + long-click + WebViewClient +
+     * WebChromeClient, copied verbatim from diag-2): it is built once, the
      * first time it is actually needed (first show, or 30 s after launch —
-     * whichever comes first). No JS interfaces, no clients, no page load: the
-     * WebView stays blank. Until then the app runs with NO WebView at all:
-     * no Chromium native init, no page load, no JS. The native boot login
-     * (decideBootLogin -> AccountViewModel.callData -> ZaynEngine.call) is
-     * pure native dispatch (DataStore + OkHttp) and needs no WebView, so
+     * whichever comes first). No JS interfaces, no settings, no page load:
+     * the WebView stays blank. Until then the app runs with NO WebView at
+     * all: no Chromium native init, no page load, no JS. The native boot
+     * login (decideBootLogin -> AccountViewModel.callData -> ZaynEngine.call)
+     * is pure native dispatch (DataStore + OkHttp) and needs no WebView, so
      * the login page must render and stay open with the WebView absent.
-     * Diag-2 proved construction itself is the trigger window; diag-3
-     * (bare construction only) did NOT exit, so raw Chromium init is
-     * exonerated; diag-4 (bare + JS interfaces) did NOT exit, so the
-     * interfaces are exonerated. This build adds back the settings block,
-     * the next-suspect group. Idempotent: a second call is a no-op.
+     * Diag-2 proved construction itself is the trigger window; diag-3 (bare
+     * only), diag-4 (bare + JS interfaces) and diag-5 (bare + settings)
+     * did NOT exit, so raw Chromium init, the interfaces and the settings
+     * are exonerated. This build adds back the last group. Idempotent: a
+     * second call is a no-op.
      */
     private fun ensureWebView() {
         if (::webView.isInitialized) return
-        // (DIAGNOSTIC diag/webview-settings-bisect — NOT a fix, remove before
-        // any release) Bare construction + the settings block ONLY: the
-        // WebView object is created, added to its host, and its 12 settings
-        // are applied — nothing else: no JS interfaces, no clients, no page
-        // load, so it stays blank. Diag-3 (bare only) and diag-4 (bare +
-        // JS interfaces) did NOT exit, so raw Chromium init and the
-        // interfaces are exonerated; the settings block is the next suspect
-        // (native WebSettings sync). If the app exits at ~30 s, the settings
-        // block contains the trigger; if it stays open past 30 s, the
-        // trigger is in the remaining wiring (clients / background /
-        // long-click).
+        // (DIAGNOSTIC diag/webview-clients-bisect — NOT a fix, remove before
+        // any release) Bare construction + the last remaining wiring ONLY:
+        // background, long-click listener, WebViewClient and WebChromeClient
+        // (copied verbatim from diag-2) — nothing else: no JS interfaces,
+        // no settings, no page load, so it stays blank. Diag-3 (bare only),
+        // diag-4 (bare + JS interfaces) and diag-5 (bare + settings) did
+        // NOT exit, so raw Chromium init, the interfaces and the settings
+        // are exonerated. If the app exits at ~30 s, the trigger is in this
+        // last group; if it stays open past 30 s, no single group is the
+        // trigger — it is a COMBINATION of groups.
         webView = WebView(this)
         webView.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT,
         )
         webViewHost.addView(webView)
+        setWebViewBackground(currentBackgroundColor())
+        // (v1.0.25 E) Long-press text selection OFF (native backstop; the
+        // primary layer is the global CSS user-select:none rule in
+        // zaynplay-app.html). Consuming the View long-click stops the
+        // WebView's built-in long-press -> selection path. Touch/pointer
+        // dispatch to JS is untouched, so the pointerdown-timer holds
+        // (provider pin, volume hold, hold-2x) and the long-press menus
+        // keep firing. If this ever proved to swallow a JS hold on the
+        // phone, delete this one line — the CSS layer still covers
+        // display text on its own.
+        webView.setOnLongClickListener { true }
+        webView.webViewClient = object : WebViewClient() {
+            // (v1.0.20 P20-B5) The page's scripts have run by now, so
+            // window.__zaynEvent exists — flush any engine events queued
+            // while the page was still loading.
+            override fun onPageFinished(view: WebView?, url: String?) {
+                pageJsReady = true
+                flushPendingEngineEvents()
+                // (Phase 1 native Home) The page's JS has booted: re-read
+                // providers (first-sight default-ON flips may have landed)
+                // and adopt the saved provider (localStorage zayn-provider)
+                // so Compose and WebView agree on the current tab.
+                if (composeHomeEnabled) {
+                    homeViewModel?.onPageReady()
+                }
+                if (composeHomeEnabled || composeBrowseEnabled) {
+                    readSavedProvider()
+                }
+            }
 
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            textZoom = 100
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Sample links inside the UI (provider sites, repo pages) open
+            // in the browser; the app UI itself stays in the WebView.
+            // The zaynplay://auth redirect is the OAuth capture path
+            // (design §5.8 Accounts): it stays in-app and is handed to
+            // the bridge as an authRedirect event.
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val url = request?.url ?: return false
+                if (url.scheme == "zaynplay" && url.host == "auth") {
+                    val provider = url.getQueryParameter("provider") ?: ""
+                    val code = url.getQueryParameter("code") ?: ""
+                    pushEngineEvent(
+                        "authRedirect",
+                        JSONObject()
+                            .put("provider", provider)
+                            .put("redirectUrl", url.toString())
+                            .put("code", code),
+                    )
+                    EngineLogger.log("accounts", "auth redirect captured for $provider")
+                    return true
+                }
+                if (url.scheme == "http" || url.scheme == "https") {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
+                    return true
+                }
+                // (v2.1.1) About's Email row uses a mailto: link — without
+                // this the WebView tries to load it and shows an error
+                // page. Hand it to the mail app like http(s) links.
+                if (url.scheme == "mailto") {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.toString())))
+                    return true
+                }
+                return false
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                message?.let { Log.d("ZaynPlay", "${it.sourceId()}:${it.lineNumber()} ${it.message()}") }
+                return true
+            }
+
+            // (v1.0.18 P16-04) Without this, the backup-restore file
+            // input does nothing when tapped (no chooser ever opens).
+            override fun onShowFileChooser(
+                view: WebView?,
+                filePathCallback: ValueCallback<Array<android.net.Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+                return try {
+                    fileChooserLauncher.launch("*/*")
+                    true
+                } catch (e: Exception) {
+                    fileChooserCallback = null
+                    false
+                }
+            }
         }
 
-        EngineLogger.log("diag", "DIAGNOSTIC webview-settings-bisect: bare WebView constructed + settings block applied, no JS interfaces, no clients, no page load")
+        EngineLogger.log("diag", "DIAGNOSTIC webview-clients-bisect: bare WebView constructed + background + long-click + clients applied, no JS interfaces, no settings, no page load")
     }
     /** (Phase 5A) Show the native Compose Login as the boot /
      * signed-out entry point. Bypasses the composeAccountSettingsEnabled
