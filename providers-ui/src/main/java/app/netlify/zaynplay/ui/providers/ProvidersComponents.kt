@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,8 +78,15 @@ fun providersContentWidthModifier(formFactor: String): Modifier =
 
 @Composable
 fun ProvidersHeader(pal: ProvidersPalette, title: String, onBack: () -> Unit, onHome: (() -> Unit)? = null, bn: Boolean = true) {
+    // (v2.1.23 Fix 6, refined: Home-aligned) Edge-to-edge: this
+    // header is the first child of every Providers page (List,
+    // RepoDetail, TestAll, AddSite), so it needs statusBarsPadding().
+    // Top is 10dp (was vertical 12dp) so the header content starts
+    // at statusBar + 10dp, exactly Home's AppBar top; bottom stays
+    // 12dp. One fix here covers all four pages (same pattern as
+    // Fix 2's BrowseHeader/AccountHeader).
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) {
