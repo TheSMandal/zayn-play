@@ -385,6 +385,9 @@ dependencies {
     // (Phase 4 native Providers) Providers screens live in :providers-ui
     // (same split as :home-ui / :browse-ui / :account-ui — Compose compiler stays off :app).
     implementation(project(":providers-ui"))
+    // (Phase 5B native Player) Player controls live in :player-ui
+    // (same split — Compose compiler stays off :app).
+    implementation(project(":player-ui"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.

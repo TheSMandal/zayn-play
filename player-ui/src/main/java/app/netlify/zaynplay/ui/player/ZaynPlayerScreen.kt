@@ -1,0 +1,457 @@
+package app.netlify.zaynplay.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+/**
+ * (Phase 5B native Player) The composition root — Nuvio's PlayerScreen +
+ * PlayerScreenContent + PlayerScreenRuntimeUi effects, rewired to the
+ * Zayn runtime. The video itself is NOT drawn here: Zayn's ExoPlayer
+ * renders into the TextureView behind this ComposeView (the page's
+ * stage rect leaves a transparent hole); this layer is controls +
+ * overlays + subtitles + watermark only, on a transparent background.
+ *
+ * Effects (Nuvio PlayerScreenRuntimeEffects.kt, verbatim timings):
+ * - controls auto-hide 3,500 ms after last activity while playing
+ * - pause-metadata overlay after 5,000 ms paused
+ * - locked overlay hides after 2,000 ms
+ * - gesture feedback holds 900 ms (PlayerGestureFeedbackMs)
+ * - keyboard: Space toggle, ←/→ ±10 s, ↑/↓ volume ±1/15
+ * The watermark is drawn LAST so it stays above controls, panels and
+ * sheets (z 95 in the WebView) and visible when controls auto-hide.
+ */
+@Composable
+internal fun ZaynPlayerScreen(
+    runtime: ZaynPlayerRuntime,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val snapshot = runtime.snapshot
+    val focusRequester = remember { FocusRequester() }
+    val density = LocalDensity.current
+
+    // ---- Auto-hide (Effects.kt:523) ----
+    LaunchedEffect(
+        snapshot.isPlaying,
+        runtime.controlsActivityTick,
+        runtime.playerControlsLocked,
+        runtime.isPanelOpen,
+    ) {
+        if (!snapshot.isPlaying || runtime.playerControlsLocked || runtime.isPanelOpen) return@LaunchedEffect
+        if (!runtime.controlsVisible) return@LaunchedEffect
+        delay(PlayerControlsAutoHideMs)
+        if (snapshot.isPlaying && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
+            runtime.controlsVisible = false
+        }
+    }
+
+    // ---- Pause overlay (Effects.kt:544) ----
+    LaunchedEffect(snapshot.isPlaying, runtime.controlsVisible) {
+        if (snapshot.isPlaying || !runtime.controlsVisible) {
+            runtime.pausedOverlayVisible = false
+            return@LaunchedEffect
+        }
+        delay(PlayerPausedOverlayDelayMs)
+        if (!snapshot.isPlaying && runtime.controlsVisible) {
+            runtime.pausedOverlayVisible = true
+        }
+    }
+
+    // ---- Locked overlay (PlayerScreenSupport.kt: 2,000 ms) ----
+    LaunchedEffect(runtime.lockedOverlayVisible) {
+        if (!runtime.lockedOverlayVisible) return@LaunchedEffect
+        delay(PlayerLockedOverlayDurationMs)
+        runtime.lockedOverlayVisible = false
+    }
+
+    // ---- Gesture feedback hold (GestureActions.kt: 900 ms) ----
+    LaunchedEffect(runtime.gestureFeedback) {
+        runtime.gestureFeedback?.let { runtime.renderedGestureFeedback = it }
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    PlayerTheme {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+                .focusRequester(focusRequester)
+                .focusable()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (event.key) {
+                        Key.DirectionCenter, Key.Spacebar -> {
+                            runtime.togglePlayback()
+                            true
+                        }
+                        Key.DirectionLeft -> {
+                            runtime.seekBy(-PlayerDoubleTapSeekStepMs)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            runtime.seekBy(PlayerDoubleTapSeekStepMs)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            runtime.changeVolumeBy(1f / 15f)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            runtime.changeVolumeBy(-1f / 15f)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .onSizeChanged { size: IntSize ->
+                    runtime.layoutSize = size
+                    runtime.metrics = PlayerLayoutMetrics.fromWidth(
+                        with(density) { size.width.toDp() },
+                    )
+                },
+        ) {
+            val layoutDirection = LocalLayoutDirection.current
+            val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+            val horizontalSafePadding = maxOf(
+                safePadding.calculateLeftPadding(layoutDirection),
+                safePadding.calculateRightPadding(layoutDirection),
+            )
+            runtime.horizontalSafePadding = horizontalSafePadding
+            runtime.sliderEdgePadding = horizontalSafePadding + runtime.metrics.horizontalPadding
+            runtime.overlayBottomPadding = runtime.metrics.sliderBottomOffset
+            // System-gesture edge exclusion (Nuvio PlayerScreenRuntimeUi):
+            // the top/bottom 72dp belong to the OS gesture zones, and the
+            // left/right system-gesture insets belong to Back — a seek
+            // must never start there.
+            runtime.sideGestureSystemEdgeExclusionPx =
+                with(density) { PlayerSideGestureSystemEdgeExclusion.toPx() }
+            val systemGestures = WindowInsets.systemGestures.asPaddingValues()
+            runtime.horizontalSeekSystemEdgeExclusionPx = with(density) {
+                maxOf(
+                    systemGestures.calculateLeftPadding(layoutDirection).toPx(),
+                    systemGestures.calculateRightPadding(layoutDirection).toPx(),
+                )
+            }
+
+            val gestureCallbacks = runtime.rememberSurfaceGestureCallbacks()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .playerSurfaceTapGestures(
+                        layoutSize = runtime.layoutSize,
+                        playbackGesturesEnabled = true,
+                        playerControlsLockedState = rememberUpdatedState(runtime.playerControlsLocked),
+                        onSurfaceTap = gestureCallbacks.onSurfaceTap,
+                        onSurfaceDoubleTap = gestureCallbacks.onSurfaceDoubleTap,
+                        activateHoldToSpeedState = gestureCallbacks.activateHoldToSpeed,
+                        deactivateHoldToSpeedState = gestureCallbacks.deactivateHoldToSpeed,
+                        revealLockedOverlayState = gestureCallbacks.revealLockedOverlay,
+                    )
+                    .playerSurfaceDragGestures(
+                        gestureController = runtime.gestureController,
+                        layoutSize = runtime.layoutSize,
+                        playbackGesturesEnabled = true,
+                        sideGestureSystemEdgeExclusionPx = runtime.sideGestureSystemEdgeExclusionPx,
+                        horizontalSeekSystemEdgeExclusionPx = runtime.horizontalSeekSystemEdgeExclusionPx,
+                        playerControlsLockedState = gestureCallbacks.playerControlsLocked,
+                        touchGesturesEnabledState = gestureCallbacks.touchGesturesEnabled,
+                        isHoldToSpeedGestureActiveState = gestureCallbacks.isHoldToSpeedGestureActive,
+                        currentPositionMsState = gestureCallbacks.currentPositionMs,
+                        currentDurationMsState = gestureCallbacks.currentDurationMs,
+                        deactivateHoldToSpeedState = gestureCallbacks.deactivateHoldToSpeed,
+                        showHorizontalSeekPreviewState = gestureCallbacks.showHorizontalSeekPreview,
+                        showBrightnessFeedbackState = gestureCallbacks.showBrightnessFeedback,
+                        showVolumeFeedbackState = gestureCallbacks.showVolumeFeedback,
+                        clearLiveGestureFeedbackState = gestureCallbacks.clearLiveGestureFeedback,
+                        revealLockedOverlayState = gestureCallbacks.revealLockedOverlay,
+                        commitHorizontalSeekState = gestureCallbacks.commitHorizontalSeek,
+                    ),
+            ) {
+                // ---- Controls shell ----
+                if (runtime.controlsVisible && !runtime.playerControlsLocked) {
+                    PlayerControlsShell(
+                        title = runtime.title,
+                        streamTitle = runtime.streamTitle,
+                        providerName = runtime.providerName,
+                        seasonNumber = runtime.seasonNumber,
+                        episodeNumber = runtime.episodeNumber,
+                        episodeTitle = runtime.episodeTitle,
+                        playbackSnapshot = snapshot,
+                        displayedPositionMs = runtime.displayedPositionMs,
+                        metrics = runtime.metrics,
+                        resizeMode = runtime.resizeMode,
+                        isLocked = runtime.playerControlsLocked,
+                        showRemainingTime = runtime.showRemainingTime,
+                        onRuntimeClick = { runtime.showRemainingTime = !runtime.showRemainingTime },
+                        releaseInfo = runtime.releaseInfo,
+                        badges = runtime.badges,
+                        onNextEpisodeClick = runtime.nextEpisodeInfo?.let { { runtime.playNextEpisode() } },
+                        onInteraction = { runtime.controlsActivityTick++ },
+                        onLockToggle = { runtime.lockPlayerControls() },
+                        onBack = onBack,
+                        onTogglePlayback = { runtime.togglePlayback() },
+                        onSeekBack = { runtime.seekBy(-PlayerDoubleTapSeekStepMs) },
+                        onSeekForward = { runtime.seekBy(PlayerDoubleTapSeekStepMs) },
+                        onResizeModeClick = { runtime.cycleResizeMode() },
+                        onSpeedClick = { runtime.cyclePlaybackSpeed() },
+                        onSubtitleClick = {
+                            runtime.refreshTracks()
+                            runtime.showSubtitleModal = true
+                        },
+                        onAudioClick = {
+                            runtime.refreshTracks()
+                            runtime.showAudioModal = true
+                        },
+                        onSourcesClick = runtime.sourceLinks.takeIf { it.isNotEmpty() }?.let {
+                            { runtime.showSourcesPanel = true }
+                        },
+                        onEpisodesClick = runtime.episodes.takeIf { it.isNotEmpty() }?.let {
+                            { runtime.showEpisodesPanel = true }
+                        },
+                        chapters = runtime.chapters,
+                        onChaptersClick = runtime.chapters.takeIf { it.isNotEmpty() }?.let {
+                            { runtime.showChaptersPanel = true }
+                        },
+                        onOpenInExternalPlayer = { runtime.openInExternalPlayer() },
+                        onStreamInfoClick = { runtime.showStreamInfo = true },
+                        onScrubChange = { positionMs ->
+                            runtime.isScrubbingTimeline = true
+                            runtime.scrubbingPositionMs = positionMs
+                        },
+                        onScrubFinished = { runtime.finishTimelineScrub(it) },
+                        horizontalSafePadding = horizontalSafePadding,
+                        foldLayout = false,
+                        gestureController = runtime.gestureController,
+                        onWake = { runtime.controlsVisible = true },
+                    )
+                }
+
+                // ---- Pause metadata overlay ----
+                if (runtime.pausedOverlayVisible && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
+                    PauseMetadataOverlay(
+                        title = runtime.title,
+                        logo = null,
+                        isEpisode = runtime.isSeries,
+                        seasonNumber = runtime.seasonNumber,
+                        episodeNumber = runtime.episodeNumber,
+                        episodeTitle = runtime.episodeTitle,
+                        pauseDescription = null,
+                        providerName = runtime.providerName,
+                        metrics = runtime.metrics,
+                        horizontalSafePadding = horizontalSafePadding,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                // ---- Playback overlays (opening / gestures / skip / next / error) ----
+                PlayerPlaybackOverlays(
+                    playerControlsLocked = runtime.playerControlsLocked,
+                    useLegacyLayout = false,
+                    lockedOverlayVisible = runtime.lockedOverlayVisible,
+                    showRemainingTime = runtime.showRemainingTime,
+                    playbackSnapshot = snapshot,
+                    displayedPositionMs = runtime.displayedPositionMs,
+                    metrics = runtime.metrics,
+                    horizontalSafePadding = horizontalSafePadding,
+                    onUnlock = { runtime.unlockPlayerControls() },
+                    showOpeningOverlay = !runtime.initialLoadCompleted && runtime.errorMessage == null,
+                    backdropArtwork = runtime.artworkUrl,
+                    logo = null,
+                    title = runtime.title,
+                    onBackWithProgress = onBack,
+                    openingLoadingMessage = when {
+                        !runtime.initialLoadCompleted && snapshot.isLoading -> PlayerStrings.LOADING_STARTING
+                        !runtime.initialLoadCompleted -> PlayerStrings.LOADING_BUILDING
+                        snapshot.isLoading -> PlayerStrings.LOADING_BUFFERING
+                        else -> null
+                    },
+                    currentGestureFeedback = runtime.currentGestureFeedback,
+                    renderedGestureFeedback = runtime.renderedGestureFeedback,
+                    initialLoadCompleted = runtime.initialLoadCompleted,
+                    pausedOverlayVisible = runtime.pausedOverlayVisible,
+                    activeSkipInterval = runtime.activeSkipInterval,
+                    skipsToPostCredits = runtime.activeSkipInterval?.let {
+                        it.internalSkipAction(runtime.skipIntervals, snapshot.durationMs)?.skipsToPostCredits
+                    } ?: false,
+                    skipIntervalDismissed = runtime.skipIntervalDismissed,
+                    controlsVisible = runtime.controlsVisible,
+                    onSkipInterval = { runtime.onSkipInterval(it) },
+                    onDismissSkipInterval = { runtime.skipIntervalDismissed = true },
+                    sliderEdgePadding = runtime.sliderEdgePadding,
+                    overlayBottomPadding = runtime.overlayBottomPadding,
+                    isSeries = runtime.isSeries,
+                    nextEpisodeInfo = runtime.nextEpisodeInfo,
+                    showNextEpisodeCard = runtime.showNextEpisodeCard,
+                    nextEpisodeAutoPlaySearching = false,
+                    nextEpisodeAutoPlaySourceName = null,
+                    nextEpisodeAutoPlayCountdown = null,
+                    onPlayNextEpisode = { runtime.playNextEpisode() },
+                    onDismissNextEpisode = { runtime.showNextEpisodeCard = false },
+                    errorMessage = runtime.errorMessage,
+                    onDismissError = { runtime.errorMessage = null },
+                )
+
+                // ---- Subtitle cue (Compose renders what the page's #sub-overlay
+                //      renders in the fallback — the page overlay is hidden
+                //      while the native player is up). ----
+                if (runtime.subtitleCueText.isNotBlank() && !runtime.playerControlsLocked) {
+                    val style = runtime.subtitleStyle
+                    Text(
+                        text = runtime.subtitleCueText,
+                        color = style.textColor,
+                        fontSize = style.fontSizeSp.sp,
+                        fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = 24.dp,
+                                end = 24.dp,
+                                bottom = runtime.overlayBottomPadding + 96.dp,
+                            )
+                            .background(style.backgroundColor)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+
+                // ---- Panels / modals ----
+                if (runtime.showAudioModal) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showAudioModal = false },
+                    ) {
+                        AudioTrackModal(
+                            tracks = runtime.audioTracks,
+                            selectedIndex = runtime.selectedAudioIndex,
+                            onSelect = { runtime.selectAudioTrack(it) },
+                            onDismiss = { runtime.showAudioModal = false },
+                        )
+                    }
+                }
+                if (runtime.showSubtitleModal) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showSubtitleModal = false },
+                    ) {
+                        SubtitleModal(
+                            embeddedTracks = runtime.subtitleTracks,
+                            selectedSubtitleIndex = runtime.selectedSubtitleIndex,
+                            addonSubtitles = runtime.addonSubtitles,
+                            selectedAddonSubtitleId = runtime.selectedAddonSubtitleId,
+                            isLoadingAddonSubtitles = runtime.isLoadingAddonSubtitles,
+                            useCustomSubtitles = runtime.useCustomSubtitles,
+                            subtitleStyle = runtime.subtitleStyle,
+                            subtitleDelayMs = runtime.subtitleDelayMs,
+                            onSubtitleStyleChange = { runtime.subtitleStyle = it },
+                            onSubtitleDelayChange = { runtime.setSubtitleDelay(it) },
+                            onSelectEmbedded = { runtime.selectSubtitleTrack(it) },
+                            onSelectOff = { runtime.selectSubtitleTrack(-1) },
+                            onSelectAddon = { runtime.loadSearchedSubtitle(it) },
+                            onFetchAddons = { runtime.fetchAddonSubtitles() },
+                            onDismiss = { runtime.showSubtitleModal = false },
+                        )
+                    }
+                }
+                if (runtime.showSourcesPanel) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showSourcesPanel = false },
+                    ) {
+                        PlayerSourcesPanel(
+                            sources = runtime.sourceLinks,
+                            loading = runtime.sourcesLoading,
+                            error = runtime.sourcesError,
+                            onSelect = { runtime.showSourcesPanel = false },
+                            onDismiss = { runtime.showSourcesPanel = false },
+                        )
+                    }
+                }
+                if (runtime.showEpisodesPanel) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showEpisodesPanel = false },
+                    ) {
+                        PlayerEpisodesPanel(
+                            episodes = runtime.episodes,
+                            currentEpisodeNumber = runtime.episodeNumber,
+                            onSelect = { runtime.showEpisodesPanel = false },
+                            onDismiss = { runtime.showEpisodesPanel = false },
+                        )
+                    }
+                }
+                if (runtime.showChaptersPanel) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showChaptersPanel = false },
+                    ) {
+                        PlayerChaptersPanel(
+                            chapters = runtime.chapters,
+                            currentPositionMs = runtime.displayedPositionMs,
+                            onSelect = { runtime.selectChapter(it) },
+                            onDismiss = { runtime.showChaptersPanel = false },
+                        )
+                    }
+                }
+                if (runtime.showStreamInfo) {
+                    PlayerOverlayScaffold(
+                        visible = true,
+                        onDismiss = { runtime.showStreamInfo = false },
+                    ) {
+                        StreamInfoOverlay(
+                            mediaInfo = runtime.mediaInfo,
+                            qualityLabel = runtime.qualityLabel,
+                            sourceLabel = runtime.sourceLabel,
+                            audioLang = runtime.audioLang,
+                            onDismiss = { runtime.showStreamInfo = false },
+                        )
+                    }
+                }
+
+                // ---- THE ONE ZAYN ADDITION: watermark, drawn last, always visible. ----
+                PlayerWatermark(
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
+        }
+    }
+}

@@ -236,6 +236,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             // at startup in MainActivity (useComposeProviders), applied
             // once, needs an activity recreate.
             "composeProviders" to false,
+            // (Phase 5B native Player) Opt-in flag for the Compose
+            // player controls (Nuvio player ported to Zayn's engine).
+            // Default FALSE: the working WebView player controls stay the
+            // default for every install. No Settings row in Phase 5B;
+            // flipped only by an explicit settingsSet call. Read at
+            // startup in MainActivity (useComposePlayer), applied once,
+            // needs an activity recreate.
+            "composePlayer" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -364,6 +372,8 @@ class EngineStore(private val context: Context) : HomeSettings {
             "composeAccountSettings" to { v -> isBool(v) },
             // (Phase 4 native Providers) composeProviders is a plain boolean flag.
             "composeProviders" to { v -> isBool(v) },
+            // (Phase 5B native Player) composePlayer is a plain boolean flag.
+            "composePlayer" to { v -> isBool(v) },
         )
     }
 
