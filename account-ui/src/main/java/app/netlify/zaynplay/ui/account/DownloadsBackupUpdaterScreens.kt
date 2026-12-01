@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,7 +77,15 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+                    // (v2.1.23 Fix 6, refined: Home-aligned)
+                    // Edge-to-edge: this column starts at y=0, so the
+                    // 'Downloads' title needs statusBarsPadding().
+                    // Column top is 4dp (was 6dp) + the title's own
+                    // 6dp = the title starts at statusBar + 10dp,
+                    // exactly Home's AppBar top. The mesh background
+                    // stays full-bleed behind the bar.
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
             ) {
                 Text(
                     "Downloads",
