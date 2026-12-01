@@ -29,6 +29,8 @@ object BrowseStrings {
     const val MORE_LIKE_THIS = "More Like This"
     const val EPISODES = "Episodes"
     const val TRAILER_FAILED = "Trailer couldn't be loaded"
+    const val DOWNLOAD_STARTED = "Download started"
+    const val DOWNLOAD_FAILED = "Could not start download"
     const val LIBRARY_ADDED = "Plan to Watch-এ যোগ হয়েছে ✓"
     const val LIBRARY_REMOVED = "Library থেকে সরানো হয়েছে"
     const val LIBRARY_ADD_FAILED = "Library-তে যোগ করা যায়নি"
@@ -49,6 +51,8 @@ object BrowseStrings {
 
     const val HOME = "Home"
     const val LIBRARY_TAB = "Library"
+
+    fun searchInProvider(name: String) = "Search in $name…"
 
     fun seasonLabel(n: Int) = "Season $n"
     fun endOfList(n: Int) = "End of list — $n items"
