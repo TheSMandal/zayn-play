@@ -31,10 +31,9 @@ import kotlin.coroutines.coroutineContext
  * `posterPrefetch` bridge), `sizeBytes()` measures it, `clear()`
  * evicts it (called by `cacheClear`).
  *
- * Honest limit, documented not hidden: the HTML `<img>` tags are
- * loaded by the WebView, not by OkHttp, so this cache does not serve
- * the `<img>` requests themselves — the WebView's own HTTP cache does
- * that (and `cacheClear` now clears it too, P16-12). What this cache
+ * Honest limit, documented not hidden: poster image requests are
+ * loaded by the native image loader, not by OkHttp, so this cache
+ * does not serve those requests themselves. What this cache
  * does is bound the prefetch side: posters the app explicitly warms
  * live on disk under a hard 100 MB cap instead of refetching on every
  * cold start, and the cap is enforced by OkHttp's own eviction.
