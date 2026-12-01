@@ -166,7 +166,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // title, 11.5px subtitle, 44px icon + 2px amber underline, no
     // chevron) + 4 list rows as individual 16px-radius cards (12px
     // padding, 15px title, 12px subtitle, 19px chevron), footer
-    // 'Zayn Play • v2.1.22' (12px), floating 5-item dock. NO art
+    // 'Zayn Play • v2.1.23' (12px), floating 5-item dock. NO art
     // header, NO 'Settings' section title, NO Profile/Backup/Restore/
     // Downloads/Updater hub rows — none of those are in #19 (every one
     // of those destinations stays reachable: Profile via the profile
@@ -337,7 +337,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.22",
+                    "Zayn Play • v2.1.23",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -648,7 +648,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.22 (2122)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.23 (2123)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
