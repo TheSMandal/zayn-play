@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -111,7 +112,15 @@ import app.netlify.zaynplay.accountui.R
  *     shows the empty tile): it keeps "Photo added" + Remove, restyled.
  */
 
-/** Hero Poster tokens (gallery :root), per theme. */
+/** Hero Poster tokens (gallery :root), per theme.
+ * (v2.1.22) Dark mode is re-skinned to Smoky Noir per preview phone
+ * 8: page #0a0a0f + ember mesh, fields glass rgba(255,255,255,.06)
+ * with a rgba(255,255,255,.16) border, ink #f5f5f4, muted #b8b8c4,
+ * switch-link accent #fb923c. The CTA stays solid red #E8261C
+ * (preview `.cta`) and the poster gradient becomes the preview's
+ * ember gradient (see HeroPoster). Light mode keeps the gallery's
+ * exact light tokens — the preview is dark-only, so no light Smoky
+ * tokens are invented. */
 private data class HeroPalette(
     val pageBg: Color,
     val field: Color,
@@ -119,6 +128,7 @@ private data class HeroPalette(
     val text: Color,
     val muted: Color,
     val redText: Color,
+    val accent: Color,
     val ok: Color,
 )
 
@@ -128,11 +138,12 @@ private fun heroPalette(dark: Boolean): HeroPalette =
     if (dark) {
         HeroPalette(
             pageBg = Color(0xFF0A0A0F),
-            field = Color(0xFF0A0A0F),
-            fieldBd = Color(0xFF26262F),
-            text = Color.White,
-            muted = Color(0xFFA7A7B3),
+            field = Color.White.copy(alpha = 0.06f),
+            fieldBd = Color.White.copy(alpha = 0.16f),
+            text = Color(0xFFF5F5F4),
+            muted = Color(0xFFB8B8C4),
             redText = Color(0xFFFF6B61),
+            accent = Color(0xFFFB923C),
             ok = Color(0xFF4ADE80),
         )
     } else {
@@ -143,26 +154,70 @@ private fun heroPalette(dark: Boolean): HeroPalette =
             text = Color(0xFF14141C),
             muted = Color(0xFF4B5563),
             redText = Color(0xFFC81E14),
+            accent = Color(0xFFC81E14),
             ok = Color(0xFF15803D),
         )
     }
 
-/** Gallery `.v-hero .poster`: gradient, 36/24/28 padding, centred. */
+/** Gallery `.v-hero .poster`: gradient, 36/24/28 padding, centred.
+ * (v2.1.22) The POSTER GRADIENT is re-skinned in dark mode to the
+ * preview phone 8 `.lposter` ember gradient (radial amber
+ * rgba(251,146,60,.38) at 70%/15% + radial #7c2d12 .55 at 20%/70%
+ * over linear #1c0a00 -> #0a0a0f). Structure is untouched: 96px
+ * logo, 26px name, 11px tagline, 14px line, same paddings. Light
+ * mode keeps the gallery's red poster gradient. */
 @Composable
 private fun HeroPoster(pal: HeroPalette) {
+    val dark = isSystemInDarkTheme()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        0.0f to Color(0xFFFF5147),
-                        0.5f to HeroRed,
-                        1.0f to Color(0xFFB3000C),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height),
-                    ),
-                )
+                if (dark) {
+                    // Linear ember base first.
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            0.0f to Color(0xFF1C0A00),
+                            1.0f to Color(0xFF0A0A0F),
+                            start = Offset.Zero,
+                            end = Offset(0f, size.height),
+                        ),
+                    )
+                    // Radial amber glow, 38% at 70%/15% (240x180).
+                    val amberC = Offset(size.width * 0.70f, size.height * 0.15f)
+                    val amberR = maxOf(120.dp.toPx(), 90.dp.toPx())
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFFFB923C).copy(alpha = 0.38f), Color.Transparent),
+                            center = amberC,
+                            radius = amberR,
+                        ),
+                        topLeft = Offset(amberC.x - 120.dp.toPx(), amberC.y - 90.dp.toPx()),
+                        size = Size(240.dp.toPx(), 180.dp.toPx()),
+                    )
+                    // Radial ember glow, 55% at 20%/70% (260x220).
+                    val emberC = Offset(size.width * 0.20f, size.height * 0.70f)
+                    val emberR = maxOf(130.dp.toPx(), 110.dp.toPx())
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF7C2D12).copy(alpha = 0.55f), Color.Transparent),
+                            center = emberC,
+                            radius = emberR,
+                        ),
+                        topLeft = Offset(emberC.x - 130.dp.toPx(), emberC.y - 110.dp.toPx()),
+                        size = Size(260.dp.toPx(), 220.dp.toPx()),
+                    )
+                } else {
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            0.0f to Color(0xFFFF5147),
+                            0.5f to HeroRed,
+                            1.0f to Color(0xFFB3000C),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        ),
+                    )
+                }
             }
             .padding(top = 36.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
         contentAlignment = Alignment.Center,
@@ -208,19 +263,21 @@ private fun HeroTitle(text: String, pal: HeroPalette) {
     )
 }
 
-/** Gallery `.btn`: red, 13px padding, 12px radius, 15px bold, margin-top 16px. */
+/** Preview phone 8 `.cta`: red #E8261C, 15px padding, 16px radius,
+ * 16px weight 800, margin-top 16px. (The Hero Poster gallery said
+ * 13px/12px/15px; the preview phone 8 governs the CTA.) */
 @Composable
 private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(if (enabled) HeroRed else HeroRed.copy(alpha = 0.5f))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 13.dp),
+            .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+    ) { Text(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) }
 }
 
 /** Gallery `.btn.ghost`: transparent, 1px field-border, card-text colour. */
@@ -263,9 +320,9 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.field, RoundedCornerShape(12.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .background(pal.field, RoundedCornerShape(14.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
+            .padding(horizontal = 15.dp, vertical = 13.dp),
         decorationBox = { innerTextField ->
             Box {
                 if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
@@ -297,7 +354,7 @@ private fun HeroSwitch(pal: HeroPalette, prefix: String, action: String, onActio
         Text(prefix, color = pal.muted, fontSize = 13.sp)
         Text(
             action,
-            color = pal.redText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            color = pal.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.clickable { onActionClick() },
         )
     }
@@ -475,12 +532,13 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
 @Composable
 fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val state = vm.uiState.value.login
-    val hero = heroPalette(isSystemInDarkTheme())
+    val dark = isSystemInDarkTheme()
+    val hero = heroPalette(dark)
     val scroll = rememberScrollState()
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
+            .background(if (dark) Color(0xFF0A0A0F) else hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
@@ -489,6 +547,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
         // and scrolls from the top. Login/Signup stay top-aligned.
         contentAlignment = if (state.mode == "welcome") Alignment.Center else Alignment.TopCenter,
     ) {
+        if (dark) SmokyMeshBackground(smokyDarkTokens())
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -512,6 +571,12 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             }
             if (!state.error.isNullOrBlank()) HeroErrorText(hero, state.error)
             if (state.busy) HeroStatusText(hero, "Sending code…")
+            // Preview phone 8 footer (`.lfoot`: muted 12px).
+            Text(
+                "Zayn Play • v2.1.22",
+                color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
+            )
         }
     }
 }
@@ -623,16 +688,18 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
 @Composable
 fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val otp = vm.uiState.value.otp
-    val hero = heroPalette(isSystemInDarkTheme())
+    val dark = isSystemInDarkTheme()
+    val hero = heroPalette(dark)
     val scroll = rememberScrollState()
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
+            .background(if (dark) Color(0xFF0A0A0F) else hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        if (dark) SmokyMeshBackground(smokyDarkTokens())
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -651,6 +718,11 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                     enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
                 ) { vm.verifyOtp() }
                 HeroSwitch(hero, "Did not get the code? ", "Resend code") { vm.resendOtp() }
+                Text(
+                    "Zayn Play • v2.1.22",
+                    color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
+                )
             }
         }
     }
