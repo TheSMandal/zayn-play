@@ -125,6 +125,10 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         ink = tokens.ink,
         ink2 = tokens.muted,
         cardBorder = tokens.line,
+        // (v2.1.23 Fix 7) Home's dark value (White .18), NOT
+        // tokens.lineStrong (.16) — the pill must match Home's
+        // SearchButton border exactly.
+        lineStrong = Color.White.copy(alpha = 0.18f),
     )
 
 /** Gradient mesh background: base #0a0a0f + the three preview radial
