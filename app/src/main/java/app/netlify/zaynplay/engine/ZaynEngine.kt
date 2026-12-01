@@ -99,8 +99,7 @@ import org.json.JSONObject
  * - No upstream exception message or stack trace ever reaches the UI:
  *   every failure returns the §4.7 error shape {ok, code, message} with
  *   a fixed message.
- * - All work runs on MainActivity's IO coroutine scope (never the
- *   WebView thread, never main).
+ * - All work runs on MainActivity's IO coroutine scope (never main).
  *
  * Phase C notes (see VERIFY-0.2.0-phaseC.md for the full list):
  * - DataStoreHelper (841 lines, Compose-coupled) and DownloadManager
@@ -122,12 +121,11 @@ class ZaynEngine(
     private val downloads: ZaynDownloads,
     private val bridgeScope: CoroutineScope,
     private val onEvent: (String, JSONObject) -> Unit = { _, _ -> },
-    private val onStageRect: (JSONObject) -> Unit,
-    // (v1.0.18 P16-06) WebView cache clear runs on the UI thread inside
-    // MainActivity (WebView.clearCache must be called there); the engine
-    // only invokes it. Null in tests / when the host does not provide it.
-    private val clearWebViewCache: (() -> Unit)? = null,
 ) : HomeEngine {
+    // (Phase 6) onStageRect + clearWebViewCache are GONE with the WebView:
+    // the player stage is a native TextureView (no JS stage rect), and
+    // there is no WebView cache to clear. `playerStage` answers ok as a
+    // no-op; `webViewCacheBytes()` returns 0.
     // (v1.0.18 P16-07) Bounded poster prefetch cache (OkHttp disk cache,
     // 100 MB cap — see ZaynPosterCache).
     private val posterCache = ZaynPosterCache(activity)
@@ -5397,7 +5395,8 @@ class ZaynEngine(
     }
 
     private fun playerStage(params: JSONObject): JSONObject {
-        onStageRect(params)
+        // (Phase 6) No-op: the native player stage is a TextureView, not
+        // a JS stage rect — nothing to report.
         return ok(JSONObject().put("received", true))
     }
 
@@ -5807,15 +5806,14 @@ class ZaynEngine(
     }
 
     /**
-     * (v1.0.18 P16-06) cacheClear now clears the WebView cache too
+     * (Phase 6) The WebView part of this doc is history: cacheClear no
+     * longer clears any WebView cache (there is none) and freedMB is
+     * the re-measured cacheDir delta alone. The webView* reply fields
+     * stay (0/false) for shape stability.
+     * (v1.0.18 P16-06) cacheClear used to clear the WebView cache too
      * (via MainActivity's UI-thread callback) and the poster prefetch
      * cache, and reports the REAL freed MB measured before/after —
-     * never the old hardcoded 248 MB. WebView.clearCache(true) runs
-     * async on the UI thread, so its bytes cannot be re-measured
-     * synchronously afterwards: they are counted from the pre-clear
-     * measurement (webViewCacheBytesBefore) and reported separately as
-     * webViewMB too. freedMB therefore covers cacheDir + WebView cache,
-     * all measured, none invented.
+     * never the old hardcoded 248 MB.
      * (v1.0.28 item 4) FIXED double-count: posterBytes used to be added
      * on top of dirSize(cacheDir), which already includes posters/ —
      * before/after are now dirSize(cacheDir) alone, and freedMB counts
@@ -5831,12 +5829,9 @@ class ZaynEngine(
      * Stale .tmp and .partial files under cacheDir are deleted with the
      * rest of the disposable cache in this same manual clear.
      */
-    /** WebView HTTP cache only (Cache/ + Code Cache/) — NOT the whole
-     * app_webview dir (Local Storage, databases, GPUCache are storage). */
-    private fun webViewCacheBytes(): Long {
-        val webViewDir = File(activity.applicationInfo.dataDir, "app_webview")
-        return dirSize(File(webViewDir, "Cache")) + dirSize(File(webViewDir, "Code Cache"))
-    }
+    /** (Phase 6) WebView cache size: always 0 — there is no WebView and
+     * no WebView cache. Kept so cacheSize callers keep compiling. */
+    private fun webViewCacheBytes(): Long = 0L
 
     /** Delete disposable cache contents, preserving a downloaded update
      * APK/ZIP awaiting install (item 6: never delete active updater
@@ -5859,7 +5854,6 @@ class ZaynEngine(
         val cacheDir = activity.cacheDir
         val extCache = activity.externalCacheDir
         val posterBytesBefore = posterCache.sizeBytes()
-        val webViewCacheBytesBefore = webViewCacheBytes()
         val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
         // Release the player first (its SimpleCache lives in cacheDir).
         // (audit P2 #46b / W7-10) The clearCache callback wait is
@@ -5877,7 +5871,6 @@ class ZaynEngine(
             EngineLogger.log("cache", "cacheClear player.clearCache callback timed out after 10 s — continuing without it")
         }
         posterCache.clear()
-        clearWebViewCache?.invoke()
         try {
             ZaynBackup.pruneOldBackups(activity, store.getSettingString("backupFolder", "/Zayn Play/Backup"))
         } catch (e: Exception) {
@@ -5885,14 +5878,15 @@ class ZaynEngine(
         deleteCacheContents(cacheDir)
         if (extCache != null) deleteContents(extCache)
         val after = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
-        // WebView bytes (pre-clear measurement — the async clear has
-        // already been requested above) join the re-measured delta.
-        val freedMB = ((before - after).coerceAtLeast(0) + webViewCacheBytesBefore) / 1048576.0
-        EngineLogger.log("cache", "cleared ${"%.1f".format(freedMB)} MB (webView ${"%.1f".format(webViewCacheBytesBefore / 1048576.0)} MB via WebView.clearCache)")
+        // (Phase 6) No WebView cache exists any more; freedMB is the
+        // re-measured cacheDir delta alone. The webView* fields stay
+        // (0/false) so existing callers' shape checks still hold.
+        val freedMB = ((before - after).coerceAtLeast(0)) / 1048576.0
+        EngineLogger.log("cache", "cleared ${"%.1f".format(freedMB)} MB")
         return JSONObject()
             .put("freedMB", freedMB)
-            .put("webViewCleared", clearWebViewCache != null)
-            .put("webViewMB", webViewCacheBytesBefore / 1048576.0)
+            .put("webViewCleared", false)
+            .put("webViewMB", 0.0)
             .put("posterBytes", posterBytesBefore)
     }
 
