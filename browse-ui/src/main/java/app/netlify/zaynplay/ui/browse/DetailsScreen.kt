@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,16 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * Plan-to-Watch `.added` iff status == 'plantowatch', type correction
  * persisted via the healed store, first-episode pre-seed on series Play,
  * per-episode resume keys.
+ *
+ * (v2.1.21) Frosted Glass restyle (DetailsFrosted.kt — same tokens as the
+ * v2.1.20 Frosted Glass Settings #12): mesh background fixed behind the
+ * list, content in a floating glass card below the hero, type as a glass
+ * pill, Trailer / Plan-to-Watch as glass buttons, Cast in a glass card,
+ * episode rows with a glass line border. The shared components
+ * (GenreChip / EpisodeRowView / CastFigure / SeasonPicker /
+ * BrowseContentCard / LongPressMenu) are NOT changed — they render
+ * re-coloured through the frosted BrowsePalette. Same elements in the
+ * same order, same labels, same callbacks, no behaviour change.
  */
 @Composable
 fun DetailsScreen(
@@ -56,6 +67,13 @@ fun DetailsScreen(
     viewModel: BrowseViewModel,
     onBack: () -> Unit,
 ) {
+    // (v2.1.21) Frosted Glass: the incoming palette (BrowseUiHost's
+    // standard dark/light palette) is replaced internally by the
+    // frosted palette, exactly as SettingsScreens does for Settings.
+    // `pal` stays in the signature so the caller is untouched.
+    val tokens = detailsFrostedTokens()
+    val fpal = frostedBrowsePalette(tokens)
+
     val state by viewModel.uiState.collectAsState()
     val details = state.details ?: return
     val item = details.item
@@ -69,212 +87,239 @@ fun DetailsScreen(
         (hasRealEpisodes(details.episodes, item.title) || details.episodes.isEmpty())
     val visibleEpisodes = viewModel.episodesForSeason(details)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(pal.bg),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
-    ) {
-        item {
-            // Backdrop (poster as hero image; gradient behind shows through the panel on error).
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .background(Brush.verticalGradient(listOf(pal.panel2, pal.bg))),
-            ) {
-                PosterImage(
-                    url = item.poster,
-                    contentDescription = item.title.ifBlank { "Poster" },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                BrowseHeader(pal = BrowsePalette(pal.bg, pal.panel, pal.panel2, pal.line, Color.White, Color.White, pal.cardBorder), title = "", onBack = onBack)
-            }
-        }
-        item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                if (item.type.isNotBlank()) {
-                    Text(text = item.type.uppercase(), color = BrowseAccent2, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
-                    color = pal.ink,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                val meta = buildList {
-                    if (item.year.isNotBlank()) add(item.year)
-                    if (item.rating != null) add("★ %.1f".format(item.rating))
-                }.joinToString("  •  ")
-                if (meta.isNotBlank()) {
-                    Text(text = meta, color = pal.ink2, fontSize = 14.sp)
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = item.providerName, color = pal.ink2, fontSize = 13.sp)
-                    if (item.mainUrl.isNotBlank()) {
-                        Text(text = "  •  ${item.mainUrl}", color = pal.ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (provider?.healthBad == true) {
-                    Text(text = BrowseStrings.PROVIDER_PROBLEM, color = BrowseAccent, fontSize = 13.sp)
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                // Play / Resume.
+    Box(modifier = Modifier.fillMaxSize()) {
+        FrostedDetailsMeshBackground(tokens)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().background(fpal.bg),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp),
+        ) {
+            item {
+                // Backdrop (poster as hero image; gradient behind shows through the panel on error).
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)))
-                        .clickable { viewModel.playDetails() }
-                        .padding(vertical = 13.dp),
-                    contentAlignment = Alignment.Center,
+                        .height(220.dp)
+                        .background(Brush.verticalGradient(listOf(fpal.panel2, fpal.bg))),
                 ) {
-                    Text(
-                        text = if (resumeSec > 0) "Resume • ${formatMmss(resumeSec)}" else "▶  Play",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                    PosterImage(
+                        url = item.poster,
+                        contentDescription = item.title.ifBlank { "Poster" },
+                        modifier = Modifier.fillMaxSize(),
                     )
+                    BrowseHeader(pal = BrowsePalette(fpal.bg, fpal.panel, fpal.panel2, fpal.line, Color.White, Color.White, fpal.cardBorder), title = "", onBack = onBack)
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (details.trailer != null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(pal.panel2)
-                                .clickable { viewModel.playTrailer() }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(text = "▶ Trailer", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            item {
+                // Content floats as a glass card below the hero, mesh visible around it.
+                Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                    DetailsGlassCard(tokens) {
+                        Column {
+                            if (item.type.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(tokens.glassSurface)
+                                        .border(1.dp, tokens.line, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(text = item.type.uppercase(), color = tokens.accent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            Text(
+                                text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
+                                color = fpal.ink,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val meta = buildList {
+                                if (item.year.isNotBlank()) add(item.year)
+                                if (item.rating != null) add("★ %.1f".format(item.rating))
+                            }.joinToString("  •  ")
+                            if (meta.isNotBlank()) {
+                                Text(text = meta, color = fpal.ink2, fontSize = 14.sp)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(text = item.providerName, color = fpal.ink2, fontSize = 13.sp)
+                                if (item.mainUrl.isNotBlank()) {
+                                    Text(text = "  •  ${item.mainUrl}", color = fpal.ink2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (provider?.healthBad == true) {
+                                Text(text = BrowseStrings.PROVIDER_PROBLEM, color = BrowseAccent, fontSize = 13.sp)
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            // Play / Resume.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)))
+                                    .clickable { viewModel.playDetails() }
+                                    .padding(vertical = 13.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (resumeSec > 0) "Resume • ${formatMmss(resumeSec)}" else "▶  Play",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (details.trailer != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(fpal.panel2)
+                                            .border(1.dp, fpal.line, RoundedCornerShape(12.dp))
+                                            .clickable { viewModel.playTrailer() }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(text = "▶ Trailer", color = fpal.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isPtw) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else Brush.linearGradient(listOf(fpal.panel2, fpal.panel2)))
+                                        .border(1.dp, fpal.line, RoundedCornerShape(12.dp))
+                                        .clickable { viewModel.togglePlanToWatch(item) }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
+                                        color = if (isPtw) Color.White else fpal.ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            // Synopsis (220-char Read more/less).
+                            val syn = details.syn.ifBlank { if (details.loading) BrowseStrings.LOADING_DESC else BrowseStrings.NO_DESC }
+                            val shownSyn = if (!synExpanded && syn.length > 220) syn.take(220) + "…" else syn
+                            Text(text = shownSyn, color = fpal.ink, fontSize = 14.sp, lineHeight = 20.sp)
+                            if (syn.length > 220) {
+                                TextButton(onClick = { synExpanded = !synExpanded }) {
+                                    Text(
+                                        text = if (synExpanded) BrowseStrings.READ_LESS else BrowseStrings.READ_MORE,
+                                        color = tokens.accent(),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            // Genre chips — display-only, never tappable; row hides when no tags.
+                            if (details.genres.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (g in details.genres) GenreChip(fpal, g)
+                                }
+                            }
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isPtw) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else Brush.linearGradient(listOf(pal.panel2, pal.panel2)))
-                            .clickable { viewModel.togglePlanToWatch(item) }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
-                            color = if (isPtw) Color.White else pal.ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                }
+            }
+            // Cast.
+            if (details.cast.isNotEmpty()) {
+                item {
+                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp)) {
+                        DetailsGlassCard(tokens) {
+                            Column {
+                                Text(
+                                    text = "Cast",
+                                    color = fpal.ink,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(details.cast, key = { it.name }) { member -> CastFigure(fpal, member) }
+                                }
+                            }
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-                // Synopsis (220-char Read more/less).
-                val syn = details.syn.ifBlank { if (details.loading) BrowseStrings.LOADING_DESC else BrowseStrings.NO_DESC }
-                val shownSyn = if (!synExpanded && syn.length > 220) syn.take(220) + "…" else syn
-                Text(text = shownSyn, color = pal.ink, fontSize = 14.sp, lineHeight = 20.sp)
-                if (syn.length > 220) {
-                    TextButton(onClick = { synExpanded = !synExpanded }) {
-                        Text(
-                            text = if (synExpanded) BrowseStrings.READ_LESS else BrowseStrings.READ_MORE,
-                            color = BrowseAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                // Genre chips — display-only, never tappable; row hides when no tags.
-                if (details.genres.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (g in details.genres) GenreChip(pal, g)
-                    }
-                }
-            }
-        }
-        // Cast.
-        if (details.cast.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Cast",
-                    color = pal.ink,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
-                )
-            }
-            item {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-                ) {
-                    items(details.cast, key = { it.name }) { member -> CastFigure(pal, member) }
-                }
-            }
-        } else if (!details.loading) {
-            item {
-                Text(
-                    text = BrowseStrings.NO_CAST,
-                    color = pal.ink2,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp),
-                )
-            }
-        }
-        // Episodes (series only; honest empty state when a real series has no list).
-        if (showEpisodes) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(text = BrowseStrings.EPISODES, color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    SeasonPicker(pal, details, viewModel)
-                }
-            }
-            if (details.episodes.isEmpty() && !details.loading) {
+            } else if (!details.loading) {
                 item {
                     Text(
-                        text = BrowseStrings.NO_EPISODES,
-                        color = pal.ink2,
+                        text = BrowseStrings.NO_CAST,
+                        color = fpal.ink2,
                         fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(start = 16.dp, top = 18.dp),
                     )
                 }
-            } else {
-                items(visibleEpisodes, key = { (it.season?.toString() ?: "x") + "-" + (it.episode?.toString() ?: it.name) + "-" + it.data }) { ep ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        EpisodeRowView(pal, ep, item.poster) { viewModel.playEpisode(ep) }
+            }
+            // Episodes (series only; honest empty state when a real series has no list).
+            if (showEpisodes) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = BrowseStrings.EPISODES, color = fpal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        SeasonPicker(fpal, details, viewModel)
+                    }
+                }
+                if (details.episodes.isEmpty() && !details.loading) {
+                    item {
+                        Text(
+                            text = BrowseStrings.NO_EPISODES,
+                            color = fpal.ink2,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                } else {
+                    items(visibleEpisodes, key = { (it.season?.toString() ?: "x") + "-" + (it.episode?.toString() ?: it.name) + "-" + it.data }) { ep ->
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, fpal.line, RoundedCornerShape(10.dp)),
+                        ) {
+                            EpisodeRowView(fpal, ep, item.poster) { viewModel.playEpisode(ep) }
+                        }
                     }
                 }
             }
-        }
-        // More Like This — only when recommendations are non-empty.
-        if (details.recommendations.isNotEmpty()) {
-            item {
-                Text(
-                    text = BrowseStrings.MORE_LIKE_THIS,
-                    color = pal.ink,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
-                )
-            }
-            item {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
-                ) {
-                    items(details.recommendations, key = { it.id }) { rec ->
-                        BrowseContentCard(
-                            pal = pal, sizes = sizes, item = rec,
-                            showTitle = state.bottomTitles, isTv = isTv,
-                            onClick = { viewModel.navigateTo(BrowseDestination.Details(rec)) },
-                            onLongClick = { lpItem = rec },
-                        )
+            // More Like This — only when recommendations are non-empty.
+            if (details.recommendations.isNotEmpty()) {
+                item {
+                    Text(
+                        text = BrowseStrings.MORE_LIKE_THIS,
+                        color = fpal.ink,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
+                    )
+                }
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                    ) {
+                        items(details.recommendations, key = { it.id }) { rec ->
+                            BrowseContentCard(
+                                pal = fpal, sizes = sizes, item = rec,
+                                showTitle = state.bottomTitles, isTv = isTv,
+                                onClick = { viewModel.navigateTo(BrowseDestination.Details(rec)) },
+                                onLongClick = { lpItem = rec },
+                            )
+                        }
                     }
                 }
             }
@@ -284,7 +329,7 @@ fun DetailsScreen(
     lpItem?.let { rec ->
         val inLibrary = state.library.entries.any { it.url == rec.url && it.providerName == rec.providerName }
         LongPressMenu(
-            pal = pal,
+            pal = fpal,
             title = rec.title,
             isCw = false,
             inLibrary = inLibrary,
