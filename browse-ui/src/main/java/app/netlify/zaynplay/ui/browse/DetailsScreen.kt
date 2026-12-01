@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -166,10 +167,16 @@ fun DetailsScreen(
                 }
                 // Back button (`.dback`): 38px circle, rgba(0,0,0,.45),
                 // white 20px, 1px rgba(255,255,255,.2) border, top 14
-                // left 14. (The 8px backdrop blur is NOT reproducible
-                // in Compose — listed in REPORT.md.)
+                // left 14 — measured BELOW the status bar (v2.1.23):
+                // the hero starts at y=0 under the edge-to-edge status
+                // bar, so a bare 14px top put the circle inside the
+                // status-bar area. `statusBarsPadding()` adds the bar
+                // height first; the 14px gap is unchanged. (The 8px
+                // backdrop blur is NOT reproducible in Compose —
+                // listed in REPORT.md.)
                 Box(
                     modifier = Modifier
+                        .statusBarsPadding()
                         .padding(top = 14.dp, start = 14.dp)
                         .size(38.dp)
                         .clip(CircleShape)
@@ -304,17 +311,18 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(top = 12.dp),
                 ) {
-                    // Plan to Watch (`.dact.o`): transparent, 1.5px
-                    // #ff2d20 border, #ff5347 text; when added it
-                    // becomes the gradient (existing behaviour —
-                    // the preview only shows the not-added state).
+                    // Plan to Watch (`.dact.o`): v2.1.23 — white like
+                    // Download, by the user's explicit order (this
+                    // OVERRIDES the preview's red `.dact.o`): glass
+                    // bg, 1px line border, ink text. When added it
+                    // becomes the gradient (existing behaviour).
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(16.dp))
                             .then(
                                 if (isPtw) Modifier.background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
-                                else Modifier.border(1.5.dp, Color(0xFFFF2D20), RoundedCornerShape(16.dp)),
+                                else Modifier.background(pal.panel).border(1.dp, pal.line, RoundedCornerShape(16.dp)),
                             )
                             .clickable { viewModel.togglePlanToWatch(item) }
                             .padding(vertical = 13.dp, horizontal = 8.dp),
@@ -322,7 +330,7 @@ fun DetailsScreen(
                     ) {
                         Text(
                             text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
-                            color = if (isPtw) Color.White else Color(0xFFFF5347),
+                            color = if (isPtw) Color.White else pal.ink,
                             fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         )
                     }
