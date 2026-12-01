@@ -8,14 +8,14 @@ import org.json.JSONObject
  *
  * Mirrors the Phase-2 Browse shape (BrowseModels.kt): one ViewModel, a
  * hand-rolled back stack (max 50, one step per Back press, clean pop —
- * the deliberate Q11-style deviation from the WebView forward-push
+ * the deliberate Q11-style deviation from the old forward-push
  * quirk), no navigation-compose, no Room, no new store.
  *
  * Coordinator decisions (binding, recorded here and in the Phase-3
  * report §4):
- *  D1 Providers page NOT in Phase-3 scope — it stays WebView. Native
- *      Settings shows a detour row that opens the existing WebView
- *      Providers page (AccountNav.Go("providers-webview")).
+ *  D1 (Phase 6) superseded — Providers is native; Settings shows a
+ *      row that opens the native Providers screens
+ *      (AccountNav.Go("providers-webview")).
  *  D3 WebView-local state (audit R-5: zp_app_update, throttles,
  *      lastSyncError, ZP_BACK, v31 stack) has NO duplicate native
  *      store. The single source of truth is the existing native
@@ -45,17 +45,17 @@ import org.json.JSONObject
  * in a log line, never in a stored value (audit §14.2).
  */
 
-/** Navigation out of Compose Account into the existing WebView / system. */
+/** Navigation out of Compose Account into the other native screens / system. */
 sealed class AccountNav {
-    /** Detour routes only: "home" | "settings" | "downloads" | "providers-webview" | "player". */
+    /** Go routes only: "home" | "settings" | "downloads" | "providers-webview" | "player". */
     data class Go(val route: String) : AccountNav()
-    /** Open a downloaded file in the existing player via downloadOpen + openComposePlayer seam. */
+    /** Open a downloaded file in the native player via downloadOpen + the native player starter. */
     data class PlayDownload(val downloadId: String) : AccountNav()
-    /** Settings General battery row -> ZaynAppNative.openBatterySettings(). */
+    /** Settings General battery row -> MainActivity opens the system battery settings. */
     object OpenBatterySettings : AccountNav()
-    /** Settings Look layout pick -> ZaynAppNative.reloadApp(). */
+    /** Settings Look layout pick -> MainActivity restarts the activity (reloadApp). */
     object ReloadApp : AccountNav()
-    /** Settings Look theme pick -> ZaynAppNative.setThemePref(pref). */
+    /** Settings Look theme pick -> MainActivity applies the theme (setThemePref). */
     data class SetThemePref(val pref: String) : AccountNav()
     /** Restore screen: ask MainActivity to open the system file picker. */
     object PickRestoreFile : AccountNav()
@@ -92,7 +92,7 @@ sealed class AccountDestination {
         is Updater -> JSONObject().put("t", "updater")
     }
 
-    /** WebView go() route this destination restores from (onWebViewAccount). */
+    /** Route this destination restores from (MainActivity navigation). */
     fun webRoute(): String = when (this) {
         is Login -> "login"
         is Otp -> "login"
