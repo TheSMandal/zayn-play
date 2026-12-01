@@ -69,12 +69,20 @@ fun LibraryScreen(
     )
 
     Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        BrowseHeader(pal = pal, title = BrowseStrings.LIBRARY_TITLE, onBack = onBack)
+        // (v2.1.22) Preview `.pg-h` / `.pg-sub`: page title 22px/800 +
+        // subtitle 13px muted, no header bar (the preview's Library
+        // phone has none; system Back / the dock navigate away). The
+        // native Bengali note is kept verbatim (strict single-language
+        // rule — NOT rewritten to the preview's English subtitle).
+        Text(
+            text = BrowseStrings.LIBRARY_TITLE,
+            color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+        )
         Text(
             text = BrowseStrings.LIBRARY_NOTE,
-            color = pal.ink2,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = pal.ink2, fontSize = 13.sp,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
         )
         Row(
             modifier = Modifier
