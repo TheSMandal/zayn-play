@@ -3,7 +3,11 @@ package app.netlify.zaynplay
 import com.lagradost.cloudstream3.InternalAPI
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.app.UiModeManager
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -14,9 +18,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
@@ -35,6 +41,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.ViewModel
@@ -77,6 +84,11 @@ import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.plugins.PluginManager
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -334,6 +346,14 @@ class MainActivity : AppCompatActivity() {
         composeAccountSettingsEnabled = useComposeAccountSettings()
         composeProvidersEnabled = useComposeProviders()
         setContentView(R.layout.activity_main)
+
+        // (DIAGNOSTIC diag/crash-reporter — NOT a fix, remove before any
+        // release) The user's phone has no bug-report route, so this build
+        // reads its OWN previous exit record at startup and shows it on
+        // screen + writes it to Downloads/zayn-crash-report.txt. Runs
+        // before any WebView work, so the report is visible even though
+        // the app exits at ~30 s.
+        showPreviousExitReport()
 
         webViewHost = findViewById(R.id.webview_host)
         // (DIAGNOSTIC diag/webview-construct-defer — NOT a fix, remove before any
@@ -1665,6 +1685,116 @@ class MainActivity : AppCompatActivity() {
      * the login page must render and stay open with the WebView absent.
      * Idempotent: a second call is a no-op.
      */
+    // (DIAGNOSTIC diag/crash-reporter — NOT a fix, remove before any
+    // release) Reads this app's own most recent exit record
+    // (ApplicationExitInfo, API 30+) and shows it on screen + writes it
+    // to the shared Downloads folder. The Hero Poster build exits
+    // silently ~1 s after the login appears with no dialog and no log
+    // the user can capture, so the exit record is the only trace.
+    private fun showPreviousExitReport() {
+        val reportText = buildPreviousExitReport()
+        writeCrashReportToDownloads(reportText)
+        EngineLogger.log("diag", "DIAGNOSTIC crash-reporter: " + (reportText.lineSequence().firstOrNull() ?: ""))
+        try {
+            AlertDialog.Builder(this)
+                .setTitle("Zayn Play — previous exit report")
+                .setMessage(reportText)
+                .setPositiveButton("OK", null)
+                .setCancelable(true)
+                .show()
+        } catch (_: Exception) {
+            // Diagnostic only: a dialog failure must never break launch.
+        }
+    }
+
+    private fun buildPreviousExitReport(): String {
+        val header = "Zayn Play — previous exit report\n\n"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return header + "Exit-reasons API unavailable: this phone runs " +
+                "Android below 10 (API 30), so no previous exit record can be read."
+        }
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val exits = am.getHistoricalProcessExitReasons(packageName, 0, 0)
+            val picked = exits.firstOrNull { it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE }
+                ?: exits.firstOrNull {
+                    it.reason == ApplicationExitInfo.REASON_CRASH ||
+                        it.reason == ApplicationExitInfo.REASON_ANR ||
+                        it.reason == ApplicationExitInfo.REASON_ERROR
+                }
+            if (picked == null) return header + "No previous crash recorded."
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
+            fmt.timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+            val reasonText = when (picked.reason) {
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE (native crash)"
+                ApplicationExitInfo.REASON_CRASH -> "REASON_CRASH"
+                ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
+                ApplicationExitInfo.REASON_ERROR -> "REASON_ERROR"
+                else -> "reason=" + picked.reason
+            }
+            header +
+                "Reason: " + reasonText + "\n" +
+                "Time: " + fmt.format(Date(picked.timestamp)) + "\n" +
+                "Process: " + picked.processName + " (pid " + picked.pid + ")\n\n" +
+                "Description:\n" + (picked.description ?: "(no description)")
+        } catch (e: Exception) {
+            header + "Could not read previous exit reasons: " + (e.message ?: e.toString())
+        }
+    }
+
+    private fun writeCrashReportToDownloads(reportText: String) {
+        val bytes = reportText.toByteArray(Charsets.UTF_8)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Delete any older report first, so the file keeps its exact
+                // name (MediaStore would otherwise rename the new one).
+                val resolver = contentResolver
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                    arrayOf("zayn-crash-report.txt"),
+                    null,
+                )?.use { c ->
+                    val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    while (c.moveToNext()) {
+                        try {
+                            resolver.delete(
+                                ContentUris.withAppendedId(
+                                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    c.getLong(idCol),
+                                ),
+                                null,
+                                null,
+                            )
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, "zayn-crash-report.txt")
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+                try {
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: resolver.delete(uri, null, null)
+                } catch (e: Exception) {
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                }
+            } else {
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                if (dir != null) {
+                    if (!dir.exists()) dir.mkdirs()
+                    File(dir, "zayn-crash-report.txt").writeBytes(bytes)
+                }
+            }
+        } catch (_: Exception) {
+            // Diagnostic only: a file failure must never break launch.
+        }
+    }
+
     private fun ensureWebView() {
         if (::webView.isInitialized) return
         // (DIAGNOSTIC) Constructed here, not in the layout: the
