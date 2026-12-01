@@ -86,11 +86,13 @@ fun contentWidthModifier(formFactor: String): Modifier =
  * (v2.1.23) `statusBarsPadding()`: sub-pages put this header first
  * in a full-size Column at y=0 under the edge-to-edge status bar, so
  * the bare 12px vertical padding put the header inside the
- * status-bar area. The 16/12px padding itself is unchanged. */
+ * status-bar area. (v2.1.23 Fix 6 refinement: Home-aligned) top is
+ * 10dp so the header content starts at statusBar + 10dp, exactly
+ * Home's AppBar top; bottom stays 12dp, horizontal stays 16dp. */
 @Composable
 fun AccountHeader(pal: AccountPalette, title: String, onBack: () -> Unit, onHome: (() -> Unit)? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextButton(onClick = onBack) { Text("‹ Back", color = pal.accentText, fontSize = 16.sp) }
