@@ -573,7 +573,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             if (state.busy) HeroStatusText(hero, "Sending code…")
             // Preview phone 8 footer (`.lfoot`: muted 12px).
             Text(
-                "Zayn Play • v2.1.22",
+                "Zayn Play • v2.1.23",
                 color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
             )
@@ -719,7 +719,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                 ) { vm.verifyOtp() }
                 HeroSwitch(hero, "Did not get the code? ", "Resend code") { vm.resendOtp() }
                 Text(
-                    "Zayn Play • v2.1.22",
+                    "Zayn Play • v2.1.23",
                     color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
                 )
