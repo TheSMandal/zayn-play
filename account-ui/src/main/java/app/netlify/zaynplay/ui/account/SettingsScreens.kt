@@ -1,17 +1,19 @@
 package app.netlify.zaynplay.ui.account
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -131,15 +133,18 @@ private fun MultiRow(
 @Composable
 fun SettingsScaffold(
     pal: AccountPalette, vm: AccountViewModel, title: String, onBack: () -> Unit,
-    // (v2.1.20) Frosted Glass #12: true for Settings sub-pages only.
+    // (v2.1.22) Smoky Noir: true for Settings sub-pages only.
     // ProfileScreen leaves it false and keeps the standard palette.
-    frosted: Boolean = false,
+    // The mesh is drawn only in dark mode (the preview is dark-only;
+    // light mode keeps the standard light palette — no light Smoky
+    // tokens are invented).
+    smoky: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    // pal.bg is Transparent for the frosted palette, so the mesh drawn
+    // pal.bg is Transparent for the smoky palette, so the mesh drawn
     // behind shows through; for the standard palette it is the usual bg.
     Box(modifier = Modifier.fillMaxSize()) {
-        if (frosted) FrostedMeshBackground(frostedTokens())
+        if (smoky && isSmokyDark()) SmokyMeshBackground(smokyDarkTokens())
         Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
             AccountHeader(pal, title, onBack, onHome = { vm.goHome() })
             Column(
@@ -152,104 +157,206 @@ fun SettingsScaffold(
 
 @Composable
 fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
-    // (v2.1.20) Frosted Glass #12 (SettingsFrosted.kt). The standard
-    // palette passed in from AccountUiHost is replaced by the frosted
-    // one for THIS screen only — every other account screen keeps the
-    // standard palette. Rows, labels, filtering and navigation are
-    // unchanged from v2.1.19; only the styling is Frosted Glass.
-    val tokens = frostedTokens()
-    val fpal = frostedSettingsPalette(tokens)
+    // (v2.1.22) Smoky Noir #19 'Tiles + List' (the v2.1.20/21 theme
+    // file is deleted — see SmokyNoir.kt). The preview's
+    // EXACT structure, verbatim: centred profile (84px avatar, 20px
+    // name, 12.5px email, no card), search pill (999px, 11/14px
+    // padding, 13.5px), 4 tiles in a 2-col grid (14px padding, 14px
+    // title, 11.5px subtitle, 44px icon + 2px amber underline, no
+    // chevron) + 4 list rows as individual 16px-radius cards (12px
+    // padding, 15px title, 12px subtitle, 19px chevron), footer
+    // 'Zayn Play • v2.1.22' (12px), floating 5-item dock. NO art
+    // header, NO 'Settings' section title, NO Profile/Backup/Restore/
+    // Downloads/Updater hub rows — none of those are in #19 (every one
+    // of those destinations stays reachable: Profile via the profile
+    // card, Downloads via the dock, Backup/Restore/Updater via the
+    // 'Updates and Backup' page). Dark mode renders the preview's
+    // exact tokens; light mode keeps the standard light palette.
+    val dark = isSmokyDark()
+    val tokens = if (dark) smokyDarkTokens() else null
+    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
     val state = vm.uiState.value
     var query by remember { mutableStateOf("") }
+    // Preferred Media count for the tile badge (EngineStore 'media'
+    // default is 17 types; the preview shows '17 selected').
+    val mediaCount = try {
+        vm.uiState.value.settings?.optJSONArray("media")?.length() ?: 17
+    } catch (e: Exception) {
+        17
+    }
+    data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null)
+    val tiles = listOf(
+        HubMenu("General", "App language, downloads, ISP bypass", "g-gen", SmokyIconKind.SLIDERS),
+        HubMenu("Providers", "Add repos, turn providers on or off", "g-provider", SmokyIconKind.GRID),
+        HubMenu("Playback", "Playback, subtitles, gestures, cache", "g-play", SmokyIconKind.PLAY_CIRCLE),
+        HubMenu("Preferred Media", "Movies / series / anime priority", "g-media", SmokyIconKind.FILM, "$mediaCount selected"),
+    )
+    val rows = listOf(
+        HubMenu("Look", "Theme, poster size, UI features", "g-look", SmokyIconKind.EYE),
+        HubMenu("Language", "App Language", "g-lang", SmokyIconKind.GLOBE),
+        HubMenu("Updates and Backup", "App updates, backup & restore", "g-upd", SmokyIconKind.DOWNLOADS),
+        HubMenu("About", "About", "g-about", SmokyIconKind.INFO),
+    )
+    val q = query.trim()
+    val tilesShown = tiles.filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
+    val rowsShown = rows.filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
+    val iconColor = if (dark) tokens!!.amber else spal.accentText
+    val cardBg = spal.card
+    val cardBorder = spal.border
     Box(modifier = Modifier.fillMaxSize()) {
-        FrostedMeshBackground(tokens)
+        if (dark) SmokyMeshBackground(tokens!!)
         Column(modifier = Modifier.fillMaxSize()) {
-            FrostedArtHeader(tokens, onBack, onHome = { vm.goHome() })
-            // Sheet overlaps the header by -34px (gallery); the 42dp
-            // spacer at the end keeps the last row clear of the dock.
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
-                    .accountContentWidth(vm.formFactor).offset(y = (-34).dp),
+                    .accountContentWidth(vm.formFactor)
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
             ) {
-                // Hub profile card -> profile page (rHub, HTML:12832-12844).
-                // Centred avatar (gallery: 96px circle, initial 44px) + name + email.
-                FrostedSettingsCard(fpal) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
-                            else vm.navigateTo(AccountDestination.Login)
-                        },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        val name = state.profile.profileName.ifBlank { "Zayn" }
-                        FrostedAvatar(tokens, name.firstOrNull()?.toString() ?: "Z")
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            name,
-                            color = fpal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            if (state.signedIn) state.signedInEmail else "Not signed in — tap to sign in",
-                            color = fpal.muted, fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
+                // Centred profile (gallery .s-centre .prof: column,
+                // centred, gap 10px; avatar 84px, name 20px/800,
+                // email 12.5px muted). NO card — #19 has none.
+                Column(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
+                        else vm.navigateTo(AccountDestination.Login)
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val name = state.profile.profileName.ifBlank { "Zayn" }
+                    SmokyAvatar(name.firstOrNull()?.toString() ?: "Z")
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        name,
+                        color = spal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        if (state.signedIn) state.signedInEmail else "Not signed in — tap to sign in",
+                        color = spal.muted, fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
                 }
+                // Search pill (gallery .sch: margin-top 14px, padding
+                // 11/14px, radius 999px, 13.5px, 18px icon).
                 TextField(
                     value = query, onValueChange = { query = it },
                     placeholder = { Text("Search settings... e.g. subtitles, colour, downloads") },
-                    leadingIcon = { FrostedSearchIcon(fpal.muted) },
+                    leadingIcon = { SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp) },
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
                     colors = TextFieldDefaults.colors(
-                        focusedContainerColor = tokens.glassSurface,
-                        unfocusedContainerColor = tokens.glassSurface,
-                        disabledContainerColor = tokens.glassSurface,
+                        focusedContainerColor = cardBg,
+                        unfocusedContainerColor = cardBg,
+                        disabledContainerColor = cardBg,
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
                         disabledIndicatorColor = Color.Transparent,
-                        focusedTextColor = fpal.text,
-                        unfocusedTextColor = fpal.text,
-                        cursorColor = fpal.accent,
-                        focusedPlaceholderColor = fpal.muted,
-                        unfocusedPlaceholderColor = fpal.muted,
+                        focusedTextColor = spal.text,
+                        unfocusedTextColor = spal.text,
+                        cursorColor = spal.accent,
+                        focusedPlaceholderColor = spal.muted,
+                        unfocusedPlaceholderColor = spal.muted,
                     ),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp),
                 )
-                val pages = listOf(
-                    "General" to "g-gen", "Provider" to "g-provider", "Playback" to "g-play",
-                    "Look" to "g-look", "Language" to "g-lang",
-                    "Update & Backup" to "g-upd", "About" to "g-about",
-                ).filter { query.isBlank() || it.first.contains(query, ignoreCase = true) }
-                AccountSectionTitle(fpal, "Settings")
-                FrostedSettingsCard(fpal) {
-                    Column {
-                        pages.forEach { (title, page) ->
-                            AccountRow(fpal, title, onClick = { vm.navigateTo(AccountDestination.SettingsPage(page)) })
+                // Tiles: 2-col grid, gap 10px, margin-top 14px.
+                // Tile (gallery .rows.tiles .row): column, flex-start,
+                // gap 10px, padding 14px, 16px-radius card, 1px line
+                // border; title 14px bold, subtitle 11.5px muted;
+                // value badge 12px/700 amber, card bg, 5/9px padding,
+                // 99px radius, 1px line border; NO chevron.
+                if (tilesShown.isNotEmpty()) {
+                    Column(modifier = Modifier.padding(top = 14.dp)) {
+                        tilesShown.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                pair.forEach { menu ->
+                                    Box(
+                                        modifier = Modifier.weight(1f)
+                                            .background(cardBg, RoundedCornerShape(16.dp))
+                                            .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                            .clickable { vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
+                                            .padding(14.dp),
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            SmokyMenuIcon(menu.icon, iconColor)
+                                            Column {
+                                                Text(menu.title, color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                Text(menu.subtitle, color = spal.muted, fontSize = 11.5.sp, lineHeight = 15.5.sp, modifier = Modifier.padding(top = 2.dp))
+                                            }
+                                            if (menu.badge != null) {
+                                                Text(
+                                                    menu.badge,
+                                                    color = if (dark) tokens!!.amber else spal.accentText,
+                                                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier
+                                                        .background(cardBg, RoundedCornerShape(99.dp))
+                                                        .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
+                                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
                         }
-                        AccountRow(fpal, "Profile", "Account details", onClick = { vm.navigateTo(AccountDestination.Profile) })
-                        AccountRow(fpal, "Backup", "Save a backup file", onClick = { vm.navigateTo(AccountDestination.Backup) })
-                        AccountRow(fpal, "Restore", "Restore from a backup file", onClick = { vm.navigateTo(AccountDestination.Restore) })
-                        AccountRow(fpal, "Downloads", "Downloaded videos", onClick = { vm.navigateTo(AccountDestination.Downloads) })
-                        AccountRow(fpal, "Updater", "Check for app updates", onClick = { vm.navigateTo(AccountDestination.Updater) })
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                // List rows (gallery .rows + .row): individual 16px
+                // cards, gap 10px, margin-top 14px, padding 12px;
+                // title 15px bold, subtitle 12px muted (line-height
+                // 1.35), chevron 19px muted.
+                if (rowsShown.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.padding(top = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowsShown.forEach { menu ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(cardBg, RoundedCornerShape(16.dp))
+                                    .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                    .clickable { vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SmokyMenuIcon(menu.icon, iconColor)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(menu.title, color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(menu.subtitle, color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+                                }
+                                Text("›", color = spal.muted, fontSize = 19.sp)
+                            }
+                        }
+                    }
+                }
                 Text(
-                    "Zayn Play • v2.1.21",
-                    color = fpal.muted, fontSize = 13.sp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    "Zayn Play • v2.1.22",
+                    color = spal.muted, fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
                 )
-                Spacer(Modifier.height(42.dp))
             }
-            FrostedDock(
-                fpal, "settings",
+            // Floating 5-item dock (preview .nav .n-float). Every
+            // item navigates: Search/Library go through the account
+            // nav seam (MainActivity routes them to Browse).
+            SmokyDock(
+                active = "settings",
                 onHome = { vm.goHome() },
-                onSettings = {},
+                onSearch = { vm.onNavigate(AccountNav.Go("search")) },
+                onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
                 onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
-                onLogin = { if (state.signedIn) vm.navigateTo(AccountDestination.Profile) else vm.navigateTo(AccountDestination.Login) },
-                signedIn = state.signedIn,
+                onSettings = {},
+                muted = spal.muted,
+                glassCard = cardBg,
+                line = cardBorder,
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
             )
         }
     }
@@ -265,17 +372,20 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "g-look" -> "Look"
         "accent" -> "Accent colour"
         "g-lang" -> "Language"
-        "g-provider" -> "Provider"
-        "g-upd" -> "Update & Backup"
+        "g-provider" -> "Providers"
+        "g-upd" -> "Updates and Backup"
         "g-gen" -> "General"
+        "g-media" -> "Preferred Media"
         "g-about" -> "About"
         "disclaimer" -> "Disclaimer"
         "logcat" -> "Log"
         else -> "Settings"
     }
-    // (v2.1.20) Frosted Glass #12 for every Settings sub-page.
-    val fpal = frostedSettingsPalette(frostedTokens())
-    SettingsScaffold(fpal, vm, title, onBack, frosted = true) {
+    // (v2.1.22) Smoky Noir for every Settings sub-page (dark mode
+    // only — light mode keeps the standard light palette).
+    val dark = isSmokyDark()
+    val fpal = if (dark) smokyAccountPalette(smokyDarkTokens()) else pal
+    SettingsScaffold(fpal, vm, title, onBack, smoky = true) {
         when (page) {
             "g-play" -> PlaybackPage(fpal, vm)
             "play-subs" -> SubtitlesPage(fpal, vm)
@@ -287,6 +397,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-provider" -> ProviderPage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
             "g-gen" -> GeneralPage(fpal, vm)
+            "g-media" -> PreferredMediaPage(fpal, vm)
             "g-about" -> AboutPage(fpal, vm)
             "disclaimer" -> DisclaimerPage(fpal)
             "logcat" -> LogcatPage(fpal, vm)
@@ -297,7 +408,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
 
 @Composable
 private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             // rPlay (HTML:12868-12894). `player` is UI-removed v1.0.23
             // (audit R-7) — deliberately not offered here.
@@ -324,7 +435,7 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
     // rSubs (HTML:12895-12906) + the EngineStore subtitle keys.
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, "subLang", "Subtitle language", options = listOf("Off") + LANGS)
             PickRow(pal, vm, "subFilter", "Which subtitle languages", options = listOf("All") + LANGS)
@@ -341,7 +452,7 @@ private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
 private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
     // rGesture (HTML:12907-12917): seekAmt slider 5–60 step 5.
     // Commit on release (audit U-13: commit event unverified).
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             AccountToggleRow(pal, "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
             AccountToggleRow(pal, "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
@@ -369,7 +480,7 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
     // rCache (HTML:12918-12961): buffer / bufDisk, clearCache row,
     // per-area breakdown from cacheSize().
     val info = vm.uiState.value.cacheInfo
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, "buffer", "Buffering", options = listOf("verylow", "low", "normal", "high", "veryhigh"))
             PickRow(pal, vm, "bufDisk", "Disk buffer size", options = listOf("100 MB", "250 MB", "500 MB", "1 GB"))
@@ -395,7 +506,7 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLook (HTML:12962-12980).
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, "theme", "Theme", options = listOf("system", "dark", "light"))
             AccountRow(pal, "Accent colour", vm.settingString("primaryColor", "#e8261c"), onClick = { vm.navigateTo(AccountDestination.SettingsPage("accent")) })
@@ -413,7 +524,7 @@ private fun AccentPage(pal: AccountPalette, vm: AccountViewModel) {
     // rAccent (HTML:12981-12989): the 8-colour picker. The accent is
     // the `primaryColor` settings key (HTML:14402).
     val current = vm.settingString("primaryColor", "#e8261c")
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             ACCENTS.forEach { (hex, name) ->
                 Row(
@@ -437,7 +548,7 @@ private fun AccentPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
     // g-lang (HTML:12990-13012): the 11-language list.
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             LANGS.forEach { lang ->
                 val current = vm.settingString("appLang", "English")
@@ -453,7 +564,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
 private fun ProviderPage(pal: AccountPalette, vm: AccountViewModel) {
     // D1 (Phase 3, superseded Phase 6): Providers is native — this
     // row opens the native Providers screens (MainActivity routes it).
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             Text(
                 "Providers are managed on the Providers page.",
@@ -472,7 +583,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     // rUpd (HTML:13563-13580).
     val backup = vm.uiState.value.backup
     val profile = vm.uiState.value.profile
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             AccountRow(pal, "Check for updates", "See if a new version is available", onClick = { vm.navigateTo(AccountDestination.Updater) })
             AccountToggleRow(pal, "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
@@ -495,7 +606,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     // rGen (HTML:13581-13591).
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, "dlQuality", "Download quality", options = listOf("Auto", "4K", "2K", "1080p", "720p", "480p"))
             AccountToggleRow(pal, "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
@@ -506,12 +617,37 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
 }
 
 @Composable
+private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
+    // (v2.1.22) Settings #19 'Preferred Media' tile: the EngineStore
+    // 'media' key — 17 types by default (the preview's '17 selected').
+    // A MultiRow over the exact default list; the count on the hub
+    // tile badge is the live length of the same key.
+    SmokySettingsCard(pal) {
+        Column {
+            Text(
+                "Movies / series / anime priority",
+                color = pal.muted, fontSize = 13.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            MultiRow(
+                pal, vm, "media", "Preferred Media",
+                listOf(
+                    "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
+                    "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
+                    "AudioBook", "CustomMedia", "Audio", "Podcast", "Video",
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // rAbout (HTML:13619-13649): version row, website/GitHub links,
     // disclaimer, developer Samim Mandal. NO developer email row.
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.21 (2121)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.22 (2122)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
@@ -521,7 +657,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun DisclaimerPage(pal: AccountPalette) {
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Text(
             "Zayn Play is a streaming app. Content is provided by third-party providers; " +
                 "Zayn Play does not host any media. Use is at your own discretion.",
@@ -534,7 +670,7 @@ private fun DisclaimerPage(pal: AccountPalette) {
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLogcat (HTML:13757-13769).
     val text = vm.uiState.value.logcatText
-    FrostedSettingsCard(pal) {
+    SmokySettingsCard(pal) {
         Column {
             TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
             Text(
