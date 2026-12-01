@@ -2086,32 +2086,36 @@ class MainActivity : AppCompatActivity() {
 
     /** Account -> WebView detour (Player / Providers page / Home). */
     private fun showAccountDetour() {
-        composeAccountDetourActive = true
-        if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
-        webView.visibility = View.VISIBLE
+        runOnUiThread {
+            composeAccountDetourActive = true
+            if (::composeAccountView.isInitialized) composeAccountView.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+        }
     }
 
     /** Account dock Home: Compose Home when it is on, else the WebView Home. */
     private fun showComposeHomeFromAccount() {
-        // (Phase 5A) Sign-in completed: the boot login ends here.
-        bootLoginActive = false
-        accountViewModel?.bootLoginMode = false
-        if (composeHomeEnabled && ::composeHomeView.isInitialized) {
-            composeAccountDetourActive = false
-            composeDetourActive = false
-            webView.visibility = View.GONE
-            if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-            if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-            composeAccountView.visibility = View.GONE
-            composeHomeView.visibility = View.VISIBLE
-            readSavedProvider(allowOverride = true)
-            homeViewModel?.onReturnedToHome()
-        } else {
-            showAccountDetour()
-            evalSeam(
-                "window.ZaynApp && window.ZaynApp.goCompose ? " +
-                    "window.ZaynApp.goCompose(\"home\") : false",
-            )
+        runOnUiThread {
+            // (Phase 5A) Sign-in completed: the boot login ends here.
+            bootLoginActive = false
+            accountViewModel?.bootLoginMode = false
+            if (composeHomeEnabled && ::composeHomeView.isInitialized) {
+                composeAccountDetourActive = false
+                composeDetourActive = false
+                webView.visibility = View.GONE
+                if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
+                if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
+                composeAccountView.visibility = View.GONE
+                composeHomeView.visibility = View.VISIBLE
+                readSavedProvider(allowOverride = true)
+                homeViewModel?.onReturnedToHome()
+            } else {
+                showAccountDetour()
+                evalSeam(
+                    "window.ZaynApp && window.ZaynApp.goCompose ? " +
+                        "window.ZaynApp.goCompose(\"home\") : false",
+                )
+            }
         }
     }
 
