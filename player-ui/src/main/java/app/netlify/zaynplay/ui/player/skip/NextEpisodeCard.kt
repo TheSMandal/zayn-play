@@ -1,0 +1,138 @@
+package app.netlify.zaynplay.ui.player.skip
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.netlify.zaynplay.ui.player.NextEpisodeInfo
+import app.netlify.zaynplay.ui.player.PlayerStrings
+import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
+import app.netlify.zaynplay.ui.player.localizedEpisodeTitle
+
+/**
+ * (Phase 5B native Player) Next-episode card, ported from Nuvio's
+ * skip/NextEpisodeCard.kt. The thumbnail used Coil AsyncImage in Nuvio;
+ * :player-ui fetches no images, so the card shows the episode code +
+ * title only (same layout, same sizes). The card appears only when the
+ * runtime has next-episode info — Zayn has no episode feed yet, so it
+ * does not appear in the native player until one is wired.
+ */
+@Composable
+internal fun NextEpisodeCard(
+    nextEpisode: NextEpisodeInfo?,
+    visible: Boolean,
+    isAutoPlaySearching: Boolean,
+    autoPlaySourceName: String?,
+    autoPlayCountdownSec: Int?,
+    blurred: Boolean,
+    onPlayNext: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(250)),
+        exit = fadeOut(tween(200)),
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(300.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.78f))
+                .clickable(enabled = nextEpisode != null, onClick = onPlayNext)
+                .padding(12.dp),
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = when {
+                            autoPlayCountdownSec != null && autoPlaySourceName != null ->
+                                PlayerStrings.nextEpisodePlayingViaCountdown(autoPlaySourceName, autoPlayCountdownSec)
+                            isAutoPlaySearching ->
+                                PlayerStrings.NEXT_EPISODE_SEARCHING
+                            else -> PlayerStrings.NEXT_EPISODE_UP_NEXT
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = PlayerStrings.DISMISS,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
+                    )
+                }
+                if (nextEpisode != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = PlayerStrings.episodeCodeFull(nextEpisode.season, nextEpisode.episode),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = ZaynPlayerTokens.accent,
+                            )
+                            Text(
+                                text = localizedEpisodeTitle(nextEpisode.title, nextEpisode.episode)
+                                    ?: nextEpisode.title,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            nextEpisode.released?.let { released ->
+                                Text(
+                                    text = released,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.7f),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(ZaynPlayerTokens.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = PlayerStrings.PLAY_NEXT_EPISODE,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
