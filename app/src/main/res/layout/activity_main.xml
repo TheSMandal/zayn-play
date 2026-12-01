@@ -15,8 +15,16 @@
         android:layout_height="1dp"
         android:visibility="gone" />
 
-    <WebView
-        android:id="@+id/webview"
+    <!-- (DIAGNOSTIC diag/webview-construct-defer — NOT a fix, remove before any
+         release) The <WebView> tag was here. It is replaced by this empty host
+         so setContentView does NOT construct a WebView (and no Chromium
+         native init runs) at boot; MainActivity.ensureWebView() builds the
+         WebView programmatically into this host, lazily — 30 s after launch,
+         or on the first show, whichever comes first. Same position (second
+         child) so the z-order is unchanged: TextureView below, Compose
+         views above. -->
+    <FrameLayout
+        android:id="@+id/webview_host"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
