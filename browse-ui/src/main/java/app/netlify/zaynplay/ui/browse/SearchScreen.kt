@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,25 +60,32 @@ fun SearchScreen(
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        BrowseHeader(
-            pal = pal,
-            title = if (providerScope) (provider?.name?.let { "$it-এর কনটেন্ট" } ?: "Provider Search") else BrowseStrings.SEARCH_TITLE,
-            onBack = onBack,
-        )
-        // Search box.
+        // (v2.1.22) No header bar — the preview's Search phone starts
+        // with the search pill itself (`.sch`: radius 999px, 1px line
+        // border, 18px magnifier, 13.5px muted text). System Back /
+        // the dock still navigate away. The pill uses M3 TextField's
+        // default inner padding (preview 11/14px) — see REPORT.md.
+        // Placeholder: 'Search in <provider>…' when a provider is
+        // selected (preview tab context), else the global hint.
         TextField(
             value = state.query,
             onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
             placeholder = {
                 Text(
-                    text = if (providerScope) BrowseStrings.PSEARCH_HINT else BrowseStrings.SEARCH_HINT,
+                    text = when {
+                        providerScope -> BrowseStrings.PSEARCH_HINT
+                        provider != null -> BrowseStrings.searchInProvider(provider.name)
+                        else -> BrowseStrings.SEARCH_HINT
+                    },
                     color = pal.ink2,
                 )
             },
+            leadingIcon = { SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp) },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+                .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = pal.panel,
                 unfocusedContainerColor = pal.panel,
@@ -87,7 +95,8 @@ fun SearchScreen(
                 unfocusedIndicatorColor = Color.Transparent,
                 cursorColor = BrowseAccent,
             ),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(999.dp),
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp),
         )
         Spacer(modifier = Modifier.height(8.dp))
         if (!providerScope) {
