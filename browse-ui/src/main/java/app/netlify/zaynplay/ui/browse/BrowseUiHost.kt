@@ -29,7 +29,11 @@ object BrowseUiHost {
 fun BrowseScreen(viewModel: BrowseViewModel) {
     val state by viewModel.uiState.collectAsState()
     val dark = isSystemInDarkTheme()
-    val pal = if (dark) BrowseDarkPalette else BrowseLightPalette
+    // (v2.1.22) Smoky Noir in dark mode: the glass palette (bg
+    // Transparent) over the ember mesh drawn behind; light mode
+    // keeps BrowseLightPalette.
+    val tokens = if (dark) smokyBrowseTokens() else null
+    val pal = if (dark) smokyBrowsePalette(tokens!!) else BrowseLightPalette
     val isTv = viewModel.formFactor == "tv"
     val sizes = browseSizesFor(viewModel.formFactor)
     val context = LocalContext.current
@@ -56,8 +60,10 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        Box(modifier = Modifier.weight(1f)) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (dark) SmokyBrowseMeshBackground(tokens!!)
+        Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+            Box(modifier = Modifier.weight(1f)) {
             when (dest) {
                 is BrowseDestination.Search -> SearchScreen(pal, sizes, isTv, viewModel, false, onBack)
                 is BrowseDestination.ProviderSearch -> SearchScreen(pal, sizes, isTv, viewModel, true, onBack)
@@ -66,28 +72,47 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
                 is BrowseDestination.Library -> LibraryScreen(pal, sizes, isTv, viewModel, onBack)
             }
         }
-        // Bottom dock on Browse roots only (Search / ProviderSearch / Library).
-        // Details/List show only the header back button (clean pop, Q11).
+        // (v2.1.22) Bottom dock on every Browse page that shows one
+        // in the preview — Search, ProviderSearch, Library AND Details
+        // (the preview's Details phone shows the 5-item dock with Home
+        // active; Q11's no-dock-on-Details rule is superseded by the
+        // preview). List keeps no dock (not one of the 8 preview
+        // pages). Downloads/Settings leave Browse via BrowseNav.Go.
         when (dest) {
             is BrowseDestination.Search -> BrowseDock(
                 pal, "search",
                 onHome = { viewModel.goHome() },
                 onSearch = {},
                 onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onDownloads = { viewModel.goDownloads() },
+                onSettings = { viewModel.goSettings() },
             )
             is BrowseDestination.ProviderSearch -> BrowseDock(
                 pal, "search",
                 onHome = { viewModel.goHome() },
                 onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
                 onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onDownloads = { viewModel.goDownloads() },
+                onSettings = { viewModel.goSettings() },
             )
             is BrowseDestination.Library -> BrowseDock(
                 pal, "library",
                 onHome = { viewModel.goHome() },
                 onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
                 onLibrary = {},
+                onDownloads = { viewModel.goDownloads() },
+                onSettings = { viewModel.goSettings() },
+            )
+            is BrowseDestination.Details -> BrowseDock(
+                pal, "home",
+                onHome = { viewModel.goHome() },
+                onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
+                onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onDownloads = { viewModel.goDownloads() },
+                onSettings = { viewModel.goSettings() },
             )
             else -> Unit
+        }
         }
     }
 }
