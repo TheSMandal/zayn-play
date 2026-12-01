@@ -336,6 +336,11 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webview)
         setWebViewBackground(currentBackgroundColor())
+        // (combined fix) The nav-bar colour comes only from the theme,
+        // applied once at window creation, and nothing ever repaints it —
+        // a light nav bar survived a flip to dark (#F2F3F7 strip). Paint
+        // it from the same resolved night/day colour as the WebView bg.
+        window.navigationBarColor = currentBackgroundColor()
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -587,6 +592,12 @@ class MainActivity : AppCompatActivity() {
                     ThemePrefs.store(this@MainActivity, pref)
                     runOnUiThread {
                         AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(pref))
+                        // (combined fix) Repaint the nav bar with the
+                        // just-applied night mode (see onCreate note) and
+                        // push the new theme into the WebView — it never
+                        // hears about a native-side change otherwise.
+                        window.navigationBarColor = currentBackgroundColor()
+                        pushThemeToWebView()
                     }
                 }
             }
@@ -1228,6 +1239,11 @@ class MainActivity : AppCompatActivity() {
             reassertVideoHole()
         } else {
             setWebViewBackground(currentBackgroundColor())
+            // (combined fix) Repaint the nav bar on every config change
+            // (system theme flip): it was set once at window creation
+            // and a light nav bar stayed light after the page went dark.
+            window.navigationBarColor = currentBackgroundColor()
+            pushThemeToWebView()
         }
         // The rotation re-lays the window and drops the immersive hide:
         // re-hide the bars while the player is fullscreen (posted so it
@@ -1285,6 +1301,12 @@ class MainActivity : AppCompatActivity() {
         // return from Recents showed black until the WebView redrew.
         webView.onResume()
         webView.resumeTimers()
+        // (combined fix) Re-sync the theme into the WebView on every
+        // resume: a native-side change while backgrounded (or a system
+        // flip the page's matchMedia listener missed) otherwise leaves
+        // the page on the old theme. Harmless no-op before the page
+        // defines zpApplyNativeTheme.
+        pushThemeToWebView()
         // Returning to the activity (e.g. after the transient bars were
         // swiped in, or after another app) must not leave the status bar
         // visible over fullscreen video.
@@ -1508,6 +1530,10 @@ class MainActivity : AppCompatActivity() {
                 // WebView background so a transparent hole never shows the
                 // window behind the UI.
                 if (::webView.isInitialized) setWebViewBackground(currentBackgroundColor())
+                // (combined fix) Same repaint for the nav bar: the theme
+                // path restores the WebView bg here, and the nav bar must
+                // follow the same resolved night/day colour.
+                window.navigationBarColor = currentBackgroundColor()
                 // (v1.0.5 A1) Log the FULL payload on every call — V1.0.4
                 // logged method + id only, so whether the last on-phone
                 // report was visible=true or false was unknowable.
@@ -1875,6 +1901,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * (combined fix) Native -> WebView theme push. The sync direction
+     * never existed: the WebView pushes every pick to native via the
+     * setThemePref bridge, but nothing ever told the page about a
+     * native-side change (bridge pick, Compose pick, system flip), so
+     * the page could sit on the old theme while every native surface
+     * followed the new one. Calls the JS contract
+     * window.zpApplyNativeTheme(mode) with the stored pref
+     * ('system' | 'dark' | 'light'); the `if(...)` guard makes a call
+     * before the page defines it a harmless no-op. Self-posts to the
+     * UI thread: evaluateJavascript must run there, and call sites
+     * include the @JavascriptInterface bridge (binder thread) and the
+     * Compose nav seam (IO thread).
+     */
+    private fun pushThemeToWebView() {
+        runOnUiThread {
+            if (!::webView.isInitialized) return@runOnUiThread
+            // Mirrors ThemePrefs.kt (prefs "zaynplay", key "theme_pref"):
+            // ThemePrefs exposes no read, and this fix touches only
+            // MainActivity.kt + RequestsHelper.kt.
+            val stored = getSharedPreferences("zaynplay", Context.MODE_PRIVATE)
+                .getString("theme_pref", null) ?: "system"
+            val mode = if (stored == "dark" || stored == "light") stored else "system"
+            webView.evaluateJavascript(
+                "if(window.zpApplyNativeTheme){window.zpApplyNativeTheme(${JSONObject.quote(mode)})}",
+                null,
+            )
+        }
+    }
+
+    /**
      * Orientation for a form factor (v2.1.14): phone stays fixed portrait,
      * TV stays fixed landscape, tablet follows the sensor through ALL FOUR
      * orientations (portrait, portrait upside-down, landscape left/right).
@@ -2002,12 +2058,29 @@ class MainActivity : AppCompatActivity() {
             is AccountNav.ReloadApp -> {
                 val form = formFactor()
                 requestedOrientation = formOrientation(form)
-                webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+                // (combined fix) This runs on Dispatchers.IO
+                // (AccountViewModel.setSetting fires the nav after its
+                // settingsSet write), so loadUrl must be hopped to the
+                // main thread — same CalledFromWrongThreadException class
+                // as the post-login black screen.
+                runOnUiThread {
+                    webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+                }
             }
             is AccountNav.SetThemePref -> {
                 if (nav.pref == "system" || nav.pref == "dark" || nav.pref == "light") {
-                    ThemePrefs.store(this@MainActivity, nav.pref)
-                    AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(nav.pref))
+                    // (combined fix) This runs on Dispatchers.IO
+                    // (AccountViewModel.setSetting fires the nav after its
+                    // settingsSet write), so setDefaultNightMode must be
+                    // hopped to the main thread — it was called off-thread
+                    // here. The engine-store write already happened in
+                    // AccountViewModel.setSetting; no second write here.
+                    runOnUiThread {
+                        ThemePrefs.store(this@MainActivity, nav.pref)
+                        AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(nav.pref))
+                        window.navigationBarColor = currentBackgroundColor()
+                        pushThemeToWebView()
+                    }
                 }
             }
             is AccountNav.PickRestoreFile -> {
@@ -2115,6 +2188,14 @@ class MainActivity : AppCompatActivity() {
                     "window.ZaynApp && window.ZaynApp.goCompose ? " +
                         "window.ZaynApp.goCompose(\"home\") : false",
                 )
+                // (combined fix) Re-trigger home title enrichment now the
+                // WebView is visible again: the first pass ran while the
+                // WebView was GONE under the login overlay (empty visible
+                // set, pass consumed) and go('home') sets scrollTop=0 —
+                // already 0 — so no scroll event fires to re-trigger it.
+                // Without this, titles stay blank until the first scroll.
+                // Safe no-op when home is not on screen (JS contract).
+                evalSeam("if(window.zpRetriggerHomeEnrichment){window.zpRetriggerHomeEnrichment()}")
             }
         }
     }

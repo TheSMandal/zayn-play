@@ -2529,9 +2529,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                   </div>
                   <div class="grid" id="lib-grid"></div>
                   <p class="no-result" id="lib-empty">এই স্ট্যাটাসে কিছু নেই।</p>
-                  <h3 class="sec-title" style="padding-left:18px">Watch History</h3>
-                  <div id="hist-list"></div>
-                  <p class="no-result" id="hist-empty">এখনো কিছু দেখা হয়নি।</p>
                 </section>
 
                 <!-- ============ DOWNLOADS ============ -->
@@ -2869,28 +2866,61 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         /* (v1.0.18 P17-12) No localStorage write: the accent lives in
            the engine store; the accent click handler persists it. */
       }
+      /* (combined fix) System-theme poll: the two one-shot +350/+1200 ms
+         timers re-read a matchMedia value that never updates on this
+         phone for a delegate-driven flip (theme trace §Issue 2). Poll
+         every 250 ms for up to ~3 s instead, so a late live-query update
+         still repairs the page; the native push (zpApplyNativeTheme,
+         below) is the authoritative repair. */
+      var _zpSysPoll = null;
+      function zpPollSysTheme(){
+        if (_zpSysPoll){ clearInterval(_zpSysPoll); _zpSysPoll = null; }
+        var _n = 0;
+        _zpSysPoll = setInterval(function(){
+          _n++;
+          try{ zpResyncSystemTheme(); }catch(e){}
+          if (_n >= 12 || (typeof ZPTheme !== 'undefined' && ZPTheme.pref !== 'system')){ clearInterval(_zpSysPoll); _zpSysPoll = null; }
+        }, 250);
+      }
       function zpSetPref(p){
         ZPTheme.pref = p;
         if (p === 'system'){
           /* (v2.1.3) System tap: re-read the live scheme at tap time,
-             then re-sync again after the native bridge round-trip lands
+             then keep re-syncing while the native bridge round-trip lands
              (setThemePref -> MODE_NIGHT_FOLLOW_SYSTEM -> the WebView
              re-evaluates prefers-color-scheme). The tap-time read alone
              is NOT enough: a previous Light pick left MODE_NIGHT_NO in
              effect, so the live query still reads 'light' until that
              flip lands — and the matchMedia 'change' event for the
              delegate-driven flip is not relied on (the user's phone
-             proves it never repairs the theme). Both timers are
-             one-shot, guarded by pref still being 'system', and
-             harmless if the event already repaired it. */
+             proves it never repairs the theme). The poll is guarded by
+             pref still being 'system' and stops after ~3 s. */
           ZPTheme.sys = zpReadSysTheme();
           zpApplyTheme();
-          setTimeout(function(){ zpResyncSystemTheme(); }, 350);
-          setTimeout(function(){ zpResyncSystemTheme(); }, 1200);
+          zpPollSysTheme();
         } else {
           zpApplyTheme();
         }
       }
+      /* (combined fix) Native-driven theme push — CONTRACT with
+         MainActivity (pushThemeToWebView): mode is 'system' | 'dark' |
+         'light'. Sets ZPTheme.pref, refreshes the system snapshot from
+         the live query, and re-applies immediately. Safe to call
+         repeatedly and before full init: unknown modes and a missing
+         ZPTheme are ignored, and every step is guarded. The choice is
+         also persisted to the engine store so a later boot settingsGet
+         cannot undo a native-driven flip. */
+      window.zpApplyNativeTheme = function(mode){
+        try{
+          if (mode !== 'system' && mode !== 'dark' && mode !== 'light') return;
+          if (typeof ZPTheme === 'undefined') return;
+          ZPTheme.pref = mode;
+          ZPTheme.sys = zpReadSysTheme();
+          if (typeof zpApplyTheme === 'function') zpApplyTheme();
+          if (mode === 'system') zpPollSysTheme();
+          try{ if (typeof enginePersistSetting === 'function') enginePersistSetting('theme', mode); }catch(e2){}
+        }catch(e){}
+      };
       function zpSetSys(m){ ZPTheme.sys = m; ZPTheme.sysDemo = true; zpApplyTheme(); }
       if (window.matchMedia){
         var zpMq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -2929,6 +2959,11 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         var _isBack = !!(opts && opts.back);
         var curScr = document.querySelector('#phone .screen.on');
         var _curName = curScr ? curScr.id.replace(/^scr-/, '') : '';
+        /* (combined fix) Re-click: leaving Details clears the "currently
+           shown title" marker, so renderDetailsBody's fingerprint guard
+           (v1.0.28 C-F14) cannot swallow a re-tap on the same card — the
+           guard mistakes "last rendered" for "already on screen". */
+        if (_curName === 'details' && name !== 'details') current = null;
         /* (v1.0.21 ITEM 5) Record the step we are leaving. Re-tapping the
            Settings tab while a sub-page is open also records: resetHub
            below would otherwise wipe the sub-page with no way back. */
@@ -2966,6 +3001,12 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            onWebViewBrowse was NOT extended. */
         if (name === 'settings' || name === 'downloads'){ try{ if (window.ZaynAppNative && ZaynAppNative.onWebViewAccount) ZaynAppNative.onWebViewAccount(name); }catch(e){} }
         if (name === 'settings' && !_isBack && window.ZP_v31resetHub) window.ZP_v31resetHub();
+        /* (combined fix) Entering Library re-reads the store so tabs never
+           go stale after a mutation elsewhere; returning Home re-runs
+           enrichment (post-login stall: the first pass was consumed while
+           the WebView was hidden under the login overlay). */
+        if (name === 'library'){ try{ if (typeof refreshLibrary === 'function') refreshLibrary(); }catch(e){} }
+        if (name === 'home'){ try{ if (typeof window.zpRetriggerHomeEnrichment === 'function') window.zpRetriggerHomeEnrichment(); }catch(e){} }
         var tab = TAB_FOR[name] || name;
         var tabs = document.querySelectorAll('#phone .tabbar button[data-go]');
         for (var j=0;j<tabs.length;j++) tabs[j].classList.toggle('on', tabs[j].getAttribute('data-go') === tab);
@@ -3118,6 +3159,11 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       }
       function fillRail(el, keys, mode){
         el.innerHTML = '';
+        /* (combined fix) Build into a DocumentFragment and attach once:
+           N live-DOM appends (one layout each) become a single attach.
+           Guard: where createDocumentFragment is absent the cards append
+           directly instead — same result, no batching. */
+        var frag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
         keys.forEach(function(key, i){
           var t = TITLES[key];
           var b = document.createElement('button'); b.className = 'card';
@@ -3128,8 +3174,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                     : mode === 'series' ? (t.star + ' • ' + t.dur)
                     : (t.star + ' • ' + t.genre);
           b.innerHTML = cardHTML(key, small, mode === 'rank' ? i + 1 : 0);
-          el.appendChild(b);
+          (frag || el).appendChild(b);
         });
+        if (frag) el.appendChild(frag);
       }
 
       var currentProvider = null;
@@ -4110,6 +4157,19 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         for (var i = 0; i < keys.length; i++){ var _t = TITLES[keys[i]]; s += keys[i] + '|' + ((_t && _t.title) || '') + '|' + ((_t && _t.poster) || '') + ';'; }
         return s;
       }
+      /* (combined fix) Boot fan-out (buildLibrary / buildCW /
+         buildDownloads) runs once, after the first feed paint, instead
+         of racing it. Set pending in rebuildCatalogInner; consumed at
+         the end of renderFeedInto (first paint) via a 0 ms timeout, or
+         by the 5 s safety timer when no feed ever paints. */
+      var ZP_BOOT_FANOUT_PENDING = false;
+      function runBootFanOut(){
+        if (!ZP_BOOT_FANOUT_PENDING) return;
+        ZP_BOOT_FANOUT_PENDING = false;
+        try{ buildLibrary(); }catch(e){}
+        try{ buildCW(); }catch(e){}
+        try{ buildDownloads(); }catch(e){}
+      }
       function renderFeedInto(p, feed){
         var keys = [], trending = [], series = [], movies = [];
         var mainUrl = (feed.provider && feed.provider.mainUrl) || p.url;
@@ -4211,6 +4271,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            boot-created shells (empty poster) pick them up. */
         if (typeof buildCW === 'function') buildCW();
         scheduleHomeEnrichment(); /* (v1.0.24 D ITEM 1) visible blank cards only */
+        /* (combined fix) First paint done — run the deferred boot fan-out. */
+        if (typeof ZP_BOOT_FANOUT_PENDING !== 'undefined' && ZP_BOOT_FANOUT_PENDING && typeof runBootFanOut === 'function') setTimeout(runBootFanOut, 0);
       }
       var feedToken = 0;
       function skelCards(n){
@@ -4776,6 +4838,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             if (cur === 'watching') return;
             await engineCall('librarySet', { id: libId, status: 'watching' });
             if (typeof LIBRARY !== 'undefined') LIBRARY['lib-' + libId] = 'watching';
+            /* (combined fix) P5: the card's data-status in the Library
+               grid is stale until a rebuild — refresh so the tab is
+               right when the user opens Library. */
+            if (typeof refreshLibrary === 'function') refreshLibrary();
           } else {
             var d = await engineCall('librarySet', { url: t.url || '', providerName: t.prov || '', status: 'watching', title: t.title, type: t.type || 'movie', poster: t.poster || '', year: t.year || '', syn: t.syn || '' });
             if (d && d.status && typeof buildLibrary === 'function') await buildLibrary();
@@ -4800,6 +4866,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
             await engineCall('librarySet', { id: libId, status: 'remove' });
             if (typeof LIB_IDS !== 'undefined') delete LIB_IDS[ent.key];
             if (typeof LIBRARY !== 'undefined') delete LIBRARY['lib-' + libId];
+            /* (combined fix) P5: refresh so the removed card leaves the grid. */
+            if (typeof refreshLibrary === 'function') refreshLibrary();
             toast('Library থেকে সরানো হয়েছে');
           } else if (libId){
             var m = await engineCall('librarySet', { id: libId, status: 'plantowatch' });
@@ -5253,7 +5321,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
            server's stale value. */
         setTimeout(function(){ if (typeof refreshPlayerTracks === 'function') refreshPlayerTracks(); }, 600);
       }
-      function onEnginePlayerEnded(){
+      async function onEnginePlayerEnded(){
         hideBuffer();
         setPlaying(false);
         /* (v1.0.21 ITEM 8) Finished marker, not a wipe: the old
@@ -5273,9 +5341,57 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (typeof buildCW === 'function') buildCW();
         /* (v1.0.16 P11-03) Playback-end "completed" uses the entry id from
            the play path (curTitleId), never a bare-title lookup — two
-           same-title movies must not mark each other completed. */
+           same-title movies must not mark each other completed.
+           (combined fix) The write is now awaited and its failure is
+           surfaced (never swallowed), the grid is refreshed, and the
+           effective id the bridge returns is stored. Series guard:
+           finishing ONE episode must NOT mark a whole series completed
+           — only a movie, or the LAST episode of a series (curEpKey
+           'E<n>' vs the highest .episode in the details episode list;
+           when the playing title itself has no list, a feed entry with
+           the same url+provider is consulted). With no episode list the
+           finish is not provable, so nothing is marked — the user can
+           still complete it via long-press Mark as watched. */
         var libId = (typeof LIB_IDS !== 'undefined' && curTitleId) ? LIB_IDS[curTitleId] : null;
-        if (libId) engineCall('librarySet', { id: libId, status: 'completed' }).catch(function(){});
+        if (libId){
+          var _ct = (typeof curTitleId !== 'undefined' && curTitleId) ? TITLES[curTitleId] : null;
+          var _isSeries = !!(_ct && _ct.type === 'series');
+          var _mayComplete = !_isSeries;
+          if (_isSeries){
+            var _eps = (_ct.episodes || []);
+            if (!_eps.length && _ct && _ct.url){
+              for (var _ek in TITLES){
+                var _tk = TITLES[_ek];
+                if (_tk && _tk.url === _ct.url && (_tk.prov || '') === (_ct.prov || '') && _tk.episodes && _tk.episodes.length){ _eps = _tk.episodes; break; }
+              }
+            }
+            var _last = 0;
+            for (var _ei = 0; _ei < _eps.length; _ei++){
+              var _epn = (_eps[_ei] && _eps[_ei].episode != null && _eps[_ei].episode !== '') ? (parseInt(_eps[_ei].episode, 10) || 0) : 0;
+              if (_epn > _last) _last = _epn;
+            }
+            var _curEpNum = 0;
+            if (typeof curEpKey === 'string' && curEpKey.charAt(0) === 'E') _curEpNum = parseInt(curEpKey.slice(1), 10) || 0;
+            _mayComplete = _last > 0 && _curEpNum > 0 && _curEpNum >= _last;
+          }
+          if (_mayComplete){
+            try {
+              var _m = await engineCall('librarySet', { id: libId, status: 'completed' });
+              if (!_m || !_m.status){
+                /* By-id write missed (stale/unknown id — the old silent
+                   loss): fall back to the content-keyed write. */
+                if (_ct && _ct.url) _m = await engineCall('librarySet', { url: _ct.url || '', providerName: _ct.prov || '', status: 'completed', title: _ct.title, type: _ct.type || 'movie', poster: _ct.poster || '', year: _ct.year || '', syn: _ct.syn || '' });
+              }
+              if (_m && _m.status){
+                if (_m.id && typeof LIB_IDS !== 'undefined' && curTitleId) LIB_IDS[curTitleId] = _m.id;
+                if (typeof LIBRARY !== 'undefined') LIBRARY['lib-' + (_m.id || libId)] = 'completed';
+                if (typeof refreshLibrary === 'function') refreshLibrary();
+              } else {
+                toast('Library-তে Completed হিসেবে যোগ করা যায়নি');
+              }
+            } catch (e){ toast(engineErrText(e)); }
+          }
+        }
         /* Up-Next / autoplay: the 600ms ticker picks it up from cur >= TOTAL */
       }
       function onEngineDownload(name, d){
@@ -6370,6 +6486,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       var HEALED_ENRICH_RETRY_COOLDOWN_MS = 30000;
       var HEALED_ENRICH_FAILED_AT = {};
       var HEALED_ENRICH_TIMER = null;
+      var HEALED_ENRICH_RETRY_TIMER = null; /* (combined fix) one delayed re-run at cooldown expiry — see scheduleEnrichCooldownRetry */
       var HEALED_ENRICH_FIRST_DONE = false;
       function scheduleHomeEnrichment(){
         /* (v1.0.29 ITEM 3a) First section paint enriches at once: the 400 ms
@@ -6382,6 +6499,48 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         }
         if (HEALED_ENRICH_TIMER) return;
         HEALED_ENRICH_TIMER = setTimeout(function(){ HEALED_ENRICH_TIMER = null; enrichVisibleHomeCards(); }, 400);
+      }
+      /* (combined fix) Post-login / visibility re-trigger — CONTRACT with
+         MainActivity (showComposeHomeFromAccount): re-runs
+         scheduleHomeEnrichment() when the Home screen is visible. Safe
+         no-op otherwise: Home not on screen, WebView hidden, or a pass
+         already queued/running (the 400 ms timer and the
+         ATTEMPTED+INFLIGHT guards dedup). This repairs the 5A/5B stall
+         where the first pass was consumed while the WebView was GONE
+         under the login overlay and nothing re-triggered it after login.
+         Also called from go('home'). */
+      window.zpRetriggerHomeEnrichment = function(){
+        try{
+          if (typeof homeScreenOn === 'function' && !homeScreenOn()) return;
+          if (typeof scheduleHomeEnrichment === 'function') scheduleHomeEnrichment();
+        }catch(e){}
+      };
+      /* (combined fix) One delayed re-run at cooldown expiry: when a pass
+         ends with every blank visible card parked in the 30 s retry
+         cooldown, nothing re-triggers until the next scroll. If blank
+         visible cards remain that are only waiting out the cooldown,
+         schedule ONE retry when the longest remaining cooldown expires
+         (+1 s). Single timer at a time; cleared when a real pass starts. */
+      function scheduleEnrichCooldownRetry(ids){
+        try{
+          if (HEALED_ENRICH_RETRY_TIMER) return;
+          if (!homeScreenOn()) return;
+          var now = Date.now(), wait = 0, any = false;
+          for (var i = 0; i < ids.length; i++){
+            var t = TITLES[ids[i]];
+            if (!t || !t.engine || !t.url) continue;
+            if (t.title && t.title.trim()) continue;
+            if (healedFor(t.prov, t.url)) continue;
+            var fa = HEALED_ENRICH_FAILED_AT[ids[i]];
+            if (fa && (now - fa < HEALED_ENRICH_RETRY_COOLDOWN_MS)){
+              any = true;
+              var rem = HEALED_ENRICH_RETRY_COOLDOWN_MS - (now - fa);
+              if (rem > wait) wait = rem;
+            }
+          }
+          if (!any) return;
+          HEALED_ENRICH_RETRY_TIMER = setTimeout(function(){ HEALED_ENRICH_RETRY_TIMER = null; scheduleHomeEnrichment(); }, wait + 1000);
+        }catch(e){}
       }
       function homeScreenOn(){
         try{
@@ -6513,7 +6672,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           if (t2.tag !== 'ANIME' && t2.tag !== 'MOVIE') continue;
           todo.push(id2);
         }
-        if (!todo.length) return;
+        if (!todo.length){ if (typeof scheduleEnrichCooldownRetry === 'function') scheduleEnrichCooldownRetry(ids); return; }
+        /* A real pass is starting: the delayed cooldown retry is redundant. */
+        if (typeof HEALED_ENRICH_RETRY_TIMER !== 'undefined' && HEALED_ENRICH_RETRY_TIMER){ clearTimeout(HEALED_ENRICH_RETRY_TIMER); HEALED_ENRICH_RETRY_TIMER = null; }
         var next = 0;
         function pump(){
           while (Object.keys(HEALED_ENRICH_INFLIGHT).length < HEALED_ENRICH_MAX_CONC && next < todo.length){
@@ -6565,8 +6726,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
              waiting for a scroll/section event. enrichVisibleHomeCards()
              returns at once when nothing is left to do, and cards that
              failed/answered empty are inside the 30 s retry cooldown, so
-             this cannot spin. */
-          if (!Object.keys(HEALED_ENRICH_INFLIGHT).length && next >= todo.length) enrichVisibleHomeCards();
+             this cannot spin. (combined fix) Yield between chained passes:
+             the next pass starts on a fresh macrotask, so taps get a
+             scheduling window during long enrichment runs. */
+          if (!Object.keys(HEALED_ENRICH_INFLIGHT).length && next >= todo.length) setTimeout(enrichVisibleHomeCards, 0);
         }
         pump();
       }
@@ -7042,6 +7205,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       function buildSearchGrid(){
         var grid = document.getElementById('search-grid');
         grid.innerHTML = '';
+        /* (combined fix) Fragment batching (see fillRail): one attach. */
+        var _sgFrag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
         Object.keys(TITLES).forEach(function(k){
           var t = TITLES[k];
           var b = document.createElement('button'); b.className = 'card';
@@ -7049,8 +7214,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           b.setAttribute('data-name', (t.title + ' ' + (t.prov || '')).toLowerCase());
           b.setAttribute('data-genres', (t.genre || '').toLowerCase());
           b.innerHTML = cardHTML(k, t.star + ' • ' + logoHTML(t.parent || t.prov, 'xs') + ' ' + t.prov, 0);
-          grid.appendChild(b);
+          (_sgFrag || grid).appendChild(b);
         });
+        if (_sgFrag) grid.appendChild(_sgFrag);
         applySearch();
         renderPopSearches();
       }
@@ -7167,6 +7333,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         for (var i=0;i<labels.length;i++) labels[i].textContent = p.name;
         var g = document.getElementById('psearch-grid');
         g.innerHTML = '';
+        /* (combined fix) Same fragment batching as fillRail: one attach
+           instead of one live-DOM append per card. */
+        var _psFrag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
         providerKeys(currentProvider).forEach(function(k){
           var t = TITLES[k];
           /* (v1.0.3) A missing title must never kill the feed (INVESTIGATION-3). */
@@ -7174,8 +7343,9 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           var b = document.createElement('button'); b.className = 'card';
           b.setAttribute('data-open', k); b.setAttribute('data-name', t.title.toLowerCase());
           b.innerHTML = cardHTML(k, t.star + ' • ' + logoHTML(t.parent || t.prov, 'xs') + ' ' + t.prov, 0);
-          g.appendChild(b);
+          (_psFrag || g).appendChild(b);
         });
+        if (_psFrag) g.appendChild(_psFrag);
         applyPSearch();
         try{ console.log('[perf] psearch provider=' + currentProvider + ' renderMs=' + (Date.now() - _psT0)); }catch(e){}
       }
@@ -7218,6 +7388,8 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
       var LIB_IDS = {}; /* (v1.0.16 P11-03) TITLES key -> native bookmark id (content-keyed, never bare title) */
       async function buildLibrary(){
         libGrid.innerHTML = '';
+        /* (combined fix) Fragment batching (see fillRail): one attach. */
+        var _libFrag = (typeof document.createDocumentFragment === 'function') ? document.createDocumentFragment() : null;
         LIBRARY = {}; LIB_IDS = {};
         var items = [];
         try { var d = await engineCall('library', {}); items = (d && d.items) || []; } catch (e) { items = []; }
@@ -7249,18 +7421,46 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
               if (!(TITLES[key].title && TITLES[key].title.trim()) && _lh.t) TITLES[key].title = _lh.t;
             }
           }
+          /* (combined fix) Progress-aware effective status — the tab rules:
+             Watching = status 'watching' AND unfinished progress (partial,
+             not finished); a 'watching' row with zero progress is play
+             intent only, not a watched title, so it shows under All only
+             (effective 'added'). A finished progress marker (pos >= dur -
+             30, the same rule progressSet/cwEntries use) reconciles a
+             'watching' row to Completed. Series are exempt from the
+             finished reconciliation: the payload's progress is the
+             FURTHEST episode's, so one finished episode must not complete
+             the series — series completion comes only from the guarded
+             playback-end write / Mark as watched. 'added' shows in no tab
+             until it gains progress/status. The payload carries
+             progressSec + durationSec (base ZaynLibrary.library), so no
+             extra progressAll join is needed. LIBRARY keeps the raw
+             stored status; only the card's data-status is effective. */
+          var _progSec = it.progressSec || 0, _durSec = it.durationSec || 0;
+          var _finished = _progSec > 0 && _durSec > 0 && _progSec >= _durSec - 30;
+          var _isSeries = (it.type === 'series');
+          var _eff = it.status;
+          if (_finished && !_isSeries && (it.status === 'watching' || it.status === 'completed')) _eff = 'completed';
+          else if (it.status === 'watching' && !_progSec) _eff = 'added';
           var b = document.createElement('button'); b.className = 'card';
-          b.setAttribute('data-open', key); b.setAttribute('data-status', it.status);
+          b.setAttribute('data-open', key); b.setAttribute('data-status', _eff);
           var progTxt = '';
           if (it.progressSec > 0){
             progTxt = Math.round(it.progressSec / 60) + 'm watched' + (it.progressEp ? ' • ' + it.progressEp : '');
           }
           b.innerHTML = cardHTML(key, progTxt, 0);
-          libGrid.appendChild(b);
+          (_libFrag || libGrid).appendChild(b);
         });
+        if (_libFrag) libGrid.appendChild(_libFrag);
         filterLibrary(libFilter);
         if (typeof syncMylistButtons === 'function') syncMylistButtons();
-        buildHistory();
+      }
+      /* (combined fix) P5 — one refresh entry for the Library grid, called
+         from every mutation site and on entering Library, so tabs never
+         go stale. buildLibrary() re-reads the native store and re-applies
+         the active tab filter. */
+      function refreshLibrary(){
+        try{ if (typeof buildLibrary === 'function') buildLibrary(); }catch(e){}
       }
       /* (v1.0.16 P11-07) Watch History: what was PLAYED, driven by
          progress (not by library membership) — a title appears here even
@@ -9857,7 +10057,13 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           b.innerHTML = logoHTML(p.parent || p.name, 'sm') + '<span>' + p.name + '</span>' + ((ST.health && ST.health[key] === 'bad') ? '<span class="tab-bad" title="Health check failed">⚠</span>' : '');
           row.appendChild(b);
         });
-        buildSearchGrid(); buildLibrary(); buildCW(); buildDownloads();
+        buildSearchGrid();
+        /* (combined fix) Boot fan-out deferred until after the first feed
+           paint (see runBootFanOut); the 5 s timer covers a feed that
+           never paints. buildSearchGrid stays inline: it is synchronous
+           and cheap on cold boot (TITLES empty). */
+        ZP_BOOT_FANOUT_PENDING = true;
+        setTimeout(function(){ if (typeof ZP_BOOT_FANOUT_PENDING !== 'undefined' && ZP_BOOT_FANOUT_PENDING && typeof runBootFanOut === 'function') runBootFanOut(); }, 5000);
         if (!Object.keys(PROVIDERS).length){
           currentProvider = null;
           showHomeEmpty();
@@ -10344,13 +10550,21 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
           { id: 'remove', label: 'Remove', danger: true }
         ];
         var inLib = !!(typeof LIB_IDS !== 'undefined' && key && LIB_IDS[key]);
-        return [
+        var _items = [
           { id: 'details', label: 'Go to details' },
           { id: 'play', label: 'Play' },
           { id: 'manual', label: 'Play manually' },
           { id: 'library', label: inLib ? 'Remove from library' : 'Add to library' },
           { id: 'watched', label: 'Mark as watched' }
         ];
+        /* (combined fix) P6 — status picker: On-Hold / Dropped had tabs but
+           no UI path ever wrote those statuses. Offer them here (only for
+           a title already in the library). */
+        if (inLib){
+          _items.push({ id: 'status-onhold', label: 'Set On-Hold' });
+          _items.push({ id: 'status-dropped', label: 'Set as Dropped' });
+        }
+        return _items;
       }
       function openLpMenu(ctx, item){
         lpMenuItem = item;
@@ -10456,7 +10670,7 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (typeof buildHistory === 'function') buildHistory();
         toast('Continue Watching থেকে সরানো হয়েছে');
       }
-      /* (v1.0.26 LP-LIB) Long-press menu library option: its OWN membership toggle, independent of the Plan to Watch toggle (toggleLibrary). Title NOT in the library -> add as plantowatch (same add path as toggleLibrary's add branch); title in the library under ANY status (watching/completed/plantowatch/onhold/dropped) -> REMOVE the entry entirely via the pre-item-3 remove call (librarySet by id, status 'remove') — never move it to plantowatch. The remove call and the local LIB_IDS/LIBRARY deletions mirror toggleLibrary's old remove branch exactly. The label in lpMenuItems already switches on membership, so it keeps working with this toggle. */
+      /* (v1.0.26 LP-LIB) Long-press menu library option: its OWN membership toggle, independent of the Plan to Watch toggle (toggleLibrary). Title NOT in the library -> add with the generic status 'added' (combined fix P4: only an explicit Plan-to-Watch mark writes 'plantowatch'); title in the library under ANY status (watching/completed/plantowatch/onhold/dropped/added) -> REMOVE the entry entirely via librarySet, status 'remove' — never move it to plantowatch. (combined fix, REMOVE BUG) Remove success is {status:null, id:<removed>} by the native contract, so success is judged by the returned id, not by status; a by-id remove that returns no id falls back to the content-keyed delete (url+provider). The grid is always refreshed afterwards, so a failed delete honestly re-shows the card instead of silently leaving it. */
       async function toggleLibraryMembership(it){
         var key = (it && it.key) || '';
         var t = (key && TITLES[key]) || null;
@@ -10464,18 +10678,54 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         var libId = (typeof LIB_IDS !== 'undefined' && key) ? LIB_IDS[key] : null;
         try {
           if (libId){
-            await engineCall('librarySet', { id: libId, status: 'remove' });
+            var _rm = null;
+            try { _rm = await engineCall('librarySet', { id: libId, status: 'remove' }); } catch (_re) { _rm = null; }
+            if (!_rm || !_rm.id){
+              /* By-id remove returned no id (unknown id / blank-url
+                 failure): fall back to the content-keyed delete. */
+              try { _rm = await engineCall('librarySet', { url: t.url || '', providerName: t.prov || '', status: 'remove', title: t.title, type: t.type || 'movie', poster: t.poster || '', year: t.year || '', syn: t.syn || '' }); } catch (_re2) { _rm = null; }
+            }
             if (typeof LIB_IDS !== 'undefined') delete LIB_IDS[key];
             if (typeof LIBRARY !== 'undefined') delete LIBRARY['lib-' + libId];
-            toast('Library থেকে সরানো হয়েছে');
+            if (typeof refreshLibrary === 'function') refreshLibrary();
+            if (_rm && _rm.id) toast('Library থেকে সরানো হয়েছে');
+            else toast('Library থেকে সরানো যায়নি');
           } else {
-            var d = await engineCall('librarySet', { url: t.url || '', providerName: t.prov || '', status: 'plantowatch', title: t.title, type: t.type || 'movie', poster: t.poster || '', year: t.year || '', syn: t.syn || '' });
+            var d = await engineCall('librarySet', { url: t.url || '', providerName: t.prov || '', status: 'added', title: t.title, type: t.type || 'movie', poster: t.poster || '', year: t.year || '', syn: t.syn || '' });
             if (d && d.status){
+              if (d.id && typeof LIB_IDS !== 'undefined') LIB_IDS[key] = d.id;
               await buildLibrary();
-              toast('Plan to Watch-এ যোগ হয়েছে ✓');
+              toast('Library-তে যোগ হয়েছে ✓');
             } else {
               toast('Library-তে যোগ করা যায়নি');
             }
+          }
+        } catch (e){ toast(engineErrText(e)); }
+        syncMylistButtons();
+      }
+      /* (combined fix) P6 — set an explicit library status (onhold /
+         dropped) from the long-press status picker. A by-id write that
+         misses falls back to the content-keyed write; the effective id
+         the bridge returns is stored, and the grid is refreshed so the
+         tab updates. */
+      async function setLibraryStatus(it, status){
+        var key = (it && it.key) || '';
+        var t = (key && TITLES[key]) || null;
+        if (!t) return;
+        var libId = (typeof LIB_IDS !== 'undefined' && key) ? LIB_IDS[key] : null;
+        try {
+          var d = null;
+          if (libId) d = await engineCall('librarySet', { id: libId, status: status });
+          if (!d || !d.status){
+            d = await engineCall('librarySet', { url: t.url || '', providerName: t.prov || '', status: status, title: t.title, type: t.type || 'movie', poster: t.poster || '', year: t.year || '', syn: t.syn || '' });
+          }
+          if (d && d.status){
+            if (d.id && typeof LIB_IDS !== 'undefined') LIB_IDS[key] = d.id;
+            if (typeof LIBRARY !== 'undefined') LIBRARY['lib-' + (d.id || libId)] = d.status;
+            if (typeof refreshLibrary === 'function') refreshLibrary();
+            toast(status === 'onhold' ? 'On-Hold-এ রাখা হয়েছে ✓' : 'Dropped-এ রাখা হয়েছে ✓');
+          } else {
+            toast('Library-তে যোগ করা যায়নি');
           }
         } catch (e){ toast(engineErrText(e)); }
         syncMylistButtons();
@@ -10506,6 +10756,10 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
         if (optId === 'watched'){
           if (it.ctx === 'cw') markWatchedCW(it);
           else markWatchedGeneral(it);
+          return;
+        }
+        if (optId === 'status-onhold' || optId === 'status-dropped'){
+          setLibraryStatus(it, optId === 'status-onhold' ? 'onhold' : 'dropped');
           return;
         }
         if (optId === 'remove'){ lpRemoveCW(it); return; }
