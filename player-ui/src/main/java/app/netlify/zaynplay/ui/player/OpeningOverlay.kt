@@ -34,22 +34,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.PosterImage
 
 /**
  * (Phase 5B native Player) The loading ("Starting stream") overlay,
  * ported from Nuvio's OpeningOverlay.kt. The literal "Starting stream…"
  * is Nuvio's string resource player_loading_starting
  * (strings.xml:1758) — PlayerStrings.LOADING_STARTING. Adaptations:
- * artwork/logo used Coil AsyncImage in Nuvio; :player-ui fetches no
- * images, so the title text is always shown (same pulse/fade, same
- * layout, same 700 ms fade-in + 400 ms delay, same 2 s pulse).
+ * artwork/logo used Coil AsyncImage in Nuvio; this host has no Coil,
+ * so the artwork is drawn with :home-ui's PosterImage instead — the
+ * codebase's proven poster loader (OkHttp + BitmapFactory, disk +
+ * memory cache; the poster is usually already cached from
+ * Details/Home, so it appears at once). Title text is always shown
+ * on top of the photo (same pulse/fade, same layout, same 700 ms
+ * fade-in + 400 ms delay, same 2 s pulse).
  * LocalVerticalBarPadding is gone (24.dp padding instead).
+ * (v2.1.23) Reference layout ('The Narmada Story' loading screen):
+ * content poster FULL-BLEED + dark scrim, title big and centred,
+ * loading message small and centred directly below the title, back
+ * arrow top-right in a dark circle, NO watermark on loading.
  */
 @Composable
 internal fun OpeningOverlay(
@@ -83,6 +93,27 @@ internal fun OpeningOverlay(
             .fillMaxSize()
             .background(Color.Black),
     ) {
+        // (v2.1.23) Content poster FULL-BLEED behind everything
+        // (reference layout): the artwork URL arrives via
+        // runtime.artworkUrl, set at play start before loading
+        // (MainActivity.enterNativePlayer → setMetadata, poster from
+        // the play params). Cover-crop fills the whole screen; the
+        // dark scrim keeps the white title/message readable. Null or
+        // blank artwork → plain black background, as before.
+        if (!artwork.isNullOrBlank()) {
+            PosterImage(
+                url = artwork,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f)),
+            )
+        }
+
         val titleFontSize = if (maxWidth < 600.dp) 30.sp else 42.sp
 
         PlayerBackButton(
