@@ -511,7 +511,7 @@ class MainActivity : AppCompatActivity() {
             // here (sign-out / expiry already cleared the session).
             @JavascriptInterface
             fun showNativeLogin() {
-                runOnUiThread { showNativeLogin() }
+                runOnUiThread { this@MainActivity.showNativeLogin() }
             }
 
             @JavascriptInterface
