@@ -82,7 +82,7 @@ import kotlinx.coroutines.withContext
  * spatial scorer. (Stabilization: update banner + avatar photo added.)
  */
 
-private data class HomePalette(
+data class HomePalette(
     val bg: Color,
     val panel: Color,
     val panel2: Color,
