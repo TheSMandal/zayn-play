@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -207,12 +208,17 @@ fun BrowseGrid(
     }
 }
 
-/** `.set-head` pattern: back chevron + title. */
+/** `.set-head` pattern: back chevron + title.
+ * (v2.1.23) `statusBarsPadding()`: ListScreen puts this header first
+ * in a full-size Column at y=0 under the edge-to-edge status bar, so
+ * the bare 10px vertical padding put the chevron/title inside the
+ * status-bar area. The 14/10px padding itself is unchanged. */
 @Composable
 fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .statusBarsPadding()
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
