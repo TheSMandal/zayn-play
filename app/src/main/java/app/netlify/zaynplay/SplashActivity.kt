@@ -14,6 +14,7 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.appcompat.app.AppCompatActivity
 import app.netlify.zaynplay.engine.ZaynCrashHandler
+import app.netlify.zaynplay.engine.ZaynCrashTracer
 
 /**
  * Splash #13 "Bokeh Nights" (native). Shows on cold start, then opens the
@@ -43,6 +44,10 @@ class SplashActivity : AppCompatActivity() {
         // (v1.0.28 item 8) Fatal-only crash handler: earliest app
         // entry point (also installed from MainActivity.onCreate).
         ZaynCrashHandler.install(this)
+        // (DIAGNOSTIC diag/crash-tracer) Immediately after the handler,
+        // so the tracer wraps it: tracer writes Downloads first, then
+        // chains to the handler.
+        ZaynCrashTracer.install(this)
         // Same form-factor rule as MainActivity (v2.1.14): TV opens in
         // fixed landscape, tablet follows the sensor through all four
         // orientations, phone stays portrait.
