@@ -3,8 +3,12 @@ package app.netlify.zaynplay.ui.account
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,11 +23,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.PosterImage
 
 /**
  * (Phase 3) Downloads, Backup, Restore, Updater screens.
@@ -37,6 +45,23 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+    // (v2.1.22) Smoky Noir — preview phone 6 'Downloads'. Exact
+    // preview structure: page title 22px/800 + subtitle 'Watch
+    // offline, anytime' 13px muted (`.pg-h` / `.pg-sub`, NO
+    // AccountHeader — the preview has no back bar; system Back still
+    // pops to Home), rows as `.dlrow` glass cards (radius 16px,
+    // padding 12px, gap 12px) with a 56x84 poster thumb (radius 10px),
+    // title 15px bold, status 12.5px muted, and the '✓ Downloaded'
+    // badge (11px/700 #4ade80, 1px #4ade80 border, 99px radius, 3/8px
+    // padding) on done rows. The storage / orphan / empty cards and
+    // the row action buttons (Open / Pause / Resume / Cancel / Retry /
+    // Delete / Re-download) are functional additions the preview mock
+    // does not show — kept working, listed in REPORT.md. Dark mode
+    // renders the preview's exact tokens + ember mesh; light mode
+    // keeps the standard light palette.
+    val dark = isSmokyDark()
+    val tokens = if (dark) smokyDarkTokens() else null
+    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
     val state = vm.uiState.value
     val dl = state.downloads
     // Live progress: 2 s poll while visible (audit U-19 — no event
@@ -45,91 +70,138 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
         vm.startDownloadsPolling()
         onDispose { vm.stopDownloadsPolling() }
     }
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        AccountHeader(pal, "Downloads", onBack, onHome = { vm.goHome() })
-        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).accountContentWidth(vm.formFactor)) {
-            AccountCard(pal) {
-                Column {
-                    Text("Storage", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Free: ${AccountStrings.formatBytes(dl.freeBytes)}  •  Used: ${AccountStrings.formatBytes(dl.usedBytes)}  •  Total: ${AccountStrings.formatBytes(dl.totalBytes)}",
-                        color = pal.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp),
-                    )
-                    if (dl.path.isNotBlank()) {
-                        Text(dl.path, color = pal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                    }
-                    Text(
-                        "Downloads are stored in the app's own folder, not shared Downloads (audit §8.1).",
-                        color = pal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-            }
-            if (dl.orphans.isNotEmpty()) {
-                AccountCard(pal) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (dark) SmokyMeshBackground(tokens!!)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .accountContentWidth(vm.formFactor)
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    "Downloads",
+                    color = spal.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+                )
+                Text(
+                    "Watch offline, anytime",
+                    color = spal.muted, fontSize = 13.sp,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp),
+                )
+                AccountCard(spal) {
                     Column {
-                        Text("${dl.orphans.size} orphan file(s) — files with no download row.", color = pal.text, fontSize = 15.sp)
-                        Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(pal, "Delete orphan files") { vm.deleteOrphans() }
-                    }
-                }
-            }
-            if (dl.items.isEmpty() && !dl.loading) {
-                AccountCard(pal) {
-                    Text("No downloads yet.", color = pal.muted, fontSize = 15.sp)
-                }
-            }
-            dl.items.forEach { row ->
-                AccountCard(pal) {
-                    Column {
-                        Text(row.title.ifBlank { "Untitled" }, color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text("Storage", color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "${AccountStrings.downloadStateText(row.status, row.fileMissing)} • ${row.progressPct}% • " +
-                                "${AccountStrings.formatBytes(row.downloadedBytes)} / ${if (row.totalBytes > 0) AccountStrings.formatBytes(row.totalBytes) else "—"} • ${row.providerName}",
-                            color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp),
+                            "Free: ${AccountStrings.formatBytes(dl.freeBytes)}  •  Used: ${AccountStrings.formatBytes(dl.usedBytes)}  •  Total: ${AccountStrings.formatBytes(dl.totalBytes)}",
+                            color = spal.muted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp),
                         )
-                        if (row.status == "failed" && row.error.isNotBlank()) {
-                            Text("Error: ${row.error}", color = pal.danger, fontSize = 13.sp)
+                        if (dl.path.isNotBlank()) {
+                            Text(dl.path, color = spal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row {
-                            when {
-                                row.fileMissing -> {
-                                    TextButton(onClick = { vm.redownload(row) }) { Text("Re-download", color = pal.accentText) }
+                        Text(
+                            "Downloads are stored in the app's own folder, not shared Downloads (audit §8.1).",
+                            color = spal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                if (dl.orphans.isNotEmpty()) {
+                    AccountCard(spal) {
+                        Column {
+                            Text("${dl.orphans.size} orphan file(s) — files with no download row.", color = spal.text, fontSize = 15.sp)
+                            Spacer(Modifier.height(8.dp))
+                            AccountSecondaryButton(spal, "Delete orphan files") { vm.deleteOrphans() }
+                        }
+                    }
+                }
+                if (dl.items.isEmpty() && !dl.loading) {
+                    AccountCard(spal) {
+                        Text("No downloads yet.", color = spal.muted, fontSize = 15.sp)
+                    }
+                }
+                dl.items.forEach { row ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = 5.dp)
+                            .background(spal.card, RoundedCornerShape(16.dp))
+                            .border(1.dp, spal.border, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PosterImage(
+                                    url = row.poster,
+                                    contentDescription = row.title.ifBlank { "Poster" },
+                                    modifier = Modifier.size(width = 56.dp, height = 84.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(row.title.ifBlank { "Untitled" }, color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${AccountStrings.downloadStateText(row.status, row.fileMissing)} • ${row.progressPct}% • " +
+                                            "${AccountStrings.formatBytes(row.downloadedBytes)} / ${if (row.totalBytes > 0) AccountStrings.formatBytes(row.totalBytes) else "—"} • ${row.providerName}",
+                                        color = spal.muted, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                    if (row.status == "failed" && row.error.isNotBlank()) {
+                                        Text("Error: ${row.error}", color = spal.danger, fontSize = 13.sp)
+                                    }
                                 }
-                                row.status == "done" -> {
-                                    TextButton(onClick = { vm.openDownload(row.id) }) { Text("Open", color = pal.accentText) }
-                                }
-                                row.status == "downloading" -> {
-                                    TextButton(onClick = { vm.downloadControl(row.id, "pause") }) { Text("Pause", color = pal.accentText) }
-                                    TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = pal.danger) }
-                                }
-                                row.status == "queued" -> {
-                                    TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = pal.danger) }
-                                }
-                                row.status == "paused" -> {
-                                    TextButton(onClick = { vm.downloadControl(row.id, "resume") }) { Text("Resume", color = pal.accentText) }
-                                    TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = pal.danger) }
-                                }
-                                row.status == "failed" -> {
-                                    TextButton(onClick = { vm.downloadControl(row.id, "retry") }) { Text("Retry", color = pal.accentText) }
-                                    TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = pal.danger) }
+                                if (row.status == "done" && !row.fileMissing) {
+                                    val green = if (dark) tokens!!.green else spal.green
+                                    Text(
+                                        "✓ Downloaded",
+                                        color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .border(1.dp, green, RoundedCornerShape(99.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
                                 }
                             }
-                            TextButton(onClick = { vm.downloadControl(row.id, "delete") }) { Text("Delete", color = pal.danger) }
+                            Row {
+                                when {
+                                    row.fileMissing -> {
+                                        TextButton(onClick = { vm.redownload(row) }) { Text("Re-download", color = spal.accentText) }
+                                    }
+                                    row.status == "done" -> {
+                                        TextButton(onClick = { vm.openDownload(row.id) }) { Text("Open", color = spal.accentText) }
+                                    }
+                                    row.status == "downloading" -> {
+                                        TextButton(onClick = { vm.downloadControl(row.id, "pause") }) { Text("Pause", color = spal.accentText) }
+                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                    }
+                                    row.status == "queued" -> {
+                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                    }
+                                    row.status == "paused" -> {
+                                        TextButton(onClick = { vm.downloadControl(row.id, "resume") }) { Text("Resume", color = spal.accentText) }
+                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                    }
+                                    row.status == "failed" -> {
+                                        TextButton(onClick = { vm.downloadControl(row.id, "retry") }) { Text("Retry", color = spal.accentText) }
+                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                    }
+                                }
+                                TextButton(onClick = { vm.downloadControl(row.id, "delete") }) { Text("Delete", color = spal.danger) }
+                            }
                         }
                     }
                 }
+                ErrorText(spal, dl.error)
             }
-            ErrorText(pal, dl.error)
+            SmokyDock(
+                active = "downloads",
+                onHome = { vm.goHome() },
+                onSearch = { vm.onNavigate(AccountNav.Go("search")) },
+                onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
+                onDownloads = {},
+                onSettings = { vm.navigateTo(AccountDestination.SettingsHub) },
+                muted = spal.muted,
+                glassCard = spal.card,
+                line = spal.border,
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+            )
         }
-        AccountDock(
-            pal, "downloads",
-            onHome = { vm.goHome() },
-            onSettings = { vm.navigateTo(AccountDestination.SettingsHub) },
-            onDownloads = {},
-            onLogin = { if (state.signedIn) vm.navigateTo(AccountDestination.Profile) else vm.navigateTo(AccountDestination.Login) },
-            signedIn = state.signedIn,
-        )
     }
 }
 
