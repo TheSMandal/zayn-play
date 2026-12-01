@@ -235,6 +235,11 @@ fun PosterImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    // (v2.1.23 Fix 8) Optional failure report: invoked once when the
+    // final load attempt (after the one retry) returns null, so a
+    // caller can fall back (e.g. CastFigure's initials tile).
+    // Default null — every existing caller is unaffected.
+    onError: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
@@ -249,6 +254,10 @@ fun PosterImage(
                 retryTick = 1
             } else {
                 bitmap = loaded
+                // (v2.1.23 Fix 8) Report the final failure (after the
+                // one retry) so callers can fall back — e.g. CastFigure
+                // shows the initials tile instead of the grey box.
+                if (loaded == null) onError?.invoke()
             }
         }
     }
