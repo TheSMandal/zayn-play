@@ -996,6 +996,36 @@ class BrowseViewModel(
         }
     }
 
+    /** (v2.1.22) Details Download: mirrors playDetails()' first-episode
+     * pre-seed (series) + AccountViewModel.redownload()'s params shape,
+     * calling the EXISTING engine `downloadStart` arm
+     * (ZaynEngine.kt:1041, resolveLinks honours the `dlQuality` setting
+     * and refuses DRM/torrent and < 100 MB free space). No new engine
+     * arm, no fake button. */
+    fun downloadDetails() {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val params = JSONObject()
+                    .put("title", item.title)
+                    .put("url", item.mainUrl.ifBlank { item.url })
+                    .put("type", item.type)
+                    .put("providerName", item.providerName)
+                    .put("poster", item.poster)
+                if (item.type == "series" && details.episodes.isNotEmpty()) {
+                    params.put("episodeData", details.episodes.first().data)
+                }
+                callData("downloadStart", params)
+                showToast(BrowseStrings.DOWNLOAD_STARTED)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message?.ifBlank { null } ?: BrowseStrings.DOWNLOAD_FAILED)
+            }
+        }
+    }
+
     fun playEpisode(ep: EpisodeRow) {
         val details = _uiState.value.details ?: return
         val epKey = if (ep.episode != null) "E${ep.episode}" else ""
