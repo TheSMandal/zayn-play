@@ -66,5 +66,20 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <!-- (Phase 5B native Player) Compose Player host: seventh child of
+         the FrameLayout, AFTER compose_providers, never reordering the
+         TextureView/WebView pair. GONE by default; shown only when the
+         composePlayer flag is on and the page reports the player stage
+         visible (bridge playerStage). The WebView stays mounted underneath
+         and keeps owning playback, Details/Search/Settings; the TextureView
+         video shows through the page's transparent stage hole and this
+         view draws Nuvio's controls above it. When the flag is off, nothing
+         here runs and the WebView player is exactly as today. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_player"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
 
 </FrameLayout>
