@@ -72,6 +72,10 @@ import app.netlify.zaynplay.ui.providers.ProvidersDestination
 import app.netlify.zaynplay.ui.providers.ProvidersNav
 import app.netlify.zaynplay.ui.providers.ProvidersUiHost
 import app.netlify.zaynplay.ui.providers.ProvidersViewModel
+import app.netlify.zaynplay.ui.player.PlayerEngine
+import app.netlify.zaynplay.ui.player.PlayerUiHost
+import app.netlify.zaynplay.ui.player.PlayerViewModel
+import app.netlify.zaynplay.ui.player.ZaynPictureInPictureManager
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
@@ -152,6 +156,18 @@ class MainActivity : AppCompatActivity() {
     private var composeProvidersEnabled = false
     private var composeProvidersDetourActive = false
     private var lastProvidersBackPress = 0L
+    // (Phase 5B native Player Controls) Compose Player host + state. Same
+    // pattern as Providers: the flag is read once in onCreate
+    // (useComposePlayer); the ViewModel exists only when the flag is on.
+    // The ComposeView stays GONE until onPlayerStageRect reports the
+    // stage visible; the TextureView still renders the video behind the
+    // page's transparent hole. Flag OFF = the WebView controls exactly
+    // as today (no CSS injection, no event routing).
+    private lateinit var composePlayerView: ComposeView
+    private var playerViewModel: PlayerViewModel? = null
+    private var composePlayerEnabled = false
+    private var playerPipManager: ZaynPictureInPictureManager? = null
+    private var nativePlayerCssInjected = false
     private var composeBrowseEnabled = false
     private var composeBrowseDetourActive = false
     private var lastBrowseBackPress = 0L
@@ -344,6 +360,7 @@ class MainActivity : AppCompatActivity() {
         composeBrowseEnabled = useComposeBrowse()
         composeAccountSettingsEnabled = useComposeAccountSettings()
         composeProvidersEnabled = useComposeProviders()
+        composePlayerEnabled = useComposePlayer()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -826,6 +843,11 @@ class MainActivity : AppCompatActivity() {
         // JS adds the case, the forwarded event is a no-op in the page;
         // the surface gate above already fixes the visible stale frame.
         val playerEventCallback: (String, JSONObject) -> Unit = { type, data ->
+            // (Phase 5B native Player) Route engine player events to the
+            // native Compose player when it is mounted. Posted to the UI
+            // thread: Compose state must only mutate on the main thread,
+            // and the player callback may arrive on a player thread.
+            runOnUiThread { playerViewModel?.onEngineEvent(type, data) }
             if (type == "playerFirstFrame") {
                 // (v1.0.20 P21-B3) First-frame timing: the engine logs
                 // request -> first frame for the current play session.
@@ -1164,8 +1186,57 @@ class MainActivity : AppCompatActivity() {
             ProvidersUiHost.attach(composeProvidersView, pvm)
         }
 
+        // (Phase 5B native Player Controls) Flag read BEFORE setContentView
+        // (see useComposePlayer); applied here, after zaynEngine exists.
+        // Providers shape: the ComposeView is mounted but stays GONE until
+        // onPlayerStageRect reports the stage visible. When off, nothing
+        // here runs and the WebView player is untouched.
+        if (composePlayerEnabled) {
+            val playerEngine = object : PlayerEngine {
+                override suspend fun call(method: String, params: JSONObject): JSONObject {
+                    return zaynEngine.call(method, params, null)
+                }
+            }
+            val plvm = ViewModelProvider(
+                this,
+                object : ViewModelProvider.Factory {
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        @Suppress("UNCHECKED_CAST")
+                        return PlayerViewModel(playerEngine) as T
+                    }
+                },
+            )[PlayerViewModel::class.java]
+            playerViewModel = plvm
+            composePlayerView = findViewById(R.id.compose_player)
+            composePlayerView.visibility = View.GONE
+            // Toolbar / opening-overlay Back re-dispatches through the
+            // normal Back path: the player branch pops panels first, then
+            // falls through to the page's goBack() (exitPlayerCleanup).
+            PlayerUiHost.attach(composePlayerView, plvm) {
+                onBackPressedDispatcher.onBackPressed()
+            }
+            playerPipManager = ZaynPictureInPictureManager(
+                activity = this,
+                scope = plvm.viewModelScope,
+                onTogglePlayback = { plvm.togglePlayback() },
+                onPausePlayback = { plvm.pausePlayback() },
+            )
+            playerPipManager?.register()
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (Phase 5B native Player) The native player sits on top of
+                // the WebView, so its Back goes first: pop a panel/modal,
+                // otherwise fall through to the page's goBack()
+                // (exitPlayerCleanup) below. The ComposeView is visible
+                // only while the stage is open.
+                if (composePlayerEnabled &&
+                    ::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE
+                ) {
+                    val plvm = playerViewModel
+                    if (plvm != null && plvm.popBack()) return
+                }
                 // (Phase 4 native Providers) On a Compose Providers screen
                 // the WebView is hidden, so its JS goBack() never sees the
                 // press — pop the Compose Providers back stack (clean pop,
@@ -1428,6 +1499,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // (Phase 5B native Player) Unregister the PiP RemoteAction receiver.
+        playerPipManager?.unregister()
         stopSystemVolumeObserver()
         // Engine bridge: drop in-flight calls and stop the IO scope.
         engineJobs.values.forEach { it.cancel() }
@@ -1626,6 +1699,10 @@ class MainActivity : AppCompatActivity() {
             val vh = rect.optDouble("vh", 0.0)
             if (!visible) {
                 playerSurface.visibility = View.GONE
+                // (Phase 5B native Player) Stage closed: hide the native
+                // controls and remove the runtime CSS that hides the
+                // page's own controls.
+                updateComposePlayerVisibility(false)
                 // The page repaints its own backgrounds; restore the
                 // WebView background so a transparent hole never shows the
                 // window behind the UI.
@@ -1680,6 +1757,10 @@ class MainActivity : AppCompatActivity() {
             // INVISIBLE, so the hole never opens onto the previous
             // title's last frame.
             playerSurface.visibility = surfaceTargetVisibility()
+            // (Phase 5B native Player) Stage open: show the native
+            // controls (flag on only) and hide the page's own controls
+            // with a runtime <style> so they are never visible-but-dead.
+            updateComposePlayerVisibility(true)
             // (v1.0.11 D4) Log probe start on EVERY stage-open, even when
             // the probe is already running from an earlier play: the old
             // code logged only on a texId change, so a running probe left
@@ -1730,6 +1811,121 @@ class MainActivity : AppCompatActivity() {
                     "surface=${surfaceState()} webViewBg=#%08X".format(lastWebViewBgColor),
             )
         }
+    }
+
+    /**
+     * (Phase 5B native Player) Show/hide the native Compose player with
+     * the stage rect. When showing, inject a runtime <style> that hides
+     * the page's own player controls (they would otherwise sit above the
+     * video but below the ComposeView — visible yet dead) and read the
+     * title metadata from the page DOM (the stage rect carries geometry
+     * only). When hiding, remove the style so the fallback is exactly
+     * as today. Flag OFF = no-op. The HTML file is untouched; the style
+     * element lives only in the live DOM.
+     */
+    private fun updateComposePlayerVisibility(visible: Boolean) {
+        if (!composePlayerEnabled) return
+        if (!::composePlayerView.isInitialized) return
+        val plvm = playerViewModel
+        if (visible) {
+            if (composePlayerView.visibility != View.VISIBLE) {
+                composePlayerView.visibility = View.VISIBLE
+                plvm?.onStageVisible()
+            }
+            if (!nativePlayerCssInjected) {
+                nativePlayerCssInjected = true
+                webView.evaluateJavascript(
+                    "(function(){var s=document.getElementById('zayn-native-player');" +
+                        "if(!s){s=document.createElement('style');s.id='zayn-native-player';" +
+                        "s.textContent='#scr-player .v-top,#scr-player .v-center,#scr-player .v-bottom,#scr-player .vshade,#scr-player .tap-zone,#scr-player .seek-pill,#scr-player .time-pill,#scr-player .rate-pill,#scr-player .gesture-pill,#scr-player .vol-rail,#scr-player .skip-intro,#scr-player .up-next,#scr-player .v-watermark,#scr-player #sub-overlay,#scr-player .p-err-banner,#srv-load-screen{display:none !important}';" +
+                        "document.head.appendChild(s);} return 'ok';})()",
+                    null,
+                )
+                readPlayerMetadata()
+            }
+        } else {
+            if (composePlayerView.visibility != View.GONE) {
+                composePlayerView.visibility = View.GONE
+            }
+            if (nativePlayerCssInjected) {
+                nativePlayerCssInjected = false
+                webView.evaluateJavascript(
+                    "(function(){var s=document.getElementById('zayn-native-player');if(s){s.remove();} return 'ok';})()",
+                    null,
+                )
+            }
+        }
+    }
+
+    /**
+     * (Phase 5B native Player) Read the player title metadata from the
+     * page DOM: #p-title is the title, #p-vsub is "Series • 2024" or
+     * "Movie • 2024" (plus " • source" while a source is playing —
+     * zaynplay-app.html:5023,5383), #stage-img is the artwork (its
+     * placeholder is a data: GIF, filtered out here). The DOM carries no
+     * season/episode numbers, so those stay null — never invented.
+     */
+    private fun readPlayerMetadata() {
+        val plvm = playerViewModel ?: return
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "(function(){var t=document.getElementById('p-title');return t?t.textContent:'';})()",
+        ) { titleResult ->
+            val title = jsStringResult(titleResult).trim()
+            webView.evaluateJavascript(
+                "(function(){var s=document.getElementById('p-vsub');return s?s.textContent:'';})()",
+            ) { subResult ->
+                val sub = jsStringResult(subResult).trim()
+                webView.evaluateJavascript(
+                    "(function(){var i=document.getElementById('stage-img');var s=i?i.getAttribute('src'):'';return (s&&s.indexOf('data:')===0)?'':s;})()",
+                ) { imgResult ->
+                    val img = jsStringResult(imgResult).trim()
+                    val parts = sub.split("•").map { it.trim() }
+                    val isSeries = parts.firstOrNull()?.equals("Series", ignoreCase = true) == true
+                    val provider = parts.getOrNull(2)?.takeIf { it.isNotBlank() } ?: ""
+                    plvm.setMetadata(
+                        title = title,
+                        streamTitle = title,
+                        providerName = provider,
+                        releaseInfo = sub.takeIf { it.isNotBlank() && it != "—" },
+                        seasonNumber = null,
+                        episodeNumber = null,
+                        episodeTitle = null,
+                        artworkUrl = img.takeIf { it.isNotBlank() },
+                        isSeries = isSeries,
+                    )
+                }
+            }
+        }
+    }
+
+    /** evaluateJavascript returns a JSON-encoded string literal ("..."
+     *  with escapes); decode it to the plain string. */
+    private fun jsStringResult(result: String?): String {
+        val raw = result?.trim() ?: return ""
+        if (raw == "null") return ""
+        return runCatching {
+            org.json.JSONTokener(raw).nextValue() as? String ?: ""
+        }.getOrDefault("")
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // (Phase 5B native Player) Nuvio's system PiP: enter on Home /
+        // recents only while the native player is up (API 26-30; API 31+
+        // auto-enters via setAutoEnterEnabled in the manager).
+        val plvm = playerViewModel
+        if (composePlayerEnabled && ::composePlayerView.isInitialized &&
+            composePlayerView.visibility == View.VISIBLE && plvm != null
+        ) {
+            playerPipManager?.onUserLeaveHint(plvm.isPlaying, plvm.videoWidth, plvm.videoHeight)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        val inPip = playerPipManager?.onPictureInPictureModeChanged(isInPictureInPictureMode) ?: false
+        playerViewModel?.onPictureInPictureModeChanged(inPip)
     }
 
     /** Position/size the surface from a stage rect (CSS px -> physical px). */
@@ -2123,6 +2319,22 @@ class MainActivity : AppCompatActivity() {
     private fun useComposeProviders(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composeProviders")
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * (Phase 5B native Player Controls) Compose Player flag: new
+     * EngineStore schema key `composePlayer`, default FALSE. Same read
+     * pattern as useComposeProviders. Absent key -> false, so the
+     * working WebView player controls stay the default for every
+     * install.
+     */
+    private fun useComposePlayer(): Boolean {
+        return try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composePlayer")
             if (raw != null) JSONObject(raw).optBoolean("v", false) else false
         } catch (e: Exception) {
             false
