@@ -91,17 +91,36 @@ private data class HomePalette(
     val ink2: Color,
     val cardBorder: Color,
     val dockBg: Color,
+    // (v2.1.22) Preview gradient pair (#ff2d20 -> #ff7a18) + amber
+    // accent (#fb923c) + search-pill border (white .18) + inactive
+    // hero dot — dark values are the preview's; light values keep
+    // the v2.1.21 look (the preview is dark-only).
+    val gradient1: Color,
+    val gradient2: Color,
+    val amber: Color,
+    val seeAll: Color,
+    val lineStrong: Color,
+    val dotInactive: Color,
 )
 
+// (v2.1.22) Dark is now Smoky Noir (see SmokyNoir.kt): glass panels
+// rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
+// is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
 private val DarkPalette = HomePalette(
-    bg = Color(0xFF0A0A10),
-    panel = Color(0xFF14161D),
-    panel2 = Color(0xFF1D2029),
-    line = Color(0xFF262A35),
-    ink = Color(0xFFF4F6F9),
-    ink2 = Color(0xFF9AA5B5),
-    cardBorder = Color(0x14FFFFFF),
-    dockBg = Color(0xB8101118),
+    bg = Color.Transparent,
+    panel = Color.White.copy(alpha = 0.06f),
+    panel2 = Color.White.copy(alpha = 0.06f),
+    line = Color.White.copy(alpha = 0.14f),
+    ink = Color(0xFFF5F5F4),
+    ink2 = Color(0xFFB8B8C4),
+    cardBorder = Color.White.copy(alpha = 0.14f),
+    dockBg = Color.White.copy(alpha = 0.06f),
+    gradient1 = Color(0xFFFF2D20),
+    gradient2 = Color(0xFFFF7A18),
+    amber = Color(0xFFFB923C),
+    seeAll = Color(0xFFFB923C),
+    lineStrong = Color.White.copy(alpha = 0.18f),
+    dotInactive = Color.White.copy(alpha = 0.35f),
 )
 
 private val LightPalette = HomePalette(
@@ -113,6 +132,12 @@ private val LightPalette = HomePalette(
     ink2 = Color(0xFF4C5566),
     cardBorder = Color(0x1428304D),
     dockBg = Color(0xC8FFFFFF),
+    gradient1 = Color(0xFFE8261C),
+    gradient2 = Color(0xFFFF7A1A),
+    amber = Color(0xFFE8261C),
+    seeAll = Color(0xFFFF5A3C),
+    lineStrong = Color(0xFFDDE1E8),
+    dotInactive = Color(0xFF3A4353),
 )
 
 private val Accent = Color(0xFFE8261C)
@@ -202,11 +227,14 @@ fun HomeScreen(viewModel: HomeViewModel) {
         }
     }
 
+    // (v2.1.22) Smoky mesh behind Home in dark mode (the preview's
+    // ember mesh); pal.bg is Transparent in dark so it shows through.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.bg),
     ) {
+        if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -332,7 +360,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
         PtrIndicator(pullPxState, state.refreshing, pal)
 
         if (!isTv) {
-            BottomDock(pal, viewModel)
+            SmokyHomeDock(pal, viewModel)
         }
 
         if (state.showPicker) {
@@ -412,24 +440,24 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // Logo mark: rounded-square gradient with a white "Z".
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Brush.linearGradient(listOf(LogoFrom, LogoTo))),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "Z", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                Text(text = "Z", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "ZAYN ",
                 color = pal.ink,
-                fontSize = 18.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.Black,
             )
             Text(
                 text = "PLAY",
-                color = Color(0xFFFF5147),
-                fontSize = 18.sp,
+                color = Color(0xFFFF5347),
+                fontSize = 21.sp,
                 fontWeight = FontWeight.Black,
             )
         }
@@ -450,9 +478,9 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
     }
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(40.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(Color(0xFFFFB03A), Accent)))
+            .background(Brush.linearGradient(listOf(Color(0xFFFF8A3D), Color(0xFFE8261C))))
             .clickable { viewModel.openSettings() },
         contentAlignment = Alignment.Center,
     ) {
@@ -465,7 +493,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
                 contentScale = ContentScale.Crop,
             )
         } else {
-            Text(text = state.avatarLetter, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = state.avatarLetter, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }
@@ -514,17 +542,24 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
 private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name
     val label = if (providerName.isNullOrBlank()) "Search…" else "Search in $providerName…"
+    // (v2.1.22) Preview `.sch`: margin-top 14px, padding 11/14px,
+    // radius 999px, card bg, border rgba(255,255,255,.18), muted 14px,
+    // 18px magnifier (exact Feather icon, not the '⌕' glyph).
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(pal.panel2)
-            .border(1.dp, pal.line, RoundedCornerShape(13.dp))
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(pal.panel)
+            .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
             .clickable { viewModel.openSearch() }
-            .padding(horizontal = 13.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
     ) {
-        Text(text = "⌕  $label", color = pal.ink2, fontSize = 14.5.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 18.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = label, color = pal.ink2, fontSize = 14.sp)
+        }
     }
 }
 
@@ -533,7 +568,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 2.dp),
+            .padding(top = 14.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LazyRow(
@@ -549,7 +584,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(
-                            if (selected) Brush.horizontalGradient(listOf(Accent, Accent2)) else Brush.linearGradient(listOf(pal.panel, pal.panel)),
+                            if (selected) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else Brush.linearGradient(listOf(pal.panel, pal.panel)),
                         )
                         .border(
                             1.dp,
@@ -560,7 +595,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                         .onFocusChanged { focused = it.isFocused }
                         .focusable(enabled = isTv)
                         .clickable { viewModel.selectProvider(provider.key) }
-                        .padding(horizontal = 15.dp, vertical = 8.dp),
+                        .padding(horizontal = 15.dp, vertical = 9.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -572,8 +607,8 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     Text(
                         text = provider.name,
                         color = if (selected) Color.White else pal.ink2,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 150.dp),
@@ -597,7 +632,8 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "▦", color = pal.ink2, fontSize = 16.sp)
+            // (v2.1.22) Preview grid glyph is '☷' (U+2637), not '▦'.
+            Text(text = "☷", color = pal.ink2, fontSize = 16.sp)
         }
     }
 }
@@ -658,20 +694,24 @@ private fun Hero(
                         text = tag,
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .background(Accent)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
+                // (v2.1.22) Preview h-compact title: 21px, line-height 1.15.
+                // The hero HEIGHT stays 238dp (the preview's 165px clips
+                // its own content stack — see REPORT.md).
                 Text(
                     text = hero.title.ifBlank { "Untitled" },
                     color = Color.White,
-                    fontSize = 25.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 27.sp,
+                    lineHeight = 24.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -681,7 +721,7 @@ private fun Hero(
                     if (hero.rating != null) add("★ %.1f".format(hero.rating))
                     add(hero.type.replaceFirstChar { it.uppercase() })
                 }.joinToString("  •  ")
-                Text(text = meta, color = Color(0xFFCFD6DF), fontSize = 12.5.sp)
+                Text(text = meta, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
                 Spacer(modifier = Modifier.height(10.dp))
                 Row {
                     // Watch Now / Resume (initial TV focus target, like #h-hero-play).
@@ -691,7 +731,7 @@ private fun Hero(
                             .weight(1f)
                             .height(46.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
+                            .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
                             .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { playFocused = it.isFocused }
                             .focusRequester(focusRequester)
@@ -700,28 +740,30 @@ private fun Hero(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (resumeSec > 0) "▶  Resume • ${mmss(resumeSec)}" else "▶  Watch Now",
+                            text = if (resumeSec > 0) "▶ Resume • ${mmss(resumeSec)}" else "▶ Watch Now",
                             color = Color.White,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     val added = viewModel.isPlanToWatch(hero)
                     var ghostFocused by remember { mutableStateOf(false) }
+                    // (v2.1.22) Preview round + button: 46px circle,
+                    // rgba(255,255,255,.16), 1.5px rgba(255,255,255,.55), 22px.
                     Box(
                         modifier = Modifier
                             .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (added) Accent else Color(0x8C10141C))
-                            .border(1.dp, Color(0x59FFFFFF), RoundedCornerShape(12.dp))
+                            .clip(CircleShape)
+                            .background(if (added) Accent else Color.White.copy(alpha = 0.16f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
                             .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { ghostFocused = it.isFocused }
                             .focusable(enabled = isTv)
                             .clickable { viewModel.togglePlanToWatch(hero) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(text = if (added) "✓" else "+", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -733,11 +775,13 @@ private fun Hero(
         ) {
             state.heroItems.forEachIndexed { index, _ ->
                 val active = index == state.heroIndex
+                // (v2.1.22) Preview dots: 7px, active 22px pill radius 99
+                // amber #fb923c (dark) / red (light), margin 12/0/4.
                 Box(
                     modifier = Modifier
-                        .size(width = if (active) 18.dp else 6.dp, height = 6.dp)
-                        .clip(CircleShape)
-                        .background(if (active) Accent else Color(0xFF3A4353))
+                        .size(width = if (active) 22.dp else 7.dp, height = 7.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (active) pal.amber else pal.dotInactive)
                         .clickable { viewModel.setHeroIndex(index) },
                 )
             }
@@ -757,7 +801,7 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
         Text(
             text = title,
             color = pal.ink,
-            fontSize = 17.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -766,9 +810,9 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
         if (onSeeAll != null) {
             Text(
                 text = "See All",
-                color = SeeAllRed,
+                color = pal.seeAll,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable { onSeeAll() },
             )
         }
@@ -1024,53 +1068,6 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
             Text(text = "Try Again", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-@Composable
-private fun BottomDock(pal: HomePalette, viewModel: HomeViewModel) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 24.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(pal.dockBg)
-                .border(1.dp, pal.line, RoundedCornerShape(28.dp))
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for ((label, icon, route) in listOf(
-                Triple("Home", "⌂", "home"),
-                Triple("Search", "⌕", "search"),
-                Triple("Library", "▤", "library"),
-                Triple("Downloads", "↓", "downloads"),
-                Triple("Settings", "⚙", "settings"),
-            )) {
-                val on = route == "home"
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(if (on) Brush.horizontalGradient(listOf(Accent, Accent2)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .clickable { if (route != "home") viewModel.openDock(route) }
-                        .padding(vertical = 8.dp),
-                ) {
-                    Text(text = icon, color = if (on) Color.White else pal.ink2, fontSize = 18.sp)
-                    Text(
-                        text = label,
-                        color = if (on) Color.White else pal.ink2,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
         }
     }
 }
