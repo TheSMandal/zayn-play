@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -182,27 +183,38 @@ fun SmokyHomeIcon(kind: SmokyHomeIconKind, color: Color, size: Dp = 21.dp, modif
 }
 
 /** Bottom dock as the preview's floating pill (`.nav` + `.n-float`):
- * radius 999px, glass bg, 1px line border, margins 22px sides /
- * 16px bottom, padding 8px/6px; items are a 21px Feather icon over
- * an 11px label (gap 3px); the active item is a white-text pill on
- * the #ff2d20 -> #ff7a18 gradient (padding 8px/16px). The CSS
- * box-shadow is NOT drawn (see file header). The dock stays a fixed
- * overlay at the bottom (the LazyColumn keeps its 100dp bottom
- * clearance) — the preview's in-flow nav is a static mock, and
- * moving the dock into the scrolling list would scroll it away.
+ * radius 999px, glass bg, 1px line border, margins 14px top / 22px
+ * sides / 16px bottom, padding 8px/6px; items are a 21px Feather
+ * icon over an 11px label (gap 3px); the active item is a white-text
+ * pill on the #ff2d20 -> #ff7a18 gradient (padding 8px/16px). The CSS
+ * box-shadow is NOT drawn (see file header).
+ * (v2.1.23) Rewritten to be MEASUREMENT-IDENTICAL to the Settings
+ * (`SmokyDock`) and Browse (`SmokyBrowseDock`) docks: the old Home
+ * dock forced every item to exactly 1/5 of the row with
+ * `.weight(1f)`, so the active pill stretched wide and the dock
+ * looked different from every other page. Items now have NO weight —
+ * `SpaceEvenly` spaces the content-sized pills, exactly as on the
+ * other pages. The active gradient uses the literal #ff2d20 ->
+ * #ff7a18 (Settings passes these literals in BOTH modes; Home's
+ * LightPalette pair #e8261c -> #ff7a1a is kept for the tabs / Watch
+ * Now and is NOT used by the dock). The dock stays a fixed overlay
+ * at the bottom (the LazyColumn keeps its 100dp bottom clearance) —
+ * hence the BoxScope receiver + `align(BottomCenter)`: that is
+ * positioning, not a measurement; the Box's own measurements are
+ * the Settings ones (fillMaxWidth + 22/22/14/16 padding).
  * Every item navigates via HomeViewModel.openDock. */
 @Composable
-fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
+fun BoxScope.SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
     Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomCenter,
+        modifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.BottomCenter)
+            .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 16.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 22.dp, end = 22.dp, bottom = 16.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(pal.dockBg)
+                .background(pal.dockBg, RoundedCornerShape(999.dp))
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -219,9 +231,14 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .then(
+                            if (on) Modifier.background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFFFF2D20), Color(0xFFFF7A18)),
+                                ),
+                            ) else Modifier,
+                        )
                         .clickable { if (route != "home") viewModel.openDock(route) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
