@@ -5720,7 +5720,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                 try{ _lm8 = localStorage.getItem('zayn-lang-boot-applied') === '1'; }catch(e){}
                 if (!_lm8){
                 var _sd8 = false;
-                try{ _sd8 = localStorage.getItem('zayn-setup-done') === '1'; }catch(e){}
                 var _cl8 = false;
                 try{ _cl8 = !!(typeof ZP_CLOUD !== 'undefined' && ZP_CLOUD.status && ZP_CLOUD.status.signedIn); }catch(e){}
                 var _langDecided = false;
@@ -5742,7 +5741,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
                    (signed-out) boot — the marker stays unset. */
                 if (_langDecided){
                   try{ localStorage.setItem('zayn-lang-boot-applied', '1'); }catch(e){}
-                  try{ localStorage.removeItem('zayn-setup-done'); }catch(e){}
                 }
                 } /* !_lm8 */
               }
@@ -8315,8 +8313,6 @@ body.form-tablet .toast{ bottom: calc(98px + env(safe-area-inset-bottom, 0px)); 
          delegation). The preview img is pre-positioned from the same
          state, so the first paint already shows the framed result. */
       function zpCropHtml(mode, src, c){
-        /* (Phase 5A) The 'setup' crop mode is gone with the wizard;
-           only the Settings profile crop remains. */
         var setAct = 'data-v31-act="profileCropSet"';
         var cancelAct = 'data-v31-act="profileCropCancel"';
         var k = 72 / ZP_CROP_FRAME, f = zpCropFrameXY();
@@ -12939,7 +12935,7 @@ function rUpd(inst){
       rPick(inst, 'backupFolder', 'ব্যাকআপের ফোল্ডার', 'ব্যাকআপ ফাইল এই ফোল্ডারে থাকবে', IC.folder, '#475569')
     ) +
     secT('আরও') + card(
-      rAct('logcat', 'সমস্যার তথ্য (Logcat)', 'অ্যাপে সমস্যা হলে এই তথ্য দেখে বোঝা যায় কী হয়েছে', IC.file, '#475569') /* (v2.1.8) redoSetup row removed — setup flow gone. */
+      rAct('logcat', 'সমস্যার তথ্য (Logcat)', 'অ্যাপে সমস্যা হলে এই তথ্য দেখে বোঝা যায় কী হয়েছে', IC.file, '#475569')
     );
 }
 function rGen(inst){
