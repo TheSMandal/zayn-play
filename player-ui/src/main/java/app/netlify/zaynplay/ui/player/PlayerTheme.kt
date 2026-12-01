@@ -1,0 +1,222 @@
+package app.netlify.zaynplay.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.CircleShape
+
+/**
+ * (Phase 5B native Player) Theme + shared bits, standing in for Nuvio's
+ * core/ui theme (Tokens.kt / ThemeColors.kt / AppIconPainter.kt /
+ * LoadingIndicator.kt / Components.kt NuvioBackButton / Gradients.kt
+ * gradientMask). Nuvio's accent is a user-pickable palette (ThemeColors:
+ * Gold/Jade/RoseGold/…); Zayn has one brand colour, so the player uses
+ * Zayn red #FF5147 — the same red as the ZAYN PLAY watermark's PLAY half
+ * (zaynplay-app.html .v-watermark span). Panel surfaces/typography follow
+ * Nuvio's dark player panels (background #0D0D0D, elevated #1A1A1A, card
+ * #242424, text #F5F7F8). Typography is Material3 defaults — Nuvio's
+ * nuvioTypeScale is a custom scale tied to its font files, which Zayn
+ * does not ship; the sizes the player sets explicitly (metrics) are
+ * verbatim.
+ */
+
+internal val ZaynPlayerRed = Color(0xFFFF5147)
+
+internal data class PlayerTokens(
+    val accent: Color,
+    val onAccent: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val surfaceElevated: Color,
+    val surfaceCard: Color,
+    val surfacePopover: Color,
+    val borderDefault: Color,
+    val danger: Color,
+    val focusRing: Color,
+    val background: Color,
+)
+
+internal val ZaynPlayerTokens = PlayerTokens(
+    accent = ZaynPlayerRed,
+    onAccent = Color.White,
+    textPrimary = Color(0xFFF5F7F8),
+    textSecondary = Color(0xFFCCCCCC),
+    textMuted = Color(0xFF9A9A9A),
+    surfaceElevated = Color(0xFF1A1A1A),
+    surfaceCard = Color(0xFF242424),
+    surfacePopover = Color(0xFF2A2A2A),
+    borderDefault = Color.White.copy(alpha = 0.12f),
+    danger = Color(0xFFFF8A80),
+    focusRing = ZaynPlayerRed,
+    background = Color(0xFF0D0D0D),
+)
+
+internal val PlayerRadiusXl = 16.dp
+internal val PlayerBorderThin = 1.dp
+internal val PlayerIconLg = 24.dp
+internal val PlayerIconMd = 20.dp
+internal val PlayerIconXl = 32.dp
+internal val PlayerIconXxl = 40.dp
+
+@Composable
+internal fun PlayerTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = ZaynPlayerRed,
+            onPrimary = Color.White,
+            background = Color.Black,
+            surface = Color(0xFF1A1A1A),
+            onSurface = Color.White,
+        ),
+        content = content,
+    )
+}
+
+/** Nuvio's accentBrush(): a brush of the theme accent (its palettes use a
+ *  gradient; Zayn's single brand colour renders as a solid brush). */
+internal fun PlayerTokens.accentBrush(): Brush = SolidColor(accent)
+
+/**
+ * Nuvio's gradientMask (core/ui/Gradients.kt): draws the content, then
+ * masks it with the brush (SrcIn) so a track/thumb takes the accent
+ * gradient. Used by the legacy seek bar's active track.
+ */
+internal fun Modifier.gradientMask(brush: Brush): Modifier = this.drawWithContent {
+    drawContent()
+    drawRect(brush = brush, blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn)
+}
+
+/** Nuvio's NuvioLoadingIndicator: an accent-coloured circular spinner. */
+@Composable
+internal fun PlayerLoadingIndicator(modifier: Modifier = Modifier) {
+    CircularProgressIndicator(
+        modifier = modifier,
+        color = ZaynPlayerRed,
+        strokeWidth = 3.dp,
+    )
+}
+
+/** Nuvio's NuvioBackButton: a circular back chevron. */
+@Composable
+internal fun PlayerBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = Color.Black.copy(alpha = 0.35f),
+    contentColor: Color = Color.White,
+    buttonSize: Dp = 48.dp,
+    iconSize: Dp = 24.dp,
+    contentDescription: String = PlayerStrings.CLOSE_PLAYER,
+) {
+    Box(
+        modifier = modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = contentDescription,
+            tint = contentColor,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/** Nuvio's appIconPainter replacements: the custom vector icons Nuvio
+ *  draws for play/pause/subtitles/audio/source/episodes/aspect. Zayn uses
+ *  Material extended icons for the same slots (see PlayerControls.kt). */
+internal object PlayerIcons {
+    val play = androidx.compose.material.icons.Icons.Filled.PlayArrow
+    val pause = androidx.compose.material.icons.Icons.Filled.Pause
+    val subtitles = androidx.compose.material.icons.Icons.Filled.ClosedCaption
+    val audio = androidx.compose.material.icons.Icons.Filled.Audiotrack
+    val source = androidx.compose.material.icons.Icons.Filled.Dns
+    val episodes = androidx.compose.material.icons.Icons.Filled.Movie
+    val aspectRatio = androidx.compose.material.icons.Icons.Filled.AspectRatio
+}
+
+/**
+ * Nuvio's languageLabelForCode (core/i18n): a display name for an
+ * ISO 639 code. Zayn covers the languages its providers actually return;
+ * anything else falls back to the upper-cased code (never blank).
+ */
+internal fun languageLabelForCode(code: String?): String {
+    val normalized = code?.trim()?.lowercase()?.substringBefore('-') ?: return PlayerStrings.UNKNOWN
+    return when (normalized) {
+        "en" -> "English"
+        "hi" -> "Hindi"
+        "bn" -> "Bengali"
+        "es" -> "Spanish"
+        "fr" -> "French"
+        "de" -> "German"
+        "it" -> "Italian"
+        "pt" -> "Portuguese"
+        "ru" -> "Russian"
+        "ja" -> "Japanese"
+        "ko" -> "Korean"
+        "zh" -> "Chinese"
+        "ar" -> "Arabic"
+        "ta" -> "Tamil"
+        "te" -> "Telugu"
+        "ml" -> "Malayalam"
+        "mr" -> "Marathi"
+        "pa" -> "Punjabi"
+        "gu" -> "Gujarati"
+        "ur" -> "Urdu"
+        "nl" -> "Dutch"
+        "sv" -> "Swedish"
+        "da" -> "Danish"
+        "fi" -> "Finnish"
+        "no", "nb" -> "Norwegian"
+        "pl" -> "Polish"
+        "tr" -> "Turkish"
+        "th" -> "Thai"
+        "vi" -> "Vietnamese"
+        "id" -> "Indonesian"
+        "ms" -> "Malay"
+        "uk" -> "Ukrainian"
+        "cs" -> "Czech"
+        "el" -> "Greek"
+        "he" -> "Hebrew"
+        "fa" -> "Persian"
+        else -> normalized.uppercase()
+    }
+}
+
+/** Nuvio's normalizeLanguageCode (core/i18n), trimmed: lower-case + trim,
+ *  "und"/blank -> null. */
+internal fun normalizeLanguageCode(code: String?): String? {
+    val normalized = code?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+    return if (normalized == "und") null else normalized
+}
+
+/** Nuvio's localizedEpisodeTitle: returns the episode title as-is in Zayn
+ *  (Nuvio's version localises "Episode N"-style titles; Zayn has no such
+ *  catalogue, so the title passes through unchanged). */
+internal fun localizedEpisodeTitle(title: String?, episodeNumber: Int?): String? = title
+
+/** Nuvio's clickableIncludingFlingStop: a click that also stops a fling.
+ *  Zayn's rails never fling (LazyColumn rows), so a plain clickable is
+ *  the equivalent here. */
+internal fun Modifier.clickableIncludingFlingStop(onClick: () -> Unit): Modifier =
+    this.clickable(onClick = onClick)
