@@ -705,14 +705,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             @JavascriptInterface
-            fun exitApp() {
-                // (v1.0.18 P17-09) Confirm-exit: the in-app confirm sheet
-                // (zpConfirm) cannot return a value to the synchronous
-                // back-press path, so a confirmed exit finishes here.
-                runOnUiThread { finish() }
-            }
-
-            @JavascriptInterface
             fun setStatusBarDarkIcons(dark: Boolean) {
                 runOnUiThread {
                     WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = dark
@@ -839,10 +831,12 @@ class MainActivity : AppCompatActivity() {
         // first frame.
         // (repo-fix-2 stale frame) It is ALSO a page event now: forwarded
         // to __zaynEvent so the page can hide its loading screen on the
-        // real first frame instead of the play reply. NOTE: the page has
-        // no playerFirstFrame handler yet (verified 2026-12-01) — until
-        // JS adds the case, the forwarded event is a no-op in the page;
-        // the surface gate above already fixes the visible stale frame.
+        // real first frame instead of the play reply. NOTE (Phase 6):
+        // the page DOES have a playerFirstFrame handler now
+        // (zaynplay-app.html onEngineEvent: if (name === 'playerFirstFrame')
+        // hideBuffer(); — verified 2026-12-02); the old "no handler yet"
+        // note was stale. The surface gate above already fixes the
+        // visible stale frame.
         val playerEventCallback: (String, JSONObject) -> Unit = { type, data ->
             // (Phase 5B native Player) Route engine player events to the
             // native Compose player when it is mounted. Posted to the UI
