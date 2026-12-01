@@ -49,6 +49,7 @@ import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
 import app.netlify.zaynplay.ui.home.CwEntry
+import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeNav
 import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
@@ -833,6 +834,60 @@ class MainActivity : AppCompatActivity() {
      * is consumed by the ViewModels calling the engine directly, so
      * there is no queue and no readiness probe any more.
      */
+
+    // (v1.0.22 C ITEM 8) System volume, both ways: the player writes
+    // STREAM_MUSIC (see ZaynPlayer applySystemVolume) and
+    // this observer reports outside changes (hardware buttons / system
+    // UI) back into the player, so the player UI follows the system
+    // volume. The echo of the player's own write cannot loop: the
+    // observer only fires when the fraction actually changed.
+    private fun systemVolumeFraction(am: AudioManager): Float {
+        return try {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+        } catch (e: Exception) {
+            -1f
+        }
+    }
+
+    private fun startSystemVolumeObserver() {
+        if (systemVolumeObserver != null) return
+        val am = try {
+            getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        } catch (e: Exception) {
+            null
+        } ?: return
+        lastSystemVolumeFrac = systemVolumeFraction(am)
+        systemVolumeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                val frac = systemVolumeFraction(am)
+                if (frac < 0f || frac == lastSystemVolumeFrac) return
+                lastSystemVolumeFrac = frac
+                if (::zaynPlayer.isInitialized) zaynPlayer.onSystemVolumeChanged(frac)
+            }
+        }
+        try {
+            contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                systemVolumeObserver!!,
+            )
+        } catch (e: Exception) {
+            systemVolumeObserver = null
+            EngineLogger.log("player", "system volume observer register failed ${ZaynLogRedactor.redactText(e.message)}")
+        }
+    }
+
+    private fun stopSystemVolumeObserver() {
+        systemVolumeObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (e: Exception) {
+            }
+        }
+        systemVolumeObserver = null
+    }
+
     private fun pushEngineEvent(name: String, data: JSONObject) {
         if (!data.has("v")) data.put("v", 1)
         runOnUiThread {
