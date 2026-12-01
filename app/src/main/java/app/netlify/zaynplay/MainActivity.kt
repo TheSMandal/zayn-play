@@ -894,7 +894,21 @@ class MainActivity : AppCompatActivity() {
 
         // The native splash already showed (?bootsplash=0 skips the
         // in-WebView splash so the user is not shown it twice).
-        webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+        // (DIAGNOSTIC diag/webview-defer — NOT a fix, remove before any
+        // release) Defer the hidden WebView's initial page load by 30 s
+        // so the native boot login shows with no page loading
+        // underneath. Native login calls that need the JS engine
+        // (OTP etc.) time out until the page loads — the test is only
+        // "stay on the login page and watch when it exits". If the
+        // ~1 s exit is caused by the page load, the app stays open
+        // for 30 s; if it still exits at ~1 s, the page load is ruled
+        // out; if it exits at ~30 s, the load is the trigger window.
+        // View.postDelayed is dropped automatically if the view is
+        // detached; reloadApp()/ReloadApp still load immediately.
+        EngineLogger.log("diag", "DIAGNOSTIC webview-defer: initial page load delayed 30s")
+        webView.postDelayed({
+            webView.loadUrl("file:///android_asset/zaynplay-app.html?bootsplash=0&form=$form")
+        }, 30_000)
 
         // (Phase 1 native Home) Flag read BEFORE setContentView (see
         // useComposeHome); applied here, after zaynEngine exists. When on,
