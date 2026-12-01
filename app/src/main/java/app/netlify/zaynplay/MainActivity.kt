@@ -57,6 +57,7 @@ import app.netlify.zaynplay.engine.EngineApp
 import app.netlify.zaynplay.engine.EngineLogger
 import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynCrashHandler
+import app.netlify.zaynplay.engine.ZaynCrashTracer
 import app.netlify.zaynplay.engine.ZaynLogRedactor
 import app.netlify.zaynplay.engine.ZaynBackupScheduler
 import app.netlify.zaynplay.engine.ZaynDownloads
@@ -261,6 +262,10 @@ class MainActivity : AppCompatActivity() {
         // (v1.0.28 item 8) Fatal-only crash handler (also installed
         // from SplashActivity; idempotent).
         ZaynCrashHandler.install(this)
+        // (DIAGNOSTIC diag/crash-tracer) Immediately after the handler,
+        // so the tracer wraps it: tracer writes Downloads first, then
+        // chains to the handler.
+        ZaynCrashTracer.install(this)
         // FIX 5: follow the STORED app theme choice (System/Dark/Light);
         // FOLLOW_SYSTEM only when nothing is stored yet. The WebView's
         // prefers-color-scheme then matches the app theme, and the in-app
