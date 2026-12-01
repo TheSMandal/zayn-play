@@ -166,18 +166,20 @@ fun DetailsScreen(
                     )
                 }
                 // Back button (`.dback`): 38px circle, rgba(0,0,0,.45),
-                // white 20px, 1px rgba(255,255,255,.2) border, top 14
+                // white 20px, 1px rgba(255,255,255,.2) border, top 10
                 // left 14 — measured BELOW the status bar (v2.1.23):
                 // the hero starts at y=0 under the edge-to-edge status
-                // bar, so a bare 14px top put the circle inside the
+                // bar, so a bare top put the circle inside the
                 // status-bar area. `statusBarsPadding()` adds the bar
-                // height first; the 14px gap is unchanged. (The 8px
-                // backdrop blur is NOT reproducible in Compose —
-                // listed in REPORT.md.)
+                // height first. (v2.1.23 Fix 6 refinement: Home-aligned)
+                // top is 10dp, NOT the preview's 14px — the button now
+                // starts at statusBar + 10dp, exactly Home's AppBar
+                // top; left stays 14dp. (The 8px backdrop blur is NOT
+                // reproducible in Compose — listed in REPORT.md.)
                 Box(
                     modifier = Modifier
                         .statusBarsPadding()
-                        .padding(top = 14.dp, start = 14.dp)
+                        .padding(top = 10.dp, start = 14.dp)
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.45f))
