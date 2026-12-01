@@ -732,9 +732,10 @@ internal class ZaynPlayerRuntime(
         subtitleDelayMs = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
     }
 
-    fun setSubtitleStyle(style: SubtitleStyleState) {
-        subtitleStyle = style
-    }
+    // (No setSubtitleStyle() function: the `var subtitleStyle` property
+    // above already generates that JVM setter — an explicit fun with the
+    // same signature is a platform declaration clash. Callers assign the
+    // property directly.)
 
     // ---- Skip intro / next episode (Nuvio skip package; data-fed only) ----
 
