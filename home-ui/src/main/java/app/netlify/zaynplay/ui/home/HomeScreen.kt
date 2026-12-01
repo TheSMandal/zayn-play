@@ -131,7 +131,11 @@ private val LightPalette = HomePalette(
     ink = Color(0xFF131720),
     ink2 = Color(0xFF4C5566),
     cardBorder = Color(0x1428304D),
-    dockBg = Color(0xC8FFFFFF),
+    // (v2.1.23) dockBg is solid white in light mode, matching the
+    // Settings light card and the Browse light panel exactly —
+    // dockBg is used ONLY by SmokyHomeDock, so this is a dock-only
+    // change. (Was 0xC8FFFFFF.)
+    dockBg = Color.White,
     gradient1 = Color(0xFFE8261C),
     gradient2 = Color(0xFFFF7A1A),
     amber = Color(0xFFE8261C),
