@@ -2328,15 +2328,17 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * (Phase 5B native Player Controls) Compose Player flag: new
-     * EngineStore schema key `composePlayer`, default FALSE. Same read
-     * pattern as useComposeProviders. Absent key -> false, so the
-     * working WebView player controls stay the default for every
-     * install.
+     * EngineStore schema key `composePlayer`. Same read pattern as
+     * useComposeProviders. TEST BRANCH ONLY: absent key -> true, so the
+     * native player mounts on a fresh/upgraded install (the
+     * SETTING_DEFAULTS entry is never consulted by this read path).
+     * A stored wrapper value is still honoured when present.
+     * (PR branch keeps absent key -> false.)
      */
     private fun useComposePlayer(): Boolean {
         return try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/composePlayer")
-            if (raw != null) JSONObject(raw).optBoolean("v", false) else false
+            if (raw != null) JSONObject(raw).optBoolean("v", false) else true
         } catch (e: Exception) {
             false
         }
