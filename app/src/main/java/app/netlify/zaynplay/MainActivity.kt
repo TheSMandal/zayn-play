@@ -120,11 +120,9 @@ class MainActivity : AppCompatActivity() {
     private var bootLoginActive = false
     private lateinit var composeProvidersView: ComposeView
     private var providersViewModel: ProvidersViewModel? = null
-    private var lastProvidersBackPress = 0L
     private lateinit var composePlayerView: ComposeView
     private var playerViewModel: PlayerViewModel? = null
     private var playerPipManager: ZaynPictureInPictureManager? = null
-    private var lastBrowseBackPress = 0L
     /** Native double-back timestamp for Compose Home (same toast as every other root). */
     private var lastComposeBackPress = 0L
 
@@ -623,8 +621,12 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // (Phase 6) Every screen is native: Back pops the topmost
-                // panel/modal, then the module back stack, then (at a
-                // module root) double-backs to exit. No JS back path exists.
+                // panel/modal, then the module back stack. (v2.1.23) At
+                // a module root Back goes HOME first (same path as the
+                // dock Home button); only on Home itself does Back
+                // double-back to exit. Boot login is the exception
+                // (Phase-5A): a signed-out user at boot login must
+                // double-back to exit, never Home. No JS back path exists.
                 if (::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE) {
                     val plvm = playerViewModel
                     if (plvm != null && plvm.popBack()) return
@@ -634,19 +636,21 @@ class MainActivity : AppCompatActivity() {
                 if (::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE) {
                     val pvm = providersViewModel
                     if (pvm != null && pvm.popBack()) return
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastProvidersBackPress < 2000) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    } else {
-                        lastProvidersBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
-                    }
+                    // (v2.1.23) Providers root: Back goes Home first.
+                    showHome()
                     return
                 }
                 if (::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE) {
                     val avm = accountViewModel
                     if (avm != null && avm.popBack()) return
+                    // (v2.1.23) Account root: Back goes Home first —
+                    // EXCEPT in boot-login mode (Phase-5A): a signed-out
+                    // user at boot login double-backs to exit, never
+                    // Home (same toast + second-press-exits as before).
+                    if (avm != null && !avm.bootLoginMode) {
+                        showHome()
+                        return
+                    }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastAccountBackPress < 2000) {
                         isEnabled = false
@@ -660,14 +664,8 @@ class MainActivity : AppCompatActivity() {
                 if (::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE) {
                     val bvm = browseViewModel
                     if (bvm != null && bvm.popBack()) return
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastBrowseBackPress < 2000) {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    } else {
-                        lastBrowseBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
-                    }
+                    // (v2.1.23) Browse root: Back goes Home first.
+                    showHome()
                     return
                 }
                 if (::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE) {
