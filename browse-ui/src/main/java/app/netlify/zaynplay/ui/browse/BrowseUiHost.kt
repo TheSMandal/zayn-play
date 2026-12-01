@@ -55,7 +55,9 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
 
     val onBack: () -> Unit = {
         if (!viewModel.popBack()) {
-            // At the Browse root MainActivity handles double-back-to-exit.
+            // At the Browse root the in-screen ‹ button goes Home;
+            // (v2.1.23) system Back at the root does the same via
+            // MainActivity (showHome), not double-back-to-exit.
             viewModel.goHome()
         }
     }
