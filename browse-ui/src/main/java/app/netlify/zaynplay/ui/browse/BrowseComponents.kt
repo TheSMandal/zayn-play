@@ -375,13 +375,24 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember) {
         val initials = cast.name.trim().split(Regex("\\s+")).take(2)
             .mapNotNull { it.firstOrNull()?.uppercaseChar()?.toString() }.joinToString("")
             .ifBlank { "?" }
-        if (cast.image.isNotBlank()) {
+        // (v2.1.23 Fix 8) Defense in depth: a literal "null" string
+        // (JSON null stringified upstream, or the framework
+        // org.json optString behaviour) is blank for both fields —
+        // never feed "null" to PosterImage, never display it.
+        val imageUrl = cast.image.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val role = cast.role.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        // (v2.1.23 Fix 8) A real photo URL that fails to load falls
+        // back to the initials tile (PosterImage reports the final
+        // failure via onError; without it the circle stays a grey box).
+        var imgFailed by remember(cast.image) { mutableStateOf(false) }
+        if (imageUrl != null && !imgFailed) {
             PosterImage(
-                url = cast.image,
+                url = imageUrl,
                 contentDescription = cast.name,
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(28.dp)),
+                onError = { imgFailed = true },
             )
         } else {
             Box(
@@ -403,8 +414,8 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember) {
             text = cast.name, color = pal.ink, fontSize = 11.5.sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
-        if (cast.role.isNotBlank()) {
-            Text(text = cast.role, color = pal.ink2, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (role != null) {
+            Text(text = role, color = pal.ink2, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
