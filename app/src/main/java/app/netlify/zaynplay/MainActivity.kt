@@ -175,7 +175,10 @@ class MainActivity : AppCompatActivity() {
     private var lastPlayParams: JSONObject? = null
     private var starterJob: Job? = null
     private var starterToken = 0
-    private var starterInFlightTitle: String? = null
+    // (v2.1.24 B11) In-flight play identity — url + provider + episode,
+    // not the display title: two different items can share a title.
+    private var starterInFlightKey: String? = null
+    private var sourcesJob: Job? = null
     private var lastProgressSaveMs = 0L
     private var playerReturnView: View? = null
 
@@ -230,21 +233,29 @@ class MainActivity : AppCompatActivity() {
                 accountViewModel?.awaitingSignupPhoto = false
                 return@registerForActivityResult
             }
-            val dataUrl = downscaleProfilePhoto(uri)
-            if (dataUrl == null) {
-                accountViewModel?.awaitingSignupPhoto = false
-                accountViewModel?.toast("Could not read that photo")
-                return@registerForActivityResult
+            // (v2.1.24 P2-20) Decode off the Main thread: a multi-MB photo
+            // used to be read + fully decoded on the picker callback
+            // (Main), janking the Settings screen. Only the decode runs on
+            // IO; every UI step below still runs on Main, unchanged.
+            engineScope.launch {
+                val dataUrl = downscaleProfilePhoto(uri)
+                withContext(Dispatchers.Main) {
+                    if (dataUrl == null) {
+                        accountViewModel?.awaitingSignupPhoto = false
+                        accountViewModel?.toast("Could not read that photo")
+                        return@withContext
+                    }
+                    // (Phase 5A) Signup photo: stage it in the login state — do
+                    // NOT persist yet (it is persisted locally-only at OTP
+                    // verify, never sent to the server).
+                    if (accountViewModel?.awaitingSignupPhoto == true) {
+                        accountViewModel?.setSignupPhoto(dataUrl)
+                        return@withContext
+                    }
+                    val name = accountViewModel?.settingString("profileName", "Zayn") ?: "Zayn"
+                    accountViewModel?.saveProfile(name, dataUrl, removePhoto = false)
+                }
             }
-            // (Phase 5A) Signup photo: stage it in the login state — do
-            // NOT persist yet (it is persisted locally-only at OTP
-            // verify, never sent to the server).
-            if (accountViewModel?.awaitingSignupPhoto == true) {
-                accountViewModel?.setSignupPhoto(dataUrl)
-                return@registerForActivityResult
-            }
-            val name = accountViewModel?.settingString("profileName", "Zayn") ?: "Zayn"
-            accountViewModel?.saveProfile(name, dataUrl, removePhoto = false)
         }
         // Edge-to-edge for the whole app (v0.1.5): the UI lays out behind
         // the status bar on every screen — content starts at the very top
@@ -964,6 +975,13 @@ class MainActivity : AppCompatActivity() {
         val wasFullscreen = isPlayerFullscreen
         if (wasFullscreen) saveCurrentProgress()
         val inPip = playerViewModel?.isInPip == true
+        // (v2.1.24 B1) A play still resolving must not start after the user
+        // left: cancel the starter job and bump the token so a late resolve
+        // is recognised as stale. The stop below only stops media that is
+        // already playing — it cannot stop a resolve that has not finished.
+        starterJob?.cancel()
+        ++starterToken
+        sourcesJob?.cancel()
         if (stopPlayback && !inPip && ::zaynEngine.isInitialized) {
             engineScope.launch {
                 runCatching {
@@ -1031,9 +1049,14 @@ class MainActivity : AppCompatActivity() {
      * error. Duplicate-play guard + supersede token mirror the JS.
      */
     private fun startNativePlay(item: HomeItem, resumeSec: Int, episodeData: String?, episodeKey: String) {
-        if (starterInFlightTitle == item.title && starterJob?.isActive == true) return
+        // (v2.1.24 B11) Identity is url + provider + episode, not the title.
+        val playKey = "${item.url}|${item.providerName}|$episodeKey"
+        if (starterInFlightKey == playKey && starterJob?.isActive == true) return
+        // (v2.1.24 B1) Supersede the previous starter: cancel its resolve so
+        // it cannot start media after this play took over.
+        starterJob?.cancel()
         val token = ++starterToken
-        starterInFlightTitle = item.title
+        starterInFlightKey = playKey
         val isSeries = item.type.equals("series", ignoreCase = true)
         val releaseInfo = if (item.year.isNotBlank()) "${if (isSeries) "Series" else "Movie"} • ${item.year}" else null
         val play = CurrentPlay(
@@ -1094,6 +1117,15 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
                             }
                         }
+                        // (v2.1.24 B1) Success but stale: the user left or a
+                        // newer play superseded this one while it resolved,
+                        // and the engine already started its media — stop it
+                        // so no phantom playback runs with no player on screen.
+                        if (token != starterToken && d?.optBoolean("ok", false) == true) {
+                            runCatching {
+                                zaynEngine.call("playerControl", JSONObject().put("action", "stop"), null)
+                            }
+                        }
                         // Success: the video starts; playerState events drive
                         // the controls, the quality/source labels and
                         // progress saving.
@@ -1109,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } finally {
-                if (token == starterToken) starterInFlightTitle = null
+                if (token == starterToken) starterInFlightKey = null
             }
         }
     }
@@ -1195,6 +1227,9 @@ class MainActivity : AppCompatActivity() {
     /** Server re-play from the native Sources panel (JS playFromServer(idx, force=true)). */
     private fun replayFromServer(link: ZaynPlayerLink) {
         val base = lastPlayParams ?: return
+        // (v2.1.24 B1) Supersede the previous starter so its resolve cannot
+        // start media after this server switch took over.
+        starterJob?.cancel()
         val token = ++starterToken
         starterJob = engineScope.launch {
             val params = JSONObject(base.toString())
@@ -1204,7 +1239,16 @@ class MainActivity : AppCompatActivity() {
             if (pos > 0) params.put("startAtSec", pos)
             params.put("linkIndex", link.index)
             val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
-            if (token != starterToken) return@launch
+            if (token != starterToken) {
+                // (v2.1.24 B1) Stale success: the engine started this server's
+                // media after the user left or superseded it — stop it.
+                if (d?.optBoolean("ok", false) == true) {
+                    runCatching {
+                        zaynEngine.call("playerControl", JSONObject().put("action", "stop"), null)
+                    }
+                }
+                return@launch
+            }
             if (d == null || !d.optBoolean("ok", false)) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
@@ -1219,9 +1263,15 @@ class MainActivity : AppCompatActivity() {
         if (vm.hasSources) return
         val params = lastPlayParams ?: return
         vm.setSourcesLoading(true, null)
-        engineScope.launch {
+        // (v2.1.24 B6) One in-flight fetch per play: a second open cancels
+        // the first, and a reply for an old play is dropped (lastPlayParams
+        // is a new object per play, so reference identity is the check).
+        sourcesJob?.cancel()
+        sourcesJob = engineScope.launch {
             val d = runCatching { zaynEngine.call("links", params, null) }.getOrNull()
+            if (params !== lastPlayParams) return@launch
             withContext(Dispatchers.Main) {
+                if (params !== lastPlayParams) return@withContext
                 if (d != null && d.optBoolean("ok", false)) {
                     vm.setSources(parseLinks(d.optJSONArray("links")))
                 } else {
