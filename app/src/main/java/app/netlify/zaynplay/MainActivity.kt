@@ -34,7 +34,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -1613,15 +1612,6 @@ class MainActivity : AppCompatActivity() {
                     // new form factor + orientation apply (was: reload the page).
                     requestedOrientation = formOrientation(formFactor())
                     recreate()
-                }
-                is AccountNav.SetThemePref -> {
-                    if (nav.pref == "system" || nav.pref == "dark" || nav.pref == "light") {
-                        // The engine-store write already happened in
-                        // AccountViewModel.setSetting; no second write here.
-                        ThemePrefs.store(this@MainActivity, nav.pref)
-                        AppCompatDelegate.setDefaultNightMode(ThemePrefs.modeFor(nav.pref))
-                        window.navigationBarColor = currentBackgroundColor()
-                    }
                 }
                 is AccountNav.PickRestoreFile -> {
                     if (::restoreFileLauncher.isInitialized) restoreFileLauncher.launch("application/json")
