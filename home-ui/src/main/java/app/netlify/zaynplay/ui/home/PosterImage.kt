@@ -3,7 +3,6 @@ package app.netlify.zaynplay.ui.home
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.background
