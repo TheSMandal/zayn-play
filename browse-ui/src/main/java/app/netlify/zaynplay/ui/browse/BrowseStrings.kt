@@ -4,18 +4,30 @@ package app.netlify.zaynplay.ui.browse
  * (Phase 2 native Browse) String literals for the Browse screens, copied
  * from the HTML (audit §3/§4/§5/§7). Q2 decision: literals as-is, matching
  * today and the Phase-1 Home precedent — no tr() tables ported.
+ * (v2.1.23 Fix 19) Search + Library strings below follow the selected
+ * language instead: bn=false -> English, bn=true -> Bengali. Every pair
+ * is sourced from the v2.1.18 app's BN_FULL table (English <-> Bengali,
+ * 668 keys) except searchNote's English wording (from BN_FULL's 'all
+ * providers are searched together' fragment key) and watchedLabel's
+ * Bengali ('দেখা হয়েছে' — standard Bengali for 'watched'). The other
+ * 9 languages fall back to English: the old app never translated these
+ * strings for them (BN_FULL is Bengali-only), so there is no source to
+ * port. Details and every other screen keep the old literals.
  */
 object BrowseStrings {
     const val SEARCH_TITLE = "Search"
-    const val SEARCH_HINT = "Movies, series, genres…"
-    const val PSEARCH_HINT = "Search in this provider…"
-    const val SEARCH_NOTE = "সার্চে সব প্রোভাইডার একসাথে খোঁজা হয়…"
-    const val BROWSE_ALL = "Browse All"
-    const val POPULAR_SEARCHES = "Popular Searches"
-    const val NO_RESULT = "কিছু পাওয়া যায়নি — অন্য নামে খুঁজে দেখুন।"
-    const val PSEARCH_NONE = "এই প্রোভাইডারে কিছু পাওয়া যায়নি — Global Search-এ খুঁজে দেখুন।"
-    const val SEARCH_TIMEOUT = "সার্চের সময় শেষ হয়েছে — স্থানীয় ফলাফল দেখানো হচ্ছে।"
-    const val PARTIAL_PREFIX = "আংশিক ফলাফল — "
+    fun searchHint(bn: Boolean) = if (bn) "সিনেমা, সিরিজ, ধরন…" else "Movies, series, genres…"
+    fun psearchHint(bn: Boolean) = if (bn) "এই প্রোভাইডারে খুঁজুন…" else "Search in this provider…"
+    fun searchNote(bn: Boolean) = if (bn) "সার্চে সব প্রোভাইডার একসাথে খোঁজা হয়…" else "All providers are searched together…"
+    fun crossToProvider(name: String, bn: Boolean) = if (bn) "শুধু $name-এর ভেতরে খুঁজুন → Provider Search" else "Search only in $name → Provider Search"
+    fun crossToGlobal(bn: Boolean) = if (bn) "সব প্রোভাইডারে খুঁজতে চাই → Global Search" else "Want to search all providers → Global Search"
+    fun browseAll(bn: Boolean) = if (bn) "সবগুলো দেখুন" else "Browse All"
+    fun popularSearches(bn: Boolean) = if (bn) "জনপ্রিয় সার্চ" else "Popular Searches"
+    fun noResult(bn: Boolean) = if (bn) "কিছু পাওয়া যায়নি — অন্য নামে খুঁজে দেখুন।" else "Nothing found — try a different name."
+    fun psearchNone(bn: Boolean) = if (bn) "এই প্রোভাইডারে কিছু পাওয়া যায়নি — Global Search-এ খুঁজে দেখুন।" else "Nothing found in this provider — try Global Search."
+    fun searchTimeout(bn: Boolean) = if (bn) "সার্চের সময় শেষ হয়েছে — স্থানীয় ফলাফল দেখানো হচ্ছে।" else "Search timed out — showing local results."
+    fun partialPrefix(bn: Boolean) = if (bn) "আংশিক ফলাফল — " else "Partial results — "
+    fun notAttempted(n: Int, names: String, bn: Boolean) = if (bn) "${n}টি প্রোভাইডার খোঁজা হয়নি: $names" else "$n providers were not searched: $names"
 
     const val LOADING = "Loading…"
     const val LOADING_DESC = "Loading description…"
@@ -31,9 +43,9 @@ object BrowseStrings {
     const val TRAILER_FAILED = "Trailer couldn't be loaded"
     const val DOWNLOAD_STARTED = "Download started"
     const val DOWNLOAD_FAILED = "Could not start download"
-    const val LIBRARY_ADDED = "Plan to Watch-এ যোগ হয়েছে ✓"
-    const val LIBRARY_REMOVED = "Library থেকে সরানো হয়েছে"
-    const val LIBRARY_ADD_FAILED = "Library-তে যোগ করা যায়নি"
+    fun libraryAdded(bn: Boolean) = if (bn) "Plan to Watch-এ যোগ হয়েছে ✓" else "Added to Plan to Watch ✓"
+    fun libraryRemoved(bn: Boolean) = if (bn) "Library থেকে সরানো হয়েছে" else "Removed from Library"
+    fun libraryAddFailed(bn: Boolean) = if (bn) "Library-তে যোগ করা যায়নি" else "Could not add to Library"
     const val PROVIDER_PROBLEM = "⚠ এই প্রোভাইডারে সমস্যা আছে"
 
     const val LOAD_MORE = "Load More"
@@ -43,21 +55,27 @@ object BrowseStrings {
     const val MOVIES = "Movies"
     const val FEATURED = "Featured"
 
-    const val LIBRARY_TITLE = "Library"
-    const val LIBRARY_NOTE = "বুকমার্ক করা সিনেমা/সিরিজ — স্ট্যাটাস অনুযায়ী সাজানো। MAL / AniList সিঙ্ক থাকলে এখানেই আপডেট হয়।"
-    const val LIB_EMPTY = "এই স্ট্যাটাসে কিছু নেই।"
+    fun libraryTitle(bn: Boolean) = if (bn) "লাইব্রেরি" else "Library"
+    fun libraryNote(bn: Boolean) = if (bn) "বুকমার্ক করা সিনেমা/সিরিজ — স্ট্যাটাস অনুযায়ী সাজানো। MAL / AniList সিঙ্ক থাকলে এখানেই আপডেট হয়।" else "Bookmarked movies/series — sorted by status. If MAL / AniList sync is on, updates appear here."
+    fun libEmpty(bn: Boolean) = if (bn) "এই স্ট্যাটাসে কিছু নেই।" else "Nothing with this status yet."
+    /** Filter chip labels, keyed by the LIB_FILTERS keys ("watching" / "plantowatch" / "completed"). */
+    fun libFilterLabel(key: String, bn: Boolean) = when (key) {
+        "watching" -> if (bn) "দেখছি" else "Watching"
+        "plantowatch" -> if (bn) "দেখবো" else "Plan to Watch"
+        "completed" -> if (bn) "দেখা শেষ" else "Completed"
+        else -> key
+    }
+    /** Library progress line ("Watched • E<n>"): the Bengali wording is NOT in BN_FULL — standard Bengali for "watched". */
+    fun watchedLabel(bn: Boolean) = if (bn) "দেখা হয়েছে" else "Watched"
     const val WATCH_HISTORY = "Watch History"
     const val HIST_EMPTY = "এখনো কিছু দেখা হয়নি।"
 
     const val HOME = "Home"
     const val LIBRARY_TAB = "Library"
 
-    fun searchInProvider(name: String) = "Search in $name…"
-
     fun seasonLabel(n: Int) = "Season $n"
     fun endOfList(n: Int) = "End of list — $n items"
     fun stoppedAtLimit(n: Int) = "Stopped at the limit — $n items shown"
-    fun notAttempted(n: Int, names: String) = "${n}টি প্রোভাইডার খোঁজা হয়নি: $names"
     fun failuresText(failures: List<Pair<String, String>>): String =
         failures.joinToString(", ") { (p, r) -> "$p ($r)" }
 }
