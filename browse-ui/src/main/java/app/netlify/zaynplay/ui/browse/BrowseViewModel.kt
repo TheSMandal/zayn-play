@@ -800,7 +800,7 @@ class BrowseViewModel(
             throw e
         } catch (e: Exception) {
             // Timeout / transport failure surfaces as the timeout status, never as "nothing found".
-            val curTok = if (providerScope) psearchToken else searchToken
+            val curTok = if (providerScope) psearchToken.get() else searchToken.get()
             if (tok != curTok) return
             _uiState.update {
                 if (providerScope) it.copy(psearch = it.psearch.copy(loading = false, status = BrowseStrings.searchTimeout(isBengali())))
