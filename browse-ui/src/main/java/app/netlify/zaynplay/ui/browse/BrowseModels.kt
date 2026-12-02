@@ -265,3 +265,10 @@ fun formatMmss(totalSec: Int): String {
     val s = totalSec % 60
     return "%d:%02d".format(m, s)
 }
+
+/** "48m left" / "1h 5m left" / "30s left" — the remaining-time pill on the CW long-press card (v2.1.23 Fix 13). */
+fun formatRemaining(remainingSec: Int): String {
+    if (remainingSec >= 3600) return "${remainingSec / 3600}h ${remainingSec % 3600 / 60}m left"
+    if (remainingSec >= 60) return "${remainingSec / 60}m left"
+    return "${remainingSec}s left"
+}
