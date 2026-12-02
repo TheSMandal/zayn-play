@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import app.netlify.zaynplay.ui.home.HomeItem
 
 /**
  * (Phase 2 native Browse) Plain (NOT @Composable) entry point for the
@@ -116,5 +117,46 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             else -> Unit
         }
         }
+    }
+
+    // (v2.1.23 Fix 13) Host-level Continue Watching menu, opened from a
+    // Home CW long-press (MainActivity → showCwMenu). Same menu and same
+    // real actions as the CW list's long-press — no second menu system.
+    state.cwMenu?.let { entry ->
+        val hist = state.library.history.firstOrNull { it.base == entry.base }
+            ?: HistoryEntry(
+                base = entry.base, title = entry.title, url = entry.url,
+                providerName = entry.providerName, poster = entry.poster,
+                posSec = entry.posSec, durSec = entry.durSec, ep = entry.ep,
+                updatedAt = entry.updatedAt,
+            )
+        val item = HomeItem(
+            id = "cw-${entry.base}", title = entry.title,
+            type = if (entry.ep.isNotBlank()) "series" else "movie",
+            poster = entry.poster, year = "", rating = null, url = entry.url,
+            apiName = entry.providerName, providerName = entry.providerName, mainUrl = "",
+        )
+        LongPressMenu(
+            pal = pal,
+            item = item,
+            cw = entry,
+            inLibrary = state.library.entries.any { it.url == entry.url },
+            onDismiss = { viewModel.dismissCwMenu() },
+            onDetails = { viewModel.dismissCwMenu(); viewModel.navigateTo(BrowseDestination.Details(item)) },
+            onPlay = { viewModel.dismissCwMenu(); viewModel.playHistory(hist) },
+            onPlayFromBeginning = { viewModel.dismissCwMenu(); viewModel.playFromBeginning(hist) },
+            onMarkWatched = {
+                viewModel.dismissCwMenu()
+                val libEntry = state.library.entries.firstOrNull { it.url == entry.url }
+                if (libEntry != null) viewModel.markWatched(libEntry)
+            },
+            onLibraryToggle = {
+                viewModel.dismissCwMenu()
+                val libEntry = state.library.entries.firstOrNull { it.url == entry.url }
+                if (libEntry != null) viewModel.toggleLibraryMembership(libEntry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = { viewModel.dismissCwMenu(); viewModel.removeFromContinueWatching(hist) },
+        )
     }
 }
