@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.util.Base64
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
@@ -1185,7 +1184,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.23")
+        .put("version", "2.1.24")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -5624,9 +5623,9 @@ class ZaynEngine(
      * lost) instead of the old wholesale replace; downloads and BOTH
      * health maps are actually restored (0.2.0 import ignored them);
      * unknown (removed-schema) keys are skipped + counted, NOT an
-     * error; an INVALID VALUE for a known key fails the whole import
-     * BEFORE anything is applied, naming the keys. Accepts 0.3.0 and
-     * 0.2.0, plus the legacy 0.1.7 shape.
+     * error; (v2.1.12 F3) an invalid value for a known key is likewise
+     * skipped + counted — it never fails the whole import. Accepts
+     * 0.3.0 and 0.2.0, plus the legacy 0.1.7 shape.
      */
     private suspend fun backupImport(jsonText: String): JSONObject {
         val json = try {
