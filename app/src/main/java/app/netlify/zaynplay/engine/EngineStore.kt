@@ -504,8 +504,26 @@ class EngineStore(private val context: Context) : HomeSettings {
     // below runs under one lock so two probes cannot clobber each other.
     private val mapLock = Any()
 
-    private fun providerRow(repoId: String, providerName: String): ProviderRow? =
-        room.providerRow("$repoId|$providerName")
+    private fun providerRow(repoId: String, providerName: String): ProviderRow? {
+        room.providerRow("$repoId|$providerName")?.let { return it }
+        // (v2.1.23 Fix 20) Stale differently-cased key: fall back to a
+        // normalised-name match among this repo's rows, so a stored ON
+        // under "hdhub4u" is still found when reading "HDhub4u" — the
+        // ON state and the Home tab can no longer hide behind a casing
+        // difference. Exact match stays first, so this costs one extra
+        // in-memory scan only on a miss.
+        val want = normaliseProviderName(providerName)
+        return room.providerRows().firstOrNull {
+            it.key.startsWith("$repoId|") &&
+                normaliseProviderName(it.key.substringAfter("|", it.key)) == want
+        }
+    }
+
+    /** (v2.1.23 Fix 20) Same rule as ZaynEngine.normaliseName:
+     * lowercase + strip spaces / + / - / . — kept as a one-line copy
+     * because the store layer cannot call the engine's private fun. */
+    private fun normaliseProviderName(s: String): String =
+        s.lowercase().replace(Regex("[\\s+\\-.]"), "")
 
     /** (v1.0.28 D-F9) Single-row snapshot for providerRowJson: one Room
      * query per provider row instead of four (on / autoOff / health /
@@ -520,7 +538,11 @@ class EngineStore(private val context: Context) : HomeSettings {
     ) {
         synchronized(mapLock) {
             val key = "$repoId|$providerName"
-            val cur = room.providerRow(key) ?: ProviderRow(key, false, false, null, "", System.currentTimeMillis())
+            // (v2.1.23 Fix 20) Resolve the existing row tolerantly:
+            // a write for "HDhub4u" updates the stale "hdhub4u" row
+            // instead of creating a second row under the new key.
+            val cur = providerRow(repoId, providerName)
+                ?: ProviderRow(key, false, false, null, "", System.currentTimeMillis())
             room.upsertProvider(mutate(cur).copy(updatedAt = System.currentTimeMillis()))
         }
     }
@@ -578,7 +600,10 @@ class EngineStore(private val context: Context) : HomeSettings {
         (ProviderDao.delete); this only exposes it through the store. */
     fun deleteProviderRow(repoId: String, providerName: String) {
         synchronized(mapLock) {
-            ZaynDatabase.get(context).providerDao().delete("$repoId|$providerName")
+            // (v2.1.23 Fix 20) Resolve tolerantly, so deleting the
+            // manifest name also clears a stale differently-cased row.
+            val row = providerRow(repoId, providerName) ?: return
+            ZaynDatabase.get(context).providerDao().delete(row.key)
         }
     }
 
@@ -662,9 +687,8 @@ class EngineStore(private val context: Context) : HomeSettings {
 
     fun updateProviderHealthDetail(repoId: String, providerName: String, update: JSONObject) {
         synchronized(mapLock) {
-            val key = "$repoId|$providerName"
             val cur = try {
-                room.providerRow(key)?.healthDetail?.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+                providerRow(repoId, providerName)?.healthDetail?.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
                     ?: JSONObject()
             } catch (e: Exception) {
                 JSONObject()
