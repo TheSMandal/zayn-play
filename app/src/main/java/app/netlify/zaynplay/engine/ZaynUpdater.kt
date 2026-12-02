@@ -407,6 +407,13 @@ class ZaynUpdater(
                     if (a.optString("content_type") == "application/vnd.android.package-archive" &&
                         a.optString("name").endsWith(".apk", ignoreCase = true)
                     ) {
+                        // (v2.1.24 U-M0-D4) Legacy single-APK fallback must
+                        // not offer another ABI's split: skip an asset whose
+                        // name carries a per-ABI suffix (-<abi>.apk) that is
+                        // not this device's ABI. Assets with no ABI suffix
+                        // (legacy single APK) and the universal APK still pass.
+                        val token = abiTokenOfAsset(a.optString("name", ""))
+                        if (token != null && !Build.SUPPORTED_ABIS.any { it.equals(token, ignoreCase = true) }) continue
                         asset = a
                         isZip = false
                         break
