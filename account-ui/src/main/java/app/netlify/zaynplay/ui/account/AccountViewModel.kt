@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -130,6 +131,11 @@ data class AccountUiState(
     val profileLoading: Boolean = false,
     val login: LoginUiState = LoginUiState(),
     val otp: OtpUiState = OtpUiState(),
+    // (v2.1.24) Selected language is Bengali — the auth screens read
+    // this instead of the store, so no blocking store read happens
+    // during composition. Set from loadSettingsAwait (IO) and from
+    // setSetting when appLang changes.
+    val isBengali: Boolean = false,
     val update: UpdateUiState = UpdateUiState(),
     val downloads: DownloadsUiState = DownloadsUiState(),
     val backup: BackupUiState = BackupUiState(),
@@ -165,8 +171,14 @@ class AccountViewModel(
     private var syncRetryJob: Job? = null
     private var downloadsJob: Job? = null
     private var updateJob: Job? = null
+    // (v2.1.24 B10) Single-flight for profile saves: two overlapping saves
+    // interleave write → read-back → rollback and can undo each other.
+    private var profileSaveJob: Job? = null
+    @Volatile
     private var meFetchedForVisit = false
-    private var meFetching = false
+    // (v2.1.24 B10) Atomic in-flight flag: the check-then-set below can race
+    // when fetchMe() is called from IO coroutines.
+    private val meFetching = AtomicBoolean(false)
 
     /** (Phase 5A) True while the native Login is the boot / signed-out
      * entry point. The Login/OTP Back button must then ask MainActivity
@@ -321,7 +333,7 @@ class AccountViewModel(
         try {
             val data = callData("settingsGet", JSONObject())
             val snap = data.optJSONObject("settings") ?: JSONObject()
-            _uiState.update { it.copy(settings = snap, settingsLoaded = true) }
+            _uiState.update { it.copy(settings = snap, settingsLoaded = true, isBengali = isBengali()) }
             applyProfileFromSettings(snap)
         } catch (e: CancellationException) {
             throw e
@@ -329,6 +341,16 @@ class AccountViewModel(
             _uiState.update { it.copy(settingsLoaded = true) }
         }
     }
+
+    /** (v2.1.24) Same rule as BrowseViewModel.isBengali (Fix 19):
+     * appLang is stored under its English name ("Bengali"), but a
+     * "বাংলা" value can also arrive — accept both. */
+    fun isBengali(): Boolean =
+        try {
+            store.getSettingString("appLang", "English") in setOf("Bengali", "বাংলা")
+        } catch (e: Exception) {
+            false
+        }
 
     fun loadSettings() {
         settingsJob?.cancel()
@@ -357,7 +379,10 @@ class AccountViewModel(
                 _uiState.update { state ->
                     val snap = JSONObject(state.settings?.toString() ?: "{}")
                     if (value == null) snap.remove(key) else snap.put(key, value)
-                    state.copy(settings = snap)
+                    // (v2.1.24) A language change in Settings takes effect
+                    // on the auth screens without a reload.
+                    val bn = if (key == "appLang") value == "Bengali" || value == "বাংলা" else state.isBengali
+                    state.copy(settings = snap, isBengali = bn)
                 }
                 if (key == "layout" && value is String) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
@@ -416,15 +441,15 @@ class AccountViewModel(
                 .put("sex", login.sex)
                 .put("birth_date", AccountStrings.dobToIso(login.dob))
             if (login.name.isBlank()) {
-                _uiState.update { it.copy(login = it.login.copy(error = "Please enter your name.")) }
+                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_name", "", isBengali()))) }
                 return
             }
             if (!AccountStrings.validMobile(login.mobile)) {
-                _uiState.update { it.copy(login = it.login.copy(error = "Please enter a valid mobile number.")) }
+                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", isBengali()))) }
                 return
             }
             if (AccountStrings.dobToIso(login.dob).isBlank()) {
-                _uiState.update { it.copy(login = it.login.copy(error = "Please enter a valid date of birth (DD / MM / YYYY).")) }
+                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", isBengali()))) }
                 return
             }
         }
@@ -458,6 +483,7 @@ class AccountViewModel(
                         status,
                         json?.optString("error", "") ?: "",
                         json?.optString("message", "") ?: "",
+                        isBengali(),
                     )
                     // Verify is disabled on failed (audit §3.1) — the user must request again.
                     _uiState.update { it.copy(otp = it.otp.copy(sending = false, sent = false, failed = true, error = msg)) }
@@ -501,7 +527,7 @@ class AccountViewModel(
                 } else {
                     val json = data.optJSONObject("json")
                     _uiState.update {
-                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.optString("error", "") ?: "", json?.optString("message", "") ?: "")))
+                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.optString("error", "") ?: "", json?.optString("message", "") ?: "", isBengali())))
                     }
                 }
             } catch (e: CancellationException) {
@@ -583,6 +609,7 @@ class AccountViewModel(
                         status,
                         json?.optString("error", "") ?: "",
                         json?.optString("message", "") ?: "",
+                        isBengali(),
                     )
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = msg)) }
                 }
@@ -721,10 +748,12 @@ class AccountViewModel(
      * once per Profile visit (ZP_CLOUD._meProfileFetched, HTML:13690-
      * 13707). 401 -> session expired; other failures never sign out. */
     fun fetchMe() {
-        if (meFetchedForVisit || meFetching) return
+        if (meFetchedForVisit) return
         if (!_uiState.value.signedIn) return
+        // (v2.1.24 B10) compareAndSet: a second concurrent call must not
+        // start a duplicate /me request.
+        if (!meFetching.compareAndSet(false, true)) return
         meFetchedForVisit = true
-        meFetching = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val params = JSONObject()
@@ -745,7 +774,7 @@ class AccountViewModel(
                 throw e
             } catch (e: Exception) {
             } finally {
-                meFetching = false
+                meFetching.set(false)
             }
         }
     }
@@ -754,7 +783,11 @@ class AccountViewModel(
      * source='manual', then a settingsGet read-back before applying;
      * rollback on mismatch — the only write-verify on this path. */
     fun saveProfile(name: String, photo: String?, removePhoto: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        // (v2.1.24 B10) Cancel-and-replace: the latest save wins; an older
+        // in-flight save must not read back afterwards and roll back the
+        // newer one's values.
+        profileSaveJob?.cancel()
+        profileSaveJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val photoValue = when {
                     removePhoto -> ""
