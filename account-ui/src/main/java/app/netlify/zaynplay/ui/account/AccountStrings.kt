@@ -8,19 +8,23 @@ package app.netlify.zaynplay.ui.account
  * (HTML:10816-10838). No new wording invented on error paths.
  */
 object AccountStrings {
-    /** zpAuthReqErr — status/code -> user-facing message. */
-    fun authReqError(status: Int, code: String, message: String): String = when {
-        status == 404 -> "Account not found — please sign up first."
-        status == 409 -> "An account already exists for this email — please log in instead."
-        status == 429 -> message.ifBlank { "Too many code requests. Please try again later." }
-        code == "account_banned" || status == 403 -> "This account has been banned — please contact Zayn Play support."
-        code == "invalid_name" -> "Please enter your name."
-        code == "invalid_mobile_number" -> "Please enter a valid mobile number."
-        code == "invalid_sex" -> "Please choose Male or Female."
-        code == "invalid_birth_date" -> "Please enter a valid date of birth (DD / MM / YYYY)."
-        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { "Please check the email address." }
+    /** zpAuthReqErr — status/code -> user-facing message.
+     * (v2.1.24) bn=true -> Bengali, following the BrowseStrings Fix-19
+     * pattern. Server-supplied `message` text is passed through as-is
+     * (the server only sends English); the other 9 languages fall back
+     * to English — no source tables exist for them. */
+    fun authReqError(status: Int, code: String, message: String, bn: Boolean = false): String = when {
+        status == 404 -> if (bn) "অ্যাকাউন্ট পাওয়া যায়নি — প্রথমে সাইন আপ করুন।" else "Account not found — please sign up first."
+        status == 409 -> if (bn) "এই ইমেলে অ্যাকাউন্ট আছে — লগ ইন করুন।" else "An account already exists for this email — please log in instead."
+        status == 429 -> message.ifBlank { if (bn) "অনেকবার কোড চাওয়া হয়েছে — পরে আবার চেষ্টা করুন।" else "Too many code requests. Please try again later." }
+        code == "account_banned" || status == 403 -> if (bn) "এই অ্যাকাউন্ট বন্ধ করা হয়েছে — Zayn Play সাপোর্টে যোগাযোগ করুন।" else "This account has been banned — please contact Zayn Play support."
+        code == "invalid_name" -> if (bn) "আপনার নাম লিখুন।" else "Please enter your name."
+        code == "invalid_mobile_number" -> if (bn) "সঠিক মোবাইল নম্বর লিখুন।" else "Please enter a valid mobile number."
+        code == "invalid_sex" -> if (bn) "পুরুষ বা মহিলা বেছে নিন।" else "Please choose Male or Female."
+        code == "invalid_birth_date" -> if (bn) "সঠিক জন্ম তারিখ লিখুন (DD / MM / YYYY)।" else "Please enter a valid date of birth (DD / MM / YYYY)."
+        code == "invalid_email" || code == "invalid_input" -> message.ifBlank { if (bn) "ইমেল ঠিকানাটি দেখে নিন।" else "Please check the email address." }
         message.isNotBlank() -> message
-        else -> "Could not reach the Zayn Play server — check your connection and try again."
+        else -> if (bn) "Zayn Play সার্ভারে পৌঁছানো যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।" else "Could not reach the Zayn Play server — check your connection and try again."
     }
 
     /** Updater manual-check error mapping (HTML:14165-14189, error-first:
