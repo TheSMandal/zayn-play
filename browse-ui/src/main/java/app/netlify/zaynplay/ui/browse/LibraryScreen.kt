@@ -129,6 +129,7 @@ fun LibraryScreen(
                         showTitle = state.bottomTitles, isTv = isTv,
                         onClick = { viewModel.navigateTo(BrowseDestination.Details(item)) },
                         onLongClick = { lpEntry = entry },
+                        showProvider = true,
                     )
                     if (entry.progressSec > 0) {
                         val progressText = buildString {
