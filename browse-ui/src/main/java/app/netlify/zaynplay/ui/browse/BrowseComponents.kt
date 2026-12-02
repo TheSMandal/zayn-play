@@ -51,7 +51,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageVector
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -140,6 +140,67 @@ fun browseSizesFor(form: String): BrowseSizes = when (form) {
 
 fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
 
+/** (v2.1.23) Provider tile colours, per the approved preview
+ * `provider-logo-under-poster-sample.html`: the four preview providers
+ * keep their exact preview colours; any other provider gets a
+ * deterministic colour from the same palette (hash of its name). */
+private val PROVIDER_TILE_COLORS = listOf(
+    Color(0xFFE8261C), // red — Castle TV
+    Color(0xFF2563EB), // blue — CNC Verse
+    Color(0xFFF97316), // orange — HDhub4u
+    Color(0xFF16A34A), // green — VegaMovies
+    Color(0xFF9333EA), // purple
+    Color(0xFFDB2777), // pink
+    Color(0xFF0891B2), // teal
+    Color(0xFFD97706), // amber
+)
+
+fun providerTileColor(name: String): Color {
+    when (name.trim().lowercase()) {
+        "castle tv" -> return Color(0xFFE8261C)
+        "cnc verse" -> return Color(0xFF2563EB)
+        "hdhub4u" -> return Color(0xFFF97316)
+        "vegamovies" -> return Color(0xFF16A34A)
+    }
+    return PROVIDER_TILE_COLORS[(name.hashCode() and 0x7fffffff) % PROVIDER_TILE_COLORS.size]
+}
+
+/** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
+ * provider's first letter in white bold + the provider name in muted
+ * 13sp. Search / Library / Downloads only — never Home (the provider
+ * is already clear from Home's top tabs). */
+@Composable
+fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.padding(top = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(providerTileColor(name)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = name.first().uppercaseChar().toString(),
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = name,
+            color = muted,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 /** Content card (button.card equivalent): poster + title (2-line clamp) + small line. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -151,6 +212,7 @@ fun BrowseContentCard(
     isTv: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    showProvider: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
     Column(
@@ -197,6 +259,9 @@ fun BrowseContentCard(
                 Text(text = small, color = pal.ink2, fontSize = 11.5.sp, maxLines = 1)
             }
         }
+        if (showProvider && item.providerName.isNotBlank()) {
+            ProviderRow(name = item.providerName, muted = pal.ink2)
+        }
     }
 }
 
@@ -212,6 +277,7 @@ fun BrowseGrid(
     onOpen: (HomeItem) -> Unit,
     onLongPress: ((HomeItem) -> Unit)? = null,
     header: (@Composable () -> Unit)? = null,
+    showProvider: Boolean = false,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(sizes.columns),
@@ -231,6 +297,7 @@ fun BrowseGrid(
                 pal = pal, sizes = sizes, item = item, showTitle = showTitle, isTv = isTv,
                 onClick = { onOpen(item) },
                 onLongClick = onLongPress?.let { { it(item) } },
+                showProvider = showProvider,
             )
         }
     }
