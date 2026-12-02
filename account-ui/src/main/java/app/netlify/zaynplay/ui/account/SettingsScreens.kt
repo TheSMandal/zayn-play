@@ -60,10 +60,6 @@ private val LANGS = listOf(
     "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
     "ગુજરાતી", "اردو", "ಕನ್ನಡ", "ଓଡ଼ିଆ", "മലയാളം",
 )
-private val ACCENTS = listOf(
-    "#e8261c" to "লাল", "#16a34a" to "সবুজ", "#2563eb" to "নীল", "#7c3aed" to "বেগুনি",
-    "#db2777" to "গোলাপি", "#ea580c" to "কমলা", "#0d9488" to "টিল", "#d97706" to "অ্যাম্বার",
-)
 
 @Composable
 private fun PickRow(
@@ -380,7 +376,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "play-gesture" -> "Gestures"
         "play-cache" -> "Cache"
         "g-look" -> "Look"
-        "accent" -> "Accent colour"
         "g-lang" -> "Language"
         "g-provider" -> "Providers"
         "g-upd" -> "Updates and Backup"
@@ -391,8 +386,9 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "logcat" -> "Log"
         else -> "Settings"
     }
-    // (v2.1.22) Smoky Noir for every Settings sub-page (dark mode
-    // only — light mode keeps the standard light palette).
+    // (v2.1.22) Smoky Noir for every Settings sub-page.
+    // (v2.1.23 Fix 16) The app is always dark — no light mode exists
+    // any more, so fpal is always the Smoky dark palette.
     val dark = isSmokyDark()
     val fpal = if (dark) smokyAccountPalette(smokyDarkTokens()) else pal
     SettingsScaffold(fpal, vm, title, onBack, smoky = true) {
@@ -402,7 +398,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "play-gesture" -> GesturePage(fpal, vm)
             "play-cache" -> CachePage(fpal, vm)
             "g-look" -> LookPage(fpal, vm)
-            "accent" -> AccentPage(fpal, vm)
             "g-lang" -> LanguagePage(fpal, vm)
             "g-provider" -> ProviderPage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
@@ -516,41 +511,16 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLook (HTML:12962-12980).
+    // (v2.1.23 Fix 16) No Theme row and no Accent colour row: the app is
+    // always Smoky Noir dark and the accent stays the default red
+    // #e8261c. The rest of the Look page stays exactly as it was.
     SmokySettingsCard(pal) {
         Column {
-            PickRow(pal, vm, "theme", "Theme", options = listOf("system", "dark", "light"))
-            AccountRow(pal, "Accent colour", vm.settingString("primaryColor", "#e8261c"), onClick = { vm.navigateTo(AccountDestination.SettingsPage("accent")) })
             PickRow(pal, vm, "layout", "App layout", options = listOf("auto", "phone", "tablet", "tv"))
             AccountToggleRow(pal, "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
             MultiRow(pal, vm, "posterUI", "What posters show", listOf("রেটিং", "সাল"))
             AccountToggleRow(pal, "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
             AccountToggleRow(pal, "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
-        }
-    }
-}
-
-@Composable
-private fun AccentPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rAccent (HTML:12981-12989): the 8-colour picker. The accent is
-    // the `primaryColor` settings key (HTML:14402).
-    val current = vm.settingString("primaryColor", "#e8261c")
-    SmokySettingsCard(pal) {
-        Column {
-            ACCENTS.forEach { (hex, name) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { vm.setSetting("primaryColor", hex) }.padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier.size(28.dp)
-                            .background(Color(android.graphics.Color.parseColor(hex)), RoundedCornerShape(8.dp)),
-                    )
-                    Text(
-                        (if (hex == current) "● " else "○ ") + name + "  ($hex)",
-                        color = pal.text, fontSize = 16.sp, modifier = Modifier.padding(start = 12.dp),
-                    )
-                }
-            }
         }
     }
 }
