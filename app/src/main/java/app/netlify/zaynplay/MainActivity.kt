@@ -460,7 +460,15 @@ class MainActivity : AppCompatActivity() {
             object : ViewModelProvider.Factory {
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     @Suppress("UNCHECKED_CAST")
-                    return HomeViewModel(zaynEngine, engineStore, form, ::onComposeNavigate) as T
+                    return HomeViewModel(
+                        zaynEngine, engineStore, form, ::onComposeNavigate,
+                        // (v2.1.23 Fix 11) Healed-titles bridge: the same
+                        // EngineStore-backed store BrowseViewModel uses.
+                        healedRead = { healedTitlesBridge.readAll() },
+                        healedWrite = { providerName, url, title, syn, type ->
+                            healedTitlesBridge.write(providerName, url, title, syn, type)
+                        },
+                    ) as T
                 }
             },
         )[HomeViewModel::class.java]
