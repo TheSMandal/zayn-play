@@ -58,6 +58,9 @@ fun SearchScreen(
     val fullState by viewModel.uiState.collectAsState()
     val state = if (providerScope) fullState.psearch else fullState.search
     val provider = viewModel.selectedProvider()
+    // (v2.1.23 Fix 19) Selected language: English -> English texts,
+    // Bengali -> Bengali texts; other languages fall back to English.
+    val bn = viewModel.isBengali()
     val gridState = rememberLazyGridState()
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
 
@@ -100,11 +103,12 @@ fun SearchScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (state.query.isEmpty()) {
                             Text(
-                                text = when {
-                                    providerScope -> BrowseStrings.PSEARCH_HINT
-                                    provider != null -> BrowseStrings.searchInProvider(provider.name)
-                                    else -> BrowseStrings.SEARCH_HINT
-                                },
+                                // (v2.1.23 Fix 19) Global search always
+                                // shows the GLOBAL hint — the old code
+                                // showed "Search in <provider>…" here
+                                // whenever a provider was selected, which
+                                // is provider-search wording, not global.
+                                text = if (providerScope) BrowseStrings.psearchHint(bn) else BrowseStrings.searchHint(bn),
                                 color = pal.ink2,
                                 fontSize = 14.sp,
                             )
@@ -123,11 +127,11 @@ fun SearchScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
         if (!providerScope) {
-            StatusLine(pal, BrowseStrings.SEARCH_NOTE)
+            StatusLine(pal, BrowseStrings.searchNote(bn))
             // Cross-link to Provider Search (only when a provider is selected).
             if (provider != null) {
                 Text(
-                    text = "শুধু ${provider.name}-এর ভেতরে খুঁজুন → Provider Search",
+                    text = BrowseStrings.crossToProvider(provider.name, bn),
                     color = BrowseAccent,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -139,7 +143,7 @@ fun SearchScreen(
         } else {
             // Cross-link back to Global Search.
             Text(
-                text = "সব প্রোভাইডারে খুঁজতে চাই → Global Search",
+                text = BrowseStrings.crossToGlobal(bn),
                 color = BrowseAccent,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -163,7 +167,7 @@ fun SearchScreen(
                     Column {
                         if (state.query.isBlank()) {
                             Text(
-                                text = BrowseStrings.BROWSE_ALL,
+                                text = BrowseStrings.browseAll(bn),
                                 color = pal.ink,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
@@ -176,12 +180,12 @@ fun SearchScreen(
                         if (state.noResult && state.query.isNotBlank()) {
                             StatusLine(
                                 pal,
-                                if (providerScope) BrowseStrings.PSEARCH_NONE else BrowseStrings.NO_RESULT,
+                                if (providerScope) BrowseStrings.psearchNone(bn) else BrowseStrings.noResult(bn),
                             )
                         }
                         if (state.query.isBlank() && state.popular.isNotEmpty() && !providerScope) {
                             Text(
-                                text = BrowseStrings.POPULAR_SEARCHES,
+                                text = BrowseStrings.popularSearches(bn),
                                 color = pal.ink,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
