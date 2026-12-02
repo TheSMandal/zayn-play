@@ -11,6 +11,7 @@ import app.netlify.zaynplay.ui.home.HomeSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -19,10 +20,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -111,6 +117,10 @@ class BrowseViewModel(
             "trending", "trending now", "popular", "most popular", "top 10", "top10",
         )
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
+        // (v2.1.24 B3) Whole-feed cap, same value as Home (Fix 12): a slow
+        // provider must fail honestly instead of holding List/Details on
+        // skeletons while per-section 150 s caps stack.
+        private const val FEED_TIMEOUT_MS = 60_000L
         private const val SEARCH_DEBOUNCE_MS = 300L
         private const val MAX_LIST_PAGES = 10
         private const val MAX_LIST_ITEMS = 500
@@ -129,31 +139,55 @@ class BrowseViewModel(
     private var feedJob: Job? = null
     private var searchJob: Job? = null
     private var psearchJob: Job? = null
+    // (v2.1.24 P2-20) The 300 ms debounce wait lives in its own job: the
+    // old code stored it in searchJob/psearchJob, and runSearch then
+    // cancelled that same job from inside itself — it worked only because
+    // the real work was a sibling job. Separate fields, no self-cancel.
+    private var searchDebounceJob: Job? = null
+    private var psearchDebounceJob: Job? = null
     private var detailsJob: Job? = null
     private var listJob: Job? = null
     private var libraryJob: Job? = null
-    private var searchToken = 0L
-    private var psearchToken = 0L
-    private var listToken = 0L
+    // (v2.1.24 B4) Atomic: incremented and read from Dispatchers.IO jobs —
+    // a plain Long read-modify-write could let two overlapping searches
+    // share a token and let the stale query's results paint.
+    private val searchToken = AtomicLong(0)
+    private val psearchToken = AtomicLong(0)
+    private val listToken = AtomicLong(0)
 
     /** MainActivity sets this (native healed-titles store); null = healing unavailable. */
     var healedBridge: HealedTitlesBridge? = null
     private var healedLoaded = false
-    private val healed = mutableMapOf<String, HealedEntry>()
+    // (v2.1.24 B7) ConcurrentHashMap: read by applyHealed during derivation,
+    // written by the healed-store load — both on Dispatchers.IO.
+    private val healed = ConcurrentHashMap<String, HealedEntry>()
 
     /** In-memory title store (JS TITLES equivalent), fed by feeds + search results. */
-    private val titles = LinkedHashMap<String, HomeItem>()
+    // (v2.1.24 B7) Synchronized map: insertion order matters (oldest
+    // evicted first), so it stays a LinkedHashMap behind a synchronized
+    // wrapper; iteration sites synchronise on it (see registerItems /
+    // localTitlesFor).
+    private val titles = Collections.synchronizedMap(LinkedHashMap<String, HomeItem>())
 
     /** In-memory feed cache: provider key → parsed sections + fetch time. */
     private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
-    private val feedMem = mutableMapOf<String, CachedFeed>()
+    // (v2.1.24 B7/R-21) ConcurrentHashMap, capped at 32 entries (oldest
+    // evicted on insert — see ensureFeed).
+    private val feedMem = ConcurrentHashMap<String, CachedFeed>()
 
     /** Raw progress rows (for resume + CW + history). */
+    // (v2.1.24 B7) Written on Dispatchers.IO, read on the Main thread.
+    @Volatile
     private var progressRows: List<JSONObject> = emptyList()
+    @Volatile
     private var progressLoaded = false
+    // (v2.1.24 B7) Single-flight for the progress load: two concurrent
+    // callers must not both fetch progressAll.
+    private val progressMutex = Mutex()
 
     /** Details cache by item id (re-open re-renders from cache; re-fetch only on refresh). */
-    private val detailsCache = mutableMapOf<String, DetailsData>()
+    // (v2.1.24 B7) ConcurrentHashMap: read and written from IO jobs.
+    private val detailsCache = ConcurrentHashMap<String, DetailsData>()
 
     private var savedProviderKey: String? = null
 
@@ -332,9 +366,17 @@ class BrowseViewModel(
     private suspend fun ensureFeed(provider: HomeProvider): List<HomeSection> {
         val cached = feedMem[provider.key]
         if (cached != null && System.currentTimeMillis() - cached.at < FEED_FRESH_MS) return cached.sections
-        val sections = fetchFeed(provider)
+        // (v2.1.24 B3) Whole-feed cap, same as Home: the fetch below can
+        // otherwise stack per-section 150 s caps for many minutes.
+        val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
         if (sections.isNotEmpty()) {
             feedMem[provider.key] = CachedFeed(sections, System.currentTimeMillis())
+            // (v2.1.24 R-21) Cap the cache: evict the oldest entry when it
+            // grows past 32 provider keys.
+            while (feedMem.size > 32) {
+                val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+                feedMem.remove(oldest)
+            }
             registerItems(sections.flatMap { it.items })
         }
         return sections
@@ -344,6 +386,11 @@ class BrowseViewModel(
         val params = JSONObject().put("providerName", provider.name)
         val listData = try {
             callData("homeFeedSections", params)
+        } catch (e: CancellationException) {
+            // (v2.1.24 B3) Cancellation is not a missing-sections signal:
+            // rethrow it like Home's fetchFeed does, instead of swallowing
+            // it and starting a fresh homeFeed call for a cancelled job.
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -508,20 +555,28 @@ class BrowseViewModel(
     // ---- title store ----
 
     private fun registerItems(items: List<HomeItem>) {
-        for (item in items) {
-            if (item.id.isBlank()) continue
-            val healedItem = applyHealed(item)
-            titles[healedItem.id] = healedItem
-            if (titles.size > TITLES_MAX) {
-                val oldest = titles.keys.firstOrNull { it != _uiState.value.details?.item?.id }
-                if (oldest != null) titles.remove(oldest)
+        // (v2.1.24 B7) Iterate and evict under the map lock: the map is a
+        // synchronized LinkedHashMap, and iteration is only safe inside
+        // synchronized(titles).
+        synchronized(titles) {
+            for (item in items) {
+                if (item.id.isBlank()) continue
+                val healedItem = applyHealed(item)
+                titles[healedItem.id] = healedItem
+                if (titles.size > TITLES_MAX) {
+                    val oldest = titles.keys.firstOrNull { it != _uiState.value.details?.item?.id }
+                    if (oldest != null) titles.remove(oldest)
+                }
             }
         }
     }
 
     private fun localTitlesFor(providerKey: String?): List<HomeItem> {
         val provider = _uiState.value.providers.firstOrNull { it.key == providerKey }
-        return titles.values.filter { provider == null || it.providerName == provider.name }
+        // (v2.1.24 B7) Filter under the map lock (see registerItems).
+        return synchronized(titles) {
+            titles.values.filter { provider == null || it.providerName == provider.name }
+        }
     }
 
     // ---- navigation (hand-rolled back stack, max 50, clean pop) ----
@@ -594,12 +649,17 @@ class BrowseViewModel(
             delay(SEARCH_DEBOUNCE_MS)
             runSearch(query, providerScope)
         }
+        // (v2.1.24 P2-20) Debounce job in its own field (see declaration).
+        // The previous real search is cancelled here too — the old code
+        // cancelled it as a side effect of reusing the same field.
         if (providerScope) {
+            psearchDebounceJob?.cancel()
+            psearchDebounceJob = job
             psearchJob?.cancel()
-            psearchJob = job
         } else {
+            searchDebounceJob?.cancel()
+            searchDebounceJob = job
             searchJob?.cancel()
-            searchJob = job
         }
     }
 
@@ -649,17 +709,19 @@ class BrowseViewModel(
     }
 
     private fun runSearch(query: String, providerScope: Boolean) {
+        // (v2.1.24 P2-20) No self-cancel any more: the debounce job already
+        // fired, and the real work gets its own field.
         if (providerScope) {
-            psearchJob?.cancel()
             psearchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, true) }
         } else {
-            searchJob?.cancel()
             searchJob = viewModelScope.launch(Dispatchers.IO) { runSearchInner(query, false) }
         }
     }
 
     private suspend fun runSearchInner(query: String, providerScope: Boolean) {
-        val tok = if (providerScope) ++psearchToken else ++searchToken
+        // (v2.1.24 B4) Atomic increment: two overlapping searches must never
+        // share a token.
+        val tok = if (providerScope) psearchToken.incrementAndGet() else searchToken.incrementAndGet()
         val provider = selectedProvider()
         val providerKeyAtStart = _uiState.value.selectedKey
         // Empty query restores instantly, status cleared (HTML :7839-7862).
@@ -686,7 +748,7 @@ class BrowseViewModel(
             if (providerScope && provider != null) params.put("providerName", provider.name)
             val data = callData("search", params)
             // Token guard + input guard + currentProvider !== key guard (HTML :7525-7554).
-            val curTok = if (providerScope) psearchToken else searchToken
+            val curTok = if (providerScope) psearchToken.get() else searchToken.get()
             if (tok != curTok) return
             val curState = _uiState.value
             val curQuery = if (providerScope) curState.psearch.query else curState.search.query
@@ -1215,6 +1277,11 @@ class BrowseViewModel(
                 // Keep the seen set for the zero-new probe: store via a field, not state.
                 listSeen.clear()
                 listSeen.addAll(seen)
+            } catch (e: TimeoutCancellationException) {
+                // (v2.1.24 B3) The 60 s whole-feed cap fired: route it to the
+                // error path like Home does, instead of leaving the list
+                // stuck on its loading skeleton.
+                _uiState.update { it.copy(list = it.list?.copy(loading = false, error = "Timed out — try again")) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1223,7 +1290,8 @@ class BrowseViewModel(
         }
     }
 
-    private val listSeen = mutableSetOf<String>()
+    // (v2.1.24 B7) Synchronized set: cleared/filled by list jobs on IO.
+    private val listSeen = Collections.synchronizedSet(mutableSetOf<String>())
 
     private fun listTitleFor(dest: BrowseDestination.List): String = when (dest.kind) {
         "series" -> BrowseStrings.SERIES
@@ -1243,7 +1311,8 @@ class BrowseViewModel(
             return
         }
         val provider = _uiState.value.providers.firstOrNull { it.key == state.providerKey } ?: selectedProvider() ?: return
-        val tok = ++listToken
+        // (v2.1.24 B4) Atomic increment (see runSearchInner).
+        val tok = listToken.incrementAndGet()
         listJob?.cancel()
         listJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(list = state.copy(loadingMore = true, error = null)) }
@@ -1273,7 +1342,7 @@ class BrowseViewModel(
                         JSONObject().put("providerName", provider.name).put("page", nextPage),
                     )
                 }
-                if (tok != listToken) return@launch
+                if (tok != listToken.get()) return@launch
                 if (_uiState.value.list?.kind != state.kind) return@launch
                 val sections = parseFeedSections(data, provider)
                 var pageItems = sections.flatMap { it.items }
@@ -1314,7 +1383,7 @@ class BrowseViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (tok != listToken) return@launch
+                if (tok != listToken.get()) return@launch
                 val code = (e as? EngineError)?.code ?: ""
                 val cur = _uiState.value.list ?: return@launch
                 if (code == "no_content") {
@@ -1534,19 +1603,23 @@ class BrowseViewModel(
     // ---- progress / resume / CW / history ----
 
     private suspend fun loadProgressRows() {
-        if (progressLoaded) return
-        try {
-            val data = callData("progressAll", JSONObject())
-            val rows = mutableListOf<JSONObject>()
-            val keys = data.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                data.optJSONObject(k)?.let { rows.add(it) }
+        // (v2.1.24 B7) Single-flight under the mutex: two concurrent callers
+        // must not both pass the progressLoaded check and fetch twice.
+        progressMutex.withLock {
+            if (progressLoaded) return
+            try {
+                val data = callData("progressAll", JSONObject())
+                val rows = mutableListOf<JSONObject>()
+                val keys = data.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    data.optJSONObject(k)?.let { rows.add(it) }
+                }
+                progressRows = rows
+                progressLoaded = true
+            } catch (e: Exception) {
+                progressRows = emptyList()
             }
-            progressRows = rows
-            progressLoaded = true
-        } catch (e: Exception) {
-            progressRows = emptyList()
         }
     }
 
@@ -1651,6 +1724,8 @@ class BrowseViewModel(
         feedJob?.cancel()
         searchJob?.cancel()
         psearchJob?.cancel()
+        searchDebounceJob?.cancel()
+        psearchDebounceJob?.cancel()
         detailsJob?.cancel()
         listJob?.cancel()
         libraryJob?.cancel()
