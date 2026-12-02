@@ -1,5 +1,10 @@
 package app.netlify.zaynplay.ui.browse
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,6 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,12 +32,13 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,15 +46,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageVector
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
 
@@ -525,17 +545,39 @@ fun StatusLine(pal: BrowsePalette, text: String) {
 }
 
 /**
- * Long-press menu sheet (HTML :11531-11753): bottom-sheet options differ by
- * context. Implemented as a dialog (no bottom-sheet dependency in Browse v1);
- * the 550 ms gesture + synthetic-click suppression live in the card's
- * combinedClickable (long-press consumes the gesture, so no Details opens
- * underneath — audit R6).
+ * Long-press menu sheet (v2.1.23 Fix 13 — EXACTLY like the approved preview
+ * `cloud/longpress-menus-preview.html`, user-confirmed 2026-12-02):
+ * a full-screen dimmed overlay (rgba(10,10,15,.55)) with a bottom-aligned
+ * column that fades + slides up on open (250 ms fade, 320 ms slide with
+ * the preview's cubic-bezier(.2,.9,.3,1.05)); tap outside dismisses
+ * (Dialog onDismissRequest). Two variants:
+ * - Continue Watching (cw != null): 16:9 content card on top (poster,
+ *   "48m left" pill, S1 E1, title, green progress bar) + centred title +
+ *   episode line + a dark sheet (#1c1c22, radius 28) with 5 rows —
+ *   Go to details / Play manually / Start from beginning / Mark as
+ *   watched / Remove (red). Every row is wired to a real function by
+ *   the call sites — no toast-only, no placeholder rows.
+ * - Any content (cw == null): portrait poster card (198dp, radius 24)
+ *   + title + year + a sheet with 2 rows — Add to library (or Remove
+ *   from library when already in it) / Mark as watched.
+ * Colours are the preview's FIXED dark values (the overlay is dark in
+ * both app modes — the preview is dark-only), so `pal` is kept only
+ * for call-site stability and is not read here. Compose has no backdrop
+ * blur, so the preview's blur(16px) is the scrim colour only (same
+ * honest limit as the rest of the Smoky UI). The 450 ms hold itself
+ * lives in the cards' combinedClickable (long-press consumes the
+ * gesture, so no Details opens underneath — audit R6).
+ * Honest gap vs the preview: the preview's episode-name line ("Chapter
+ * One: ...") has no source — the app stores no episode titles
+ * (HistoryEntry/CwEntry carry ep "S1 E1" only) — so the card shows ep +
+ * title + progress, and the centred sub-line shows the ep only.
+ * Nothing is faked.
  */
 @Composable
 fun LongPressMenu(
     pal: BrowsePalette,
-    title: String,
-    isCw: Boolean,
+    item: HomeItem,
+    cw: CwEntry?,
     inLibrary: Boolean,
     onDismiss: () -> Unit,
     onDetails: () -> Unit,
@@ -545,37 +587,278 @@ fun LongPressMenu(
     onLibraryToggle: () -> Unit,
     onRemove: (() -> Unit)?,
 ) {
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = title, color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                MenuOption("Go to details", onDetails)
-                MenuOption("Play", onPlay)
-                if (onPlayFromBeginning != null) MenuOption("Start from beginning", onPlayFromBeginning)
-                MenuOption("Mark as watched", onMarkWatched)
-                MenuOption(if (inLibrary) "Remove from library" else "Add to library", onLibraryToggle)
-                if (onRemove != null) MenuOption("Remove", onRemove, danger = true)
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        var visible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { visible = true }
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color(0x8C0A0A0F)),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(250)) +
+                    slideInVertically(
+                        tween(320, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.05f)),
+                    ) { it / 4 },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 44.dp, bottom = 22.dp),
+                ) {
+                    if (cw != null) {
+                        CwMenuCard(item, cw)
+                        Text(
+                            text = item.title,
+                            color = Color(0xFFF5F5F4),
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                        )
+                        if (cw.ep.isNotBlank()) {
+                            Text(
+                                text = cw.ep,
+                                color = Color(0xFFB8B8C4),
+                                fontSize = 13.5.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                            )
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            PosterImage(
+                                url = item.poster,
+                                contentDescription = item.title,
+                                modifier = Modifier
+                                    .width(198.dp)
+                                    .aspectRatio(2f / 3f)
+                                    .shadow(18.dp, RoundedCornerShape(24.dp))
+                                    .clip(RoundedCornerShape(24.dp)),
+                            )
+                            Text(
+                                text = item.title,
+                                color = Color(0xFFF5F5F4),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                            )
+                            if (item.year.isNotBlank()) {
+                                Text(
+                                    text = item.year,
+                                    color = Color(0xFFB8B8C4),
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color(0xFF1C1C22))
+                            .border(1.dp, Color(0x17FFFFFF), RoundedCornerShape(28.dp)),
+                    ) {
+                        if (cw != null) {
+                            MenuSheetRow("Go to details", MenuSheetIconKind.INFO, false, onDetails)
+                            MenuSheetDivider()
+                            MenuSheetRow("Play manually", MenuSheetIconKind.PLAY, false, onPlay)
+                            if (onPlayFromBeginning != null) {
+                                MenuSheetDivider()
+                                MenuSheetRow("Start from beginning", MenuSheetIconKind.RESTART, false, onPlayFromBeginning)
+                            }
+                            MenuSheetDivider()
+                            MenuSheetRow("Mark as watched", MenuSheetIconKind.CHECK, false, onMarkWatched)
+                            if (onRemove != null) {
+                                MenuSheetDivider()
+                                MenuSheetRow("Remove", MenuSheetIconKind.TRASH, true, onRemove)
+                            }
+                        } else {
+                            MenuSheetRow(
+                                if (inLibrary) "Remove from library" else "Add to library",
+                                if (inLibrary) MenuSheetIconKind.MINUS else MenuSheetIconKind.PLUS,
+                                false,
+                                onLibraryToggle,
+                            )
+                            MenuSheetDivider()
+                            MenuSheetRow("Mark as watched", MenuSheetIconKind.CHECK, false, onMarkWatched)
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = pal.ink2) }
-        },
-    )
+        }
+    }
+}
+
+/** 16:9 Continue Watching card inside the menu (preview `.ov-card.cw-card`). */
+@Composable
+private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
+    val frac = if (cw.durSec > 0) (cw.posSec.toFloat() / cw.durSec.toFloat()).coerceIn(0f, 1f) else 0f
+    val remaining = cw.durSec - cw.posSec
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(20.dp)),
+    ) {
+        PosterImage(
+            url = item.poster,
+            contentDescription = item.title,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (cw.durSec > 0 && remaining > 0) {
+            Text(
+                text = formatRemaining(remaining),
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 10.dp, end = 10.dp)
+                    .background(Color(0x9E000000), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0xB8000000)),
+                    ),
+                )
+                .padding(start = 14.dp, end = 14.dp, top = 26.dp, bottom = 10.dp),
+        ) {
+            if (cw.ep.isNotBlank()) {
+                Text(
+                    text = cw.ep,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold,
+                lineHeight = 24.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0x47FFFFFF)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color(0xFF22C55E)),
+                )
+            }
+        }
+    }
 }
 
 @Composable
-private fun MenuOption(label: String, onClick: () -> Unit, danger: Boolean = false) {
-    Text(
-        text = label,
-        color = if (danger) BrowseAccent else Color.Unspecified,
-        fontSize = 15.sp,
+private fun MenuSheetDivider() {
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0x12FFFFFF)))
+}
+
+@Composable
+private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean, onClick: () -> Unit) {
+    val color = if (danger) Color(0xFFF87171) else Color(0xFFF5F5F4)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(vertical = 10.dp),
-    )
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        MenuSheetIcon(kind = icon, color = color)
+    }
+}
+
+private enum class MenuSheetIconKind { INFO, PLAY, RESTART, CHECK, TRASH, PLUS, MINUS }
+
+/** Preview SVG path data, same Feather idiom as SmokyBrowseIcon (24x24, stroke 2, round caps/joins; circles as two-arc paths; PLAY is a filled triangle). */
+private const val MENU_ICON_INFO = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 16v-4 M12 8h.01"
+private const val MENU_ICON_PLAY = "M8 5.5v13l11-6.5z"
+private const val MENU_ICON_RESTART = "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5"
+private const val MENU_ICON_CHECK = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M8.5 12.2l2.5 2.5 4.5-5.2"
+private const val MENU_ICON_TRASH = "M4 7h16 M9 7V5h6v2 M6.5 7l1 13h9l1-13 M10 11v6 M14 11v6"
+private const val MENU_ICON_PLUS = "M12 5v14 M5 12h14"
+private const val MENU_ICON_MINUS = "M5 12h14"
+
+@Composable
+private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.dp) {
+    val pathData = when (kind) {
+        MenuSheetIconKind.INFO -> MENU_ICON_INFO
+        MenuSheetIconKind.PLAY -> MENU_ICON_PLAY
+        MenuSheetIconKind.RESTART -> MENU_ICON_RESTART
+        MenuSheetIconKind.CHECK -> MENU_ICON_CHECK
+        MenuSheetIconKind.TRASH -> MENU_ICON_TRASH
+        MenuSheetIconKind.PLUS -> MENU_ICON_PLUS
+        MenuSheetIconKind.MINUS -> MENU_ICON_MINUS
+    }
+    val filled = kind == MenuSheetIconKind.PLAY
+    val vector = remember(kind, color) {
+        ImageVector.Builder(
+            name = "menu-${kind.name.lowercase()}",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(pathData).toNodes(),
+            pathFillType = PathFillType.NonZero,
+            stroke = if (filled) null else SolidColor(color),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            fill = if (filled) SolidColor(color) else null,
+        ).build()
+    }
+    Box(
+        modifier = Modifier.size(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = rememberVectorPainter(image = vector),
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(size),
+        )
+    }
 }
 
 /** Filter chip (Library status chips + any single-select chip row). */
