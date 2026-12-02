@@ -54,14 +54,13 @@ fun LibraryScreen(
     val lib = state.library
     val gridState = rememberLazyGridState()
     var lpEntry by remember { mutableStateOf<LibraryEntry?>(null) }
+    // (v2.1.23 Fix 19) Selected language: English -> English texts,
+    // Bengali -> Bengali texts; other languages fall back to English.
+    val bn = viewModel.isBengali()
 
     val filtered = viewModel.filteredLibraryEntries()
     // (v2.1.23 Fix 14) Only the three real lists — no "All".
-    val filters = listOf(
-        "watching" to "Watching",
-        "plantowatch" to "Plan to Watch",
-        "completed" to "Completed",
-    )
+    val filters = listOf("watching", "plantowatch", "completed")
 
     // (v2.1.23 Fix 6, refined: Home-aligned) Edge-to-edge: the root
     // Column starts at y=0, so the title needs statusBarsPadding()
@@ -71,16 +70,17 @@ fun LibraryScreen(
     Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
         // (v2.1.22) Preview `.pg-h` / `.pg-sub`: page title 22px/800 +
         // subtitle 13px muted, no header bar (the preview's Library
-        // phone has none; system Back / the dock navigate away). The
-        // native Bengali note is kept verbatim (strict single-language
-        // rule — NOT rewritten to the preview's English subtitle).
+        // phone has none; system Back / the dock navigate away).
+        // (v2.1.23 Fix 19) The subtitle follows the selected language
+        // (was hardcoded Bengali); the preview's English subtitle text
+        // itself is NOT used — the note is the native one, translated.
         Text(
-            text = BrowseStrings.LIBRARY_TITLE,
+            text = BrowseStrings.libraryTitle(bn),
             color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
         )
         Text(
-            text = BrowseStrings.LIBRARY_NOTE,
+            text = BrowseStrings.libraryNote(bn),
             color = pal.ink2, fontSize = 13.sp,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
         )
@@ -90,8 +90,8 @@ fun LibraryScreen(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for ((key, label) in filters) {
-                FilterChip(pal, label, lib.filter == key) { viewModel.setLibraryFilter(key) }
+            for (key in filters) {
+                FilterChip(pal, BrowseStrings.libFilterLabel(key, bn), lib.filter == key) { viewModel.setLibraryFilter(key) }
             }
         }
         LazyVerticalGrid(
@@ -107,7 +107,7 @@ fun LibraryScreen(
         ) {
             if (filtered.isEmpty() && !lib.loading) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    StatusLine(pal, BrowseStrings.LIB_EMPTY)
+                    StatusLine(pal, BrowseStrings.libEmpty(bn))
                 }
             }
             items(filtered, key = { it.id }) { entry ->
@@ -133,7 +133,7 @@ fun LibraryScreen(
                     )
                     if (entry.progressSec > 0) {
                         val progressText = buildString {
-                            append("Watched")
+                            append(BrowseStrings.watchedLabel(bn))
                             if (entry.progressEp.isNotBlank()) append(" • ${entry.progressEp}")
                         }
                         Text(
