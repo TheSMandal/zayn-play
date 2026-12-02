@@ -2,7 +2,6 @@ package app.netlify.zaynplay.ui.account
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -342,7 +341,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.23",
+                    "Zayn Play • v2.1.24",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -641,7 +640,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.23 (2123)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.24 (2124)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
