@@ -73,7 +73,9 @@ data class ListUiState(
 
 data class LibraryUiState(
     val entries: List<LibraryEntry> = emptyList(),
-    val filter: String = "all",
+    // (v2.1.23 Fix 14) Default is "watching" — the "All" filter was
+    // removed (only Watching / Plan to Watch / Completed remain).
+    val filter: String = "watching",
     val history: List<HistoryEntry> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
@@ -93,6 +95,8 @@ data class BrowseUiState(
     val toast: String? = null,
     val bottomTitles: Boolean = true,
     val resumeEnabled: Boolean = true,
+    /** (v2.1.23 Fix 13) Host-level Continue Watching menu, opened from a Home CW long-press (MainActivity). Null = hidden. */
+    val cwMenu: CwEntry? = null,
 )
 
 class BrowseViewModel(
@@ -113,7 +117,8 @@ class BrowseViewModel(
         private const val MAX_BACK_STACK = 50
         private const val TITLES_MAX = 800
         private const val HEALED_MAX = 500
-        private val LIB_FILTERS = listOf("all", "watching", "plantowatch", "completed")
+        // (v2.1.23 Fix 14) "all" removed — only the three real lists.
+        private val LIB_FILTERS = listOf("watching", "plantowatch", "completed")
     }
 
     private val _uiState = MutableStateFlow(BrowseUiState())
@@ -1366,6 +1371,15 @@ class BrowseViewModel(
     fun setLibraryFilter(filter: String) {
         if (filter !in LIB_FILTERS) return
         _uiState.update { it.copy(library = it.library.copy(filter = filter)) }
+    }
+
+    /** (v2.1.23 Fix 13) Host-level CW menu (Home long-press via MainActivity). */
+    fun showCwMenu(entry: CwEntry) {
+        _uiState.update { it.copy(cwMenu = entry) }
+    }
+
+    fun dismissCwMenu() {
+        _uiState.update { it.copy(cwMenu = null) }
     }
 
     fun filteredLibraryEntries(): List<LibraryEntry> {
