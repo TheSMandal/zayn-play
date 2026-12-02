@@ -1746,6 +1746,21 @@ class ZaynEngine(
             }
             return err("provider_not_found", "Provider not found")
         }
+        // (v2.1.23 Fix 20) Canonical manifest name for the store
+        // writes below: a differently-cased tapped name ("hdhub4u")
+        // must not create a stale-cased stored key. The matched API
+        // name wins when the tap names an API; else the wrapper's
+        // plugin name when it normalise-matches the tap; else the
+        // tapped name itself (plugin-name toggle of a loaded
+        // multi-API plugin — the branch below writes the API names
+        // and deletes the plugin row). The lock/load-job `key` stays
+        // as-passed.
+        val canonicalName: String = run {
+            val localApis = local?.second ?: emptyList()
+            localApis.firstOrNull { normaliseName(it.name) == normaliseName(providerName) }?.name
+                ?: wrapper?.plugin?.name?.takeIf { normaliseName(it) == normaliseName(providerName) }
+                ?: providerName
+        }
         // Down gate, when the manifest is known. A local-only plugin
         // skips it here — the background job re-checks via the manifest
         // and fails honestly with provider_down (reverting the ON).
@@ -1756,7 +1771,7 @@ class ZaynEngine(
         val writtenKeys: List<String>
         if (on) {
             val apis = local?.second ?: emptyList()
-            if (apis.isNotEmpty() && providerName !in apis.map { it.name }) {
+            if (apis.isNotEmpty() && canonicalName !in apis.map { it.name }) {
                 // (v0.2.11 B F1) ON-ing a multi-API plugin ONs each of its
                 // MainAPIs and clears the plugin-name key.
                 for (api in apis) {
@@ -1767,12 +1782,12 @@ class ZaynEngine(
                 // instead of writing it false, so a present row with
                 // on=false stays an unambiguous explicit OFF (see
                 // providerEntries).
-                store.deleteProviderRow(repoId, providerName)
+                store.deleteProviderRow(repoId, canonicalName)
                 writtenKeys = apis.map { "$repoId|${it.name}" }
             } else {
-                store.setProviderOn(repoId, providerName, true)
-                store.setProviderAutoOff(repoId, providerName, false)
-                writtenKeys = listOf(key)
+                store.setProviderOn(repoId, canonicalName, true)
+                store.setProviderAutoOff(repoId, canonicalName, false)
+                writtenKeys = listOf("$repoId|$canonicalName")
             }
             EngineLogger.log("bridge", "providerSetOn ON $providerName")
         } else {
@@ -1794,14 +1809,14 @@ class ZaynEngine(
                 emptyList()
             }
             val offApis = if (loadedApis.isNotEmpty()) loadedApis.map { it.name } else rememberedApis
-            if (offApis.isNotEmpty() && providerName !in offApis) {
+            if (offApis.isNotEmpty() && canonicalName !in offApis) {
                 // (v2.1.10) Plugin-name OFF turns ALL its MainAPIs OFF.
                 for (name in offApis) store.setProviderOn(repoId, name, false)
-                store.setProviderOn(repoId, providerName, false)
-                writtenKeys = offApis.map { "$repoId|$it" } + key
+                store.setProviderOn(repoId, canonicalName, false)
+                writtenKeys = offApis.map { "$repoId|$it" } + "$repoId|$canonicalName"
             } else {
-                store.setProviderOn(repoId, providerName, false)
-                writtenKeys = listOf(key)
+                store.setProviderOn(repoId, canonicalName, false)
+                writtenKeys = listOf("$repoId|$canonicalName")
             }
             EngineLogger.log("bridge", "providerSetOn OFF $providerName")
         }
@@ -1810,20 +1825,20 @@ class ZaynEngine(
         // plugin-name key, so re-reading that cleared key would report
         // false while the provider is genuinely ON.
         val apisNow = local?.second ?: emptyList()
-        val effectiveOn = if (on && apisNow.isNotEmpty() && providerName !in apisNow.map { it.name }) {
+        val effectiveOn = if (on && apisNow.isNotEmpty() && canonicalName !in apisNow.map { it.name }) {
             apisNow.any { store.isProviderOn(repoId, it.name) }
         } else {
-            store.isProviderOn(repoId, providerName)
+            store.isProviderOn(repoId, canonicalName)
         }
         val loadState: String
         if (on) {
-            startProviderLoadJob(repo, repoId, providerName, key, gen, writtenKeys)
+            startProviderLoadJob(repo, repoId, canonicalName, key, gen, writtenKeys)
             loadState = "downloading"
         } else {
             // No load job for OFF: mark the key idle (clearing any stale
             // failed/done state) and unload the plugin in the background.
             providerLoadStates[key] = ProviderLoadInfo("idle", null, null, null, providerLoadSeq.incrementAndGet())
-            startProviderUnloadJob(repo, repoId, providerName, key, gen)
+            startProviderUnloadJob(repo, repoId, canonicalName, key, gen)
             loadState = "idle"
         }
         return ok(
@@ -6163,6 +6178,14 @@ class ZaynEngine(
         // (repo-scoped, via the resolve fallback chain): a row for one of
         // NetMirror's four MainAPIs must find the Netmirror wrapper.
         wrappers.firstOrNull { it.plugin.name == providerName }?.let { return it }
+        // (v2.1.23 Fix 20) Name-tolerant: a differently-cased/spaced/
+        // punctuated name ("hdhub4u" vs manifest "HDhub4u") must find
+        // the NOT-LOADED wrapper too — resolveApi below only covers
+        // LOADED plugins, so without this the toggle fails with
+        // provider_not_found.
+        val want = normaliseName(providerName)
+        wrappers.firstOrNull { normaliseName(it.plugin.name) == want }?.let { return it }
+        wrappers.firstOrNull { normaliseName(it.plugin.internalName) == want }?.let { return it }
         val api = resolveApi(providerName, null, repoId(repo.url)) ?: return null
         val filePath = api.sourcePlugin ?: return null
         return wrappers.firstOrNull { w ->
