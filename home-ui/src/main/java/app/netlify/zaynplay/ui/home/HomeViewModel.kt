@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +144,12 @@ class HomeViewModel(
     private val store: HomeSettings,
     var formFactor: String, // "phone" | "tablet" | "tv" — computed once by MainActivity.formFactor()
     var onNavigate: (HomeNav) -> Unit,
+    /** (v2.1.23 Fix 11) Healed-titles bridge, wired by MainActivity to the
+     *  same EngineStore-backed bridge BrowseViewModel uses (home-ui has no
+     *  browse-ui dependency, so the bridge arrives as two lambdas).
+     *  Null = no healing (the ViewModel stays constructible without it). */
+    val healedRead: (suspend () -> JSONObject?)? = null,
+    val healedWrite: ((providerName: String, url: String, title: String, syn: String, type: String) -> Unit)? = null,
 ) : ViewModel() {
 
     companion object {
@@ -149,6 +157,12 @@ class HomeViewModel(
             "trending", "trending now", "popular", "most popular", "top 10", "top10",
         )
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
+        /** (v2.1.23 Fix 12) Whole-feed cap: the engine bounds each section
+         *  call at 150 s and sequential providers stack those waits, so a
+         *  slow provider could hold the home on skeletons for minutes.
+         *  60 s matches the app's own `links` arm bound for a provider
+         *  page fetch; on expiry the error + retry shows (Fix 12). */
+        private const val FEED_TIMEOUT_MS = 60_000L
         private const val PROVIDER_LOAD_RETRIES = 3
         private const val PROVIDER_LOAD_RETRY_DELAY_MS = 3_000L
     }
@@ -180,6 +194,65 @@ class HomeViewModel(
     private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
     private val feedMem = mutableMapOf<String, CachedFeed>()
 
+    // ---- healed titles (v2.1.23 Fix 11) ----
+    // Port of the old WebView home's title healing (HTML :12050-12160):
+    // blank provider titles are filled from the healed-titles store
+    // (key prov|url, max 500) and, when still blank, enriched per-card
+    // via a cheap details call. The store is the SAME one BrowseViewModel
+    // uses (EngineStore `healedTitles`); see MIGRATION-PLAN.md §10 — it
+    // was deliberately NOT ported in Phase 1, which is why every card
+    // showed 'Untitled'. Honest limit: on a FIRST visit the title can
+    // never be instant — it arrives only after the enrichment fetch;
+    // on repeat visits it is instant from the store.
+    private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long)
+    private val healed = mutableMapOf<String, HealedEntry>()
+    private var healedLoaded = false
+    private var enrichJob: Job? = null
+    /** Item ids already enrichment-attempted in this feed (no re-hammer). */
+    private val enrichAttempted = mutableSetOf<String>()
+
+    private fun loadHealedIfNeeded() {
+        if (healedLoaded || healedRead == null) return
+        healedLoaded = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = healedRead?.invoke() ?: return@launch
+                val keys = data.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val e = data.optJSONObject(k) ?: continue
+                    val t = e.optString("t", "")
+                    if (t.isBlank()) continue
+                    healed[k] = HealedEntry(t, e.optString("s", ""), e.optString("ty", ""), e.optLong("at", 0))
+                }
+            } catch (e: Exception) {
+                // Healing is best-effort: a failed store read leaves titles blank.
+            }
+        }
+    }
+
+    /** Fill a blank title (+ type) from the healed store; real titles untouched. */
+    private fun applyHealed(item: HomeItem): HomeItem {
+        loadHealedIfNeeded()
+        if (item.title.isNotBlank()) return item
+        val h = healed["${item.providerName}|${item.url}"] ?: return item
+        return item.copy(title = h.title, type = if (h.type.isNotBlank()) h.type else item.type)
+    }
+
+    /** Save a healed title (never a blank over a real one; max 500, oldest evicted). */
+    private fun saveHealed(item: HomeItem, syn: String = "") {
+        if (item.title.isBlank() || item.url.isBlank()) return
+        val key = "${item.providerName}|${item.url}"
+        val existing = healed[key]
+        if (existing != null && existing.title == item.title) return
+        healed[key] = HealedEntry(item.title, syn, item.type, System.currentTimeMillis())
+        while (healed.size > 500) {
+            val oldest = healed.minByOrNull { it.value.at }?.key ?: break
+            healed.remove(oldest)
+        }
+        try { healedWrite?.invoke(item.providerName, item.url, item.title, syn, item.type) } catch (e: Exception) { }
+    }
+
     /** Raw progress rows (for hero resume lookup), keyed by content key. */
     private var progressRows: List<JSONObject> = emptyList()
 
@@ -204,6 +277,10 @@ class HomeViewModel(
         loadProviders()
         loadProgress()
         checkUpdate()
+        // (v2.1.23 Fix 11) Start the healed-titles read now so the store
+        // is populated by the time the feed parses (providers + sections
+        // take seconds to arrive).
+        loadHealedIfNeeded()
     }
 
     // ---- settings (synchronous reads via the EngineStore cache; IO thread only) ----
@@ -432,6 +509,9 @@ class HomeViewModel(
 
     private fun loadFeed(key: String, force: Boolean) {
         feedJob?.cancel()
+        // (v2.1.23 Fix 11) A new feed may re-attempt cards that failed
+        // enrichment on the previous load.
+        enrichAttempted.clear()
         feedJob = viewModelScope.launch(Dispatchers.IO) {
             val provider = _uiState.value.providers.firstOrNull { it.key == key } ?: run {
                 _uiState.update { it.copy(feedLoading = false, refreshing = false) }
@@ -440,13 +520,29 @@ class HomeViewModel(
             val hadContent = _uiState.value.heroItems.isNotEmpty() || _uiState.value.dynamicSections.isNotEmpty()
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
-                val sections = fetchFeed(provider)
+                // (v2.1.23 Fix 12) Whole-feed cap — see FEED_TIMEOUT_MS.
+                val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
                 if (sections.isEmpty()) throw EngineError("no_content", "No content found")
                 // Never overwrite a good cached feed with an empty one (HTML :4574).
                 feedMem[key] = CachedFeed(sections, System.currentTimeMillis())
                 deriveFromSections(sections, key)
                 loadLibraryMembership()
                 _uiState.update { it.copy(feedLoading = false, refreshing = false) }
+            } catch (e: TimeoutCancellationException) {
+                // (v2.1.23 Fix 12) TimeoutCancellationException IS a
+                // CancellationException, so it must be caught FIRST —
+                // rethrowing it would leave feedLoading=true and the
+                // skeleton spinning forever. Route it to the same error
+                // path as any other feed failure (error + Try Again).
+                val message = feedErrorText("timeout", null)
+                _uiState.update {
+                    it.copy(
+                        feedLoading = false,
+                        refreshing = false,
+                        feedError = if (hadContent) null else message,
+                        feedNotice = if (hadContent) message else null,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -469,6 +565,7 @@ class HomeViewModel(
         "provider_not_found" -> "Provider not found."
         "network_error" -> "Could not load the home feed."
         "engine_not_ready" -> "Engine not ready — try again."
+        "timeout" -> "Timed out — the provider is taking too long."
         else -> message?.takeIf { it.isNotBlank() } ?: "Content did not load."
     }
 
@@ -477,6 +574,10 @@ class HomeViewModel(
         val params = JSONObject().put("providerName", provider.name)
         val listData = try {
             callData("homeFeedSections", params)
+        } catch (e: CancellationException) {
+            // (v2.1.23 Fix 12) A timeout must never be misread as
+            // "no sections" — rethrow so loadFeed's timeout path runs.
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -561,7 +662,8 @@ class HomeViewModel(
         val apiName = o.optString("apiName", provider.name)
         val id = o.optString("id", "").ifBlank { "$apiName|$url" }
         val rawType = if (o.isNull("type")) "" else o.optString("type", "")
-        return HomeItem(
+        // (v2.1.23 Fix 11) Fill blank titles from the healed store at parse.
+        return applyHealed(HomeItem(
             id = id,
             title = o.optString("title", ""),
             type = mapType(rawType),
@@ -572,7 +674,7 @@ class HomeViewModel(
             apiName = apiName,
             providerName = provider.name,
             mainUrl = provider.mainUrl,
-        )
+        ))
     }
 
     /** JS typeLabelFor (HTML :6963): series/movie mapping, unknown → movie. */
@@ -585,6 +687,10 @@ class HomeViewModel(
 
     /** Derives rails + hero from sections, exactly like renderFeedInto. */
     private fun deriveFromSections(sections: List<HomeSection>, providerKey: String, partial: Boolean = false) {
+        // (v2.1.23 Fix 11) Re-apply healed titles at derive time so a
+        // later partial publish never wipes a title enriched earlier
+        // (the old WebView applied the heal at render, same idea).
+        val sections = sections.map { s -> s.copy(items = s.items.map(::applyHealed)) }
         val provider = _uiState.value.providers.firstOrNull { it.key == providerKey }
         val nsfw = nsfwOn()
         val named = sections.filter { it.name.isNotBlank() }
@@ -623,6 +729,71 @@ class HomeViewModel(
             }
         }
         deriveByw()
+        // (v2.1.23 Fix 11) Enrich any titles still blank after healing.
+        scheduleEnrichment()
+    }
+
+    /**
+     * (v2.1.23 Fix 11) Per-card enrichment, ported from the old WebView
+     * home (HTML :12120-12160, visible-only lazy enrichment): one cheap
+     * `details` call per blank card (engine bounds it at 25 s; `load()`
+     * never calls resolveApiUrl, so the 25-mirror probe is NOT paid),
+     * max 32 cards per pass, concurrency 8. Coalesced: each derive
+     * cancels the previous pass and starts a fresh one, so a later
+     * partial publish re-collects from the newest state. A healed card
+     * updates every list that shows it; the title is saved to the store
+     * for the next visit. A card that fails (or still has no title) is
+     * skipped for the rest of this feed — never hammered, never faked.
+     */
+    private fun scheduleEnrichment() {
+        enrichJob?.cancel()
+        enrichJob = viewModelScope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val candidates = (state.heroItems + state.trending + state.series + state.movies +
+                state.dynamicSections.flatMap { it.items })
+                .distinctBy { it.id }
+                .filter { it.title.isBlank() && it.url.isNotBlank() && enrichAttempted.add(it.id) }
+                .take(32)
+            if (candidates.isEmpty()) return@launch
+            val sem = Semaphore(8)
+            coroutineScope {
+                candidates.map { item ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                val d = callData(
+                                    "details",
+                                    JSONObject().put("url", item.url).put("providerName", item.providerName),
+                                )
+                                val title = d.optString("title", "")
+                                if (title.isBlank()) return@async
+                                val healedItem = item.copy(title = title)
+                                saveHealed(healedItem)
+                                applyTitleToState(healedItem)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // One bad card never blocks the rest.
+                            }
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+        }
+    }
+
+    /** Replace one item's title in every list that shows it. */
+    private fun applyTitleToState(item: HomeItem) {
+        _uiState.update { s ->
+            fun healList(list: List<HomeItem>) = list.map { if (it.id == item.id) item else it }
+            s.copy(
+                heroItems = healList(s.heroItems),
+                trending = healList(s.trending),
+                series = healList(s.series),
+                movies = healList(s.movies),
+                dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
+            )
+        }
     }
 
     // ---- Continue Watching + Because You Watched ----
