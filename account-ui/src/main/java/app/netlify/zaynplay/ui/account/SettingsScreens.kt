@@ -525,15 +525,29 @@ private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     }
 }
 
+/** (v2.1.23 Fix 19) appLang is stored under its ENGLISH name
+ * (EngineStore.APP_LANGS_11 — the validator rejects anything else, so
+ * saving the native name "বাংলা" failed with "Could not save setting"
+ * and Bengali could never be selected). LANGS shows native names; the
+ * saved value is the English name at the same index. A stored native
+ * name (e.g. from a cloud-sync restore that bypassed the validator)
+ * still matches the indicator via the same index lookup. */
+private val APP_LANG_ENGLISH = listOf(
+    "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
+    "Gujarati", "Urdu", "Kannada", "Odia", "Malayalam",
+)
+
 @Composable
 private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
     // g-lang (HTML:12990-13012): the 11-language list.
+    val current = vm.settingString("appLang", "English")
+    val currentEnglish = APP_LANG_ENGLISH.getOrNull(LANGS.indexOf(current)) ?: current
     SmokySettingsCard(pal) {
         Column {
-            LANGS.forEach { lang ->
-                val current = vm.settingString("appLang", "English")
-                AccountRow(pal, lang, onClick = { vm.setSetting("appLang", lang) }) {
-                    Text(if (lang == current) "●" else "○", color = pal.accentText, fontSize = 16.sp)
+            LANGS.forEachIndexed { index, lang ->
+                val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
+                AccountRow(pal, lang, onClick = { vm.setSetting("appLang", english) }) {
+                    Text(if (english == currentEnglish) "●" else "○", color = pal.accentText, fontSize = 16.sp)
                 }
             }
         }
