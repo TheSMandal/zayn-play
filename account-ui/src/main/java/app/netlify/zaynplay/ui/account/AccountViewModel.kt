@@ -359,7 +359,6 @@ class AccountViewModel(
                     if (value == null) snap.remove(key) else snap.put(key, value)
                     state.copy(settings = snap)
                 }
-                if (key == "theme" && value is String) onNavigate(AccountNav.SetThemePref(value))
                 if (key == "layout" && value is String) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
                 throw e
