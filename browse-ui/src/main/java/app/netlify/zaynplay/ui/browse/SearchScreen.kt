@@ -204,8 +204,8 @@ fun SearchScreen(
             fullState.library.entries.any { it.url == item.url && it.providerName == item.providerName }
         LongPressMenu(
             pal = pal,
-            title = item.title,
-            isCw = false,
+            item = item,
+            cw = null,
             inLibrary = inLibrary,
             onDismiss = { lpItem = null },
             onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
