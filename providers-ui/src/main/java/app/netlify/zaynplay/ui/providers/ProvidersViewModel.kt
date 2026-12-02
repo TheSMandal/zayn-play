@@ -110,7 +110,10 @@ class ProvidersViewModel(
     private var catalogJob: Job? = null
     private var settingsJob: Job? = null
     private var testAllJob: Job? = null
-    private var toggleJob: Job? = null
+    // (v2.1.24 B5) One job per provider key: a shared toggleJob meant
+    // toggling B cancelled A's in-flight toggle, skipping applyLocalOn +
+    // loadCatalog and leaving A's UI state stale.
+    private val toggleJobs = mutableMapOf<String, Job>()
     private var checkOneJob: Job? = null
 
     /** key -> toggle time ms (ZP_RECENT_TOGGLE, HTML:10987-10995). */
@@ -356,6 +359,14 @@ class ProvidersViewModel(
     }
 
     /** Applies a catalog read, honouring the 5 s recent-toggle guard. */
+    /** Reload the catalog and wait until it lands (v2.1.24 B12): callers
+     * that need the fresh rows must join the reload instead of guessing a
+     * settle delay. */
+    private suspend fun loadCatalogAwait() {
+        loadCatalog()
+        catalogJob?.join()
+    }
+
     private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>) {
         val now = System.currentTimeMillis()
         val guarded = byRepo.mapValues { (_, rows) ->
@@ -491,8 +502,10 @@ class ProvidersViewModel(
     fun toggleProvider(repoId: String, providerName: String, nowOn: Boolean) {
         val key = "$repoId|$providerName"
         if (key in _uiState.value.togglingKeys) return
-        toggleJob?.cancel()
-        toggleJob = viewModelScope.launch(Dispatchers.IO) {
+        // (v2.1.24 B5) Cancel only this provider's previous toggle, never
+        // another provider's in-flight toggle.
+        toggleJobs[key]?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
             try {
                 val beforeRow = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
@@ -535,6 +548,8 @@ class ProvidersViewModel(
                 )
             }
         }
+        toggleJobs[key] = job
+        job.invokeOnCompletion { if (toggleJobs[key] === job) toggleJobs.remove(key) }
     }
 
     private fun applyLocalOn(keys: List<String>, on: Boolean, autoOff: Boolean) {
@@ -551,9 +566,10 @@ class ProvidersViewModel(
         val key = "$repoId|$providerName"
         try {
             callData("providerHealthCheck", JSONObject().put("onlyOn", false))
-            loadCatalog()
-            // The reload above is async; read the fresh row after a short settle.
-            delay(500)
+            // (v2.1.24 B12) Join the reload instead of guessing a 500 ms
+            // settle: on a slow device the catalog may not have landed yet
+            // and the row read below would be the pre-toggle row.
+            loadCatalogAwait()
             val row = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
             val nowOn = row?.on == true && row?.autoOff == false
             val nowAuto = row?.autoOff == true
@@ -875,7 +891,8 @@ class ProvidersViewModel(
     override fun onCleared() {
         catalogJob?.cancel()
         testAllJob?.cancel()
-        toggleJob?.cancel()
+        toggleJobs.values.forEach { it.cancel() }
+        toggleJobs.clear()
         checkOneJob?.cancel()
         super.onCleared()
     }
