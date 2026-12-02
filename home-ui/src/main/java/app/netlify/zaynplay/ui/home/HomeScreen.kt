@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -916,7 +917,12 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                     )
                     .onFocusChanged { focused = it.isFocused }
                     .focusable(enabled = isTv)
-                    .clickable { viewModel.playCw(entry) },
+                    // (v2.1.23 Fix 13) Tap plays (as before); long-press
+                    // opens the Continue Watching menu (MainActivity).
+                    .combinedClickable(
+                        onClick = { viewModel.playCw(entry) },
+                        onLongClick = { viewModel.showCwMenu(entry) },
+                    ),
             ) {
                 Box(
                     modifier = Modifier
