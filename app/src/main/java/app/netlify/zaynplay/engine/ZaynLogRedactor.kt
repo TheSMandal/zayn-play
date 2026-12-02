@@ -33,6 +33,18 @@ object ZaynLogRedactor {
         RegexOption.IGNORE_CASE,
     )
     private val urlPattern = Regex("https?://[^\\s\"'<>]+")
+    // (v2.1.24 R-18) Authorization headers and JSON token values are not
+    // query parameters, so the patterns above never saw them: redact a
+    // `Bearer <token>` value and a JSON `"token": "<value>"` / `"key":
+    // "<value>"` value wherever they appear in free text.
+    private val bearerPattern = Regex(
+        "(Authorization\\s*:\\s*Bearer\\s+)[^\\s\"',}]+",
+        RegexOption.IGNORE_CASE,
+    )
+    private val jsonTokenPattern = Regex(
+        "(\"(?:token|access_token|refresh_token|id_token|session|api_key|apikey|secret|password|auth)\"\\s*:\\s*\")[^\"]*(\")",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** Redact the signed query values of one URL (or "none" for blank). */
     fun redactUrl(url: String?): String {
@@ -45,7 +57,9 @@ object ZaynLogRedactor {
     fun redactText(text: String?): String {
         if (text.isNullOrBlank()) return "none"
         val urlsRedacted = urlPattern.replace(text) { redactUrl(it.value) }
-        return paramPattern.replace(urlsRedacted) { "${it.groupValues[1]}<redacted>" }
+        val paramsRedacted = paramPattern.replace(urlsRedacted) { "${it.groupValues[1]}<redacted>" }
+        val bearerRedacted = bearerPattern.replace(paramsRedacted) { "${it.groupValues[1]}<redacted>" }
+        return jsonTokenPattern.replace(bearerRedacted) { "${it.groupValues[1]}<redacted>${it.groupValues[2]}" }
     }
 
     /** Alias for exception-message redaction at log sites. */
