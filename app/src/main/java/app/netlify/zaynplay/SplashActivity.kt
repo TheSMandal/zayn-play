@@ -14,6 +14,8 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.appcompat.app.AppCompatActivity
 import app.netlify.zaynplay.engine.ZaynCrashHandler
+import app.netlify.zaynplay.engine.ZaynPrefsStore
+import org.json.JSONObject
 
 /**
  * Splash #13 "Bokeh Nights" (native). Shows on cold start, then opens the
@@ -46,18 +48,36 @@ class SplashActivity : AppCompatActivity() {
         // Same form-factor rule as MainActivity (v2.1.14): TV opens in
         // fixed landscape, tablet follows the sensor through all four
         // orientations, phone stays portrait.
+        // (v2.1.24 R-26) Honour the layout setting exactly like
+        // MainActivity.formFactor() does: an explicit "phone" / "tablet" /
+        // "tv" is the user's word and wins over detection; "auto"
+        // (default) keeps the old detection.
+        val layout = try {
+            val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/layout")
+            if (raw != null) JSONObject(raw).optString("v", "auto") else "auto"
+        } catch (e: Exception) {
+            "auto"
+        }
         val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
         val isTv = uiMode == Configuration.UI_MODE_TYPE_TELEVISION
         val isTablet = !isTv && resources.configuration.smallestScreenWidthDp >= 600
-        requestedOrientation = when {
-            isTablet -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
-            isTv -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        requestedOrientation = when (layout) {
+            "tablet" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            "tv" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "phone" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> when {
+                isTablet -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                isTv -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
         setContentView(R.layout.activity_splash)
         startDotPulse()
         findViewById<android.view.View>(R.id.splash_root).setOnClickListener { openApp.run() }
-        handler.postDelayed(openApp, 3000)
+        // (v2.1.24 P0-1) The splash is a fixed 3 s wait on every launch
+        // and does no warm-up work in that time — the timer is pure tax.
+        // 1.5 s still shows the picked splash; MainActivity starts after.
+        handler.postDelayed(openApp, 1500)
     }
 
     /**
