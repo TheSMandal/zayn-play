@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
@@ -47,6 +48,68 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * (audit §7). Updater source: ZaynUpdater.kt + appUpdate* arms
  * (audit §9); the 5-check verifyApk stays entirely native.
  */
+
+/** (v2.1.23) Provider tile colours — same rule as BrowseComponents'
+ * providerTileColor (twin copy: :account-ui cannot depend on :browse-ui).
+ * The four preview providers keep their exact preview colours; any other
+ * provider gets a deterministic colour from the same palette. */
+private val DOWNLOAD_PROVIDER_TILE_COLORS = listOf(
+    Color(0xFFE8261C), // red — Castle TV
+    Color(0xFF2563EB), // blue — CNC Verse
+    Color(0xFFF97316), // orange — HDhub4u
+    Color(0xFF16A34A), // green — VegaMovies
+    Color(0xFF9333EA), // purple
+    Color(0xFFDB2777), // pink
+    Color(0xFF0891B2), // teal
+    Color(0xFFD97706), // amber
+)
+
+private fun downloadProviderTileColor(name: String): Color {
+    when (name.trim().lowercase()) {
+        "castle tv" -> return Color(0xFFE8261C)
+        "cnc verse" -> return Color(0xFF2563EB)
+        "hdhub4u" -> return Color(0xFFF97316)
+        "vegamovies" -> return Color(0xFF16A34A)
+    }
+    return DOWNLOAD_PROVIDER_TILE_COLORS[(name.hashCode() and 0x7fffffff) % DOWNLOAD_PROVIDER_TILE_COLORS.size]
+}
+
+/** (v2.1.23) Provider row under a download row's poster: 24dp rounded
+ * tile with the provider's first letter in white bold + the provider
+ * name in muted 13sp. Sits below the poster+text row, left-aligned
+ * with the poster; the existing row layout above it is untouched. */
+@Composable
+private fun DownloadProviderRow(name: String, muted: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(downloadProviderTileColor(name)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = name.first().uppercaseChar().toString(),
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = name,
+            color = muted,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     // (v2.1.22) Smoky Noir — preview phone 6 'Downloads'. Exact
@@ -208,6 +271,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
+                            }
+                            if (row.providerName.isNotBlank()) {
+                                DownloadProviderRow(row.providerName, spal.muted)
                             }
                             Row {
                                 when {
