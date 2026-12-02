@@ -1791,6 +1791,16 @@ class MainActivity : AppCompatActivity() {
                 is HomeNav.Details -> showBrowseView(BrowseDestination.Details(nav.item))
                 is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "")
                 is HomeNav.PlayCw -> startNativeCwPlay(nav.entry)
+                is HomeNav.CwMenu -> {
+                    // (v2.1.23 Fix 13) Long-press on a Home Continue
+                    // Watching card: open the CW list underneath and
+                    // show the CW menu over it. The menu lives in the
+                    // Browse composition, so the Browse view must be
+                    // visible; dismissing the menu leaves the CW list.
+                    val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
+                    showBrowseView(BrowseDestination.List("cw", key, -1))
+                    browseViewModel?.showCwMenu(nav.entry)
+                }
                 is HomeNav.SeeAll -> {
                     val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
                     val idx = nav.kind.toIntOrNull() ?: -1
