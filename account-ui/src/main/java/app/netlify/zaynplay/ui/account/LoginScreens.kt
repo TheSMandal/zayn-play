@@ -167,7 +167,7 @@ private fun heroPalette(dark: Boolean): HeroPalette =
  * logo, 26px name, 11px tagline, 14px line, same paddings. Light
  * mode keeps the gallery's red poster gradient. */
 @Composable
-private fun HeroPoster(pal: HeroPalette) {
+private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
     val dark = isSystemInDarkTheme()
     Box(
         modifier = Modifier
@@ -237,7 +237,9 @@ private fun HeroPoster(pal: HeroPalette) {
                 letterSpacing = 3.sp,
             )
             Spacer(Modifier.height(14.dp))
-            Text("Watch everything you love", color = Color.White, fontSize = 14.sp)
+            // (v2.1.24) Brand tagline stays English by design; only the
+            // subtitle sentence follows the selected language.
+            Text(if (bn) "যা ভালোবাসো, সব দেখো" else "Watch everything you love", color = Color.White, fontSize = 14.sp)
         }
     }
 }
@@ -382,9 +384,9 @@ private fun HeroStatusText(pal: HeroPalette, text: String) {
 
 /** Gallery `.sex`: two options, 11px padding, 10px radius, 14px bold; selected = red bg + white text. */
 @Composable
-private fun HeroSexRow(pal: HeroPalette, sex: String, onSexChange: (String) -> Unit) {
+private fun HeroSexRow(pal: HeroPalette, bn: Boolean, sex: String, onSexChange: (String) -> Unit) {
     Text(
-        "Sex",
+        if (bn) "লিঙ্গ" else "Sex",
         color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp),
     )
@@ -392,8 +394,8 @@ private fun HeroSexRow(pal: HeroPalette, sex: String, onSexChange: (String) -> U
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        HeroSexOption(pal, "Male", selected = sex == "male") { onSexChange("male") }
-        HeroSexOption(pal, "Female", selected = sex == "female") { onSexChange("female") }
+        HeroSexOption(pal, if (bn) "পুরুষ" else "Male", selected = sex == "male") { onSexChange("male") }
+        HeroSexOption(pal, if (bn) "মহিলা" else "Female", selected = sex == "female") { onSexChange("female") }
     }
 }
 
@@ -429,7 +431,7 @@ private fun Modifier.dashedCircleBorder(color: Color, strokeWidth: androidx.comp
 
 /** Gallery `.photo`: 56px dashed circle tile + "Add photo [Optional]" + sub line. */
 @Composable
-private fun HeroPhotoTile(pal: HeroPalette, hasPhoto: Boolean, onAdd: () -> Unit, onRemove: () -> Unit) {
+private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAdd: () -> Unit, onRemove: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -447,13 +449,13 @@ private fun HeroPhotoTile(pal: HeroPalette, hasPhoto: Boolean, onAdd: () -> Unit
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (hasPhoto) "Photo added" else "Add photo",
+                    if (hasPhoto) if (bn) "ছবি যোগ হয়েছে" else "Photo added" else if (bn) "ছবি যোগ করুন" else "Add photo",
                     color = pal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp,
                 )
                 if (!hasPhoto) {
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "Optional",
+                        if (bn) "ঐচ্ছিক" else "Optional",
                         color = pal.ok, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .border(1.dp, pal.ok, RoundedCornerShape(20.dp))
@@ -463,12 +465,12 @@ private fun HeroPhotoTile(pal: HeroPalette, hasPhoto: Boolean, onAdd: () -> Unit
             }
             if (hasPhoto) {
                 Text(
-                    "Remove",
+                    if (bn) "সরান" else "Remove",
                     color = pal.redText, fontSize = 12.sp,
                     modifier = Modifier.clickable { onRemove() },
                 )
             } else {
-                Text("Add a photo or leave it empty", color = pal.muted, fontSize = 12.sp)
+                Text(if (bn) "ছবি যোগ করুন বা খালি রাখুন" else "Add a photo or leave it empty", color = pal.muted, fontSize = 12.sp)
             }
         }
     }
@@ -532,6 +534,9 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
 @Composable
 fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val state = vm.uiState.value.login
+    // (v2.1.24) Auth screens follow the selected language (Bengali
+    // only — the other 9 languages fall back to English, as in Fix 19).
+    val bn = vm.uiState.value.isBengali
     val dark = isSystemInDarkTheme()
     val hero = heroPalette(dark)
     val scroll = rememberScrollState()
@@ -552,28 +557,28 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeroPoster(hero)
+            HeroPoster(hero, bn)
             when (state.mode) {
                 "signup" -> SignupForm(hero, vm)
                 "login" -> LoginForm(hero, vm)
                 else -> {
                     HeroPad {
-                        HeroTitle("Welcome to Zayn Play", hero)
-                        HeroPrimaryButton(hero, "Log in") {
+                        HeroTitle(if (bn) "Zayn Play-এ স্বাগতম" else "Welcome to Zayn Play", hero)
+                        HeroPrimaryButton(hero, if (bn) "লগ ইন" else "Log in") {
                             vm.setLoginField(state.copy(mode = "login", error = null))
                         }
-                        HeroGhostButton(hero, "Sign up") {
+                        HeroGhostButton(hero, if (bn) "সাইন আপ" else "Sign up") {
                             vm.setLoginField(state.copy(mode = "signup", error = null))
                         }
-                        HeroHint(hero, "Log in takes you to the login screen.\nSign up creates a new account.")
+                        HeroHint(hero, if (bn) "লগ ইন করলে লগইন পেজে যাবেন।\nসাইন আপ করলে নতুন অ্যাকাউন্ট তৈরি হবে।" else "Log in takes you to the login screen.\nSign up creates a new account.")
                     }
                 }
             }
             if (!state.error.isNullOrBlank()) HeroErrorText(hero, state.error)
-            if (state.busy) HeroStatusText(hero, "Sending code…")
+            if (state.busy) HeroStatusText(hero, if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…")
             // Preview phone 8 footer (`.lfoot`: muted 12px).
             Text(
-                "Zayn Play • v2.1.23",
+                "Zayn Play • v2.1.24",
                 color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
             )
@@ -584,26 +589,27 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
 @Composable
 private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
+    val bn = vm.uiState.value.isBengali
     var email by remember(state.email) { mutableStateOf(state.email) }
     HeroPad {
-        HeroTitle("Welcome back", pal)
+        HeroTitle(if (bn) "আবার স্বাগতম" else "Welcome back", pal)
         HeroField(
             pal = pal,
-            label = "Email",
+            label = if (bn) "ইমেল" else "Email",
             value = email,
             onValueChange = { email = it },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
         )
-        HeroPrimaryButton(pal, "Log in") {
+        HeroPrimaryButton(pal, if (bn) "লগ ইন" else "Log in") {
             if (!AccountStrings.validEmail(email.trim())) {
-                vm.setLoginField(state.copy(error = "Please check the email address."))
+                vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
                 return@HeroPrimaryButton
             }
             vm.setLoginField(state.copy(email = email.trim(), error = null))
             vm.requestOtp(email.trim(), "login", isSignup = false)
         }
-        HeroSwitch(pal, "New here? ", "Sign up") {
+        HeroSwitch(pal, if (bn) "নতুন এখানে? " else "New here? ", if (bn) "সাইন আপ" else "Sign up") {
             vm.setLoginField(state.copy(mode = "signup", error = null))
         }
     }
@@ -612,66 +618,68 @@ private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
 @Composable
 private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
+    val bn = vm.uiState.value.isBengali
     var name by remember { mutableStateOf(state.name) }
     var email by remember { mutableStateOf(state.email) }
     var mobile by remember { mutableStateOf(state.mobile) }
     var dob by remember { mutableStateOf(state.dob) }
     var sex by remember { mutableStateOf(state.sex) }
     HeroPad {
-        HeroTitle("Create your account", pal)
+        HeroTitle(if (bn) "আপনার অ্যাকাউন্ট তৈরি করুন" else "Create your account", pal)
         // (Phase 5A) Optional signup photo (the HTML signup panel had
         // it first, top): staged in the ViewModel, persisted
         // locally-only at OTP verify — never sent to the server.
         HeroPhotoTile(
             pal = pal,
+            bn = bn,
             hasPhoto = state.photo.isNotBlank(),
             onAdd = { vm.requestSignupPhoto() },
             onRemove = { vm.clearSignupPhoto() },
         )
-        HeroField(pal, "Name", name, { name = it }, "Your name")
+        HeroField(pal, if (bn) "নাম" else "Name", name, { name = it }, if (bn) "আপনার নাম" else "Your name")
         HeroField(
             pal = pal,
-            label = "Email",
+            label = if (bn) "ইমেল" else "Email",
             value = email,
             onValueChange = { email = it },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
         )
-        HeroHint(pal, "OTP will verify this email", top = 6.dp)
+        HeroHint(pal, if (bn) "OTP দিয়ে এই ইমেল যাচাই করা হবে" else "OTP will verify this email", top = 6.dp)
         HeroField(
             pal = pal,
-            label = "Mobile number",
+            label = if (bn) "মোবাইল নম্বর" else "Mobile number",
             value = mobile,
             onValueChange = { mobile = it },
             placeholder = "+91 98765 43210",
             keyboardType = KeyboardType.Phone,
         )
-        HeroSexRow(pal, sex) { sex = it }
+        HeroSexRow(pal, bn, sex) { sex = it }
         HeroField(
             pal = pal,
-            label = "Date of birth",
+            label = if (bn) "জন্ম তারিখ" else "Date of birth",
             value = dob,
             onValueChange = { dob = it },
             placeholder = "DD / MM / YYYY",
             keyboardType = KeyboardType.Number,
         )
-        HeroPrimaryButton(pal, "Send OTP") {
+        HeroPrimaryButton(pal, if (bn) "OTP পাঠান" else "Send OTP") {
             // Validation mirrors zpAuthSubmitSignup (HTML:6796-6815):
             // name ≤100, mobile 7–15 digits, DOB DD/MM/YYYY→ISO.
             if (name.trim().isBlank() || name.length > 100) {
-                vm.setLoginField(state.copy(error = "Please enter your name."))
+                vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_name", "", bn)))
                 return@HeroPrimaryButton
             }
             if (!AccountStrings.validMobile(mobile.trim())) {
-                vm.setLoginField(state.copy(error = "Please enter a valid mobile number."))
+                vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", bn)))
                 return@HeroPrimaryButton
             }
             if (AccountStrings.dobToIso(dob).isBlank()) {
-                vm.setLoginField(state.copy(error = "Please enter a valid date of birth (DD / MM / YYYY)."))
+                vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", bn)))
                 return@HeroPrimaryButton
             }
             if (!AccountStrings.validEmail(email.trim())) {
-                vm.setLoginField(state.copy(error = "Please check the email address."))
+                vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
                 return@HeroPrimaryButton
             }
             vm.setLoginField(
@@ -679,7 +687,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             )
             vm.requestOtp(email.trim(), "signup", isSignup = true)
         }
-        HeroSwitch(pal, "Already have an account? ", "Log in") {
+        HeroSwitch(pal, if (bn) "অ্যাকাউন্ট আছে? " else "Already have an account? ", if (bn) "লগ ইন" else "Log in") {
             vm.setLoginField(state.copy(mode = "login", error = null))
         }
     }
@@ -688,6 +696,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
 @Composable
 fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val otp = vm.uiState.value.otp
+    val bn = vm.uiState.value.isBengali
     val dark = isSystemInDarkTheme()
     val hero = heroPalette(dark)
     val scroll = rememberScrollState()
@@ -704,22 +713,22 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeroPoster(hero)
+            HeroPoster(hero, bn)
             HeroPad {
-                HeroTitle("Enter verification code", hero)
-                HeroHint(hero, "Code sent to ${otp.email} • Expires in 10 minutes", top = 0.dp, bottom = 4.dp)
+                HeroTitle(if (bn) "যাচাইকরণ কোড লিখুন" else "Enter verification code", hero)
+                HeroHint(hero, if (bn) "কোড পাঠানো হয়েছে ${otp.email} • ১০ মিনিটের মধ্যে মেয়াদ শেষ হবে" else "Code sent to ${otp.email} • Expires in 10 minutes", top = 0.dp, bottom = 4.dp)
                 HeroOtpBoxes(hero, otp.code) { vm.setOtpCode(it) }
-                if (otp.sending) HeroStatusText(hero, "Sending code…")
-                if (otp.sent) HeroStatusText(hero, "Code sent — check your email (also check spam).")
+                if (otp.sending) HeroStatusText(hero, if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…")
+                if (otp.sent) HeroStatusText(hero, if (bn) "কোড পাঠানো হয়েছে — ইমেল দেখুন (স্প্যামও দেখুন)।" else "Code sent — check your email (also check spam).")
                 if (!otp.error.isNullOrBlank()) HeroErrorText(hero, otp.error)
                 // Verify is disabled on failed (audit §3.1) — the user must request again.
                 HeroPrimaryButton(
-                    hero, if (otp.verifying) "Verifying…" else "Verify",
+                    hero, if (otp.verifying) if (bn) "যাচাই করা হচ্ছে…" else "Verifying…" else if (bn) "যাচাই করুন" else "Verify",
                     enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
                 ) { vm.verifyOtp() }
-                HeroSwitch(hero, "Did not get the code? ", "Resend code") { vm.resendOtp() }
+                HeroSwitch(hero, if (bn) "কোড পাননি? " else "Did not get the code? ", if (bn) "আবার কোড পাঠান" else "Resend code") { vm.resendOtp() }
                 Text(
-                    "Zayn Play • v2.1.23",
+                    "Zayn Play • v2.1.24",
                     color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
                 )
