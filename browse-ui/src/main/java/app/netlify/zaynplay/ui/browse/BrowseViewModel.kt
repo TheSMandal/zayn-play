@@ -174,6 +174,19 @@ class BrowseViewModel(
     private fun readBoolSetting(key: String, def: Boolean): Boolean =
         try { store.getSettingBoolean(key, def) } catch (e: Exception) { def }
 
+    /** (v2.1.23 Fix 19) Selected language is Bengali: appLang is stored
+     * under its English name ("Bengali", APP_LANGS_11), but a "বাংলা"
+     * value can also arrive (e.g. a cloud-sync restore that bypassed
+     * the validator) — accept both. Live store read, so a language
+     * change in Settings applies the next time a Browse screen composes.
+     * Other languages fall back to English (see BrowseStrings). */
+    fun isBengali(): Boolean =
+        try {
+            store.getSettingString("appLang", "English") in setOf("Bengali", "বাংলা")
+        } catch (e: Exception) {
+            false
+        }
+
     private fun nsfwOn(): Boolean =
         try { store.getSettingStringList("media", emptyList()).contains("NSFW") } catch (e: Exception) { false }
 
@@ -728,8 +741,8 @@ class BrowseViewModel(
             val curTok = if (providerScope) psearchToken else searchToken
             if (tok != curTok) return
             _uiState.update {
-                if (providerScope) it.copy(psearch = it.psearch.copy(loading = false, status = BrowseStrings.SEARCH_TIMEOUT))
-                else it.copy(search = it.search.copy(loading = false, status = BrowseStrings.SEARCH_TIMEOUT))
+                if (providerScope) it.copy(psearch = it.psearch.copy(loading = false, status = BrowseStrings.searchTimeout(isBengali())))
+                else it.copy(search = it.search.copy(loading = false, status = BrowseStrings.searchTimeout(isBengali())))
             }
         }
     }
@@ -751,13 +764,13 @@ class BrowseViewModel(
         }
         val parts = mutableListOf<String>()
         if (notAttempted.isNotEmpty()) {
-            parts.add(BrowseStrings.notAttempted(notAttempted.size, notAttempted.joinToString(", ")))
+            parts.add(BrowseStrings.notAttempted(notAttempted.size, notAttempted.joinToString(", "), isBengali()))
         }
         val other = failures.filter { it.second != "not_attempted" }
         if (other.isNotEmpty()) parts.add(BrowseStrings.failuresText(other))
         if (parts.isEmpty()) return null
         val text = parts.joinToString("; ")
-        return if (partial) BrowseStrings.PARTIAL_PREFIX + text else text
+        return if (partial) BrowseStrings.partialPrefix(isBengali()) + text else text
     }
 
     fun openPopularSearch(name: String) {
@@ -1091,10 +1104,10 @@ class BrowseViewModel(
                 if (entry != null) {
                     if (entry.status == "plantowatch") {
                         callData("librarySet", JSONObject().put("id", entry.id).put("status", "remove"))
-                        showToast(BrowseStrings.LIBRARY_REMOVED)
+                        showToast(BrowseStrings.libraryRemoved(isBengali()))
                     } else {
                         callData("librarySet", JSONObject().put("id", entry.id).put("status", "plantowatch"))
-                        showToast(BrowseStrings.LIBRARY_ADDED)
+                        showToast(BrowseStrings.libraryAdded(isBengali()))
                     }
                 } else {
                     val data = callData(
@@ -1105,16 +1118,16 @@ class BrowseViewModel(
                             .put("year", item.year).put("syn", _uiState.value.details?.syn ?: ""),
                     )
                     if (data.optString("status", "").isBlank()) {
-                        showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                        showToast(BrowseStrings.libraryAddFailed(isBengali()))
                         return@launch
                     }
-                    showToast(BrowseStrings.LIBRARY_ADDED)
+                    showToast(BrowseStrings.libraryAdded(isBengali()))
                 }
                 loadLibrary()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                showToast(BrowseStrings.libraryAddFailed(isBengali()))
             }
         }
     }
@@ -1393,12 +1406,12 @@ class BrowseViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("librarySet", JSONObject().put("id", entry.id).put("status", "remove"))
-                showToast(BrowseStrings.LIBRARY_REMOVED)
+                showToast(BrowseStrings.libraryRemoved(isBengali()))
                 loadLibrary()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                showToast(BrowseStrings.libraryAddFailed(isBengali()))
             }
         }
     }
@@ -1413,15 +1426,15 @@ class BrowseViewModel(
                         .put("type", item.type).put("poster", item.poster).put("year", item.year),
                 )
                 if (data.optString("status", "").isBlank()) {
-                    showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                    showToast(BrowseStrings.libraryAddFailed(isBengali()))
                     return@launch
                 }
-                showToast(BrowseStrings.LIBRARY_ADDED)
+                showToast(BrowseStrings.libraryAdded(isBengali()))
                 loadLibrary()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast(BrowseStrings.LIBRARY_ADD_FAILED)
+                showToast(BrowseStrings.libraryAddFailed(isBengali()))
             }
         }
     }
