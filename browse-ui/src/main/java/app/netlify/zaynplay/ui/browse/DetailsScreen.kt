@@ -477,8 +477,8 @@ fun DetailsScreen(
         val inLibrary = state.library.entries.any { it.url == rec.url && it.providerName == rec.providerName }
         LongPressMenu(
             pal = pal,
-            title = rec.title,
-            isCw = false,
+            item = rec,
+            cw = null,
             inLibrary = inLibrary,
             onDismiss = { lpItem = null },
             onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(rec)) },
