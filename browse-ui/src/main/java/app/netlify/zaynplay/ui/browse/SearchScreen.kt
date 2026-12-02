@@ -158,6 +158,7 @@ fun SearchScreen(
                 gridState = gridState,
                 onOpen = { viewModel.navigateTo(BrowseDestination.Details(it)) },
                 onLongPress = { lpItem = it },
+                showProvider = true,
                 header = {
                     Column {
                         if (state.query.isBlank()) {
