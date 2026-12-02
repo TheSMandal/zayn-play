@@ -55,8 +55,6 @@ sealed class AccountNav {
     object OpenBatterySettings : AccountNav()
     /** Settings Look layout pick -> MainActivity restarts the activity (reloadApp). */
     object ReloadApp : AccountNav()
-    /** Settings Look theme pick -> MainActivity applies the theme (setThemePref). */
-    data class SetThemePref(val pref: String) : AccountNav()
     /** Restore screen: ask MainActivity to open the system file picker. */
     object PickRestoreFile : AccountNav()
     /** Profile photo: ask MainActivity to open the system image picker. */
