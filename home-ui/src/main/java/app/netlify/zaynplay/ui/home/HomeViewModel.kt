@@ -97,6 +97,8 @@ sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
     data class Play(val item: HomeItem, val resumeSec: Int) : HomeNav()
     data class PlayCw(val entry: CwEntry) : HomeNav()
+    /** (v2.1.23 Fix 13) Long-press on a Continue Watching card → the CW menu (MainActivity opens the CW list + shows it). */
+    data class CwMenu(val entry: CwEntry) : HomeNav()
     /** kind: "trending" | "series" | "movies" | "cw" | numeric dynamic index as string. */
     data class SeeAll(val kind: String) : HomeNav()
     data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home"
@@ -470,7 +472,12 @@ class HomeViewModel(
             savedProviderKey = key
         }
         val state = _uiState.value
-        if (state.selectedKey == key && state.heroItems.isNotEmpty() && !state.feedLoading) return
+        // (v2.1.23 Fix 12 refinement) Same-tab tap while its feed is
+        // already loading must NOT cancel + restart the load: that
+        // discarded the partial sections and restarted a slow fetch. A
+        // failed load still retries on tap — then feedLoading is false,
+        // so it falls through to loadFeed as before.
+        if (state.selectedKey == key && (state.heroItems.isNotEmpty() || state.feedLoading)) return
         feedJob?.cancel()
         _uiState.update {
             it.copy(
@@ -522,6 +529,12 @@ class HomeViewModel(
             try {
                 // (v2.1.23 Fix 12) Whole-feed cap — see FEED_TIMEOUT_MS.
                 val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
+                // (v2.1.23 Fix 12 refinement) The user may have switched
+                // provider while this fetch ran — see the
+                // deriveFromSections guard. Drop the stale result instead
+                // of painting it and clobbering the new load's
+                // feedLoading state.
+                if (_uiState.value.selectedKey != key) return@launch
                 if (sections.isEmpty()) throw EngineError("no_content", "No content found")
                 // Never overwrite a good cached feed with an empty one (HTML :4574).
                 feedMem[key] = CachedFeed(sections, System.currentTimeMillis())
@@ -687,6 +700,12 @@ class HomeViewModel(
 
     /** Derives rails + hero from sections, exactly like renderFeedInto. */
     private fun deriveFromSections(sections: List<HomeSection>, providerKey: String, partial: Boolean = false) {
+        // (v2.1.23 Fix 12 refinement) Never paint a feed for a provider
+        // the user has already left: a cancelled feed job can still run
+        // its synchronous paint stretch after fetchFeed returns, and
+        // without this guard it would paint the OLD provider's feed over
+        // the newly selected one — or leave it there if the new load fails.
+        if (_uiState.value.selectedKey != providerKey) return
         // (v2.1.23 Fix 11) Re-apply healed titles at derive time so a
         // later partial publish never wipes a title enriched earlier
         // (the old WebView applied the heal at render, same idea).
@@ -1011,6 +1030,8 @@ class HomeViewModel(
     fun openDetails(item: HomeItem) = onNavigate(HomeNav.Details(item))
     fun playHero(item: HomeItem) = onNavigate(HomeNav.Play(item, resumeSecFor(item)))
     fun playCw(entry: CwEntry) = onNavigate(HomeNav.PlayCw(entry))
+    /** (v2.1.23 Fix 13) Long-press on a Continue Watching card → the CW menu. */
+    fun showCwMenu(entry: CwEntry) = onNavigate(HomeNav.CwMenu(entry))
     fun openSearch() = onNavigate(HomeNav.Go("psearch"))
     fun openSettings() = onNavigate(HomeNav.Go("settings"))
     fun openDock(route: String) = onNavigate(HomeNav.Go(route))
