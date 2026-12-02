@@ -20,6 +20,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -192,9 +194,12 @@ class HomeViewModel(
     /** Fired on every provider change so MainActivity can persist the saved provider. */
     var onProviderSelected: ((String) -> Unit)? = null
 
-    /** In-memory feed cache: provider key → parsed sections + fetch time. */
+    /** In-memory feed cache: provider key → parsed sections + fetch time.
+     * (v2.1.24 B7/R-21) ConcurrentHashMap: feed/enrich jobs on Dispatchers.IO
+     * read and write this from several threads. Capped at 32 entries (one
+     * per provider key + headroom); the oldest entry is evicted on insert. */
     private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
-    private val feedMem = mutableMapOf<String, CachedFeed>()
+    private val feedMem = ConcurrentHashMap<String, CachedFeed>()
 
     // ---- healed titles (v2.1.23 Fix 11) ----
     // Port of the old WebView home's title healing (HTML :12050-12160):
@@ -207,11 +212,15 @@ class HomeViewModel(
     // never be instant — it arrives only after the enrichment fetch;
     // on repeat visits it is instant from the store.
     private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long)
-    private val healed = mutableMapOf<String, HealedEntry>()
+    // (v2.1.24 B7) ConcurrentHashMap: written by the healed-store load and
+    // by enrichment, read by applyHealed during derivation — all on IO.
+    private val healed = ConcurrentHashMap<String, HealedEntry>()
     private var healedLoaded = false
     private var enrichJob: Job? = null
     /** Item ids already enrichment-attempted in this feed (no re-hammer). */
-    private val enrichAttempted = mutableSetOf<String>()
+    // (v2.1.24 B7) Synchronized set: cleared by loadFeed while the
+    // enrichment job adds to it, both on Dispatchers.IO.
+    private val enrichAttempted = Collections.synchronizedSet(mutableSetOf<String>())
 
     private fun loadHealedIfNeeded() {
         if (healedLoaded || healedRead == null) return
@@ -256,6 +265,8 @@ class HomeViewModel(
     }
 
     /** Raw progress rows (for hero resume lookup), keyed by content key. */
+    // (v2.1.24 B7) Written on Dispatchers.IO, read on the Main thread.
+    @Volatile
     private var progressRows: List<JSONObject> = emptyList()
 
     init {
@@ -438,7 +449,10 @@ class HomeViewModel(
             )
         }
         if (selected != null && selected != current.selectedKey) {
-            selectProvider(selected, userInitiated = false)
+            // (v2.1.24 B2) Force: applyProviders already wrote the new key
+            // into state above, so the same-tab guard in selectProvider
+            // would see selectedKey == key and drop the new provider's feed.
+            selectProvider(selected, userInitiated = false, force = true)
         }
     }
 
@@ -466,7 +480,7 @@ class HomeViewModel(
 
     // ---- feed ----
 
-    fun selectProvider(key: String, userInitiated: Boolean = true) {
+    fun selectProvider(key: String, userInitiated: Boolean = true, force: Boolean = false) {
         if (userInitiated) {
             userSelectedProvider = true
             savedProviderKey = key
@@ -477,7 +491,11 @@ class HomeViewModel(
         // discarded the partial sections and restarted a slow fetch. A
         // failed load still retries on tap — then feedLoading is false,
         // so it falls through to loadFeed as before.
-        if (state.selectedKey == key && (state.heroItems.isNotEmpty() || state.feedLoading)) return
+        // (v2.1.24 B2) The guard only applies to a genuine same-tab tap:
+        // when the key actually changed (force, e.g. from applyProviders),
+        // the new provider's feed must load even though the old feed is
+        // still on screen.
+        if (!force && state.selectedKey == key && (state.heroItems.isNotEmpty() || state.feedLoading)) return
         feedJob?.cancel()
         _uiState.update {
             it.copy(
@@ -538,6 +556,12 @@ class HomeViewModel(
                 if (sections.isEmpty()) throw EngineError("no_content", "No content found")
                 // Never overwrite a good cached feed with an empty one (HTML :4574).
                 feedMem[key] = CachedFeed(sections, System.currentTimeMillis())
+                // (v2.1.24 R-21) Cap the cache: evict the oldest entry when
+                // it grows past 32 provider keys.
+                while (feedMem.size > 32) {
+                    val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+                    feedMem.remove(oldest)
+                }
                 deriveFromSections(sections, key)
                 loadLibraryMembership()
                 _uiState.update { it.copy(feedLoading = false, refreshing = false) }
@@ -988,36 +1012,46 @@ class HomeViewModel(
         }
     }
 
+    // (v2.1.24 B8) Keys with a Plan-to-Watch toggle in flight: a rapid
+    // second tap on the same item is ignored until the first completes, so
+    // two taps cannot read the same pre-toggle state and invert each other.
+    private val planToggleInFlight = Collections.synchronizedSet(mutableSetOf<String>())
+
     fun togglePlanToWatch(item: HomeItem) {
         viewModelScope.launch(Dispatchers.IO) {
             val key = "${item.url}|${item.providerName}"
-            val adding = key !in _uiState.value.planToWatchKeys
-            _uiState.update {
-                it.copy(
-                    planToWatchKeys = if (adding) it.planToWatchKeys + key else it.planToWatchKeys - key,
-                )
-            }
+            if (!planToggleInFlight.add(key)) return@launch
             try {
-                callData(
-                    "librarySet",
-                    JSONObject()
-                        .put("url", item.url)
-                        .put("providerName", item.providerName)
-                        .put("status", if (adding) "plantowatch" else "remove")
-                        .put("title", item.title)
-                        .put("type", item.type)
-                        .put("poster", item.poster)
-                        .put("year", item.year),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Revert the optimistic toggle on failure.
+                val adding = key !in _uiState.value.planToWatchKeys
                 _uiState.update {
                     it.copy(
-                        planToWatchKeys = if (adding) it.planToWatchKeys - key else it.planToWatchKeys + key,
+                        planToWatchKeys = if (adding) it.planToWatchKeys + key else it.planToWatchKeys - key,
                     )
                 }
+                try {
+                    callData(
+                        "librarySet",
+                        JSONObject()
+                            .put("url", item.url)
+                            .put("providerName", item.providerName)
+                            .put("status", if (adding) "plantowatch" else "remove")
+                            .put("title", item.title)
+                            .put("type", item.type)
+                            .put("poster", item.poster)
+                            .put("year", item.year),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Revert the optimistic toggle on failure.
+                    _uiState.update {
+                        it.copy(
+                            planToWatchKeys = if (adding) it.planToWatchKeys - key else it.planToWatchKeys + key,
+                        )
+                    }
+                }
+            } finally {
+                planToggleInFlight.remove(key)
             }
         }
     }
