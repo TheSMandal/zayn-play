@@ -727,41 +727,46 @@ class ZaynDownloads(
             response.close()
             throw IllegalStateException("HTTP ${response.code}")
         }
-        // Server ignored Range (200, not 206): restart from zero or the
-        // file would be a corrupt mix of old + full content.
-        val effectiveDownloaded = if (downloaded > 0 && response.code != 206) 0L else downloaded
-        val total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
-            .let { if (it < 0) -1L else it + effectiveDownloaded }
-        val body = response.body ?: throw IllegalStateException("empty body")
-        var written = effectiveDownloaded
-        var lastReport = System.currentTimeMillis()
-        noteBytes(id, written, total)
-        RandomAccessFile(outFile, "rw").use { raf ->
-            if (effectiveDownloaded == 0L) raf.setLength(0)
-            raf.seek(effectiveDownloaded)
-            body.byteStream().use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    ensureActive()
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    raf.write(buf, 0, n)
-                    written += n
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport >= 500) {
-                        lastReport = now
-                        noteBytes(id, written, total)
-                        // (v1.0.16 P10-05) No % when the total is unknown
-                        // (pct -1): show MB downloaded only, never invent.
-                        val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
-                        setStatus(id, "downloading", pct)
-                        notify(id, fileBase.name, "Downloading… " + if (pct >= 0) "$pct%" else "", pct)
+        // (v2.1.24 B9) response.use closes the response on every path — a
+        // throw inside the body copy (network drop, pause-cancel, disk
+        // error) previously leaked the connection, because close() sat at
+        // the end of the function with no try/finally.
+        response.use {
+            // Server ignored Range (200, not 206): restart from zero or the
+            // file would be a corrupt mix of old + full content.
+            val effectiveDownloaded = if (downloaded > 0 && response.code != 206) 0L else downloaded
+            val total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
+                .let { if (it < 0) -1L else it + effectiveDownloaded }
+            val body = response.body ?: throw IllegalStateException("empty body")
+            var written = effectiveDownloaded
+            var lastReport = System.currentTimeMillis()
+            noteBytes(id, written, total)
+            RandomAccessFile(outFile, "rw").use { raf ->
+                if (effectiveDownloaded == 0L) raf.setLength(0)
+                raf.seek(effectiveDownloaded)
+                body.byteStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        raf.write(buf, 0, n)
+                        written += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 500) {
+                            lastReport = now
+                            noteBytes(id, written, total)
+                            // (v1.0.16 P10-05) No % when the total is unknown
+                            // (pct -1): show MB downloaded only, never invent.
+                            val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
+                            setStatus(id, "downloading", pct)
+                            notify(id, fileBase.name, "Downloading… " + if (pct >= 0) "$pct%" else "", pct)
+                        }
                     }
                 }
             }
+            outFile.absolutePath to (written / 1048576.0)
         }
-        response.close()
-        outFile.absolutePath to (written / 1048576.0)
     }
 
     /**
