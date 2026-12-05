@@ -66,6 +66,25 @@ object AccountStrings {
         return if (p.size == 3) "${p[2]}/${p[1]}/${p[0]}" else iso
     }
 
+    /** (v2.1.25 Fix 4) cloudLastBackup is written by AccountViewModel
+     * cloudBackupNow as UTC `yyyy-MM-dd'T'HH:mm:ss'Z'` (e.g.
+     * "2026-12-05T21:30:00Z") — the Profile "Last sync" and Updates &
+     * Backup "Last cloud sync" rows showed that raw string. Format it
+     * as a readable local date/time, numeric-only (DD/MM/YYYY, HH:mm)
+     * so no month name can mix languages (strict single-language
+     * rule). Unparseable input is returned unchanged — never blank,
+     * never a crash. */
+    fun lastSyncDisplay(iso: String): String {
+        if (iso.isBlank()) return iso
+        return try {
+            val instant = java.time.Instant.parse(iso.trim())
+            val local = instant.atZone(java.time.ZoneId.systemDefault())
+            java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy, HH:mm", java.util.Locale.US).format(local)
+        } catch (e: Exception) {
+            iso
+        }
+    }
+
     /** DD/MM/YYYY -> ISO (zpAuthDobToIso, HTML:6651-6664). Returns "" when invalid.
      * (whole-app audit W9-L-D) Real calendar-date validation, mirroring
      * the server (cloud/worker.js isValidBirthDate): impossible dates
