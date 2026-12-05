@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -179,11 +182,14 @@ fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
 
 /** One glass container (preview rows card: radius 16px, 1px line
  * border) — the Settings sub-page card shape. Callers add their own
- * outer padding; inner padding is 16dp. */
+ * outer padding; inner padding is 16dp. (v2.1.25 Fix 3) 16dp side
+ * margins, matching the hub's tiles/rows — the card no longer spans
+ * edge to edge. Callers are the Settings sub-pages only. */
 @Composable
 fun SmokySettingsCard(pal: AccountPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(
         modifier = modifier
+            .padding(horizontal = 16.dp)
             .fillMaxWidth()
             .background(pal.card, RoundedCornerShape(16.dp))
             .border(1.dp, pal.border, RoundedCornerShape(16.dp))
@@ -316,6 +322,41 @@ fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Text(initial, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+/** (v2.1.25 Fix 4) Round profile photo, same 84px circle as the hub
+ * avatar. The photo is the downscaled JPEG data URL MainActivity
+ * writes (`data:image/jpeg;base64,…`, ≤256px, ≤200k chars —
+ * downscaleProfilePhoto). It is decoded here with BitmapFactory; a
+ * blank, non-data-URL or undecodable value falls back to the hub's
+ * gradient initial avatar — never a blank circle, never a crash. */
+@Composable
+fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier = Modifier) {
+    val bitmap = remember(photoDataUrl) {
+        try {
+            if (photoDataUrl.isBlank()) null
+            else {
+                val base64 = if (photoDataUrl.contains(",")) photoDataUrl.substringAfter(",") else photoDataUrl
+                if (base64.isBlank()) null
+                else {
+                    val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.size(84.dp).clip(CircleShape),
+        )
+    } else {
+        SmokyAvatar(initial, modifier)
     }
 }
 
