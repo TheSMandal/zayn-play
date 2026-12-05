@@ -124,10 +124,11 @@ data class HomeUiState(
     val cw: List<CwEntry> = emptyList(),
     val byw: List<HomeItem> = emptyList(),
     val emptyNoProvider: Boolean = false,
-    /** Feed error shown only when nothing is on screen (else [feedNotice]). */
+    /** Feed error shown as a full error state when nothing is on screen,
+     * and as an error banner + Try Again over the stale feed otherwise
+     * (v2.1.27 Fix 1 — a failed provider switch must never look like a
+     * no-op tap). */
     val feedError: String? = null,
-    /** Feed error with a stale feed still on screen (JS toasts; no toast infra here). */
-    val feedNotice: String? = null,
     val showPicker: Boolean = false,
     /** "url|providerName" keys currently in the library as plan-to-watch. */
     val planToWatchKeys: Set<String> = emptySet(),
@@ -135,6 +136,15 @@ data class HomeUiState(
     val rowTrend: Boolean = true,
     val rowCw: Boolean = true,
     val bottomTitles: Boolean = true,
+    /** (v2.1.27 Fix 6) "What posters show" (Settings → Look):
+     *  which of the year / rating lines a poster card shows. Read
+     *  once at init, like bottomTitles. */
+    val posterShowYear: Boolean = true,
+    val posterShowRating: Boolean = true,
+    /** (v2.1.27 Fix 6) "Title max length" (Settings → Playback):
+     *  poster titles longer than this are cut with "…". 0 = no cut
+     *  (the "0" option). Read once at init, like bottomTitles. */
+    val titleMaxChars: Int = 50,
     /** L6: update banner (arm `appUpdateCheck`). */
     val updateAvailable: Boolean = false,
     val updateVersion: String = "",
@@ -142,6 +152,16 @@ data class HomeUiState(
     val avatarPhoto: String? = null,
     val avatarLetter: String = "Z",
 )
+
+/** (v2.1.27 Fix 6) "Title max length" for poster cards, shared by
+ *  :home-ui and :browse-ui (BrowseComponents imports it from here).
+ *  `maxChars` <= 0 means no cut (the "0" option); otherwise a longer
+ *  title is cut at the limit with "…" — trailing whitespace trimmed
+ *  so the ellipsis never follows a space. */
+fun limitTitleChars(title: String, maxChars: Int): String {
+    if (maxChars <= 0 || title.length <= maxChars) return title
+    return title.take(maxChars).trimEnd() + "…"
+}
 
 class HomeViewModel(
     private var engine: HomeEngine,
@@ -270,12 +290,29 @@ class HomeViewModel(
     private var progressRows: List<JSONObject> = emptyList()
 
     init {
+        // (v2.1.27 Fix 6) posterUI / titleChars are read here, next
+        // to bottomTitles: the posterUI multi-select stores the
+        // Bengali option strings ("রেটিং", "সাল") and titleChars
+        // stores "30" / "50" / "80" / "120" / "0" (0 = no cut).
+        val posterUi = try {
+            store.getSettingStringList("posterUI", listOf("রেটিং", "সাল"))
+        } catch (e: Exception) {
+            listOf("রেটিং", "সাল")
+        }
+        val titleMax = try {
+            store.getSettingString("titleChars", "50").toIntOrNull() ?: 50
+        } catch (e: Exception) {
+            50
+        }
         _uiState.update {
             it.copy(
                 resumeEnabled = readBoolSetting("resume", true),
                 rowTrend = readBoolSetting("rowTrend", true),
                 rowCw = readBoolSetting("rowCW", true),
                 bottomTitles = readBoolSetting("bottomTitles", true),
+                posterShowYear = posterUi.contains("সাল"),
+                posterShowRating = posterUi.contains("রেটিং"),
+                titleMaxChars = titleMax,
             )
         }
         // L13: avatar photo (base64 data URL, <=20 KB) + first-letter fallback.
@@ -575,13 +612,18 @@ class HomeViewModel(
         // when the key actually changed (force, e.g. from applyProviders),
         // the new provider's feed must load even though the old feed is
         // still on screen.
-        if (!force && state.selectedKey == key && (state.heroItems.isNotEmpty() || state.feedLoading)) return
+        // (v2.1.27 Fix 1) The guard must ALSO let a failed tab through:
+        // after a failed switch selectedKey is already the failed
+        // provider while heroItems are still the PREVIOUS provider's
+        // stale content, so the old guard swallowed every re-tap on
+        // that tab forever — the user could never retry it by tapping.
+        // A present feedError means "this tab has something to retry".
+        if (!force && state.selectedKey == key && state.feedError == null && (state.heroItems.isNotEmpty() || state.feedLoading)) return
         feedJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedKey = key,
                 feedError = null,
-                feedNotice = null,
                 heroIndex = 0,
                 // Keep the previous feed on screen until the new one paints (JS paints cached first).
                 showPicker = false,
@@ -599,17 +641,13 @@ class HomeViewModel(
     fun refreshFeed() {
         val key = _uiState.value.selectedKey ?: return
         feedMem.remove(key)
-        _uiState.update { it.copy(refreshing = true, feedNotice = null) }
+        _uiState.update { it.copy(refreshing = true) }
         loadFeed(key, force = true)
     }
 
     fun retryFeed() {
         val key = _uiState.value.selectedKey ?: return
         loadFeed(key, force = true)
-    }
-
-    fun dismissNotice() {
-        _uiState.update { it.copy(feedNotice = null) }
     }
 
     private fun loadFeed(key: String, force: Boolean) {
@@ -619,10 +657,12 @@ class HomeViewModel(
         enrichAttempted.clear()
         feedJob = viewModelScope.launch(Dispatchers.IO) {
             val provider = _uiState.value.providers.firstOrNull { it.key == key } ?: run {
-                _uiState.update { it.copy(feedLoading = false, refreshing = false) }
+                // (v2.1.27 Fix 1) The old silent return left a tap on a
+                // vanished key looking like a no-op (loading cleared,
+                // no error, old feed still on screen). Say so, honestly.
+                _uiState.update { it.copy(feedLoading = false, refreshing = false, feedError = feedErrorText("provider_not_found", null)) }
                 return@launch
             }
-            val hadContent = _uiState.value.heroItems.isNotEmpty() || _uiState.value.dynamicSections.isNotEmpty()
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
                 // (v2.1.23 Fix 12) Whole-feed cap — see FEED_TIMEOUT_MS.
@@ -655,13 +695,17 @@ class HomeViewModel(
                 // rethrowing it would leave feedLoading=true and the
                 // skeleton spinning forever. Route it to the same error
                 // path as any other feed failure (error + Try Again).
+                // (v2.1.27 Fix 1) The error is set ALWAYS now: the old
+                // `if (hadContent) null` swallowed it whenever the
+                // previous provider's feed was still on screen, so a
+                // failed switch looked like a no-op tap. The screen
+                // shows the error + Try Again over the stale feed.
                 val message = feedErrorText("timeout", null)
                 _uiState.update {
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        feedError = if (hadContent) null else message,
-                        feedNotice = if (hadContent) message else null,
+                        feedError = message,
                     )
                 }
             } catch (e: CancellationException) {
@@ -673,8 +717,7 @@ class HomeViewModel(
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        feedError = if (hadContent) null else message,
-                        feedNotice = if (hadContent) message else null,
+                        feedError = message,
                     )
                 }
             }
@@ -692,7 +735,12 @@ class HomeViewModel(
 
     /** Home-feed fetch: section list first, then per-section or whole-feed (Disney rule). */
     private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
-        val params = JSONObject().put("providerName", provider.name)
+        // (v2.1.27 Fix 1) repoId rides along (the tab key is
+        // "repoId|name"): without it the engine's on-demand stored-.cs3
+        // load was dead for every Home feed (ensureProviderPluginLoaded
+        // returns false on a blank repoId), so any provider whose plugin
+        // was not loaded at tap time failed with provider_not_found.
+        val params = JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
         val listData = try {
             callData("homeFeedSections", params)
         } catch (e: CancellationException) {
@@ -704,7 +752,7 @@ class HomeViewModel(
         }
         val sectionCount = listData?.optInt("sectionCount", 0) ?: 0
         if (listData == null || sectionCount <= 1) {
-            return parseFeedSections(callData("homeFeed", JSONObject().put("providerName", provider.name).put("page", 1)), provider)
+            return parseFeedSections(callData("homeFeed", JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)), provider)
         }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
@@ -715,7 +763,7 @@ class HomeViewModel(
                 try {
                     val data = callData(
                         "homeFeedSection",
-                        JSONObject().put("providerName", provider.name).put("page", 1).put("sectionIndex", i),
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
                     parseFeedSections(data, provider).forEach { byIndex[i] = it }
                     publishPartialSections(byIndex, sectionCount, provider)
@@ -734,7 +782,7 @@ class HomeViewModel(
                             try {
                                 val data = callData(
                                     "homeFeedSection",
-                                    JSONObject().put("providerName", provider.name).put("page", 1).put("sectionIndex", i),
+                                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                                 )
                                 i to parseFeedSections(data, provider)
                             } catch (e: CancellationException) {
