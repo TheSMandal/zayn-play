@@ -1735,11 +1735,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Shows an Account destination natively (hides every other screen). */
+    /** Shows an Account destination natively (hides every other screen).
+     * (v2.1.26 Fix 8) Cross-module entry: navigateAsRoot() resets the
+     * Account stack to just this destination — a stale SettingsPage /
+     * Downloads from an earlier visit must not sit under it and hijack
+     * Back. */
     private fun showAccountView(dest: AccountDestination) {
         if (!::composeAccountView.isInitialized) return
         showOnly(composeAccountView)
-        accountViewModel?.navigateTo(dest)
+        accountViewModel?.navigateAsRoot(dest)
     }
 
     /** (Phase 4 native Providers) Navigation seam: Compose Providers taps
@@ -1757,11 +1761,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Shows a Providers destination natively (hides every other screen). */
+    /** Shows a Providers destination natively (hides every other screen).
+     * (v2.1.26 Fix 8) Cross-module entry: navigateAsRoot() resets the
+     * Providers stack to just this destination — a stale RepoDetail /
+     * AddSite from an earlier visit must not sit under it and hijack
+     * Back. */
     private fun showProvidersView(dest: ProvidersDestination) {
         if (!::composeProvidersView.isInitialized) return
         showOnly(composeProvidersView)
-        providersViewModel?.navigateTo(dest)
+        providersViewModel?.navigateAsRoot(dest)
     }
 
     /** (Phase 3) Downscale a picked profile photo to the same shape as
@@ -1811,11 +1819,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Shows a Browse destination natively (hides every other screen). */
+    /** Shows a Browse destination natively (hides every other screen).
+     * (v2.1.26 Fix 8) Cross-module entry: navigateAsRoot() resets the
+     * Browse stack to just this destination. navigateTo() appended, so
+     * a stale Search left from an earlier dock visit sat under Details
+     * and Back popped to Search instead of Home. */
     private fun showBrowseView(dest: BrowseDestination) {
         if (!::composeBrowseView.isInitialized) return
         showOnly(composeBrowseView)
-        browseViewModel?.navigateTo(dest)
+        browseViewModel?.navigateAsRoot(dest)
     }
 
     /**
