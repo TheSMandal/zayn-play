@@ -1191,7 +1191,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.25")
+        .put("version", "2.1.26")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -1748,8 +1748,9 @@ class ZaynEngine(
             // written while the plugin was unloaded, so the mirror below
             // can force its per-API rows OFF when the plugin loads again
             // — without ever touching a plugin whose ON state was just
-            // expanded. (A failed-load revert also leaves on=false, and
-            // the plugin IS off then, so the mirror is correct there too.)
+            // expanded. (v2.1.26 Fix 7: a failed load no longer reverts
+            // the ON, so a failed-load row stays on=true and this mirror
+            // does not fire for it — the row stays ON and retryable.)
             if (apis.isNotEmpty() && p.name !in apis.map { it.name }) {
                 val rid = repoId(repo.url)
                 val pluginRow = store.providerRowSnapshot(rid, p.name)
@@ -1791,6 +1792,14 @@ class ZaynEngine(
         // autoOff / health / healthDetail each queried separately).
         val row = store.providerRowSnapshot(id, name)
         val loadedPlugin = api?.let { loadedPluginFor(it) }
+        // (v2.1.26 Fix 7) Last load state for this row ("idle" when no
+        // load ever ran for it): a failed ON load is now visible on the
+        // row itself (state "failed" + typed loadError) instead of
+        // silently flipping the row OFF. The ON stays, so the row is
+        // still retryable and the user can turn it OFF deliberately.
+        // Read live from providerLoadStates; the providerLoadState
+        // bridge method reports the same state while a load is running.
+        val loadInfo = providerLoadStates["$id|$name"]
         return JSONObject()
             .put("name", name)
             .put("internalName", p.internalName)
@@ -1800,6 +1809,8 @@ class ZaynEngine(
             .put("status", p.status)
             .put("on", row?.on ?: false)
             .put("autoOff", row?.autoOff ?: false)
+            .put("loadState", loadInfo?.state ?: "idle")
+            .put("loadError", loadInfo?.error ?: JSONObject.NULL)
             .put("health", row?.health ?: JSONObject.NULL)
             .put("healthDetail", row?.healthDetail?.takeIf { it.isNotBlank() }?.let { raw ->
                 try { JSONObject(raw) } catch (e: Exception) { null }
@@ -1930,7 +1941,7 @@ class ZaynEngine(
         }
         // Down gate, when the manifest is known. A local-only plugin
         // skips it here — the background job re-checks via the manifest
-        // and fails honestly with provider_down (reverting the ON).
+        // and fails honestly with provider_down (keeping the ON — Fix 7).
         if (on && wrapper != null && wrapper.plugin.status == PROVIDER_STATUS_DOWN) {
             return err("provider_down", "That provider is currently down")
         }
@@ -2347,22 +2358,23 @@ class ZaynEngine(
         info.error = error
     }
 
-    // (repo fix §2) Honest failure: mark the load failed with the typed
-    // code, and revert the optimistic ON — but only while this job's
-    // generation is still current (a newer toggle already wrote its own
-    // state and must never be reverted). CloudStream rule: the UI never
-    // shows ON for a plugin whose load did not complete.
+    // (v2.1.26 Fix 7) Honest failure WITHOUT the silent auto-OFF: a
+    // failed load marks the load state failed with the typed code
+    // (readable via providerLoadState and, from v2.1.26, on the row
+    // itself — see providerRowJson loadState/loadError) and leaves the
+    // user's ON exactly as tapped, so the provider retries on next use
+    // (search/feed on-demand load) and the user can turn it OFF
+    // deliberately. The old code reverted the optimistic ON here, so
+    // tap ON -> job fails -> ON silently reverted. The generation
+    // guard stays: a superseded job must never mark a newer toggle's
+    // state failed. (writtenKeys is kept for call-site stability.)
     private fun failProviderLoad(key: String, gen: Long, writtenKeys: List<String>, info: ProviderLoadInfo, code: String, detail: String?) {
         if (providerLoadStates[key] !== info) return
+        if (providerLoadGen[key]?.get() != gen) return
         info.state = "failed"
         info.progress = null
         info.error = code
-        EngineLogger.log("bridge", "providerSetOn load failed $key: $code detail=$detail")
-        if (providerLoadGen[key]?.get() != gen) return
-        for (k in writtenKeys) {
-            val li = k.indexOf('|')
-            if (li > 0) store.setProviderOn(k.substring(0, li), k.substring(li + 1), false)
-        }
+        EngineLogger.log("bridge", "providerSetOn load failed $key: $code detail=$detail (ON kept)")
     }
 
     // (repo fix §2) OFF unloads the plugin in the background — never on
@@ -3355,50 +3367,84 @@ class ZaynEngine(
         // what was already fetched instead of discarding the whole
         // in-flight chunk (the V1.0.14 not_attempted fix covered only
         // later chunks). The 60 s overall cap is unchanged.
+        // (v2.1.26 Fix 6) One provider's fan-out attempt, shared by the
+        // first pass and the retry pass below: resolve (with the v2.1.25
+        // Fix 6b on-demand .cs3 load), then search under a 30 s
+        // per-provider cap, so one hung provider frees its permit
+        // instead of holding it for the whole 60 s budget and starving
+        // later providers. The result key is "repoId|name": the old
+        // bare-name key collapsed same-named providers from different
+        // repos onto one map entry, so the later-finishing job's
+        // outcome was applied to both pairs — a successful provider's
+        // results could be lost entirely, or duplicated. A cancellation
+        // from the enclosing overall budget still propagates (never
+        // laundered into "error", matching the single-provider leg).
+        suspend fun searchOne(
+            repoId: String,
+            name: String,
+            sem: Semaphore,
+            started: MutableSet<String>,
+        ): Triple<String, SearchResponseList?, String?> {
+            val key = "$repoId|$name"
+            return sem.withPermit {
+                started.add(key)
+                // (v1.0.20 P21-B2) Per-provider fan-out ms.
+                val provT0 = System.currentTimeMillis()
+                fun provMs() = System.currentTimeMillis() - provT0
+                // (v2.1.25 Fix 6b) resolveApi only sees LOADED plugins:
+                // a search that arrives before the boot plugin load
+                // finished (or after one plugin failed at boot) used to
+                // report the provider "unresolved" and contribute
+                // nothing. Load its stored .cs3 on demand first (disk
+                // only, bounded 30 s), then re-resolve — in parallel
+                // with the other providers under the Semaphore(8).
+                val api = resolveApi(name, null, repoId)
+                    ?: (if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
+                    ?: run {
+                        EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=unresolved")
+                        return@withPermit Triple(key, null, "unresolved")
+                    }
+                val res = try {
+                    withTimeoutOrNull(30_000) {
+                        APIRepository(api).search(query, page.coerceAtLeast(1))
+                    } ?: run {
+                        EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=timed_out")
+                        return@withPermit Triple(key, null, "timed_out")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=error")
+                    return@withPermit Triple(key, null, "error")
+                }
+                val list = (res as? Resource.Success<SearchResponseList>)?.value
+                    ?: run {
+                        EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=error")
+                        return@withPermit Triple(key, null, "error")
+                    }
+                EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=${list.items.size}")
+                Triple(key, list, null)
+            }
+        }
         val started = Collections.synchronizedSet(mutableSetOf<String>())
+        // Outcomes by "repoId|name" (see searchOne: never bare name).
+        val byKey = mutableMapOf<String, Triple<String, SearchResponseList?, String?>>()
+        fun collectOutcomes(deferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>>) {
+            for (d in deferreds) {
+                if (!d.isCompleted) continue
+                try {
+                    val t = d.getCompleted()
+                    byKey[t.first] = t
+                } catch (e: Exception) { /* cancelled job: handled below via started */ }
+            }
+        }
         var deferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
         try {
             withTimeout(60_000) {
                 coroutineScope {
                     val sem = Semaphore(8)
                     val jobs = ordered.map { (repoId, name) ->
-                        async<Triple<String, SearchResponseList?, String?>> {
-                            sem.withPermit {
-                                started.add(name)
-                                // (v1.0.20 P21-B2) Per-provider fan-out ms.
-                                val provT0 = System.currentTimeMillis()
-                                fun provMs() = System.currentTimeMillis() - provT0
-                                // (v2.1.25 Fix 6b) resolveApi only sees
-                                // LOADED plugins: a search that arrives
-                                // before the boot plugin load finished
-                                // (or after one plugin failed at boot)
-                                // used to report the provider
-                                // "unresolved" and contribute nothing.
-                                // Load its stored .cs3 on demand first
-                                // (disk only, bounded 30 s), then
-                                // re-resolve — in parallel with the
-                                // other providers under the Semaphore(8).
-                                val api = resolveApi(name, null, repoId)
-                                    ?: (if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
-                                    ?: run {
-                                        EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=unresolved")
-                                        return@async Triple(name, null, "unresolved")
-                                    }
-                                val res = try {
-                                    APIRepository(api).search(query, page.coerceAtLeast(1))
-                                } catch (e: Exception) {
-                                    EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=error")
-                                    return@async Triple(name, null, "error")
-                                }
-                                val list = (res as? Resource.Success<SearchResponseList>)?.value
-                                    ?: run {
-                                        EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=error")
-                                        return@async Triple(name, null, "error")
-                                    }
-                                EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=${list.items.size}")
-                                Triple(name, list, null)
-                            }
-                        }
+                        async<Triple<String, SearchResponseList?, String?>> { searchOne(repoId, name, sem, started) }
                     }
                     deferreds = jobs
                     jobs.awaitAll()
@@ -3408,20 +3454,55 @@ class ZaynEngine(
             partial = true
             EngineLogger.log("bridge", "search fan-out timed out")
         }
+        collectOutcomes(deferreds)
+        // (v2.1.26 Fix 6) ONE retry pass for providers that failed
+        // transiently (error / timed_out / not_attempted) — a slow
+        // network must not silently shrink the result set. Unresolved
+        // providers are NOT retried: resolution (incl. the on-demand
+        // .cs3 load) already ran and would just repeat the same
+        // disk/manifest work. Bounded at 30 s overall; a retry that
+        // still fails keeps its honest reason below.
+        val retryKeys = ordered.filter { (repoId, name) ->
+            val key = "$repoId|$name"
+            val done = byKey[key]
+            // A present entry with a null reason is a SUCCESS — it must
+            // never fall through to the timed_out/not_attempted default
+            // (the Elvis on `?.third` would misread it as missing).
+            val reason = if (done != null) done.third
+                else if (started.contains(key)) "timed_out" else "not_attempted"
+            reason == "error" || reason == "timed_out" || reason == "not_attempted"
+        }
+        if (retryKeys.isNotEmpty()) {
+            EngineLogger.log("bridge", "search fan-out retrying ${retryKeys.size} providers")
+            var retryDeferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
+            try {
+                withTimeout(30_000) {
+                    coroutineScope {
+                        val sem = Semaphore(8)
+                        val jobs = retryKeys.map { (repoId, name) ->
+                            async<Triple<String, SearchResponseList?, String?>> { searchOne(repoId, name, sem, started) }
+                        }
+                        retryDeferreds = jobs
+                        jobs.awaitAll()
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                partial = true
+                EngineLogger.log("bridge", "search fan-out retry timed out")
+            }
+            collectOutcomes(retryDeferreds)
+        }
         // Collect per provider from finished jobs; unfinished jobs are
         // timed_out (started, in flight) or not_attempted (never started).
         // Every ordered provider lands in perProvider or failures — none
-        // vanishes.
-        val byName = mutableMapOf<String, Triple<String, SearchResponseList?, String?>>()
-        for (d in deferreds) {
-            if (!d.isCompleted) continue
-            try {
-                val t = d.getCompleted()
-                byName[t.first] = t
-            } catch (e: Exception) { /* cancelled job: handled below via started */ }
-        }
-        for ((_, name) in ordered) {
-            val done = byName[name]
+        // vanishes. (v2.1.26 Fix 6) partial is recomputed from the FINAL
+        // outcomes (after the retry pass), never carried over from an
+        // earlier timeout that the retry then repaired. Lookups are by
+        // "repoId|name": same-named providers in different repos are
+        // separate entries.
+        partial = false
+        for ((repoId, name) in ordered) {
+            val done = byKey["$repoId|$name"]
             if (done != null) {
                 val (_, list, reason) = done
                 if (list == null) {
@@ -3432,7 +3513,7 @@ class ZaynEngine(
                     perProvider.put(JSONObject().put("provider", name).put("count", list.items.size))
                     for (item in list.items) results.put(searchItemJson(item))
                 }
-            } else if (started.contains(name)) {
+            } else if (started.contains("$repoId|$name")) {
                 partial = true
                 failures.put(JSONObject().put("provider", name).put("reason", "timed_out"))
             } else {
