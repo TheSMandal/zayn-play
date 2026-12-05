@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -90,6 +93,28 @@ private val LANGS = listOf(
  *                  (primary 16sp Bold, secondary/danger 15sp —
  *                  AccountComponents, also used by Login/Downloads).
  */
+/**
+ * (v2.1.26 Fix 1) BIG obvious selection indicator — replaces the
+ * 15/16sp filled/hollow circle text glyphs (too small to tell selected from
+ * unselected). Selected: 24dp filled accent circle with a white
+ * checkmark; unselected: 24dp clear hollow circle (2dp muted
+ * ring). Smoky tokens only. Used by PickRow dropdown items and
+ * LanguagePage rows.
+ */
+@Composable
+private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
+    Box(
+        modifier = Modifier.size(24.dp)
+            .background(if (selected) pal.accent else Color.Transparent, CircleShape)
+            .border(2.dp, if (selected) pal.accent else pal.muted, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @Composable
 private fun PickRow(
     pal: AccountPalette, vm: AccountViewModel, key: String, title: String,
@@ -97,48 +122,54 @@ private fun PickRow(
 ) {
     val current = vm.settingString(key, options.firstOrNull() ?: "")
     var expanded by remember { mutableStateOf(false) }
-    Column {
-        AccountRow(pal, title, subtitle ?: current, onClick = { expanded = !expanded }) {
+    // (v2.1.26 Fix 4) REAL M3 DropdownMenu popup overlay anchored
+    // to the row — the old inline `if (expanded)` expanding panel
+    // is gone. (Fix 5) The value shows ONCE, as the trailing accent
+    // text + ▾; the subtitle is shown only when the caller passes
+    // one that adds real info (no caller does today — the old
+    // `subtitle ?: current` duplicated the value in muted grey
+    // under the title AND in orange as the trailing value).
+    Box {
+        AccountRow(pal, title, subtitle, onClick = { expanded = true }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(current, color = pal.accentText, fontSize = 14.sp)
                 Text(
-                    if (expanded) " ▴" else " ▾",
+                    " ▾",
                     color = pal.muted, fontSize = 14.sp,
                 )
             }
         }
-        if (expanded) {
-            // Glass dropdown panel (Smoky tokens: glass card fill,
-            // 1px line border, 12px radius) over the card's own glass.
-            Column(
-                modifier = Modifier.fillMaxWidth()
-                    .padding(top = 4.dp)
-                    .background(pal.card, RoundedCornerShape(12.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                options.forEachIndexed { i, opt ->
-                    val label = labels?.getOrNull(i) ?: opt
-                    val selected = opt == current
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            vm.setSetting(key, opt)
-                            expanded = false
-                        }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (selected) "● " else "○ ",
-                            color = pal.accentText, fontSize = 15.sp,
-                        )
-                        Text(
-                            label,
-                            color = if (selected) pal.accentText else pal.text,
-                            fontSize = 15.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        )
-                    }
-                }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = pal.card,
+        ) {
+            options.forEachIndexed { i, opt ->
+                val label = labels?.getOrNull(i) ?: opt
+                val selected = opt == current
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SelectionIndicator(pal, selected)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                label,
+                                color = if (selected) pal.accentText else pal.text,
+                                fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    },
+                    onClick = {
+                        vm.setSetting(key, opt)
+                        expanded = false
+                    },
+                    // (Fix 1) Selected-row highlight: accent-tinted
+                    // background behind the selected option.
+                    modifier = Modifier.background(
+                        if (selected) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
+                    ),
+                )
             }
         }
     }
@@ -156,45 +187,60 @@ private fun MultiRow(
         emptyList()
     }
     var expanded by remember { mutableStateOf(false) }
-    Column {
-        AccountRow(pal, title, current.joinToString(", ").ifBlank { "—" }, onClick = { expanded = !expanded }) {
+    // (v2.1.26 Fix 4) REAL M3 DropdownMenu popup overlay anchored
+    // to the row — the old inline `if (expanded)` expanding panel
+    // is gone. (Fix 5) The value shows ONCE, as the subtitle
+    // (the joined list is too long for a trailing slot); the
+    // trailing is just ▾. (Fix 1) Checked options get the
+    // accent-tinted selected-row highlight + bold label.
+    Box {
+        AccountRow(pal, title, current.joinToString(", ").ifBlank { "—" }, onClick = { expanded = true }) {
             Text(
-                if (expanded) "▴" else "▾",
+                "▾",
                 color = pal.muted, fontSize = 14.sp,
             )
         }
-        if (expanded) {
-            // Same glass dropdown panel as PickRow (Fix 3).
-            Column(
-                modifier = Modifier.fillMaxWidth()
-                    .padding(top = 4.dp)
-                    .background(pal.card, RoundedCornerShape(12.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                options.forEach { opt ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            val next = if (current.contains(opt)) current - opt else current + opt
-                            vm.setSetting(key, JSONArray(next))
-                        }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = current.contains(opt),
-                            onCheckedChange = {
-                                val next = if (current.contains(opt)) current - opt else current + opt
-                                vm.setSetting(key, JSONArray(next))
-                            },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = pal.accent,
-                                uncheckedColor = pal.muted,
-                                checkmarkColor = Color.White,
-                            ),
-                        )
-                        Text(opt, color = pal.text, fontSize = 15.sp)
-                    }
-                }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = pal.card,
+        ) {
+            options.forEach { opt ->
+                val checked = current.contains(opt)
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    val next = if (current.contains(opt)) current - opt else current + opt
+                                    vm.setSetting(key, JSONArray(next))
+                                },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = pal.accent,
+                                    uncheckedColor = pal.muted,
+                                    checkmarkColor = Color.White,
+                                ),
+                            )
+                            Text(
+                                opt,
+                                color = if (checked) pal.accentText else pal.text,
+                                fontSize = 15.sp,
+                                fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    },
+                    // Multi-select: the menu stays open so several
+                    // options can be toggled; dismiss via Back /
+                    // tapping outside.
+                    onClick = {
+                        val next = if (current.contains(opt)) current - opt else current + opt
+                        vm.setSetting(key, JSONArray(next))
+                    },
+                    modifier = Modifier.background(
+                        if (checked) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
+                    ),
+                )
             }
         }
     }
@@ -449,7 +495,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.25",
+                    "Zayn Play • v2.1.26",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -675,8 +721,12 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
         Column {
             LANGS.forEachIndexed { index, lang ->
                 val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
-                AccountRow(pal, lang, onClick = { vm.setSetting("appLang", english) }) {
-                    Text(if (english == currentEnglish) "●" else "○", color = pal.accentText, fontSize = 16.sp)
+                val selected = english == currentEnglish
+                // (v2.1.26 Fix 1) 24dp filled-circle + checkmark
+                // indicator (was a 16sp circle text glyph) plus
+                // the selected-row highlight (accent tint + bold).
+                AccountRow(pal, lang, onClick = { vm.setSetting("appLang", english) }, highlight = selected) {
+                    SelectionIndicator(pal, selected)
                 }
             }
         }
@@ -754,7 +804,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.25 (2125)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.26 (2126)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
