@@ -177,7 +177,14 @@ internal fun ZaynPlayerScreen(
                     .fillMaxSize()
                     .playerSurfaceTapGestures(
                         layoutSize = runtime.layoutSize,
-                        playbackGesturesEnabled = true,
+                        // (v2.1.27 Fix 6) Double-tap / long-press are on
+                        // while any of their settings is on; single tap
+                        // (toggle controls) is unconditional. The
+                        // per-gesture gates live in the runtime
+                        // callbacks (onSurfaceDoubleTap,
+                        // activateHoldToSpeed).
+                        playbackGesturesEnabled = runtime.doubleTapSeekEnabled ||
+                            runtime.doubleTapPauseEnabled || runtime.holdToSpeedEnabled,
                         playerControlsLockedState = rememberUpdatedState(runtime.playerControlsLocked),
                         onSurfaceTap = gestureCallbacks.onSurfaceTap,
                         onSurfaceDoubleTap = gestureCallbacks.onSurfaceDoubleTap,
@@ -186,9 +193,16 @@ internal fun ZaynPlayerScreen(
                         revealLockedOverlayState = gestureCallbacks.revealLockedOverlay,
                     )
                     .playerSurfaceDragGestures(
-                        gestureController = runtime.gestureController,
+                        // (v2.1.27 Fix 6) The drag controller is null
+                        // while "Swipe brightness/volume" is off
+                        // (runtime.dragGestureController), so a vertical
+                        // side drag cannot change brightness/volume.
+                        // The drag modifier as a whole is on while
+                        // either swipe is on; the seek gate lives in
+                        // the runtime callbacks.
+                        gestureController = runtime.dragGestureController,
                         layoutSize = runtime.layoutSize,
-                        playbackGesturesEnabled = true,
+                        playbackGesturesEnabled = runtime.swipeSeekEnabled || runtime.swipeBVEnabled,
                         sideGestureSystemEdgeExclusionPx = runtime.sideGestureSystemEdgeExclusionPx,
                         horizontalSeekSystemEdgeExclusionPx = runtime.horizontalSeekSystemEdgeExclusionPx,
                         playerControlsLockedState = gestureCallbacks.playerControlsLocked,
@@ -253,7 +267,11 @@ internal fun ZaynPlayerScreen(
                             { runtime.showChaptersPanel = true }
                         },
                         onOpenInExternalPlayer = { runtime.openInExternalPlayer() },
-                        onStreamInfoClick = { runtime.showStreamInfo = true },
+                        onStreamInfoClick = if (runtime.showVideoInfo) {
+                            { runtime.showStreamInfo = true }
+                        } else {
+                            null
+                        },
                         onScrubChange = { positionMs ->
                             runtime.isScrubbingTimeline = true
                             runtime.scrubbingPositionMs = positionMs
