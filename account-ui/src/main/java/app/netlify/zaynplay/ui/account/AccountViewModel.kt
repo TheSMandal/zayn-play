@@ -308,8 +308,16 @@ class AccountViewModel(
             is AccountDestination.Downloads -> loadDownloads()
             is AccountDestination.Updater -> {
                 loadInstalledVersion()
+                // (v2.1.25 Fix 5-ext) The "Check for updates" row IS
+                // the check: start it on open so the user never taps
+                // twice for one check. updateJob is shared by
+                // check/download/install, so never auto-check while a
+                // download or install is in flight — cancelling it
+                // would strand the update in `downloading`/`installing`.
                 // No stored record on entry (D3): the record is
                 // in-memory from this session's checks only.
+                val u = _uiState.value.update
+                if (!u.checking && !u.downloading && !u.installing) checkUpdate(manual = true)
             }
             is AccountDestination.Backup, is AccountDestination.Restore -> loadSettings()
             else -> Unit
