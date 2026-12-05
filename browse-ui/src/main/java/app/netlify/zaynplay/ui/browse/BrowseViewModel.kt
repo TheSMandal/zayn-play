@@ -761,7 +761,14 @@ class BrowseViewModel(
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val prov = selectedProviderFor(o, provider)
-                    val item = parseItem(o, prov ?: provider ?: continue) ?: continue
+                        // (v2.1.25 FIX 6a) Global scope only: when the UI
+                        // providers list is empty/stale (FIX-2 cold start)
+                        // both the lookup and the selected-tab fallback are
+                        // null, and the old `?: continue` dropped every
+                        // engine result. Attribute from the result itself
+                        // instead — never silently drop everything.
+                        ?: if (!providerScope) providerFromSearchResult(o) else null
+                    val item = parseItem(o, prov ?: continue) ?: continue
                     // OFF-provider results dropped (v2.1.11) — global scope only.
                     if (!providerScope && providerNames.isNotEmpty() && item.apiName !in providerNames) continue
                     engineItems.add(item)
@@ -812,6 +819,27 @@ class BrowseViewModel(
     private fun selectedProviderFor(o: JSONObject, fallback: HomeProvider?): HomeProvider? {
         val apiName = o.optString("apiName", "")
         return _uiState.value.providers.firstOrNull { it.name == apiName } ?: fallback
+    }
+
+    /**
+     * (v2.1.25 FIX 6a) Synthetic provider built from the engine result
+     * itself, so global search never drops results just because the UI
+     * providers list is empty or stale (FIX-2 cold start). Same shape as
+     * the parseDetails fallback in this file: key = name = the result's
+     * apiName, empty repoId/parent/lang, no mainUrl (the search result
+     * carries no proven mainUrl field — parseItem only reads apiName from
+     * it). The name is what the search grid shows (ProviderRow reads
+     * item.providerName, which parseItem sets from this provider's name)
+     * and what details/play params send back (item.apiName /
+     * item.providerName). Returns null when the result carries no provider
+     * identity at all — such a row cannot be attributed and is still
+     * skipped. Only called for global search; provider-scoped search keeps
+     * the selected-tab attribution in selectedProviderFor.
+     */
+    private fun providerFromSearchResult(o: JSONObject): HomeProvider? {
+        val apiName = o.optString("apiName", "").ifBlank { o.optString("providerName", "") }
+        if (apiName.isBlank()) return null
+        return HomeProvider(apiName, "", apiName, "", "", "", false)
     }
 
     /** Honest partial states (v1.0.17 P14-05): never show a timeout as "nothing found". */
