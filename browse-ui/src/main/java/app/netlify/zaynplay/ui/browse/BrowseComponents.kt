@@ -69,6 +69,7 @@ import androidx.compose.ui.window.DialogProperties
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.limitTitleChars
 
 /**
  * (Phase 2 native Browse) Browse-local shared UI ONLY (audit §13.1).
@@ -218,6 +219,13 @@ fun BrowseContentCard(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     showProvider: Boolean = false,
+    // (v2.1.27 Fix 6) "What posters show" + "Title max length"
+    // (Settings → Look / Playback): year/rating lines and the title
+    // cut follow the stored settings. Defaults keep every line and
+    // cut nothing.
+    showYear: Boolean = true,
+    showRating: Boolean = true,
+    titleMaxChars: Int = 0,
 ) {
     var focused by remember { mutableStateOf(false) }
     Column(
@@ -248,7 +256,7 @@ fun BrowseContentCard(
         if (showTitle) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = item.title.ifBlank { "Untitled" },
+                text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
                 color = pal.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -257,8 +265,8 @@ fun BrowseContentCard(
                 lineHeight = 15.sp,
             )
             val small = buildList {
-                if (item.year.isNotBlank()) add(item.year)
-                if (item.rating != null) add("★ %.1f".format(item.rating))
+                if (showYear && item.year.isNotBlank()) add(item.year)
+                if (showRating && item.rating != null) add("★ %.1f".format(item.rating))
             }.joinToString("  •  ")
             if (small.isNotBlank()) {
                 Text(text = small, color = pal.ink2, fontSize = 11.5.sp, maxLines = 1)
@@ -283,6 +291,11 @@ fun BrowseGrid(
     onLongPress: ((HomeItem) -> Unit)? = null,
     header: (@Composable () -> Unit)? = null,
     showProvider: Boolean = false,
+    // (v2.1.27 Fix 6) "What posters show" + "Title max length" —
+    // passed through to every card (defaults: show all, cut nothing).
+    showYear: Boolean = true,
+    showRating: Boolean = true,
+    titleMaxChars: Int = 0,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(sizes.columns),
@@ -303,6 +316,9 @@ fun BrowseGrid(
                 onClick = { onOpen(item) },
                 onLongClick = onLongPress?.let { { it(item) } },
                 showProvider = showProvider,
+                showYear = showYear,
+                showRating = showRating,
+                titleMaxChars = titleMaxChars,
             )
         }
     }
