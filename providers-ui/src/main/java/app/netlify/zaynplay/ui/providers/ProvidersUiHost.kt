@@ -13,6 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import app.netlify.zaynplay.ui.home.SmokyHomeMeshBackground
+import app.netlify.zaynplay.ui.home.smokyHomeTokens
 
 /**
  * (Phase 4 native Providers) Plain (NOT @Composable) entry point for
@@ -47,20 +49,29 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
         return
     }
 
-    val onBack: () -> Unit = {
-        if (!viewModel.popBack()) {
-            // At the Providers root MainActivity handles double-back-to-exit.
-            viewModel.goHome()
-        }
-    }
+    // (v2.1.25 Fix 8) No in-header back navigation: the header is
+    // title-only, and system Back is handled by MainActivity
+    // (handleOnBackPressed -> pvm.popBack(), List root -> showHome()).
 
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-        Box(modifier = Modifier.weight(1f)) {
-            when (dest) {
-                is ProvidersDestination.List -> ProvidersListScreen(pal, viewModel, onBack)
-                is ProvidersDestination.RepoDetail -> RepoDetailScreen(pal, viewModel, dest.repoId, onBack)
-                is ProvidersDestination.TestAll -> TestAllScreen(pal, viewModel, onBack)
-                is ProvidersDestination.AddSite -> AddSiteScreen(pal, viewModel, dest.repoId, onBack)
+    // (v2.1.25 full-app audit) The ember-blobs mesh belongs here:
+    // the Smoky spec defines the mesh as the page background (base
+    // #0a0a0f + three blobs), and EVERY other screen draws it — Home,
+    // Browse host, Settings hub/sub-pages, Downloads, Login. Providers
+    // was the only flat-#0a0a0f family. Same form as the hub: home-ui's
+    // SmokyHomeMeshBackground (identical blob geometry to the hub's
+    // mesh; providers-ui already depends on :home-ui). Dark bg is
+    // Transparent in the palette so the mesh shows through, exactly
+    // like BrowseUiHost.
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
+        Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+            Box(modifier = Modifier.weight(1f)) {
+                when (dest) {
+                    is ProvidersDestination.List -> ProvidersListScreen(pal, viewModel)
+                    is ProvidersDestination.RepoDetail -> RepoDetailScreen(pal, viewModel, dest.repoId)
+                    is ProvidersDestination.TestAll -> TestAllScreen(pal, viewModel)
+                    is ProvidersDestination.AddSite -> AddSiteScreen(pal, viewModel, dest.repoId)
+                }
             }
         }
     }
