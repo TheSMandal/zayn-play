@@ -15,6 +15,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,40 +53,44 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         ProvidersHeader(pal, ProvidersStrings.testAll(bn))
         val ta = state.testAll
         ProvidersCard(pal) {
-            Button(
-                onClick = { vm.runTestAll() },
-                enabled = !ta.running,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
-            ) {
-                Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = Color.White)
-            }
-            if (ta.running) {
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { vm.cancelTestAll() }) {
-                    Text(if (bn) "বাতিল" else "Cancel", color = pal.danger, fontSize = 14.sp)
+            // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
+            // children must be laid out in a Column, never stacked.
+            Column {
+                Button(
+                    onClick = { vm.runTestAll() },
+                    enabled = !ta.running,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                ) {
+                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = Color.White)
                 }
-            }
-            if (ta.total > 0) {
-                Spacer(Modifier.height(10.dp))
-                val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
-                    Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                if (ta.running) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { vm.cancelTestAll() }) {
+                        Text(if (bn) "বাতিল" else "Cancel", color = pal.danger, fontSize = 14.sp)
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                for ((_, row) in testAllJobs(state)) {
-                    val res = state.testResults[row.key] ?: continue
-                    Text(
-                        "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
-                        color = pal.muted, fontSize = 12.sp,
-                    )
+                if (ta.total > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    for ((_, row) in testAllJobs(state)) {
+                        val res = state.testResults[row.key] ?: continue
+                        Text(
+                            "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
+                            color = pal.muted, fontSize = 12.sp,
+                        )
+                    }
+                    val sum = if (ta.running) {
+                        ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
+                    } else {
+                        ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
+                    }
+                    Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 }
-                val sum = if (ta.running) {
-                    ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
-                } else {
-                    ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
-                }
-                Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -105,16 +110,30 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
         ProvidersHeader(pal, ProvidersStrings.addSite(bn))
         ProvidersCard(pal) {
-            // Provider picker.
-            Box {
-                OutlinedTextField(
-                    value = state.siteProv.ifBlank { ProvidersStrings.chooseProvider(bn) },
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text(ProvidersStrings.titleProviders(bn)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
+            // children must be laid out in a Column, never stacked.
+            Column {
+                // Provider picker.
+                Box {
+                    OutlinedTextField(
+                        value = state.siteProv.ifBlank { ProvidersStrings.chooseProvider(bn) },
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text(ProvidersStrings.titleProviders(bn)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        // (v2.1.26 Fix 2) Explicit Smoky colours — the M3
+                        // defaults were unreadable on the dark card.
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = pal.text,
+                            unfocusedTextColor = pal.text,
+                            focusedLabelColor = pal.muted,
+                            unfocusedLabelColor = pal.muted,
+                            focusedBorderColor = pal.accent,
+                            unfocusedBorderColor = pal.border,
+                            cursorColor = pal.accent,
+                        ),
+                    )
                 TextButton(
                     onClick = { provMenuOpen = true },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
@@ -141,6 +160,18 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 placeholder = { Text("MovieBox P…", fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
+                // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = pal.text,
+                    unfocusedTextColor = pal.text,
+                    focusedPlaceholderColor = pal.muted,
+                    unfocusedPlaceholderColor = pal.muted,
+                    focusedLabelColor = pal.muted,
+                    unfocusedLabelColor = pal.muted,
+                    focusedBorderColor = pal.accent,
+                    unfocusedBorderColor = pal.border,
+                    cursorColor = pal.accent,
+                ),
             )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
@@ -150,6 +181,18 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 placeholder = { Text("https://example.com", fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
+                // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = pal.text,
+                    unfocusedTextColor = pal.text,
+                    focusedPlaceholderColor = pal.muted,
+                    unfocusedPlaceholderColor = pal.muted,
+                    focusedLabelColor = pal.muted,
+                    unfocusedLabelColor = pal.muted,
+                    focusedBorderColor = pal.accent,
+                    unfocusedBorderColor = pal.border,
+                    cursorColor = pal.accent,
+                ),
             )
             Spacer(Modifier.height(12.dp))
             // Language picker.
@@ -161,6 +204,16 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     label = { Text(ProvidersStrings.language(bn)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = pal.text,
+                        unfocusedTextColor = pal.text,
+                        focusedLabelColor = pal.muted,
+                        unfocusedLabelColor = pal.muted,
+                        focusedBorderColor = pal.accent,
+                        unfocusedBorderColor = pal.border,
+                        cursorColor = pal.accent,
+                    ),
                 )
                 TextButton(
                     onClick = { langMenuOpen = true },
@@ -190,6 +243,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
             ) {
                 Text(ProvidersStrings.addSite(bn), color = Color.White)
             }
+            } // Column (v2.1.26 Fix 3 audit)
         }
         Spacer(Modifier.height(24.dp))
     }
