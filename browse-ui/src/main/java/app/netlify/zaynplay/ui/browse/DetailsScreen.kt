@@ -369,7 +369,10 @@ fun DetailsScreen(
                 if (syn.length > 220) {
                     Text(
                         text = if (synExpanded) BrowseStrings.READ_LESS else BrowseStrings.READ_MORE,
-                        color = Color(0xFFFF5347),
+                        // (v2.1.25 full-app audit) Smoky amber link in
+                        // dark (was the off-token red #FF5347); light
+                        // keeps its existing red.
+                        color = if (dark) tokens!!.amber else Color(0xFFFF5347),
                         fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .padding(top = 8.dp)
