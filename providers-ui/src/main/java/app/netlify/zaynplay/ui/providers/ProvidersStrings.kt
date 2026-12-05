@@ -26,6 +26,14 @@ object ProvidersStrings {
         "No repos added yet — add one above with a URL or shortcode.",
         bn,
     )
+    /** (v2.1.27 Fix 6) Repo detail with a category filter that matches
+     *  nothing: the repo has providers, just none in this category —
+     *  so noRepos ("no repos added") would be a wrong message. */
+    fun noProvidersInCategory(bn: Boolean) = tr(
+        "এই বিভাগে কোনো প্রোভাইডার নেই।",
+        "No providers in this category.",
+        bn,
+    )
     fun open(bn: Boolean) = tr("খুলুন", "Open", bn)
     fun delete(bn: Boolean) = tr("মুছুন", "Delete", bn)
     fun deleteConfirm(bn: Boolean) = tr("আবার চাপুন — মুছে যাবে", "Tap again — it will be deleted", bn)
