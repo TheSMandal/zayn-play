@@ -578,7 +578,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             if (state.busy) HeroStatusText(hero, if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…")
             // Preview phone 8 footer (`.lfoot`: muted 12px).
             Text(
-                "Zayn Play • v2.1.24",
+                "Zayn Play • v2.1.25",
                 color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
             )
@@ -728,7 +728,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                 ) { vm.verifyOtp() }
                 HeroSwitch(hero, if (bn) "কোড পাননি? " else "Did not get the code? ", if (bn) "আবার কোড পাঠান" else "Resend code") { vm.resendOtp() }
                 Text(
-                    "Zayn Play • v2.1.24",
+                    "Zayn Play • v2.1.25",
                     color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
                 )
