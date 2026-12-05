@@ -19,13 +19,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,14 +56,40 @@ import org.json.JSONArray
  * the selected language only — the literals here follow the HTML's
  * Bengali/English as written; no mixed rows are added.
  *
- * Providers page (D1, Phase 6): native — the hub shows a row that
- * opens the native Providers screens.
+ * Providers (D1, Phase 6; v2.1.25 Fix 5): native — the hub tile
+ * goes DIRECTLY to the native Providers list
+ * (AccountNav.Go("providers-webview")); there is no intermediate
+ * page. The stale "g-provider" stack entry (persisted across
+ * process death) is redirected the same way in SettingsPageScreen.
  */
 private val LANGS = listOf(
     "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
     "ગુજરાતી", "اردو", "ಕನ್ನಡ", "ଓଡ଼ିଆ", "മലയാളം",
 )
 
+/**
+ * (v2.1.25 Fix 3) Smoky Settings typography — ONE scale for the hub
+ * and every sub-page. Each size belongs to exactly one role; the
+ * hub's preview-#19 sizes are the anchors and do not change.
+ *  Page title      20sp Bold (ExtraBold: hub profile name)
+ *  Row label       16sp Medium (AccountRow title, slider label)
+ *  Option label    15sp Regular, Bold when selected (dropdown rows,
+ *                  Disclaimer body, Backup/Restore intro)
+ *  Row value       14sp Regular (PickRow current value, Cache sizes,
+ *                  StatusText/ErrorText, dock item label)
+ *  Subtitle        13sp Regular (AccountRow subtitle, Last sync
+ *                  lines, Preferred Media intro; section title is
+ *                  13sp Bold)
+ *  Caption         12sp Regular (hub footer, Logcat text; hub list
+ *                  subtitle 12sp and tile badge 12sp Bold are
+ *                  preview-verbatim)
+ *  Hub-verbatim only: tile subtitle 11.5sp, hub email 12.5sp, search
+ *                  input 13.5sp, chevron 19sp, avatar initial 38sp,
+ *                  dock label 11sp, tile title 14sp Bold, list title
+ *                  15sp Bold. Buttons keep their shared sizes
+ *                  (primary 16sp Bold, secondary/danger 15sp —
+ *                  AccountComponents, also used by Login/Downloads).
+ */
 @Composable
 private fun PickRow(
     pal: AccountPalette, vm: AccountViewModel, key: String, title: String,
@@ -69,21 +99,44 @@ private fun PickRow(
     var expanded by remember { mutableStateOf(false) }
     Column {
         AccountRow(pal, title, subtitle ?: current, onClick = { expanded = !expanded }) {
-            Text(current, color = pal.accentText, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(current, color = pal.accentText, fontSize = 14.sp)
+                Text(
+                    if (expanded) " ▴" else " ▾",
+                    color = pal.muted, fontSize = 14.sp,
+                )
+            }
         }
         if (expanded) {
-            Column(modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)) {
+            // Glass dropdown panel (Smoky tokens: glass card fill,
+            // 1px line border, 12px radius) over the card's own glass.
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .background(pal.card, RoundedCornerShape(12.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
                 options.forEachIndexed { i, opt ->
                     val label = labels?.getOrNull(i) ?: opt
+                    val selected = opt == current
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable {
                             vm.setSetting(key, opt)
                             expanded = false
-                        }.padding(vertical = 8.dp),
+                        }.padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(if (opt == current) "● " else "○ ", color = pal.accentText, fontSize = 15.sp)
-                        Text(label, color = pal.text, fontSize = 15.sp)
+                        Text(
+                            if (selected) "● " else "○ ",
+                            color = pal.accentText, fontSize = 15.sp,
+                        )
+                        Text(
+                            label,
+                            color = if (selected) pal.accentText else pal.text,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        )
                     }
                 }
             }
@@ -104,9 +157,21 @@ private fun MultiRow(
     }
     var expanded by remember { mutableStateOf(false) }
     Column {
-        AccountRow(pal, title, current.joinToString(", ").ifBlank { "—" }, onClick = { expanded = !expanded })
+        AccountRow(pal, title, current.joinToString(", ").ifBlank { "—" }, onClick = { expanded = !expanded }) {
+            Text(
+                if (expanded) "▴" else "▾",
+                color = pal.muted, fontSize = 14.sp,
+            )
+        }
         if (expanded) {
-            Column(modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)) {
+            // Same glass dropdown panel as PickRow (Fix 3).
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .background(pal.card, RoundedCornerShape(12.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
                 options.forEach { opt ->
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable {
@@ -115,10 +180,18 @@ private fun MultiRow(
                         }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = current.contains(opt), onCheckedChange = {
-                            val next = if (current.contains(opt)) current - opt else current + opt
-                            vm.setSetting(key, JSONArray(next))
-                        })
+                        Checkbox(
+                            checked = current.contains(opt),
+                            onCheckedChange = {
+                                val next = if (current.contains(opt)) current - opt else current + opt
+                                vm.setSetting(key, JSONArray(next))
+                            },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = pal.accent,
+                                uncheckedColor = pal.muted,
+                                checkmarkColor = Color.White,
+                            ),
+                        )
                         Text(opt, color = pal.text, fontSize = 15.sp)
                     }
                 }
@@ -131,7 +204,8 @@ private fun MultiRow(
 fun SettingsScaffold(
     pal: AccountPalette, vm: AccountViewModel, title: String, onBack: () -> Unit,
     // (v2.1.22) Smoky Noir: true for Settings sub-pages only.
-    // ProfileScreen leaves it false and keeps the standard palette.
+    // (v2.1.25 Fix 4) ProfileScreen now passes smoky=true too — it
+    // renders on the Smoky palette like every other Settings page.
     // The mesh is drawn only in dark mode (the preview is dark-only;
     // light mode keeps the standard light palette — no light Smoky
     // tokens are invented).
@@ -143,11 +217,38 @@ fun SettingsScaffold(
     Box(modifier = Modifier.fillMaxSize()) {
         if (smoky && isSmokyDark()) SmokyMeshBackground(smokyDarkTokens())
         Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-            AccountHeader(pal, title, onBack, onHome = { vm.goHome() })
+            // (v2.1.25 Fix 8) No on-screen Back/Home buttons any more:
+            // the header is the title only; system Back pops via
+            // MainActivity → vm.popBack(). `onBack` stays in this
+            // scaffold's signature (5 call sites) but is no longer
+            // forwarded to the header.
+            AccountHeader(pal, title)
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor).padding(bottom = 8.dp),
             ) { content() }
+            // (v2.1.25 Fix 3) The hub's floating dock on every Smoky
+            // Settings page — same dock, same active item ("settings",
+            // a no-op tap like on the hub). Backup/Restore/Updater use
+            // this scaffold with smoky=true too (full-app audit), so
+            // they get the mesh + dock like every other sub-page.
+            if (smoky) {
+                val dark = isSmokyDark()
+                val tokens = if (dark) smokyDarkTokens() else null
+                SmokyDock(
+                    active = "settings",
+                    onHome = { vm.goHome() },
+                    onSearch = { vm.onNavigate(AccountNav.Go("search")) },
+                    onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
+                    onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
+                    onSettings = {},
+                    muted = pal.muted,
+                    glassCard = pal.card,
+                    line = pal.border,
+                    gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
+                    gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                )
+            }
         }
     }
 }
@@ -181,10 +282,13 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     } catch (e: Exception) {
         17
     }
-    data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null)
+    data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null, val onClick: (() -> Unit)? = null)
     val tiles = listOf(
         HubMenu("General", "App language, downloads, ISP bypass", "g-gen", SmokyIconKind.SLIDERS),
-        HubMenu("Providers", "Add repos, turn providers on or off", "g-provider", SmokyIconKind.GRID),
+        // (v2.1.25 Fix 5) Providers goes DIRECTLY to the native list —
+        // no intermediate page (ProviderPage is deleted).
+        HubMenu("Providers", "Add repos, turn providers on or off", "g-provider", SmokyIconKind.GRID,
+            onClick = { vm.onNavigate(AccountNav.Go("providers-webview")) }),
         HubMenu("Playback", "Playback, subtitles, gestures, cache", "g-play", SmokyIconKind.PLAY_CIRCLE),
         HubMenu("Preferred Media", "Movies / series / anime priority", "g-media", SmokyIconKind.FILM, "$mediaCount selected"),
     )
@@ -227,7 +331,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val name = state.profile.profileName.ifBlank { "Zayn" }
-                    SmokyAvatar(name.firstOrNull()?.toString() ?: "Z")
+                    // (v2.1.25 Fix 4-ext) Same photo Home shows:
+                    // profile.photo is the profilePhoto data URL
+                    // (loadSettings populates it on hub entry); the
+                    // centred initial shows only when no photo is set.
+                    SmokyProfilePhoto(state.profile.photo, name.firstOrNull()?.toString() ?: "Z")
                     Spacer(Modifier.height(10.dp))
                     Text(
                         name,
@@ -283,7 +391,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                         modifier = Modifier.weight(1f)
                                             .background(cardBg, RoundedCornerShape(16.dp))
                                             .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
-                                            .clickable { vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
+                                            .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
                                             .padding(14.dp),
                                     ) {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -325,7 +433,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                 modifier = Modifier.fillMaxWidth()
                                     .background(cardBg, RoundedCornerShape(16.dp))
                                     .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
-                                    .clickable { vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
+                                    .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -341,7 +449,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.24",
+                    "Zayn Play • v2.1.25",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -369,6 +477,15 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
 
 @Composable
 fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, onBack: () -> Unit) {
+    // (v2.1.25 Fix 5) The intermediate Providers page is gone — the
+    // hub tile goes straight to the native list. A stale restored
+    // back stack (MainActivity persists composeAccountStack across
+    // process death) can still hold "g-provider": redirect it the
+    // same way instead of showing "Unknown page".
+    if (page == "g-provider") {
+        LaunchedEffect(Unit) { vm.onNavigate(AccountNav.Go("providers-webview")) }
+        return
+    }
     val title = when (page) {
         "g-play" -> "Playback"
         "play-subs" -> "Subtitles"
@@ -376,7 +493,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "play-cache" -> "Cache"
         "g-look" -> "Look"
         "g-lang" -> "Language"
-        "g-provider" -> "Providers"
         "g-upd" -> "Updates and Backup"
         "g-gen" -> "General"
         "g-media" -> "Preferred Media"
@@ -398,7 +514,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "play-cache" -> CachePage(fpal, vm)
             "g-look" -> LookPage(fpal, vm)
             "g-lang" -> LanguagePage(fpal, vm)
-            "g-provider" -> ProviderPage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
             "g-gen" -> GeneralPage(fpal, vm)
             "g-media" -> PreferredMediaPage(fpal, vm)
@@ -469,11 +584,22 @@ private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
                 10
             }
             var sliderVal by remember(seek) { mutableStateOf(seek.toFloat()) }
-            Text("Seek amount: ${sliderVal.toInt()}s", color = pal.text, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
+            Text("Seek amount: ${sliderVal.toInt()}s", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 12.dp))
             Slider(
                 value = sliderVal, onValueChange = { sliderVal = it },
                 valueRange = 5f..60f, steps = 10,
                 onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
+                // (v2.1.25 full-app audit) Explicit Smoky colours: the
+                // bare Slider rendered the M3 default theme primary
+                // (purple — no custom MaterialTheme/colorScheme exists
+                // in the app). Thumb + active track are the palette
+                // accent (amber #fb923c in dark Smoky); inactive track
+                // is the palette line.
+                colors = SliderDefaults.colors(
+                    thumbColor = pal.accent,
+                    activeTrackColor = pal.accent,
+                    inactiveTrackColor = pal.border,
+                ),
             )
         }
     }
@@ -484,6 +610,10 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
     // rCache (HTML:12918-12961): buffer / bufDisk, clearCache row,
     // per-area breakdown from cacheSize().
     val info = vm.uiState.value.cacheInfo
+    // (v2.1.25 Fix 5-ext) Load the sizes on open — the page's content
+    // IS the breakdown, so "Show cache sizes" is a redundant tap.
+    // The button stays as a manual retry if the load fails.
+    LaunchedEffect(Unit) { vm.loadCacheInfo() }
     SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, "buffer", "Buffering", options = listOf("verylow", "low", "normal", "high", "veryhigh"))
@@ -554,24 +684,6 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
 }
 
 @Composable
-private fun ProviderPage(pal: AccountPalette, vm: AccountViewModel) {
-    // D1 (Phase 3, superseded Phase 6): Providers is native — this
-    // row opens the native Providers screens (MainActivity routes it).
-    SmokySettingsCard(pal) {
-        Column {
-            Text(
-                "Providers are managed on the Providers page.",
-                color = pal.text, fontSize = 16.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            AccountPrimaryButton(pal, "Open Providers page") {
-                vm.onNavigate(AccountNav.Go("providers-webview"))
-            }
-        }
-    }
-}
-
-@Composable
 private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     // rUpd (HTML:13563-13580).
     val backup = vm.uiState.value.backup
@@ -583,7 +695,9 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountToggleRow(pal, "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
             AccountRow(pal, "Back up now", "Save a backup file to Downloads", onClick = { vm.navigateTo(AccountDestination.Backup) })
             if (profile.lastBackup.isNotBlank()) {
-                Text("Last cloud sync: ${profile.lastBackup}", color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+                // (v2.1.25 Fix 4) Readable local date/time, not the raw
+                // ISO string (AccountStrings.lastSyncDisplay).
+                Text("Last cloud sync: ${AccountStrings.lastSyncDisplay(profile.lastBackup)}", color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
             }
             if (!backup.lastSyncError.isNullOrBlank()) {
                 Text("Last sync error: ${backup.lastSyncError}", color = pal.danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
@@ -640,7 +754,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.24 (2124)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.25 (2125)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
@@ -663,6 +777,10 @@ private fun DisclaimerPage(pal: AccountPalette) {
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
     // rLogcat (HTML:13757-13769).
     val text = vm.uiState.value.logcatText
+    // (v2.1.25 Fix 5-ext) Load the log on open — the page's content
+    // IS the log, so "tap Refresh" is a redundant tap. The button
+    // stays as a manual refresh.
+    LaunchedEffect(Unit) { vm.loadLogcat(200) }
     SmokySettingsCard(pal) {
         Column {
             TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
@@ -679,24 +797,48 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     // rProfile (HTML:13656-13750). Standing field order (audit §4.2):
     // Name, Email id, Mobile number, Date of birth, Sex LAST.
     // Missing value shows —; the row is never hidden (HTML:13708-13715).
+    // (v2.1.25 Fix 4) Smoky palette like every other Settings page
+    // (smoky=true — the old plain-black + green-accent look is gone),
+    // round profile photo at the top, readable Last sync. Field order
+    // and all logic are unchanged — presentation only.
     val state = vm.uiState.value
     val profile = state.profile
     var editing by remember { mutableStateOf(false) }
     var editName by remember(profile.profileName) { mutableStateOf(profile.profileName) }
-    SettingsScaffold(pal, vm, "Profile", onBack) {
-        AccountCard(pal) {
+    // Same palette derivation as SettingsPageScreen (v2.1.23 Fix 16:
+    // the app is always dark, so fpal is always the Smoky palette).
+    val dark = isSmokyDark()
+    val fpal = if (dark) smokyAccountPalette(smokyDarkTokens()) else pal
+    val displayName = profile.profileName.ifBlank { "Zayn" }
+    SettingsScaffold(fpal, vm, "Profile", onBack, smoky = true) {
+        SmokySettingsCard(fpal) {
             Column {
                 if (!state.signedIn) {
-                    Text("Not signed in", color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text("Not signed in", color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(pal, "Sign in") { vm.navigateTo(AccountDestination.Login) }
+                    AccountPrimaryButton(fpal, "Sign in") { vm.navigateTo(AccountDestination.Login) }
                 } else {
+                    // Round photo at the top, hub avatar logic: the
+                    // real photo when set, else the centred initial.
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        SmokyProfilePhoto(profile.photo, displayName.firstOrNull()?.toString() ?: "Z")
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            displayName,
+                            color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                     fun disp(v: String) = v.ifBlank { "—" }
-                    AccountRow(pal, "Name", disp(profile.name))
-                    AccountRow(pal, "Email id", disp(profile.email))
-                    AccountRow(pal, "Mobile number", disp(profile.mobile))
-                    AccountRow(pal, "Date of birth", disp(AccountStrings.dobDisplay(profile.dobIso)))
-                    AccountRow(pal, "Sex", when (profile.sex) {
+                    AccountRow(fpal, "Name", disp(profile.name))
+                    AccountRow(fpal, "Email id", disp(profile.email))
+                    AccountRow(fpal, "Mobile number", disp(profile.mobile))
+                    AccountRow(fpal, "Date of birth", disp(AccountStrings.dobDisplay(profile.dobIso)))
+                    AccountRow(fpal, "Sex", when (profile.sex) {
                         "male" -> "Male"
                         "female" -> "Female"
                         else -> disp(profile.sex)
@@ -706,32 +848,42 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedTextField(
                             value = editName, onValueChange = { editName = it },
                             label = { Text("Display name") }, singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = fpal.accent,
+                                unfocusedBorderColor = fpal.border,
+                                focusedLabelColor = fpal.accent,
+                                unfocusedLabelColor = fpal.muted,
+                                focusedTextColor = fpal.text,
+                                unfocusedTextColor = fpal.text,
+                                cursorColor = fpal.accent,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(12.dp))
-                        AccountPrimaryButton(pal, "Save") {
+                        AccountPrimaryButton(fpal, "Save") {
                             vm.saveProfile(editName.trim(), null, removePhoto = false)
                             editing = false
                         }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(pal, "Change photo") { vm.onNavigate(AccountNav.PickProfilePhoto) }
+                        AccountSecondaryButton(fpal, "Change photo") { vm.onNavigate(AccountNav.PickProfilePhoto) }
                         Spacer(Modifier.height(8.dp))
-                        AccountDangerButton(pal, "Remove photo") { vm.removeProfilePhoto() }
+                        AccountDangerButton(fpal, "Remove photo") { vm.removeProfilePhoto() }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(pal, "Cancel") { editing = false }
+                        AccountSecondaryButton(fpal, "Cancel") { editing = false }
                     } else {
-                        AccountSecondaryButton(pal, "Edit name / photo") { editing = true }
+                        AccountSecondaryButton(fpal, "Edit name / photo") { editing = true }
                     }
                     Spacer(Modifier.height(16.dp))
-                    AccountPrimaryButton(pal, if (state.backup.syncing) "Syncing…" else "Sync now") { vm.syncNow() }
+                    AccountPrimaryButton(fpal, if (state.backup.syncing) "Syncing…" else "Sync now") { vm.syncNow() }
                     if (profile.lastBackup.isNotBlank()) {
-                        StatusText(pal, "Last sync: ${profile.lastBackup}")
+                        // Readable local date/time, not the raw ISO string.
+                        StatusText(fpal, "Last sync: ${AccountStrings.lastSyncDisplay(profile.lastBackup)}")
                     }
                     if (!state.backup.lastSyncError.isNullOrBlank()) {
-                        ErrorText(pal, "Last sync error: ${state.backup.lastSyncError}")
+                        ErrorText(fpal, "Last sync error: ${state.backup.lastSyncError}")
                     }
                     Spacer(Modifier.height(12.dp))
-                    AccountDangerButton(pal, "Sign out") { vm.signOut() }
+                    AccountDangerButton(fpal, "Sign out") { vm.signOut() }
                 }
             }
         }
