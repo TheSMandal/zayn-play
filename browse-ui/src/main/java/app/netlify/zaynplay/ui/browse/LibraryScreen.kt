@@ -130,6 +130,10 @@ fun LibraryScreen(
                         onClick = { viewModel.navigateTo(BrowseDestination.Details(item)) },
                         onLongClick = { lpEntry = entry },
                         showProvider = true,
+                        // (v2.1.27 Fix 6) "What posters show" + "Title max length".
+                        showYear = state.posterShowYear,
+                        showRating = state.posterShowRating,
+                        titleMaxChars = state.titleMaxChars,
                     )
                     if (entry.progressSec > 0) {
                         val progressText = buildString {
