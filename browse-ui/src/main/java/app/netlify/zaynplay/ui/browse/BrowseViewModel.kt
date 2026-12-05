@@ -590,6 +590,24 @@ class BrowseViewModel(
             val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
             state.copy(backStack = stack)
         }
+        onDestinationEntered(dest)
+    }
+
+    /**
+     * (v2.1.26 Fix 8) Cross-module entry: opening a Browse destination
+     * from Home (or another module) RESETS the stack to just that
+     * destination. navigateTo() appends, so a stale destination left
+     * from an earlier visit (e.g. Search from the dock) stayed under
+     * the new page and Back popped to it instead of Home. Within-Browse
+     * pushes (Search/Library/List/Details -> Details) still use
+     * navigateTo() so Back returns to the real parent.
+     */
+    fun navigateAsRoot(dest: BrowseDestination) {
+        _uiState.update { it.copy(backStack = listOf(dest)) }
+        onDestinationEntered(dest)
+    }
+
+    private fun onDestinationEntered(dest: BrowseDestination) {
         when (dest) {
             is BrowseDestination.Search -> ensureLocalTitles()
             is BrowseDestination.ProviderSearch -> ensureLocalTitles()
@@ -754,7 +772,6 @@ class BrowseViewModel(
             val curQuery = if (providerScope) curState.psearch.query else curState.search.query
             if (curQuery != query) return
             if (providerScope && _uiState.value.selectedKey != providerKeyAtStart) return
-            val providerNames = _uiState.value.providers.map { it.name }.toSet()
             val engineItems = mutableListOf<HomeItem>()
             val arr = data.optJSONArray("results")
             if (arr != null) {
@@ -769,8 +786,23 @@ class BrowseViewModel(
                         // instead — never silently drop everything.
                         ?: if (!providerScope) providerFromSearchResult(o) else null
                     val item = parseItem(o, prov ?: continue) ?: continue
-                    // OFF-provider results dropped (v2.1.11) — global scope only.
-                    if (!providerScope && providerNames.isNotEmpty() && item.apiName !in providerNames) continue
+                    // (v2.1.26 Fix 6) NO name-membership drop here any
+                    // more. The old check (`item.apiName !in
+                    // providerNames -> continue`) silently dropped real
+                    // results whenever the UI providers list was stale
+                    // or incomplete — and that list is fetched exactly
+                    // once, at ViewModel init (loadProviders), from the
+                    // live manifest, never refreshed: any provider
+                    // turned ON after launch, any repo whose manifest
+                    // fetch failed, and any collapsed plugin-name row
+                    // ("Netmirror") whose engine results carry MainAPI
+                    // names ("Netflix") were all dropped by it, even
+                    // though the engine fan-out had searched them and
+                    // returned results. The engine is the authority on
+                    // ON state: its fan-out targets live Room ON rows
+                    // only, so every result here is from an ON provider
+                    // by construction, and the v2.1.11 OFF-drop intent
+                    // needs no UI re-filter.
                     engineItems.add(item)
                 }
             }
