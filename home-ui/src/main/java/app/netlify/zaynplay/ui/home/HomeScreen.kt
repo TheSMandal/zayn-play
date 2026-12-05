@@ -305,16 +305,13 @@ fun HomeScreen(viewModel: HomeViewModel) {
                             )
                         }
                     }
-                    if (state.feedNotice != null) {
+                    // (v2.1.27 Fix 1) A failed provider switch shows an
+                    // honest error + Try Again OVER the stale feed — the
+                    // old small notice text had no retry and was easy to
+                    // miss, so the tap looked like a no-op.
+                    if (state.feedError != null) {
                         item {
-                            Text(
-                                text = state.feedNotice!!,
-                                color = pal.seeAll,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = sizes.sidePad, vertical = 6.dp),
-                            )
+                            FeedErrorBanner(pal, sizes, state.feedError!!, viewModel)
                         }
                     }
                     // Continue Watching (hidden when empty, JS buildCW).
@@ -848,7 +845,7 @@ private fun ContentRail(
         horizontalArrangement = Arrangement.spacedBy(sizes.railGap),
     ) {
         items(items, key = { it.id }) { item ->
-            ContentCard(pal, sizes, item, state.bottomTitles, viewModel, isTv)
+            ContentCard(pal, sizes, item, state.bottomTitles, viewModel, isTv, state.posterShowYear, state.posterShowRating, state.titleMaxChars)
         }
     }
 }
@@ -861,6 +858,13 @@ private fun ContentCard(
     showTitle: Boolean,
     viewModel: HomeViewModel,
     isTv: Boolean,
+    // (v2.1.27 Fix 6) "What posters show" + "Title max length"
+    // (Settings → Look / Playback): year/rating lines and the title
+    // cut follow the stored settings. Defaults keep every line and
+    // cut nothing.
+    showYear: Boolean = true,
+    showRating: Boolean = true,
+    titleMaxChars: Int = 0,
 ) {
     var focused by remember { mutableStateOf(false) }
     Column(
@@ -888,7 +892,7 @@ private fun ContentCard(
         if (showTitle) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = item.title.ifBlank { "Untitled" },
+                text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
                 color = pal.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -897,8 +901,8 @@ private fun ContentCard(
                 lineHeight = 15.sp,
             )
             val small = buildList {
-                if (item.year.isNotBlank()) add(item.year)
-                if (item.rating != null) add("★ %.1f".format(item.rating))
+                if (showYear && item.year.isNotBlank()) add(item.year)
+                if (showRating && item.rating != null) add("★ %.1f".format(item.rating))
             }.joinToString("  •  ")
             if (small.isNotBlank()) {
                 Text(text = small, color = pal.ink2, fontSize = 11.5.sp, maxLines = 1)
@@ -965,7 +969,10 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                 Spacer(modifier = Modifier.height(6.dp))
                 val ep = if (entry.ep.isNotBlank()) " • ${entry.ep}" else ""
                 Text(
-                    text = entry.title + ep,
+                    // (v2.1.27 Fix 6) "Title max length" applies here
+                    // too; the year/rating line does not exist on CW
+                    // cards (they show the position instead).
+                    text = limitTitleChars(entry.title, state.titleMaxChars) + ep,
                     color = pal.ink,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1082,6 +1089,40 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
             Text(text = "Try Again", color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String, viewModel: HomeViewModel) {
+    // (v2.1.27 Fix 1) Error + Try Again over a stale feed: the previous
+    // provider's content stays visible below, but the failure is named
+    // and retryable instead of silent.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = sizes.sidePad, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+            .background(pal.panel)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = message,
+            color = pal.ink,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                .clickable { viewModel.retryFeed() }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(text = "Try Again", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
