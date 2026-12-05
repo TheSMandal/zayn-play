@@ -417,7 +417,10 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
             }
         }
         if (shown.isEmpty() && rows.isNotEmpty()) {
-            ProvidersCard(pal) { Text(ProvidersStrings.noRepos(bn), color = pal.muted, fontSize = 14.sp) }
+            // (v2.1.27 Fix 6) The filter matched nothing, but the repo
+            // DOES have providers — so this is not noRepos ("no repos
+            // added"), it is an empty category.
+            ProvidersCard(pal) { Text(ProvidersStrings.noProvidersInCategory(bn), color = pal.muted, fontSize = 14.sp) }
         }
         // Custom sites for this repo.
         val sites = state.customSites.filter { it.repoId == repoId }
