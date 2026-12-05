@@ -134,16 +134,27 @@ fun AccountRow(
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
+    // (v2.1.26 Fix 1) Selected-row highlight: accent-tinted
+    // background + bold title. Default off — existing call sites
+    // are unchanged.
+    highlight: Boolean = false,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(
+                if (highlight) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
+                RoundedCornerShape(10.dp),
+            )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 10.dp),
+            .padding(vertical = 10.dp, horizontal = if (highlight) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(
+                title, color = pal.text, fontSize = 16.sp,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+            )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(subtitle, color = pal.muted, fontSize = 13.sp)
