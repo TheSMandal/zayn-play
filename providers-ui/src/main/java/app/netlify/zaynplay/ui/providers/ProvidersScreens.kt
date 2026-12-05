@@ -1,6 +1,8 @@
 package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,12 +22,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,12 +56,12 @@ import app.netlify.zaynplay.ui.home.PosterImage
  */
 
 @Composable
-fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel, onBack: () -> Unit) {
+fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
     val state = vm.uiState.collectAsState().value
     val bn = state.isBengali
     val scroll = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        ProvidersHeader(pal, ProvidersStrings.titleProviders(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        ProvidersHeader(pal, ProvidersStrings.titleProviders(bn))
         Text(
             ProvidersStrings.subtitleProviders(bn),
             color = pal.muted, fontSize = 13.sp,
@@ -123,7 +128,18 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel, onBack: (
                     Text(ProvidersStrings.plugAutoUpd(bn), color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(ProvidersStrings.plugAutoUpdDesc(bn), color = pal.muted, fontSize = 13.sp)
                 }
-                Switch(checked = state.plugAutoUpd, onCheckedChange = { vm.setSetting("plugAutoUpd", it) })
+                Switch(
+                    checked = state.plugAutoUpd,
+                    onCheckedChange = { vm.setSetting("plugAutoUpd", it) },
+                    // (v2.1.25 Fix 3 ext) ON state is the Smoky active red
+                    // (gradient start — a gradient brush cannot be a Switch
+                    // track); unchecked colours stay the M3 defaults.
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = pal.gradient1,
+                        checkedThumbColor = Color.White,
+                        checkedBorderColor = Color.Transparent,
+                    ),
+                )
             }
         }
         // Add repo row.
@@ -234,13 +250,13 @@ fun testAllJobs(state: ProvidersUiState): List<Pair<String, ProviderRow>> {
 }
 
 @Composable
-fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String, onBack: () -> Unit) {
+fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String) {
     val state = vm.uiState.collectAsState().value
     val bn = state.isBengali
     val repo = state.repos.firstOrNull { it.id == repoId }
     val scroll = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        ProvidersHeader(pal, repo?.name ?: ProvidersStrings.titleProviders(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        ProvidersHeader(pal, repo?.name ?: ProvidersStrings.titleProviders(bn))
         if (repo == null) {
             ProvidersCard(pal) { Text(ProvidersStrings.repoNotFound(bn), color = pal.muted, fontSize = 14.sp) }
         } else {
@@ -264,12 +280,22 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 val n = if (type == "all") names.size else (catCounts[type] ?: 0)
                 val on = state.repoTypeFilter == type
                 val label = if (type == "all") ProvidersStrings.all(bn) else type
-                TextButton(
-                    onClick = { vm.setRepoTypeFilter(type) },
-                    colors = ButtonDefaults.textButtonColors(
-                        containerColor = if (on) Color(0xFFE8261C) else pal.card,
-                        contentColor = if (on) Color.White else pal.text,
-                    ),
+                // (v2.1.25 Fix 3 ext) Active chip is the Smoky red-orange
+                // gradient pill (Home ProviderTabs pattern,
+                // HomeScreen.kt:596-615) — a TextButton containerColor
+                // cannot carry a gradient brush. Same strip, same
+                // "label (n)" text, same tap behaviour.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))
+                            else Brush.linearGradient(listOf(pal.card, pal.card)),
+                        )
+                        .border(1.dp, if (on) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
+                        .clickable { vm.setRepoTypeFilter(type) }
+                        .padding(horizontal = 15.dp, vertical = 9.dp),
                 ) {
                     Text("$label ($n)", fontSize = 13.sp, color = if (on) Color.White else pal.text)
                 }
@@ -319,7 +345,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         if (res != null) {
                             Text(
                                 testChipsText(res, bn),
-                                color = if (res.passed) pal.green else pal.danger, fontSize = 12.sp,
+                                color = if (res.passed) pal.success else pal.danger, fontSize = 12.sp,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                         }
@@ -332,6 +358,13 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             checked = row.on && !row.autoOff,
                             enabled = !toggling,
                             onCheckedChange = { vm.toggleProvider(repoId, row.name, it) },
+                            // (v2.1.25 Fix 3 ext) ON state is the Smoky
+                            // active red — see the plugAutoUpd Switch above.
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = pal.gradient1,
+                                checkedThumbColor = Color.White,
+                                checkedBorderColor = Color.Transparent,
+                            ),
                         )
                     }
                 }
