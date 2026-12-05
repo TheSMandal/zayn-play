@@ -117,7 +117,7 @@ internal fun PlayerControlActions(
     onResizeModeClick: () -> Unit,
     onVideoSettingsClick: (() -> Unit)?,
     onOpenInExternalPlayer: (() -> Unit)?,
-    onStreamInfoClick: () -> Unit,
+    onStreamInfoClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
     onInteraction: () -> Unit,
 ) {
@@ -231,7 +231,7 @@ internal fun playerControlActions(
     onResizeModeClick: () -> Unit,
     onVideoSettingsClick: (() -> Unit)?,
     onOpenInExternalPlayer: (() -> Unit)?,
-    onStreamInfoClick: () -> Unit,
+    onStreamInfoClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
 ): List<PlayerControlAction> =
     listOfNotNull(
@@ -281,10 +281,12 @@ internal fun playerControlActions(
                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
             )
         },
-        PlayerControlAction(
-            PlayerStrings.STREAM_INFO, onStreamInfoClick,
-            icon = Icons.Rounded.Info,
-        ),
+        onStreamInfoClick?.let {
+            PlayerControlAction(
+                PlayerStrings.STREAM_INFO, it,
+                icon = Icons.Rounded.Info,
+            )
+        },
         onVideoSettingsClick?.let {
             PlayerControlAction(
                 PlayerStrings.VIDEO_SETTINGS, it,
