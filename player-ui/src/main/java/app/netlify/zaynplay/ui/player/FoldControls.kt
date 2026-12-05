@@ -123,7 +123,7 @@ internal fun FoldControls(
     onSpeedClick: () -> Unit,
     onResizeModeClick: () -> Unit,
     onOpenInExternalPlayer: (() -> Unit)?,
-    onStreamInfoClick: () -> Unit,
+    onStreamInfoClick: (() -> Unit)?,
     gestureController: PlayerGestureController?,
     dimmed: Boolean,
     onWake: () -> Unit,
