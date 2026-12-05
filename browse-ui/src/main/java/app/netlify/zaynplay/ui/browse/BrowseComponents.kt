@@ -124,11 +124,16 @@ val BrowseLightPalette = BrowsePalette(
     ink2 = Color(0xFF4C5566),
     cardBorder = Color(0x1428304D),
     lineStrong = Color(0xFFDDE1E8),
+    // (v2.1.25 full-app audit) Explicit light gradient (Home light
+    // reds): the field defaults were the dark Smoky pair, so a light
+    // FilterChip would have rendered #ff2d20 -> #ff7a18.
+    gradient1 = Color(0xFFE8261C),
+    gradient2 = Color(0xFFFF7A1A),
 )
 
 val BrowseAccent = Color(0xFFE8261C)
 val BrowseAccent2 = Color(0xFFFF7A1A)
-val BrowseGold = Color(0xFFE1B101)
+val BrowseGold = Color(0xFFFBBF24) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
 
 data class BrowseSizes(val sidePad: Dp, val cardW: Dp, val posterH: Dp, val columns: Int)
 
@@ -738,8 +743,13 @@ fun LongPressMenu(
                             .fillMaxWidth()
                             .padding(top = 16.dp)
                             .clip(RoundedCornerShape(28.dp))
-                            .background(Color(0xFF1C1C22))
-                            .border(1.dp, Color(0x17FFFFFF), RoundedCornerShape(28.dp)),
+                            // (v2.1.25 full-app audit) Smoky glass card +
+                            // 1px line border: the flat #1C1C22 fill and
+                            // 9%-white border were pre-Smoky leftovers.
+                            // Glass over the dialog scrim reads the same
+                            // dark surface, now token-correct.
+                            .background(pal.panel)
+                            .border(1.dp, pal.line, RoundedCornerShape(28.dp)),
                     ) {
                         if (cw != null) {
                             MenuSheetRow("Go to details", MenuSheetIconKind.INFO, false, onDetails)
@@ -842,7 +852,12 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                         .fillMaxWidth(frac)
                         .height(4.dp)
                         .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xFF22C55E)),
+                        // (v2.1.25 full-app audit) Smoky red-orange
+                        // gradient, like the Downloads storage gauge:
+                        // the GREEN #22C55E fill was a non-Smoky accent.
+                        // Track stays White .28 — it sits over poster
+                        // art and needs the contrast.
+                        .background(Brush.horizontalGradient(listOf(Color(0xFFFF2D20), Color(0xFFFF7A18)))),
                 )
             }
         }
@@ -851,12 +866,15 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
 
 @Composable
 private fun MenuSheetDivider() {
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0x12FFFFFF)))
+    // (v2.1.25 full-app audit) Smoky line (White .14), was 7% white.
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
 }
 
 @Composable
 private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean, onClick: () -> Unit) {
-    val color = if (danger) Color(0xFFF87171) else Color(0xFFF5F5F4)
+    // (v2.1.25 full-app audit) Danger is the Smoky danger red
+    // #EF5350, was #F87171.
+    val color = if (danger) Color(0xFFEF5350) else Color(0xFFF5F5F4)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -931,7 +949,10 @@ private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.d
 /** Filter chip (Library status chips + any single-select chip row). */
 @Composable
 fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg = if (selected) Brush.horizontalGradient(listOf(BrowseAccent, BrowseAccent2)) else null
+    // (v2.1.25 full-app audit) Selected chip is the Smoky active
+    // gradient #ff2d20 -> #ff7a18 via the palette (was the near-miss
+    // #E8261C -> #FF7A1A pair).
+    val bg = if (selected) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else null
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
