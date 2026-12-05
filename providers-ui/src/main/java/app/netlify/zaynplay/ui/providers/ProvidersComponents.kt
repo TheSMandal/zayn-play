@@ -1,16 +1,17 @@
 package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,15 +22,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * (Phase 4) Shared Providers UI tokens + rows. Palette values are the
- * SAME tokens as Account (AccountComponents.kt) — soft light-grey
- * background, white rounded cards; dark mode (standing rule): pure
- * black (#000000) backgrounds/cards and white main text, coloured
- * text/icon/accent colours from light mode stay coloured in dark mode.
- * Glass card radii/blur on Provider pages are KEPT per the owner's
- * rule (18px+blur dark / 12px+1.5px border light) — Compose has no
- * backdrop blur for a card over a photo, so the Glass look is kept as
- * the 18dp radius + translucent surface; do NOT revert to plain 14dp.
+ * (Phase 4) Shared Providers UI tokens + rows.
+ * (v2.1.25 Fix 3 extended) SMOKY NOIR restyle — the Providers palette
+ * is the Smoky tokens, verbatim from the Settings hub reference
+ * (account-ui SmokyNoir.kt / smokyAccountPalette, and home-ui
+ * HomeScreen.kt LightPalette for the light-mode reds):
+ *  dark: base #0a0a0f, glass card rgba(255,255,255,.06), ink #f5f5f4,
+ *    muted #b8b8c4, line rgba(255,255,255,.14), accent amber #fb923c,
+ *    active gradient #ff2d20 -> #ff7a18.
+ *  light: no Smoky light spec exists (the preview is dark-only), so
+ *    light keeps the existing standard structure (soft light-grey bg,
+ *    white cards) with the Smoky red family instead of green:
+ *    accent/success #e8261c (solid red — the Smoky CTA red, same as
+ *    Home's light amber), gradient #e8261c -> #ff7a1a (Home light).
+ * The old GREEN accent (#22b05a / #4ade80 / #0a7a3a) is gone from both
+ * modes — no green remains in the Providers screens. The `success`
+ * field (was `green`) is the passed-test line colour, now the Smoky
+ * accent (amber dark / solid red light).
+ * Glass card radii are KEPT per the owner's rule (18dp radius + 1px
+ * line border, the Smoky card — Compose has no backdrop blur, so the
+ * Glass look is the 18dp radius + translucent surface; do NOT revert
+ * to plain 14dp).
  */
 data class ProvidersPalette(
     val bg: Color,
@@ -39,8 +52,10 @@ data class ProvidersPalette(
     val accent: Color,
     val accentText: Color,
     val danger: Color,
-    val green: Color,
+    val success: Color,
     val border: Color,
+    val gradient1: Color,
+    val gradient2: Color,
 )
 
 val ProvidersLightPalette = ProvidersPalette(
@@ -48,23 +63,30 @@ val ProvidersLightPalette = ProvidersPalette(
     card = Color.White,
     text = Color(0xFF111111),
     muted = Color(0xFF666666),
-    accent = Color(0xFF22B05A),
-    accentText = Color(0xFF0A7A3A),
+    accent = Color(0xFFE8261C),
+    accentText = Color(0xFFE8261C),
     danger = Color(0xFFD32F2F),
-    green = Color(0xFF22B05A),
+    success = Color(0xFFE8261C),
     border = Color(0xFFE0E0E0),
+    gradient1 = Color(0xFFE8261C),
+    gradient2 = Color(0xFFFF7A1A),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF000000),
-    text = Color.White,
-    muted = Color(0xFFB0B0B0),
-    accent = Color(0xFF22B05A),
-    accentText = Color(0xFF4ADE80),
+    // (v2.1.25 full-app audit) Transparent: the ember mesh is drawn
+    // behind by ProvidersUiHost, never painted over — same pattern as
+    // smokyBrowsePalette / smokyAccountPalette.
+    bg = Color.Transparent,
+    card = Color.White.copy(alpha = 0.06f),
+    text = Color(0xFFF5F5F4),
+    muted = Color(0xFFB8B8C4),
+    accent = Color(0xFFFB923C),
+    accentText = Color(0xFFFB923C),
     danger = Color(0xFFEF5350),
-    green = Color(0xFF22B05A),
-    border = Color(0xFF333333),
+    success = Color(0xFFFB923C),
+    border = Color.White.copy(alpha = 0.14f),
+    gradient1 = Color(0xFFFF2D20),
+    gradient2 = Color(0xFFFF7A18),
 )
 
 @Composable
@@ -77,31 +99,32 @@ fun providersContentWidthModifier(formFactor: String): Modifier =
     else Modifier.fillMaxWidth().padding(horizontal = 24.dp)
 
 @Composable
-fun ProvidersHeader(pal: ProvidersPalette, title: String, onBack: () -> Unit, onHome: (() -> Unit)? = null, bn: Boolean = true) {
-    // (v2.1.23 Fix 6, refined: Home-aligned) Edge-to-edge: this
-    // header is the first child of every Providers page (List,
-    // RepoDetail, TestAll, AddSite), so it needs statusBarsPadding().
-    // Top is 10dp (was vertical 12dp) so the header content starts
-    // at statusBar + 10dp, exactly Home's AppBar top; bottom stays
-    // 12dp. One fix here covers all four pages (same pattern as
-    // Fix 2's BrowseHeader/AccountHeader).
+fun ProvidersHeader(pal: ProvidersPalette, title: String) {
+    // (v2.1.25 Fix 8) Back + Home buttons REMOVED (owner order) — the
+    // header is the title only. Back stays via the system Back
+    // button/gesture: MainActivity.handleOnBackPressed pops the
+    // Providers stack (pvm.popBack()) and at the List root goes Home
+    // (MainActivity.kt:654-659), so there is no dead end.
+    // Height, measured from code (Home AppBar, HomeScreen.kt:446-456):
+    //   Home AppBar Row = statusBarsPadding + top 10dp + 40dp content
+    //     (logo/avatar boxes) + bottom 6dp = statusBar + 56dp; title
+    //     21sp centred in the 40dp content -> title centre statusBar
+    //     + 30dp. ProvidersHeader was statusBar + 10dp + 40dp
+    //     (M3 TextButton min height) + bottom 12dp — same top and same
+    //     title centre, 6dp taller overall. After the buttons go, the
+    //     content would shrink to the title's ~27dp and the title
+    //     would sit ~6.5dp HIGHER than Home's, so the content height
+    //     is pinned to 40dp (defaultMinSize) and bottom is 6dp:
+    //     now top, content height, title centre and total height all
+    //     match Home's AppBar exactly. Title stays 20sp Bold.
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp).defaultMinSize(minHeight = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onBack) {
-            Text(if (bn) "‹ পেছনে" else "‹ Back", color = pal.accentText, fontSize = 16.sp)
-        }
         Text(
             title,
             color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f).padding(start = 4.dp),
         )
-        if (onHome != null) {
-            TextButton(onClick = onHome) {
-                Text(if (bn) "হোম" else "Home", color = pal.accentText, fontSize = 15.sp)
-            }
-        }
     }
 }
 
@@ -112,6 +135,7 @@ fun ProvidersCard(pal: ProvidersPalette, modifier: Modifier = Modifier, content:
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .background(pal.card, RoundedCornerShape(18.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(18.dp))
             .padding(14.dp),
     ) {
         content()
