@@ -287,6 +287,7 @@ class HomeViewModel(
                 avatarLetter = pname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
             )
         }
+        loadProvidersLocal()
         loadProviders()
         loadProgress()
         checkUpdate()
@@ -346,8 +347,69 @@ class HomeViewModel(
 
     // ---- providers ----
 
+    /**
+     * (v2.1.25 Fix 2) Local-first provider load: serve tabs from the
+     * disk snapshot + live Room ON state (providersLocal arm — no
+     * network) so tabs paint at cold start without waiting on a
+     * manifest fetch. The network loadProviders() still runs after
+     * this and replaces the list with the fresh fetch when it lands;
+     * if the network list already arrived first, the local list is
+     * skipped so a stale snapshot never overwrites fresh data. When
+     * there is no snapshot yet (first launch) this is a no-op and the
+     * network path is the only source, as before.
+     */
+    private fun loadProvidersLocal() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
+                val providers = parseLocalProviders(data)
+                if (providers.isEmpty()) return@launch
+                if (_uiState.value.providers.isNotEmpty()) return@launch
+                applyProviders(providers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No local list: the network load is the fallback.
+            }
+        }
+    }
+
+    /** Parse the providersLocal arm reply (same row shape as repoProviders, plus key/parent). */
+    private fun parseLocalProviders(data: JSONObject): List<HomeProvider> {
+        val rows = data.optJSONArray("providers") ?: return emptyList()
+        val out = mutableListOf<HomeProvider>()
+        for (j in 0 until rows.length()) {
+            val r = rows.optJSONObject(j) ?: continue
+            val name = r.optString("name", "")
+            if (name.isBlank()) continue
+            out.add(
+                HomeProvider(
+                    key = r.optString("key", "${r.optString("repoId", "")}|$name"),
+                    repoId = r.optString("repoId", ""),
+                    name = name,
+                    parent = r.optString("parent", ""),
+                    mainUrl = r.optString("mainUrl", ""),
+                    lang = r.optString("lang", ""),
+                    healthBad = r.optString("health", "") == "bad",
+                ),
+            )
+        }
+        // Same order as fetchProviders: stored providerOrder, then A–Z.
+        val order = providerOrder()
+        return out.sortedWith(
+            compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+                .thenBy { it.name.lowercase() },
+        )
+    }
+
+    /** (v2.1.25 Fix 2) Empty-state retry: re-run the network provider load. */
+    fun retryProviders() {
+        loadProviders(force = true)
+    }
+
     fun loadProviders(force: Boolean = false) {
         providerJob?.cancel()
+        _uiState.update { it.copy(providersLoading = true) }
         providerJob = viewModelScope.launch(Dispatchers.IO) {
             var attempt = 0
             while (true) {
@@ -375,6 +437,11 @@ class HomeViewModel(
         val repos = reposData.optJSONArray("repos") ?: return emptyList()
         val nsfw = nsfwOn()
         val out = mutableListOf<HomeProvider>()
+        // (v2.1.25 Fix 2) Repos whose manifest fetch answered (even
+        // with zero ON providers). A repo that answered is a
+        // legitimate empty list; only when EVERY repo failed is the
+        // whole load a failure (see the throw below).
+        val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
             val sem = Semaphore(4)
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
@@ -385,6 +452,7 @@ class HomeViewModel(
                     sem.withPermit {
                         try {
                             val data = callData("repoProviders", JSONObject().put("repoId", repoId))
+                            succeeded.add(repoId)
                             val rows = data.optJSONArray("providers") ?: return@withPermit emptyList<HomeProvider>()
                             val list = mutableListOf<HomeProvider>()
                             for (j in 0 until rows.length()) {
@@ -424,6 +492,18 @@ class HomeViewModel(
             for (job in jobs) {
                 out.addAll(job.await())
             }
+        }
+        // (v2.1.25 Fix 2) Total failure must reach the retry loop:
+        // per-repo failures were swallowed to emptyList, so a dead
+        // network at cold start looked like "no providers" and never
+        // retried — applyProviders([]) set emptyNoProvider with no
+        // automatic re-trigger. If every repo failed AND at least one
+        // repo exists, throw so loadProviders retries (3×3 s) and the
+        // empty state offers Try Again. A repo that answered — even
+        // with zero ON providers — is a legitimate empty list, never
+        // a retry.
+        if (repos.length() > 0 && succeeded.isEmpty()) {
+            throw EngineError("providers_unavailable", "Could not reach any repository")
         }
         // Order: stored providerOrder first, then A-Z by name (sortedProvKeys).
         val order = providerOrder()
@@ -553,7 +633,11 @@ class HomeViewModel(
                 // of painting it and clobbering the new load's
                 // feedLoading state.
                 if (_uiState.value.selectedKey != key) return@launch
-                if (sections.isEmpty()) throw EngineError("no_content", "No content found")
+                // (v2.1.25 Fix 6e) Sections that all arrive empty are
+                // the same "no content" as no sections at all — without
+                // this the screen painted tabs + dock over nothing
+                // instead of the error + Try Again.
+                if (sections.isEmpty() || sections.all { it.items.isEmpty() }) throw EngineError("no_content", "No content found")
                 // Never overwrite a good cached feed with an empty one (HTML :4574).
                 feedMem[key] = CachedFeed(sections, System.currentTimeMillis())
                 // (v2.1.24 R-21) Cap the cache: evict the oldest entry when
@@ -746,7 +830,13 @@ class HomeViewModel(
         val heroItems = if (hero == null) emptyList()
         else (listOf(hero) + trendingItems.take(5)).distinctBy { it.id }
         // Dynamic rails: every named section (erotic filtered while NSFW off).
-        val dynamic = named.filter { !(it.name.contains("erotic", ignoreCase = true) && !nsfw) }
+        // (v2.1.25 Fix 6e) A named section with zero items rendered its
+        // rail title over an empty rail — the fixed shells, CW and BYW
+        // are all isNotEmpty-guarded, dynamic sections were not. Drop
+        // empty sections so no empty container ever paints. (Partial
+        // publishes re-derive, so a section that fills in later
+        // reappears on its own.)
+        val dynamic = named.filter { it.items.isNotEmpty() && !(it.name.contains("erotic", ignoreCase = true) && !nsfw) }
         val showFixed = dynamic.isEmpty()
         val series = if (showFixed) flat.filter { it.type == "series" } else emptyList()
         val movies = if (showFixed) flat.filter { it.type == "movie" } else emptyList()
