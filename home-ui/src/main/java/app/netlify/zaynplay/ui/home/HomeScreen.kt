@@ -116,7 +116,17 @@ private val DarkPalette = HomePalette(
     ink = Color(0xFFF5F5F4),
     ink2 = Color(0xFFB8B8C4),
     cardBorder = Color.White.copy(alpha = 0.14f),
-    dockBg = Color.White.copy(alpha = 0.06f),
+    // (v2.1.25 Fix 1) dockBg is SOLID #19191D in dark mode, not the
+    // 6% white glass it was: the glass sat over scrolling posters so
+    // the dock read transparent and Search/Library/Downloads labels
+    // were unreadable. #19191D is the Settings dock's LOOK — 6%
+    // white composited over the mesh base #0a0a0f (R: .06*255+.94*10
+    // ≈ 25, B: .06*255+.94*15 ≈ 29) — made opaque, so the dock keeps
+    // exactly the Settings look over any poster. Size, shape, 1dp
+    // border, padding, active gradient pill, icons, labels unchanged.
+    // dockBg is used ONLY by SmokyHomeDock. Light mode stays solid
+    // white (unchanged); Settings dock untouched.
+    dockBg = Color(0xFF19191D),
     gradient1 = Color(0xFFFF2D20),
     gradient2 = Color(0xFFFF7A18),
     amber = Color(0xFFFB923C),
@@ -150,8 +160,7 @@ private val Accent = Color(0xFFE8261C)
 private val Accent2 = Color(0xFFFF7A1A)
 private val LogoFrom = Color(0xFFFF5147)
 private val LogoTo = Color(0xFFB3000C)
-private val Gold = Color(0xFFE1B101)
-private val SeeAllRed = Color(0xFFFF5A3C)
+private val Gold = Color(0xFFFBBF24) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
 
 private fun mmss(totalSec: Int): String {
     val m = totalSec / 60
@@ -300,7 +309,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                         item {
                             Text(
                                 text = state.feedNotice!!,
-                                color = SeeAllRed,
+                                color = pal.seeAll,
                                 fontSize = 13.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -407,7 +416,7 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
             .fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 10.dp)
             .clip(RoundedCornerShape(13.dp))
-            .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
+            .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
             .clickable { viewModel.openSettings() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -535,7 +544,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) Brush.horizontalGradient(listOf(Accent, Accent2)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
                     .focusable()
                     .clickable { if (route != "home") viewModel.openDock(route) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -949,7 +958,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                             modifier = Modifier
                                 .fillMaxWidth(frac)
                                 .height(4.dp)
-                                .background(Brush.horizontalGradient(listOf(Accent, Accent2))),
+                                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))),
                         )
                     }
                 }
@@ -1035,10 +1044,10 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
             modifier = Modifier
                 .size(64.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0x1FE8365D)),
+                .background(Color(0x1FEF5350)), // (v2.1.25 full-app audit) Smoky danger red; was pink #E8365D.
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "!", color = Color(0xFFE8365D), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(text = "!", color = Color(0xFFEF5350), fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(text = "No provider selected", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -1053,11 +1062,26 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
+                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
                 .clickable { viewModel.openSettings() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
             Text(text = "Open Provider", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        // (v2.1.25 Fix 2) Visible retry for a failed provider load:
+        // the old empty state offered only "Open Provider", so a
+        // cold-start manifest failure left the user with no way back
+        // except restart / navigate-away-and-back. Re-runs the network
+        // provider load (bounded 3×3 s retries inside loadProviders).
+        Spacer(modifier = Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                .clickable { viewModel.retryProviders() }
+                .padding(horizontal = 22.dp, vertical = 13.dp),
+        ) {
+            Text(text = "Try Again", color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1075,7 +1099,7 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
+                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
