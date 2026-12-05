@@ -123,6 +123,10 @@ data class ProviderRow(
     val fileSize: Long?,
     val notLoaded: Boolean,
     val noApi: Boolean,
+    /** (v2.1.26 Fix 7 UI) Last engine load state for this row: "idle" | "downloading" | "failed". */
+    val loadState: String = "idle",
+    /** (v2.1.26 Fix 7 UI) Typed load-failure code when loadState == "failed", else null. */
+    val loadError: String? = null,
 ) {
     /** Bridge key for this row: `repoId|providerName` (provKey). */
     val key: String get() = "$repoId|$name"
