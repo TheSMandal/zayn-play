@@ -356,7 +356,7 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Automatic backup: ${vm.settingString("backupFreq", "weekly")} → ${vm.settingString("backupFolder", "/Zayn Play/Backup")}. " +
-                        "Change it in Settings → Update & Backup. The latest 4 backup files are kept.",
+                        "Change it in Settings → Backup & Restore. The latest 4 backup files are kept.",
                     color = spal.muted, fontSize = 13.sp,
                 )
             }
@@ -395,6 +395,22 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
             }
         }
     }
+}
+
+/** (v2.1.27 Fix 5) Twin of ZaynUpdater.cleanChangelog: the release
+ * body minus the machine-metadata lines (`versionCode:`,
+ * `APK SHA-256:`, `SHA-256 <abi>:`) so the user only ever sees the
+ * real release notes. A twin is forced by the module boundary —
+ * :account-ui cannot depend on :app, where ZaynUpdater lives — keep
+ * the two in sync. */
+private fun cleanUpdateChangelog(body: String): String {
+    if (body.isBlank()) return ""
+    val meta = Regex(
+        """^(versionCode|APK SHA-256|SHA-256\s+(arm64-v8a|armeabi-v7a|x86_64|x86))\s*:.*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    val kept = body.lines().filter { !meta.matches(it.trim()) }
+    return kept.joinToString("\n").trim().replace(Regex("\n{3,}"), "\n\n")
 }
 
 @Composable
@@ -439,7 +455,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
             "Zayn Play"
         }
     }
-    SettingsScaffold(spal, vm, "Updater", onBack, smoky = true) {
+    // (v2.1.27 Fix 5) The direct Update screen: Settings → Update
+    // lands here (see FIX5-REPORT.md for the one-line hub change in
+    // SettingsScreens.kt) with the "Check for updates" option on it.
+    SettingsScaffold(spal, vm, "Update", onBack, smoky = true) {
         AccountCard(spal) {
             Column {
                 Text(installedVersionLine, color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -457,9 +476,19 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Spacer(Modifier.height(6.dp))
                     Text("Asset: ${record.assetName}", color = spal.muted, fontSize = 13.sp)
                     if (record.size > 0) Text("Size: ${AccountStrings.formatBytes(record.size)}", color = spal.muted, fontSize = 13.sp)
-                    if (record.changelog.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(record.changelog.take(500), color = spal.text, fontSize = 13.sp)
+                    // (v2.1.27 Fix 5) What's new — the FULL real release
+                    // notes, machine-metadata lines stripped
+                    // (cleanUpdateChangelog), never the old 500-char
+                    // raw cut that showed versionCode:/SHA-256 lines.
+                    val notes = cleanUpdateChangelog(record.changelog)
+                    if (notes.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            if (record.version.isNotBlank()) "What's new in v${record.version}" else "What's new",
+                            color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(notes, color = spal.text, fontSize = 13.sp)
                     }
                     Spacer(Modifier.height(16.dp))
                     AccountPrimaryButton(spal, if (update.downloading) "Downloading…" else "আপডেট বসান", enabled = !update.downloading && !update.installing) {
@@ -485,6 +514,23 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         ) { Text("আবার বসান (Reinstall)", fontSize = 15.sp) }
                     } else {
                         AccountSecondaryButton(spal, "আবার বসান (Reinstall)") { vm.installUpdate() }
+                    }
+                    // (v2.1.27 Fix 5) The "check your update" option
+                    // stays on the screen even when an update is
+                    // already found — a re-check must not cancel a
+                    // download/install in flight (updateJob is
+                    // shared), so it is disabled while busy, same
+                    // pattern as Reinstall above.
+                    Spacer(Modifier.height(10.dp))
+                    if (update.downloading || update.installing || update.checking) {
+                        OutlinedButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text(if (update.checking) "আপডেট দেখা হচ্ছে…" else "Check for updates", fontSize = 15.sp) }
+                    } else {
+                        AccountSecondaryButton(spal, "Check for updates") { vm.checkUpdate(manual = true) }
                     }
                 } else {
                     // (v2.1.25 Fix 5-ext) The check auto-runs on open,
