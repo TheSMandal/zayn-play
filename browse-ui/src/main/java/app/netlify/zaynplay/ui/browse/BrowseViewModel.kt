@@ -100,6 +100,12 @@ data class BrowseUiState(
     val library: LibraryUiState = LibraryUiState(),
     val toast: String? = null,
     val bottomTitles: Boolean = true,
+    /** (v2.1.27 Fix 6) "What posters show" (Settings → Look) +
+     *  "Title max length" (Settings → Playback) — same as
+     *  HomeUiState; read once at init, like bottomTitles. */
+    val posterShowYear: Boolean = true,
+    val posterShowRating: Boolean = true,
+    val titleMaxChars: Int = 50,
     val resumeEnabled: Boolean = true,
     /** (v2.1.23 Fix 13) Host-level Continue Watching menu, opened from a Home CW long-press (MainActivity). Null = hidden. */
     val cwMenu: CwEntry? = null,
@@ -196,10 +202,27 @@ class BrowseViewModel(
     }
 
     init {
+        // (v2.1.27 Fix 6) posterUI / titleChars, same read as
+        // HomeViewModel init: posterUI stores the Bengali option
+        // strings ("রেটিং", "সাল"), titleChars stores "30" / "50" /
+        // "80" / "120" / "0" (0 = no cut).
+        val posterUi = try {
+            store.getSettingStringList("posterUI", listOf("রেটিং", "সাল"))
+        } catch (e: Exception) {
+            listOf("রেটিং", "সাল")
+        }
+        val titleMax = try {
+            store.getSettingString("titleChars", "50").toIntOrNull() ?: 50
+        } catch (e: Exception) {
+            50
+        }
         _uiState.update {
             it.copy(
                 resumeEnabled = readBoolSetting("resume", true),
                 bottomTitles = readBoolSetting("bottomTitles", true),
+                posterShowYear = posterUi.contains("সাল"),
+                posterShowRating = posterUi.contains("রেটিং"),
+                titleMaxChars = titleMax,
             )
         }
         loadProviders()
@@ -383,7 +406,10 @@ class BrowseViewModel(
     }
 
     private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
-        val params = JSONObject().put("providerName", provider.name)
+        // (v2.1.27 Fix 1) repoId rides along (the tab key is
+        // "repoId|name") — same dead-rescue as Home's fetchFeed: without
+        // it the engine's on-demand stored-.cs3 load never runs.
+        val params = JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
         val listData = try {
             callData("homeFeedSections", params)
         } catch (e: CancellationException) {
@@ -397,7 +423,7 @@ class BrowseViewModel(
         val sectionCount = listData?.optInt("sectionCount", 0) ?: 0
         if (listData == null || sectionCount <= 1) {
             return parseFeedSections(
-                callData("homeFeed", JSONObject().put("providerName", provider.name).put("page", 1)),
+                callData("homeFeed", JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)),
                 provider,
             )
         }
@@ -410,7 +436,7 @@ class BrowseViewModel(
                 try {
                     val data = callData(
                         "homeFeedSection",
-                        JSONObject().put("providerName", provider.name).put("page", 1).put("sectionIndex", i),
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
                     parseFeedSections(data, provider).forEach { byIndex[i] = it }
                 } catch (e: CancellationException) {
@@ -427,7 +453,7 @@ class BrowseViewModel(
                             try {
                                 val data = callData(
                                     "homeFeedSection",
-                                    JSONObject().put("providerName", provider.name).put("page", 1)
+                                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)
                                         .put("sectionIndex", i),
                                 )
                                 i to parseFeedSections(data, provider)
