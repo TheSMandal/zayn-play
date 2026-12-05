@@ -93,6 +93,38 @@ internal class ZaynPlayerRuntime(
     private var gestureMessageJob: Job? = null
     private var accumulatedSeekResetJob: Job? = null
 
+    // ---- Player settings (v2.1.27 Fix 6) ----
+    // The Settings → Playback → Gestures toggles + seek amount, and
+    // the saved aspect ratio, were stored but NEVER read: the player
+    // ran with every gesture always on and double-tap seek fixed at
+    // 10 s, and the resize button never saved its mode (the engine
+    // already defaults to Fill while this runtime started at Fit).
+    // Loaded from the engine (`settingsGet`) on every new play mount
+    // (onStageVisible), so a change in Settings takes effect on the
+    // next play. Until the load lands the defaults below apply
+    // (gestures on, 10 s — the previous behaviour).
+    var swipeSeekEnabled by mutableStateOf(true)
+    var swipeBVEnabled by mutableStateOf(true)
+    var doubleTapSeekEnabled by mutableStateOf(true)
+    var doubleTapPauseEnabled by mutableStateOf(false)
+    var holdToSpeedEnabled by mutableStateOf(true)
+    var doubleTapSeekStepMs by mutableStateOf(PlayerDoubleTapSeekStepMs)
+
+    // (showInfo wiring) Settings → Playback → "Show info": whether the
+    // Stream Info action (the video-info overlay) is offered in the
+    // player. Loaded with the other player settings below; default true.
+    var showVideoInfo by mutableStateOf(true)
+
+    /** (v2.1.27 Fix 6) The drag-gesture controller: null while
+     *  "Swipe brightness/volume" is off, so a vertical side drag
+     *  cannot change brightness/volume at all (the drag modifier
+     *  needs a non-null controller to enter those modes). The
+     *  controls' brightness/volume SLIDERS keep the real controller
+     *  (ZaynPlayerScreen passes gestureController to the shell) —
+     *  only the swipe is gated. */
+    val dragGestureController: PlayerGestureController?
+        get() = if (swipeBVEnabled) gestureController else null
+
     // ---- Resize / speed ----
     var resizeMode by mutableStateOf(PlayerResizeMode.Fit)
 
@@ -327,6 +359,16 @@ internal class ZaynPlayerRuntime(
                     JSONObject().put("ratio", nextMode.name.lowercase()),
                 )
             }
+            // (v2.1.27 Fix 6) Persist the mode: the `aspectRatio`
+            // setting ("Saved aspect ratio: the ratio Samim sets once
+            // stays set across restarts") was stored but never written
+            // or read. Restored by loadPlayerSettings() on the next play.
+            runCatching {
+                engine.call(
+                    "settingsSet",
+                    JSONObject().put("key", "aspectRatio").put("value", nextMode.name.lowercase()),
+                )
+            }
         }
         showGestureMessage(nextMode.label)
         controlsVisible = true
@@ -421,6 +463,9 @@ internal class ZaynPlayerRuntime(
     }
 
     fun showHorizontalSeekPreview(previewPositionMs: Long, baselinePositionMs: Long) {
+        // (v2.1.27 Fix 6) "Swipe to seek" off: a horizontal drag
+        // previews nothing (commitHorizontalSeek is gated the same way).
+        if (!swipeSeekEnabled) return
         val deltaMs = previewPositionMs - baselinePositionMs
         val direction = if (deltaMs < 0L) PlayerSeekDirection.Backward else PlayerSeekDirection.Forward
         liveGestureFeedback = GestureFeedbackState(
@@ -479,12 +524,12 @@ internal class ZaynPlayerRuntime(
         val currentPositionMs = snapshot.positionMs.coerceAtLeast(0L)
         val currentSeekState = accumulatedSeekState
         val nextState = if (currentSeekState?.direction == direction) {
-            currentSeekState.copy(amountMs = currentSeekState.amountMs + PlayerDoubleTapSeekStepMs)
+            currentSeekState.copy(amountMs = currentSeekState.amountMs + doubleTapSeekStepMs)
         } else {
             PlayerAccumulatedSeekState(
                 direction = direction,
                 baselinePositionMs = currentPositionMs,
-                amountMs = PlayerDoubleTapSeekStepMs,
+                amountMs = doubleTapSeekStepMs,
             )
         }
         val maxDurationMs = snapshot.durationMs.takeIf { it > 0L }
@@ -509,6 +554,8 @@ internal class ZaynPlayerRuntime(
     }
 
     fun activateHoldToSpeed() {
+        // (v2.1.27 Fix 6) "Hold for 2x speed" off: long-press does nothing.
+        if (!holdToSpeedEnabled) return
         val controllerSpeed = snapshot.playbackSpeed
         val targetSpeed = 2f
         if (abs(controllerSpeed - targetSpeed) < 0.01f) return
@@ -554,12 +601,18 @@ internal class ZaynPlayerRuntime(
             }
             when {
                 offset.x < layoutSize.width * PlayerLeftGestureBoundary -> {
-                    handleDoubleTapSeek(PlayerSeekDirection.Backward)
+                    // (v2.1.27 Fix 6) "Double-tap to seek" off: a side
+                    // double-tap does nothing.
+                    if (doubleTapSeekEnabled) handleDoubleTapSeek(PlayerSeekDirection.Backward)
                 }
                 offset.x > layoutSize.width * PlayerRightGestureBoundary -> {
-                    handleDoubleTapSeek(PlayerSeekDirection.Forward)
+                    if (doubleTapSeekEnabled) handleDoubleTapSeek(PlayerSeekDirection.Forward)
                 }
-                else -> controlsVisible = !controlsVisible
+                // (v2.1.27 Fix 6) "Double-tap to pause": a centre
+                // double-tap pauses/resumes instead of toggling the
+                // controls. Off (default): centre double-tap toggles
+                // the controls, as before.
+                else -> if (doubleTapPauseEnabled) togglePlayback() else controlsVisible = !controlsVisible
             }
         }
         return PlayerSurfaceGestureCallbacks(
@@ -573,11 +626,19 @@ internal class ZaynPlayerRuntime(
             clearLiveGestureFeedback = rememberUpdatedState(::clearLiveGestureFeedback),
             revealLockedOverlay = rememberUpdatedState(::revealLockedOverlay),
             isHoldToSpeedGestureActive = rememberUpdatedState(isHoldToSpeedGestureActive),
-            touchGesturesEnabled = rememberUpdatedState(true),
+            // (v2.1.27 Fix 6) Drag gestures as a whole are on while
+            // either swipe is on; the per-swipe gates live in the
+            // drag controller (brightness/volume, null when off) and
+            // in showHorizontalSeekPreview / commitHorizontalSeek
+            // (seek, no-op when off).
+            touchGesturesEnabled = rememberUpdatedState(swipeSeekEnabled || swipeBVEnabled),
             playerControlsLocked = rememberUpdatedState(playerControlsLocked),
             currentPositionMs = rememberUpdatedState(snapshot.positionMs.coerceAtLeast(0L)),
             currentDurationMs = rememberUpdatedState(snapshot.durationMs),
             commitHorizontalSeek = rememberUpdatedState { requestedPositionMs: Long ->
+                // (v2.1.27 Fix 6) "Swipe to seek" off: a horizontal
+                // drag commits nothing.
+                if (!swipeSeekEnabled) return@rememberUpdatedState
                 seekTo(requestedPositionMs)
                 clearLiveGestureFeedback()
             },
@@ -805,6 +866,52 @@ internal class ZaynPlayerRuntime(
         scrubbingPositionMs = null
         isScrubbingTimeline = false
         refreshTracks()
+        // (v2.1.27 Fix 6) Fresh player settings for this play (see
+        // loadPlayerSettings): gesture toggles, seek amount, saved
+        // aspect ratio.
+        loadPlayerSettings()
+    }
+
+    /** (v2.1.27 Fix 6) Read the player settings from the engine
+     *  (`settingsGet` — the same bridge refreshTracks uses, and the
+     *  only settings path this module has: :player-ui cannot depend
+     *  on :app's EngineStore). Values are the stored settings with
+     *  the EngineStore defaults as fallback; a failed read keeps the
+     *  current values (the defaults on a first play). */
+    fun loadPlayerSettings() {
+        scope.launch {
+            val reply = runCatching { engine.call("settingsGet", JSONObject()) }.getOrNull() ?: return@launch
+            val settings = reply.optJSONObject("data")?.optJSONObject("settings") ?: return@launch
+            swipeSeekEnabled = settings.optBoolean("gSwipeSeek", true)
+            swipeBVEnabled = settings.optBoolean("gSwipeBV", true)
+            doubleTapSeekEnabled = settings.optBoolean("gDtSeek", true)
+            doubleTapPauseEnabled = settings.optBoolean("gDtPause", false)
+            holdToSpeedEnabled = settings.optBoolean("gHold2x", true)
+            doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
+            showVideoInfo = settings.optBoolean("showInfo", true)
+            applySavedAspectRatio(settings.optString("aspectRatio", "fill"))
+        }
+    }
+
+    /** (v2.1.27 Fix 6) Restore the saved aspect ratio: the engine
+     *  already defaults to Fill (ZaynPlayer.aspectMode) while this
+     *  runtime started at Fit, so the button label lied about the
+     *  picture. "169" / "43" are engine-only modes with no cycle
+     *  step: they are applied to the engine, and the current mode
+     *  label is kept (no UI can store them any more). */
+    private fun applySavedAspectRatio(ratio: String) {
+        val mode = when (ratio.lowercase()) {
+            "fit" -> PlayerResizeMode.Fit
+            "fill" -> PlayerResizeMode.Fill
+            "zoom" -> PlayerResizeMode.Zoom
+            else -> null
+        }
+        if (mode != null) resizeMode = mode
+        scope.launch {
+            runCatching {
+                engine.call("playerAspect", JSONObject().put("ratio", ratio.lowercase()))
+            }
+        }
     }
 
     fun setMetadata(
