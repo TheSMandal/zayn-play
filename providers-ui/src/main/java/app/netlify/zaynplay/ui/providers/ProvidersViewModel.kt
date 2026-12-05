@@ -166,6 +166,17 @@ class ProvidersViewModel(
         onDestinationEntered(dest)
     }
 
+    /**
+     * (v2.1.26 Fix 8) Cross-module entry: opening Providers from
+     * another module RESETS the stack to just that destination, so a
+     * stale RepoDetail / AddSite left from an earlier visit cannot
+     * hijack Back. Within-Providers pushes still use navigateTo().
+     */
+    fun navigateAsRoot(dest: ProvidersDestination) {
+        _uiState.update { it.copy(backStack = listOf(dest)) }
+        onDestinationEntered(dest)
+    }
+
     fun popBack(): Boolean {
         val stack = _uiState.value.backStack
         if (stack.size <= 1) return false
@@ -414,6 +425,10 @@ class ProvidersViewModel(
                 fileSize = if (p.isNull("fileSize")) null else p.optLong("fileSize"),
                 notLoaded = p.optBoolean("notLoaded", false),
                 noApi = p.optBoolean("noApi", false),
+                // (v2.1.26 Fix 7 UI) Engine row JSON now carries the last
+                // load state (providerRowJson, ZaynEngine.kt:1812-1813).
+                loadState = p.optString("loadState", "idle"),
+                loadError = if (p.isNull("loadError")) null else p.optString("loadError"),
             )
         }.filter { it.name.isNotBlank() }
     }
