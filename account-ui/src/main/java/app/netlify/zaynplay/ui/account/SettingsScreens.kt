@@ -19,10 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -71,12 +67,88 @@ private val LANGS = listOf(
 )
 
 /**
+ * (v2.1.27 Fix 3) One spec per Settings option list. The spec is
+ * the SINGLE source of truth for a row's key, title, options and
+ * labels: the parent-page row (PickRow/MultiRow) and its dedicated
+ * option page (OptionListPage) both read the same spec, so the two
+ * can never drift apart. `multi` = multi-select (JSONArray value,
+ * toggled per tap, page stays open); otherwise single-select
+ * (String value, tap saves, page stays open — the LanguagePage
+ * pattern). Navigation reuses the existing destination:
+ * SettingsPage("opt:<key>") — a plain string, so it round-trips
+ * through the process-death stack encode/decode with no changes to
+ * AccountModels / AccountViewModel / AccountUiHost, and
+ * onDestinationEntered already loadSettings()s every SettingsPage.
+ */
+private data class OptionSpec(
+    val key: String,
+    val title: String,
+    val options: List<String>,
+    val labels: List<String>? = null,
+    val multi: Boolean = false,
+)
+
+// Playback page (rPlay).
+private val OPT_MODE = OptionSpec("mode", "সার্ভার বাছাই", listOf("auto", "manual"), listOf("Auto — fastest server", "Manual — choose yourself"))
+private val OPT_RES = OptionSpec("res", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"))
+private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", LANGS)
+private val OPT_AUDIO2 = OptionSpec("audio2", "Second audio language", LANGS)
+private val OPT_AUDIO3 = OptionSpec("audio3", "Third audio language", listOf("none") + LANGS)
+private val OPT_TIMEOUT = OptionSpec("timeout", "সার্ভারের জন্য অপেক্ষা", listOf("Instant", "5s", "10s", "15s", "30s", "Unlimited"))
+private val OPT_REUSE_DUR = OptionSpec("reuseDur", "লিংক কতক্ষণ মনে রাখবে", listOf("1h", "6h", "24h", "7d"))
+private val OPT_SRC_PRIO = OptionSpec("srcPrio", "সোর্সের অগ্রাধিকার", listOf("quality", "speed"), listOf("Quality first", "Speed first"))
+private val OPT_EXT_APP = OptionSpec("extApp", "External player app", listOf("VLC", "MX Player", "JustPlayer"))
+private val OPT_TITLE_CHARS = OptionSpec("titleChars", "Title max length", listOf("30", "50", "80", "120", "0"))
+// Subtitles page (rSubs).
+private val OPT_SUB_LANG = OptionSpec("subLang", "Subtitle language", listOf("Off") + LANGS)
+private val OPT_SUB_FILTER = OptionSpec("subFilter", "Which subtitle languages", listOf("All") + LANGS)
+private val OPT_SUB_SIZE = OptionSpec("subSize", "Subtitle size", listOf("small", "medium", "large", "xlarge"))
+private val OPT_SUB_COLOR = OptionSpec("subColor", "Subtitle colour", listOf("সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"))
+private val OPT_SUB_STYLE = OptionSpec("subStyle", "Subtitle style", listOf("outline", "shadow", "raised", "depressed", "none"))
+private val OPT_SUB_POS_V = OptionSpec("subPosV", "Subtitle position (vertical)", listOf("top", "middle", "bottom"))
+private val OPT_SUB_POS_H = OptionSpec("subPosH", "Subtitle position (horizontal)", listOf("left", "center", "right"))
+// Cache page (rCache).
+private val OPT_BUFFER = OptionSpec("buffer", "Buffering", listOf("verylow", "low", "normal", "high", "veryhigh"))
+private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", listOf("100 MB", "250 MB", "500 MB", "1 GB"))
+// Look page (rLook).
+private val OPT_LAYOUT = OptionSpec("layout", "App layout", listOf("auto", "phone", "tablet", "tv"))
+private val OPT_POSTER_UI = OptionSpec("posterUI", "What posters show", listOf("রেটিং", "সাল"), multi = true)
+// Updates and Backup page (rUpd).
+private val OPT_BACKUP_FREQ = OptionSpec("backupFreq", "Automatic backup", listOf("never", "daily", "weekly", "monthly"))
+private val OPT_BACKUP_FOLDER = OptionSpec("backupFolder", "Backup folder", listOf("/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"))
+// General page (rGen).
+private val OPT_DL_QUALITY = OptionSpec("dlQuality", "Download quality", listOf("Auto", "4K", "2K", "1080p", "720p", "480p"))
+private val OPT_DNS = OptionSpec("dns", "Secure DNS", listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"))
+// Preferred Media page.
+private val OPT_MEDIA = OptionSpec(
+    "media", "Preferred Media",
+    listOf(
+        "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
+        "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
+        "AudioBook", "CustomMedia", "Audio", "Podcast", "Video",
+    ),
+    multi = true,
+)
+
+private val OPTION_SPEC_BY_KEY = listOf(
+    OPT_MODE, OPT_RES, OPT_AUDIO1, OPT_AUDIO2, OPT_AUDIO3, OPT_TIMEOUT,
+    OPT_REUSE_DUR, OPT_SRC_PRIO, OPT_EXT_APP, OPT_TITLE_CHARS,
+    OPT_SUB_LANG, OPT_SUB_FILTER, OPT_SUB_SIZE, OPT_SUB_COLOR,
+    OPT_SUB_STYLE, OPT_SUB_POS_V, OPT_SUB_POS_H,
+    OPT_BUFFER, OPT_BUF_DISK,
+    OPT_LAYOUT, OPT_POSTER_UI,
+    OPT_BACKUP_FREQ, OPT_BACKUP_FOLDER,
+    OPT_DL_QUALITY, OPT_DNS,
+    OPT_MEDIA,
+).associateBy { it.key }
+
+/**
  * (v2.1.25 Fix 3) Smoky Settings typography — ONE scale for the hub
  * and every sub-page. Each size belongs to exactly one role; the
  * hub's preview-#19 sizes are the anchors and do not change.
  *  Page title      20sp Bold (ExtraBold: hub profile name)
  *  Row label       16sp Medium (AccountRow title, slider label)
- *  Option label    15sp Regular, Bold when selected (dropdown rows,
+ *  Option label    15sp Regular, Bold when selected (option-page rows,
  *                  Disclaimer body, Backup/Restore intro)
  *  Row value       14sp Regular (PickRow current value, Cache sizes,
  *                  StatusText/ErrorText, dock item label)
@@ -98,8 +170,8 @@ private val LANGS = listOf(
  * 15/16sp filled/hollow circle text glyphs (too small to tell selected from
  * unselected). Selected: 24dp filled accent circle with a white
  * checkmark; unselected: 24dp clear hollow circle (2dp muted
- * ring). Smoky tokens only. Used by PickRow dropdown items and
- * LanguagePage rows.
+ * ring). Smoky tokens only. Used by every option-list row
+ * (OptionRow: LanguagePage + all Fix 3 option pages).
  */
 @Composable
 private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
@@ -115,132 +187,115 @@ private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
     }
 }
 
+/**
+ * (v2.1.27 Fix 2 + Fix 3) THE option-list row — the one place a
+ * title is ever paired with a SelectionIndicator. Every option
+ * page (LanguagePage + every OptionListPage) builds its rows
+ * through here, so the Fix 2 optical centring
+ * (AccountRow.opticalCenterTitle) and the selected-row highlight
+ * apply to all of them identically. `selected` drives both the
+ * indicator and the highlight; for multi-select specs it means
+ * "checked".
+ */
 @Composable
-private fun PickRow(
-    pal: AccountPalette, vm: AccountViewModel, key: String, title: String,
-    subtitle: String? = null, options: List<String>, labels: List<String>? = null,
-) {
-    val current = vm.settingString(key, options.firstOrNull() ?: "")
-    var expanded by remember { mutableStateOf(false) }
-    // (v2.1.26 Fix 4) REAL M3 DropdownMenu popup overlay anchored
-    // to the row — the old inline `if (expanded)` expanding panel
-    // is gone. (Fix 5) The value shows ONCE, as the trailing accent
-    // text + ▾; the subtitle is shown only when the caller passes
-    // one that adds real info (no caller does today — the old
-    // `subtitle ?: current` duplicated the value in muted grey
-    // under the title AND in orange as the trailing value).
-    Box {
-        AccountRow(pal, title, subtitle, onClick = { expanded = true }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(current, color = pal.accentText, fontSize = 14.sp)
-                Text(
-                    " ▾",
-                    color = pal.muted, fontSize = 14.sp,
-                )
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = pal.card,
-        ) {
-            options.forEachIndexed { i, opt ->
-                val label = labels?.getOrNull(i) ?: opt
-                val selected = opt == current
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SelectionIndicator(pal, selected)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                label,
-                                color = if (selected) pal.accentText else pal.text,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
-                    },
-                    onClick = {
-                        vm.setSetting(key, opt)
-                        expanded = false
-                    },
-                    // (Fix 1) Selected-row highlight: accent-tinted
-                    // background behind the selected option.
-                    modifier = Modifier.background(
-                        if (selected) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
-                    ),
-                )
-            }
+private fun OptionRow(pal: AccountPalette, label: String, selected: Boolean, onClick: () -> Unit) {
+    AccountRow(pal, label, onClick = onClick, highlight = selected, opticalCenterTitle = true) {
+        SelectionIndicator(pal, selected)
+    }
+}
+
+/**
+ * (v2.1.27 Fix 3) NO popups in Settings any more — the v2.1.26
+ * M3 DropdownMenu popup (Fix 4) is REVERSED by the owner's
+ * explicit decision. A PickRow is now a plain row that opens its
+ * dedicated option page (SettingsPage("opt:<key>")), exactly the
+ * LanguagePage pattern: full page, option list, SelectionIndicator
+ * + selected-row highlight, title at top. The row still shows the
+ * current value ONCE, as the trailing accent text + ▾ (v2.1.26
+ * Fix 5 — the value is never duplicated as a subtitle), and the ▾
+ * stays so users know the row opens. Save behaviour is identical:
+ * the option page calls vm.setSetting(key, opt) on tap.
+ */
+@Composable
+private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
+    val current = vm.settingString(spec.key, spec.options.firstOrNull() ?: "")
+    AccountRow(pal, spec.title, null, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(current, color = pal.accentText, fontSize = 14.sp)
+            Text(
+                " ▾",
+                color = pal.muted, fontSize = 14.sp,
+            )
         }
     }
 }
 
+/**
+ * (v2.1.27 Fix 3) Multi-select twin of PickRow: same no-popup
+ * rule, same dedicated option page. The row shows the joined
+ * selection ONCE, as the subtitle (too long for the trailing
+ * slot); the trailing is just ▾. The option page toggles the
+ * JSONArray per tap and stays open, so several options can be
+ * toggled in one visit — the old popup's stay-open behaviour,
+ * kept. Save behaviour is identical (vm.setSetting(key, JSONArray)).
+ */
 @Composable
-private fun MultiRow(
-    pal: AccountPalette, vm: AccountViewModel, key: String, title: String, options: List<String>,
-) {
+private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
     val current = try {
-        vm.uiState.value.settings?.optJSONArray(key)?.let { arr ->
+        vm.uiState.value.settings?.optJSONArray(spec.key)?.let { arr ->
             (0 until arr.length()).map { arr.optString(it, "") }
         } ?: emptyList()
     } catch (e: Exception) {
         emptyList()
     }
-    var expanded by remember { mutableStateOf(false) }
-    // (v2.1.26 Fix 4) REAL M3 DropdownMenu popup overlay anchored
-    // to the row — the old inline `if (expanded)` expanding panel
-    // is gone. (Fix 5) The value shows ONCE, as the subtitle
-    // (the joined list is too long for a trailing slot); the
-    // trailing is just ▾. (Fix 1) Checked options get the
-    // accent-tinted selected-row highlight + bold label.
-    Box {
-        AccountRow(pal, title, current.joinToString(", ").ifBlank { "—" }, onClick = { expanded = true }) {
-            Text(
-                "▾",
-                color = pal.muted, fontSize = 14.sp,
-            )
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = pal.card,
-        ) {
-            options.forEach { opt ->
-                val checked = current.contains(opt)
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = {
-                                    val next = if (current.contains(opt)) current - opt else current + opt
-                                    vm.setSetting(key, JSONArray(next))
-                                },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = pal.accent,
-                                    uncheckedColor = pal.muted,
-                                    checkmarkColor = Color.White,
-                                ),
-                            )
-                            Text(
-                                opt,
-                                color = if (checked) pal.accentText else pal.text,
-                                fontSize = 15.sp,
-                                fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        }
-                    },
-                    // Multi-select: the menu stays open so several
-                    // options can be toggled; dismiss via Back /
-                    // tapping outside.
-                    onClick = {
+    AccountRow(pal, spec.title, current.joinToString(", ").ifBlank { "—" }, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
+        Text(
+            "▾",
+            color = pal.muted, fontSize = 14.sp,
+        )
+    }
+}
+
+/**
+ * (v2.1.27 Fix 3) The dedicated option page for one OptionSpec —
+ * the LanguagePage pattern, reused for every PickRow/MultiRow.
+ * Title at top comes from SettingsPageScreen (spec.title); the
+ * list is the spec's options with the SelectionIndicator +
+ * selected-row highlight (OptionRow, incl. the Fix 2 optical
+ * centring). Single-select: tap saves via vm.setSetting and the
+ * page stays open (LanguagePage behaviour — Back returns to the
+ * parent page). Multi-select: tap toggles the option in the
+ * JSONArray, page stays open. Labels show where the spec defines
+ * them; the saved value is always the raw option string.
+ */
+@Composable
+private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
+    SmokySettingsCard(pal) {
+        Column {
+            if (spec.multi) {
+                val current = try {
+                    vm.uiState.value.settings?.optJSONArray(spec.key)?.let { arr ->
+                        (0 until arr.length()).map { arr.optString(it, "") }
+                    } ?: emptyList()
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                spec.options.forEach { opt ->
+                    val checked = current.contains(opt)
+                    OptionRow(pal, opt, checked) {
                         val next = if (current.contains(opt)) current - opt else current + opt
-                        vm.setSetting(key, JSONArray(next))
-                    },
-                    modifier = Modifier.background(
-                        if (checked) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
-                    ),
-                )
+                        vm.setSetting(spec.key, JSONArray(next))
+                    }
+                }
+            } else {
+                val current = vm.settingString(spec.key, spec.options.firstOrNull() ?: "")
+                spec.options.forEachIndexed { i, opt ->
+                    val label = spec.labels?.getOrNull(i) ?: opt
+                    val selected = opt == current
+                    OptionRow(pal, label, selected) {
+                        vm.setSetting(spec.key, opt)
+                    }
+                }
             }
         }
     }
@@ -309,13 +364,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // title, 11.5px subtitle, 44px icon + 2px amber underline, no
     // chevron) + 4 list rows as individual 16px-radius cards (12px
     // padding, 15px title, 12px subtitle, 19px chevron), footer
-    // 'Zayn Play • v2.1.23' (12px), floating 5-item dock. NO art
+    // 'Zayn Play • v2.1.27' (12px), floating 5-item dock. NO art
     // header, NO 'Settings' section title, NO Profile/Backup/Restore/
     // Downloads/Updater hub rows — none of those are in #19 (every one
     // of those destinations stays reachable: Profile via the profile
-    // card, Downloads via the dock, Backup/Restore/Updater via the
-    // 'Updates and Backup' page). Dark mode renders the preview's
-    // exact tokens; light mode keeps the standard light palette.
+    // card, Downloads via the dock, Backup/Restore via the
+    // 'Backup & Restore' page, Updater via the hub "Update" row).
+    // Dark mode renders the preview's exact tokens; light mode keeps
+    // the standard light palette.
     val dark = isSmokyDark()
     val tokens = if (dark) smokyDarkTokens() else null
     val spal = if (dark) smokyAccountPalette(tokens!!) else pal
@@ -341,7 +397,13 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val rows = listOf(
         HubMenu("Look", "Theme, poster size, UI features", "g-look", SmokyIconKind.EYE),
         HubMenu("Language", "App Language", "g-lang", SmokyIconKind.GLOBE),
-        HubMenu("Updates and Backup", "App updates, backup & restore", "g-upd", SmokyIconKind.DOWNLOADS),
+        // (v2.1.27 Fix 5a) "Update" goes DIRECTLY to the Updater
+        // screen (which has the "check your update" option) — no
+        // intermediate menu. "Backup & Restore" keeps the old
+        // g-upd page (now without the update-check row).
+        HubMenu("Update", "Check for updates, see what's new", "g-upd", SmokyIconKind.DOWNLOADS,
+            onClick = { vm.navigateTo(AccountDestination.Updater) }),
+        HubMenu("Backup & Restore", "Back up & restore your data", "g-upd", SmokyIconKind.DOWNLOADS),
         HubMenu("About", "About", "g-about", SmokyIconKind.INFO),
     )
     val q = query.trim()
@@ -495,7 +557,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.26",
+                    "Zayn Play • v2.1.27",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -539,13 +601,16 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "play-cache" -> "Cache"
         "g-look" -> "Look"
         "g-lang" -> "Language"
-        "g-upd" -> "Updates and Backup"
+        "g-upd" -> "Backup & Restore"
         "g-gen" -> "General"
         "g-media" -> "Preferred Media"
         "g-about" -> "About"
         "disclaimer" -> "Disclaimer"
         "logcat" -> "Log"
-        else -> "Settings"
+        // (v2.1.27 Fix 3) Option-list pages: title is the spec's
+        // title (the row's title). Unknown "opt:" keys fall through
+        // to "Settings" + the "Unknown page" body below.
+        else -> OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]?.title ?: "Settings"
     }
     // (v2.1.22) Smoky Noir for every Settings sub-page.
     // (v2.1.23 Fix 16) The app is always dark — no light mode exists
@@ -566,7 +631,12 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-about" -> AboutPage(fpal, vm)
             "disclaimer" -> DisclaimerPage(fpal)
             "logcat" -> LogcatPage(fpal, vm)
-            else -> Text("Unknown page", color = fpal.text, modifier = Modifier.padding(16.dp))
+            else -> {
+                // (v2.1.27 Fix 3) Option-list pages render here.
+                val spec = OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]
+                if (page.startsWith("opt:") && spec != null) OptionListPage(fpal, vm, spec)
+                else Text("Unknown page", color = fpal.text, modifier = Modifier.padding(16.dp))
+            }
         }
     }
 }
@@ -577,16 +647,16 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
         Column {
             // rPlay (HTML:12868-12894). `player` is UI-removed v1.0.23
             // (audit R-7) — deliberately not offered here.
-            PickRow(pal, vm, "mode", "সার্ভার বাছাই", options = listOf("auto", "manual"), labels = listOf("Auto — fastest server", "Manual — choose yourself"))
-            PickRow(pal, vm, "res", "ভিডিওর মান", options = listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"))
-            PickRow(pal, vm, "audio1", "First audio language", options = LANGS)
-            PickRow(pal, vm, "audio2", "Second audio language", options = LANGS)
-            PickRow(pal, vm, "audio3", "Third audio language", options = listOf("none") + LANGS)
-            PickRow(pal, vm, "timeout", "সার্ভারের জন্য অপেক্ষা", options = listOf("Instant", "5s", "10s", "15s", "30s", "Unlimited"))
-            PickRow(pal, vm, "reuseDur", "লিংক কতক্ষণ মনে রাখবে", options = listOf("1h", "6h", "24h", "7d"))
-            PickRow(pal, vm, "srcPrio", "সোর্সের অগ্রাধিকার", options = listOf("quality", "speed"), labels = listOf("Quality first", "Speed first"))
-            PickRow(pal, vm, "extApp", "External player app", options = listOf("VLC", "MX Player", "JustPlayer"))
-            PickRow(pal, vm, "titleChars", "Title max length", options = listOf("30", "50", "80", "120", "0"))
+            PickRow(pal, vm, OPT_MODE)
+            PickRow(pal, vm, OPT_RES)
+            PickRow(pal, vm, OPT_AUDIO1)
+            PickRow(pal, vm, OPT_AUDIO2)
+            PickRow(pal, vm, OPT_AUDIO3)
+            PickRow(pal, vm, OPT_TIMEOUT)
+            PickRow(pal, vm, OPT_REUSE_DUR)
+            PickRow(pal, vm, OPT_SRC_PRIO)
+            PickRow(pal, vm, OPT_EXT_APP)
+            PickRow(pal, vm, OPT_TITLE_CHARS)
             AccountToggleRow(pal, "Show info", null, vm.settingBool("showInfo", true)) { vm.setSetting("showInfo", it) }
             AccountToggleRow(pal, "Resume playback", null, vm.settingBool("resume", true)) { vm.setSetting("resume", it) }
             AccountToggleRow(pal, "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
@@ -602,13 +672,13 @@ private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
     // rSubs (HTML:12895-12906) + the EngineStore subtitle keys.
     SmokySettingsCard(pal) {
         Column {
-            PickRow(pal, vm, "subLang", "Subtitle language", options = listOf("Off") + LANGS)
-            PickRow(pal, vm, "subFilter", "Which subtitle languages", options = listOf("All") + LANGS)
-            PickRow(pal, vm, "subSize", "Subtitle size", options = listOf("small", "medium", "large", "xlarge"))
-            PickRow(pal, vm, "subColor", "Subtitle colour", options = listOf("সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"))
-            PickRow(pal, vm, "subStyle", "Subtitle style", options = listOf("outline", "shadow", "raised", "depressed", "none"))
-            PickRow(pal, vm, "subPosV", "Subtitle position (vertical)", options = listOf("top", "middle", "bottom"))
-            PickRow(pal, vm, "subPosH", "Subtitle position (horizontal)", options = listOf("left", "center", "right"))
+            PickRow(pal, vm, OPT_SUB_LANG)
+            PickRow(pal, vm, OPT_SUB_FILTER)
+            PickRow(pal, vm, OPT_SUB_SIZE)
+            PickRow(pal, vm, OPT_SUB_COLOR)
+            PickRow(pal, vm, OPT_SUB_STYLE)
+            PickRow(pal, vm, OPT_SUB_POS_V)
+            PickRow(pal, vm, OPT_SUB_POS_H)
         }
     }
 }
@@ -662,8 +732,8 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
     LaunchedEffect(Unit) { vm.loadCacheInfo() }
     SmokySettingsCard(pal) {
         Column {
-            PickRow(pal, vm, "buffer", "Buffering", options = listOf("verylow", "low", "normal", "high", "veryhigh"))
-            PickRow(pal, vm, "bufDisk", "Disk buffer size", options = listOf("100 MB", "250 MB", "500 MB", "1 GB"))
+            PickRow(pal, vm, OPT_BUFFER)
+            PickRow(pal, vm, OPT_BUF_DISK)
             AccountRow(pal, "Clear cache", onClick = { vm.clearCache() })
             if (info != null) {
                 Spacer(Modifier.height(8.dp))
@@ -691,9 +761,9 @@ private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     // #e8261c. The rest of the Look page stays exactly as it was.
     SmokySettingsCard(pal) {
         Column {
-            PickRow(pal, vm, "layout", "App layout", options = listOf("auto", "phone", "tablet", "tv"))
+            PickRow(pal, vm, OPT_LAYOUT)
             AccountToggleRow(pal, "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
-            MultiRow(pal, vm, "posterUI", "What posters show", listOf("রেটিং", "সাল"))
+            MultiRow(pal, vm, OPT_POSTER_UI)
             AccountToggleRow(pal, "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
             AccountToggleRow(pal, "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
         }
@@ -725,9 +795,9 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
                 // (v2.1.26 Fix 1) 24dp filled-circle + checkmark
                 // indicator (was a 16sp circle text glyph) plus
                 // the selected-row highlight (accent tint + bold).
-                AccountRow(pal, lang, onClick = { vm.setSetting("appLang", english) }, highlight = selected) {
-                    SelectionIndicator(pal, selected)
-                }
+                // (v2.1.27 Fix 2) OptionRow: the title is optically
+                // centred against the indicator (see AccountRow).
+                OptionRow(pal, lang, selected) { vm.setSetting("appLang", english) }
             }
         }
     }
@@ -740,7 +810,9 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     val profile = vm.uiState.value.profile
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Check for updates", "See if a new version is available", onClick = { vm.navigateTo(AccountDestination.Updater) })
+            // (v2.1.27 Fix 5a) No "Check for updates" row here any
+            // more — the hub "Update" row goes directly to the
+            // Updater screen. This page is backup & restore only.
             AccountToggleRow(pal, "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
             AccountToggleRow(pal, "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
             AccountRow(pal, "Back up now", "Save a backup file to Downloads", onClick = { vm.navigateTo(AccountDestination.Backup) })
@@ -752,9 +824,9 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             if (!backup.lastSyncError.isNullOrBlank()) {
                 Text("Last sync error: ${backup.lastSyncError}", color = pal.danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
             }
-            PickRow(pal, vm, "backupFreq", "Automatic backup", options = listOf("never", "daily", "weekly", "monthly"))
+            PickRow(pal, vm, OPT_BACKUP_FREQ)
             AccountRow(pal, "Restore from backup", onClick = { vm.navigateTo(AccountDestination.Restore) })
-            PickRow(pal, vm, "backupFolder", "Backup folder", options = listOf("/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"))
+            PickRow(pal, vm, OPT_BACKUP_FOLDER)
             AccountRow(pal, "App log", onClick = { vm.navigateTo(AccountDestination.SettingsPage("logcat")) })
         }
     }
@@ -765,10 +837,10 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     // rGen (HTML:13581-13591).
     SmokySettingsCard(pal) {
         Column {
-            PickRow(pal, vm, "dlQuality", "Download quality", options = listOf("Auto", "4K", "2K", "1080p", "720p", "480p"))
+            PickRow(pal, vm, OPT_DL_QUALITY)
             AccountToggleRow(pal, "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
             AccountRow(pal, "Battery settings", "Open system battery settings", onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) })
-            PickRow(pal, vm, "dns", "Secure DNS", options = listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"))
+            PickRow(pal, vm, OPT_DNS)
         }
     }
 }
@@ -786,14 +858,7 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
                 color = pal.muted, fontSize = 13.sp,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-            MultiRow(
-                pal, vm, "media", "Preferred Media",
-                listOf(
-                    "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
-                    "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
-                    "AudioBook", "CustomMedia", "Audio", "Podcast", "Video",
-                ),
-            )
+            MultiRow(pal, vm, OPT_MEDIA)
         }
     }
 }
@@ -804,7 +869,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.26 (2126)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.27 (2127)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
