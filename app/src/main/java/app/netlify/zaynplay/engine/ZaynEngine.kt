@@ -862,6 +862,13 @@ class ZaynEngine(
                 // native cancellation). Single-flight lives in
                 // repoProviders itself.
                 "repoProviders" -> withTimeout(120_000) { repoProviders(params.optString("repoId", "")) }
+                // (v2.1.25 Fix 2) Local-first provider list: ON
+                // providers from the disk snapshot + live Room state,
+                // no network. Home calls this first at cold start so
+                // tabs paint without waiting on a manifest fetch; the
+                // network repoProviders refresh follows in the
+                // background. Pure local reads — no timeout needed.
+                "providersLocal" -> ok(providersLocal(params.optBoolean("nsfw", false)))
                 "providerSetOn" -> withTimeout(120_000) {
                     providerSetOn(
                         params.optString("repoId", ""),
@@ -1184,7 +1191,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.24")
+        .put("version", "2.1.25")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -1308,7 +1315,15 @@ class ZaynEngine(
             EngineLogger.log("bridge", "repoRemove threw")
             return err("unknown", "Could not remove that repository")
         } finally {
-            if (removed) store.clearRepoState(canonicalId)
+            if (removed) {
+                store.clearRepoState(canonicalId)
+                // (v2.1.25 Fix 2) Drop this repo's last-good provider
+                // snapshot with it, so providersLocal never serves
+                // tabs for a removed repo (the arm only iterates
+                // installed repos anyway — this is hygiene, not load-
+                // bearing).
+                try { EngineApp.removeKey("providersSnapshot", canonicalId) } catch (e: Exception) { }
+            }
         }
         EngineLogger.log("bridge", "repoRemove removed ${repo.name}")
         return ok(JSONObject().put("repoId", canonicalId))
@@ -1519,18 +1534,171 @@ class ZaynEngine(
         // "network_error": network / HTTP / parse failures get distinct
         // codes, so the UI never silently shows an empty provider list.
         return when (val result = RepositoryManager.getRepoPluginsResult(repo)) {
-            is RepoPluginsResult.Ok -> ok(
-                JSONObject()
-                    .put("repoId", repoId)
-                    .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
-                    .put("providers", providerEntries(repo, result.wrappers))
-            )
+            is RepoPluginsResult.Ok -> {
+                val providers = providerEntries(repo, result.wrappers)
+                // (v2.1.25 Fix 2) Persist the last-good provider rows
+                // for this repo (disk, SharedPreferences key
+                // "providersSnapshot/<repoId>"): the next cold start
+                // serves Home tabs from this snapshot via the
+                // providersLocal arm instead of waiting on a network
+                // manifest fetch. Best-effort — a failed write must
+                // never fail the reply. The snapshot's `on` is never
+                // trusted at read time: providersLocal re-joins every
+                // row with the live Room ON state, so a toggle takes
+                // effect even before the next successful fetch.
+                try {
+                    EngineApp.setKey("providersSnapshot", repoId, providers.toString())
+                } catch (e: Exception) {
+                }
+                ok(
+                    JSONObject()
+                        .put("repoId", repoId)
+                        .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
+                        .put("providers", providers)
+                )
+            }
             is RepoPluginsResult.Err -> when (result.kind) {
                 RepoLoadError.NETWORK -> err("network_error", "Could not reach the repository")
                 RepoLoadError.HTTP -> err("http_error", "The repository returned an error")
                 RepoLoadError.PARSE -> err("repo_parse_error", "Could not read that repository")
             }
         }
+    }
+
+    /**
+     * (v2.1.25 Fix 2) Local-first ON-provider list for Home tabs.
+     * Pure local state, no network anywhere on this path:
+     *  - repos come from the stored repo list (disk, SharedPreferences);
+     *  - provider metadata (name, internalName, lang, mainUrl, types)
+     *    comes from the last-good snapshot written by
+     *    repoProvidersLocked on every successful manifest fetch;
+     *  - ON / autoOff / health are re-read LIVE from the Room rows,
+     *    so a toggle (or a repo removal) takes effect immediately,
+     *    even before the next successful fetch — the snapshot's own
+     *    `on` field is never trusted.
+     * An ON pair with no snapshot row (turned ON from a stored .cs3
+     * while the manifest never fetched) still gets a degraded row —
+     * name + parent, empty lang/mainUrl — so its tab appears instead
+     * of vanishing until the next fetch. NSFW-only providers stay
+     * hidden while NSFW is off (types from the snapshot; a degraded
+     * row has no types to judge by and is shown — its feed is
+     * ungated the same way, so no new content is exposed).
+     * Row shape matches repoProviders (plus repoId/parent), so the
+     * caller parses it with the same code. Order matches
+     * fetchProviders: stored providerOrder first, then A–Z.
+     */
+    private fun providersLocal(nsfw: Boolean): JSONObject {
+        val out = JSONArray()
+        // Live ON pairs, keyed "repoId|name" (Room, disk).
+        val onPairs = store.providerOnPairs()
+        val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
+        val seen = mutableSetOf<String>()
+        for (repo in RepositoryManager.getRepositories()) {
+            val rid = repoId(repo.url)
+            // Last-good snapshot for this repo (or none on first launch).
+            val snapshotRows: List<JSONObject> = try {
+                val raw = EngineApp.getKey<String>("providersSnapshot", rid)
+                if (raw.isNullOrBlank()) emptyList()
+                else {
+                    val arr = JSONArray(raw)
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            for (row in snapshotRows) {
+                val name = row.optString("name", "")
+                if (name.isBlank()) continue
+                val key = "$rid|$name"
+                if (key !in onKeys) continue
+                if (!seen.add(key)) continue
+                if (store.isProviderAutoOff(rid, name)) continue
+                if (pluginHasNoApiByInternalName(repo, row.optString("internalName", ""))) continue
+                val types = (0 until (row.optJSONArray("types")?.length() ?: 0)).map { k ->
+                    row.optJSONArray("types")!!.optString(k, "")
+                }
+                // NSFW-only providers stay hidden while NSFW is off (HomeViewModel rule).
+                if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
+                out.put(localProviderRow(repo, row, name))
+            }
+            // Degraded rows for ON pairs the snapshot never saw.
+            for ((pairRepoId, pairName) in onPairs) {
+                if (pairRepoId != rid) continue
+                val key = "$rid|$pairName"
+                if (key in seen) continue
+                if (store.isProviderAutoOff(rid, pairName)) continue
+                // noApi from the stored .cs3 when it can be found
+                // (name-tolerant, same matcher the toggle uses); an
+                // unresolvable name is shown, never hidden — the
+                // background refresh corrects it.
+                val local = localPluginData(repo, pairName)
+                val noApi = local?.let { (data, apis) ->
+                    apis.isEmpty() && PluginManager.plugins.containsKey(data.filePath)
+                } ?: false
+                if (noApi) continue
+                seen.add(key)
+                out.put(
+                    JSONObject()
+                        .put("key", key)
+                        .put("repoId", rid)
+                        .put("name", pairName)
+                        .put("parent", repo.name)
+                        .put("internalName", JSONObject.NULL)
+                        .put("pluginName", JSONObject.NULL)
+                        .put("lang", JSONObject.NULL)
+                        .put("mainUrl", JSONObject.NULL)
+                        .put("types", JSONArray())
+                        .put("on", true)
+                        .put("autoOff", false)
+                        .put("health", store.providerHealth(rid, pairName) ?: JSONObject.NULL)
+                        .put("notLoaded", true)
+                        .put("noApi", false)
+                )
+            }
+        }
+        // Same order as fetchProviders: stored providerOrder, then A–Z.
+        val order = try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
+        val rows = (0 until out.length()).map { out.optJSONObject(it) }
+        val sorted = rows.sortedWith(
+            compareBy<JSONObject> { order.indexOf(it.optString("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+                .thenBy { it.optString("name", "").lowercase() },
+        )
+        val arr = JSONArray()
+        for (r in sorted) arr.put(r)
+        return JSONObject().put("providers", arr)
+    }
+
+    /** One local-arm row: snapshot metadata + live Room state. */
+    private fun localProviderRow(repo: RepositoryData, snapshotRow: JSONObject, name: String): JSONObject {
+        val rid = repoId(repo.url)
+        val row = store.providerRowSnapshot(rid, name)
+        return JSONObject()
+            .put("key", "$rid|$name")
+            .put("repoId", rid)
+            .put("name", name)
+            .put("parent", repo.name)
+            .put("internalName", snapshotRow.optString("internalName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("pluginName", snapshotRow.optString("pluginName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("lang", snapshotRow.optString("lang", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("mainUrl", snapshotRow.optString("mainUrl", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("types", snapshotRow.optJSONArray("types") ?: JSONArray())
+            .put("on", true)
+            .put("autoOff", row?.autoOff ?: false)
+            .put("health", row?.health ?: JSONObject.NULL)
+            .put("notLoaded", snapshotRow.optBoolean("notLoaded", true))
+            .put("noApi", false)
+    }
+
+    /** Live noApi check from a stored internalName (local arm): true
+     * only when the plugin is loaded in-memory right now yet
+     * registers no MainAPI — a Plugin-only plugin. A stored-but-
+     * not-loaded plugin is NOT noApi (mirrors pluginHasNoApi, which
+     * needs a SitePlugin; this takes the internalName directly). */
+    private fun pluginHasNoApiByInternalName(repo: RepositoryData, internalName: String): Boolean {
+        if (internalName.isBlank()) return false
+        val data = storedPluginData(repo, internalName) ?: return false
+        if (APIHolder.allProviders.any { it.sourcePlugin == data.filePath }) return false
+        return PluginManager.plugins.containsKey(data.filePath)
     }
 
     /**
@@ -2953,7 +3121,12 @@ class ZaynEngine(
         // (repo-fix-2 §4) Repo-scoped: resolveApi with a repoId refuses
         // to fall back to another repo's same-named provider, so a
         // miss here is provider_not_found, never a wrong repo's feed.
+        // (v2.1.25 Fix 7) Same on-demand load as the global search
+        // (Fix 6b): a feed that arrives before the boot plugin load
+        // finished must load the provider's stored .cs3 and try again
+        // instead of failing the feed.
         val api = resolveApi(providerName, null, repoId)
+            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
             ?: run {
                 EngineLogger.log("bridge", "homeFeed provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()}")
                 return err("provider_not_found", "Provider not found")
@@ -3032,7 +3205,9 @@ class ZaynEngine(
         fun hfMs() = System.currentTimeMillis() - hfT0
         EngineLogger.log("bridge", "homeFeedSection start provider=$providerName repo=${repoId ?: "-"} page=$page sectionIndex=$sectionIndex")
         // (repo-fix-2 §4) Repo-scoped, like homeFeed.
+        // (v2.1.25 Fix 7) On-demand load first — see homeFeed.
         val api = resolveApi(providerName, null, repoId)
+            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
             ?: run {
                 EngineLogger.log("bridge", "homeFeedSection provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} sectionIndex=$sectionIndex")
                 return err("provider_not_found", "Provider not found")
@@ -3099,9 +3274,13 @@ class ZaynEngine(
     // any per-section call. sectionCount <= 1 means "use the whole-feed
     // path" (Disney rule) — JS never routes a single-section provider
     // through homeFeedSection.
-    private fun homeFeedSections(repoId: String?, providerName: String): JSONObject {
+    private suspend fun homeFeedSections(repoId: String?, providerName: String): JSONObject {
         // (repo-fix-2 §4) Repo-scoped, like homeFeed.
+        // (v2.1.25 Fix 7) On-demand load first — see homeFeed (this
+        // became suspend for it; its only caller is the suspend
+        // call() dispatch).
         val api = resolveApi(providerName, null, repoId)
+            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
             ?: return err("provider_not_found", "Provider not found")
         val arr = JSONArray()
         api.mainPage.forEachIndexed { index, data ->
@@ -3189,7 +3368,18 @@ class ZaynEngine(
                                 // (v1.0.20 P21-B2) Per-provider fan-out ms.
                                 val provT0 = System.currentTimeMillis()
                                 fun provMs() = System.currentTimeMillis() - provT0
+                                // (v2.1.25 Fix 6b) resolveApi only sees
+                                // LOADED plugins: a search that arrives
+                                // before the boot plugin load finished
+                                // (or after one plugin failed at boot)
+                                // used to report the provider
+                                // "unresolved" and contribute nothing.
+                                // Load its stored .cs3 on demand first
+                                // (disk only, bounded 30 s), then
+                                // re-resolve — in parallel with the
+                                // other providers under the Semaphore(8).
                                 val api = resolveApi(name, null, repoId)
+                                    ?: if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null
                                     ?: run {
                                         EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=unresolved")
                                         return@async Triple(name, null, "unresolved")
@@ -6242,6 +6432,81 @@ class ZaynEngine(
 
     private fun normaliseName(s: String): String =
         s.lowercase().replace(Regex("[\\s+\\-.]"), "")
+
+    /**
+     * (v2.1.25 Fix 6b / Fix 7) Load one ON provider's stored .cs3 when
+     * resolveApi cannot see it yet, so a global search (or a Home
+     * feed) that arrives before the boot plugin load finished — or
+     * after one plugin failed at boot — still reaches that provider
+     * instead of reporting it unresolved / not-found. Disk first, no
+     * download, no network unless step (3) needs it:
+     * (1) the toggle's own matcher (internalName, or a loaded API
+     *     name) finds the stored .cs3;
+     * (2) a multi-API plugin, not loaded: the API name is not its
+     *     internalName ("Netflix" vs "Netmirror"), so (1) cannot find
+     *     it — the last-known API names remembered while it was loaded
+     *     (providerApiNames, disk) map the API name back to its
+     *     internalName;
+     * (3) never loaded (no remembered names): resolve via the
+     *     manifest (bounded 30 s inside findWrapper, last-good
+     *     fallback) and load the stored .cs3 it names.
+     * The v2.1.23 Fix-20 name-tolerant matching is untouched — this
+     * only loads what those matchers find. Bounded at 30 s per
+     * provider (load() itself is bounded the same inside loadPlugin);
+     * false means "nothing stored to load" or "the load failed" — the
+     * caller reports unresolved / not-found, never hangs. Cancellation
+     * propagates: a withTimeout kill of the enclosing search/feed must
+     * stay a timeout, not a silent unresolved. Callers re-resolve
+     * after a true return.
+     */
+    private suspend fun ensureProviderPluginLoaded(repoId: String?, providerName: String): Boolean {
+        if (repoId.isNullOrBlank()) return false
+        val repo = findRepo(repoId) ?: return false
+        val local = localPluginData(repo, providerName)
+        if (local != null) {
+            if (local.second.isNotEmpty()) return true
+            return loadStoredPlugin(local.first)
+        }
+        storedPluginDataForApiName(repo, providerName)?.let { return loadStoredPlugin(it) }
+        val wrapper = try {
+            findWrapper(repo, providerName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        val data = storedPluginData(repo, wrapper.plugin.internalName) ?: return false
+        return loadStoredPlugin(data)
+    }
+
+    /** Bounded disk load of one stored .cs3 (see ensureProviderPluginLoaded). */
+    private suspend fun loadStoredPlugin(data: PluginData): Boolean {
+        return try {
+            withTimeoutOrNull(30_000) {
+                PluginManager.loadStoredPluginIfNeeded(activity, data)
+            } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Stored .cs3 for one repo whose remembered MainAPI names include
+     * [providerName] (normalised match, Fix-20 rule). The manifest /
+     * last-good wrappers carry no per-API names, so this persisted map
+     * is the only disk source for the API-name → internalName mapping
+     * of an unloaded multi-API plugin. */
+    private fun storedPluginDataForApiName(repo: RepositoryData, providerName: String): PluginData? {
+        val rid = repoId(repo.url)
+        val folder = PluginManager.getPluginSanitizedFileName(repo.url)
+        val want = normaliseName(providerName)
+        return PluginManager.getPluginsOnline()
+            .filter { it.filePath.contains("/$folder/") }
+            .firstOrNull { data ->
+                store.providerApiNames(rid, data.internalName).any { normaliseName(it) == want }
+            }
+    }
 
     private fun stripProviderSuffix(s: String): String =
         if (s.endsWith("provider", ignoreCase = true)) s.dropLast("provider".length) else s
