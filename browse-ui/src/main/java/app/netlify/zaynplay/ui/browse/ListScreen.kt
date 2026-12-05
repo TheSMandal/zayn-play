@@ -81,6 +81,10 @@ fun ListScreen(
                             showTitle = state.bottomTitles, isTv = isTv,
                             onClick = { viewModel.navigateTo(BrowseDestination.Details(item)) },
                             onLongClick = { lpItem = item },
+                            // (v2.1.27 Fix 6) "What posters show" + "Title max length".
+                            showYear = state.posterShowYear,
+                            showRating = state.posterShowRating,
+                            titleMaxChars = state.titleMaxChars,
                         )
                     }
                     if (list.items.isEmpty() && !list.loading) {
