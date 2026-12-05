@@ -326,30 +326,38 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
 @Composable
 fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val backup = vm.uiState.value.backup
-    SettingsScaffold(pal, vm, "Backup", onBack) {
-        AccountCard(pal) {
+    // (v2.1.25 full-app audit) Smoky palette + mesh + dock, like every
+    // other Settings page (same derivation as DownloadsScreen): before,
+    // this screen used the raw host palette — pure-black bg/card and the
+    // GREEN #22B05A primary button in dark mode. Fonts unchanged
+    // (15sp body / 14sp / 13sp muted match the Settings scale).
+    val dark = isSmokyDark()
+    val tokens = if (dark) smokyDarkTokens() else null
+    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
+    SettingsScaffold(spal, vm, "Backup", onBack, smoky = true) {
+        AccountCard(spal) {
             Column {
                 Text(
                     "Back up your settings, library, progress and downloads list to a file in Downloads. " +
                         "Your sign-in token is never exported (audit §6.1) — sign in again after a restore on a fresh install.",
-                    color = pal.text, fontSize = 15.sp,
+                    color = spal.text, fontSize = 15.sp,
                 )
                 Spacer(Modifier.height(16.dp))
-                AccountPrimaryButton(pal, if (backup.busy) "Backing up…" else "Back up now", enabled = !backup.busy) {
+                AccountPrimaryButton(spal, if (backup.busy) "Backing up…" else "Back up now", enabled = !backup.busy) {
                     vm.manualBackup()
                 }
                 if (!backup.lastFile.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text("Saved: ${backup.lastFile}", color = pal.text, fontSize = 14.sp)
-                    if (!backup.lastPath.isNullOrBlank()) Text(backup.lastPath!!, color = pal.muted, fontSize = 13.sp)
-                    Text("${AccountStrings.formatBytes(backup.lastBytes)}", color = pal.muted, fontSize = 13.sp)
+                    Text("Saved: ${backup.lastFile}", color = spal.text, fontSize = 14.sp)
+                    if (!backup.lastPath.isNullOrBlank()) Text(backup.lastPath!!, color = spal.muted, fontSize = 13.sp)
+                    Text("${AccountStrings.formatBytes(backup.lastBytes)}", color = spal.muted, fontSize = 13.sp)
                 }
-                ErrorText(pal, backup.error)
+                ErrorText(spal, backup.error)
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Automatic backup: ${vm.settingString("backupFreq", "weekly")} → ${vm.settingString("backupFolder", "/Zayn Play/Backup")}. " +
                         "Change it in Settings → Update & Backup. The latest 4 backup files are kept.",
-                    color = pal.muted, fontSize = 13.sp,
+                    color = spal.muted, fontSize = 13.sp,
                 )
             }
         }
@@ -359,24 +367,31 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
 @Composable
 fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val backup = vm.uiState.value.backup
-    SettingsScaffold(pal, vm, "Restore", onBack) {
-        AccountCard(pal) {
+    // (v2.1.25 full-app audit) Smoky palette + mesh + dock — see
+    // BackupScreen: raw `pal` was pure-black bg/card + GREEN primary
+    // button in dark mode. Fonts unchanged (15sp body / 14sp match
+    // the Settings scale).
+    val dark = isSmokyDark()
+    val tokens = if (dark) smokyDarkTokens() else null
+    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
+    SettingsScaffold(spal, vm, "Restore", onBack, smoky = true) {
+        AccountCard(spal) {
             Column {
                 Text(
                     "Restore merges a backup file into this device (newest updatedAt wins; " +
                         "unknown keys are skipped and counted). Nothing on the device is lost. " +
                         "Note: a file restore overwrites a manual profile photo (audit U-17, preserved as-is).",
-                    color = pal.text, fontSize = 15.sp,
+                    color = spal.text, fontSize = 15.sp,
                 )
                 Spacer(Modifier.height(16.dp))
-                AccountPrimaryButton(pal, if (backup.busy) "Restoring…" else "Choose backup file", enabled = !backup.busy) {
+                AccountPrimaryButton(spal, if (backup.busy) "Restoring…" else "Choose backup file", enabled = !backup.busy) {
                     vm.onNavigate(AccountNav.PickRestoreFile)
                 }
                 if (!backup.restoreResult.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text(backup.restoreResult!!, color = pal.green, fontSize = 14.sp)
+                    Text(backup.restoreResult!!, color = spal.green, fontSize = 14.sp)
                 }
-                ErrorText(pal, backup.error)
+                ErrorText(spal, backup.error)
             }
         }
     }
@@ -385,6 +400,13 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
 @Composable
 fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val update = vm.uiState.value.update
+    // (v2.1.25 full-app audit) Smoky palette + mesh + dock — see
+    // BackupScreen: raw `pal` was pure-black bg/card + GREEN primary
+    // button in dark mode. Fonts unchanged (16sp Bold title / 18sp
+    // Bold accent headline / 13sp muted / 12sp note match the scale).
+    val dark = isSmokyDark()
+    val tokens = if (dark) smokyDarkTokens() else null
+    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
     val record = update.record
     // (audit W9-U-D) Installed version, read live from PackageManager —
     // never a hardcoded literal (the old "v2.1.18 (versionCode 2118)"
@@ -417,30 +439,30 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
             "Zayn Play"
         }
     }
-    SettingsScaffold(pal, vm, "Updater", onBack) {
-        AccountCard(pal) {
+    SettingsScaffold(spal, vm, "Updater", onBack, smoky = true) {
+        AccountCard(spal) {
             Column {
-                Text(installedVersionLine, color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(installedVersionLine, color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Installed versionCode: ${update.installedVersionCode}",
-                    color = pal.muted, fontSize = 13.sp,
+                    color = spal.muted, fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(12.dp))
                 if (record != null && record.updateAvailable) {
                     Text(
                         "নতুন আপডেট এসেছে — v${record.version}",
-                        color = pal.accentText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                        color = spal.accentText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text("Asset: ${record.assetName}", color = pal.muted, fontSize = 13.sp)
-                    if (record.size > 0) Text("Size: ${AccountStrings.formatBytes(record.size)}", color = pal.muted, fontSize = 13.sp)
+                    Text("Asset: ${record.assetName}", color = spal.muted, fontSize = 13.sp)
+                    if (record.size > 0) Text("Size: ${AccountStrings.formatBytes(record.size)}", color = spal.muted, fontSize = 13.sp)
                     if (record.changelog.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(record.changelog.take(500), color = pal.text, fontSize = 13.sp)
+                        Text(record.changelog.take(500), color = spal.text, fontSize = 13.sp)
                     }
                     Spacer(Modifier.height(16.dp))
-                    AccountPrimaryButton(pal, if (update.downloading) "Downloading…" else "আপডেট বসান", enabled = !update.downloading && !update.installing) {
+                    AccountPrimaryButton(spal, if (update.downloading) "Downloading…" else "আপডেট বসান", enabled = !update.downloading && !update.installing) {
                         vm.downloadUpdate()
                     }
                     Spacer(Modifier.height(10.dp))
@@ -462,28 +484,32 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             shape = RoundedCornerShape(12.dp),
                         ) { Text("আবার বসান (Reinstall)", fontSize = 15.sp) }
                     } else {
-                        AccountSecondaryButton(pal, "আবার বসান (Reinstall)") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, "আবার বসান (Reinstall)") { vm.installUpdate() }
                     }
                 } else {
-                    StatusText(pal, update.statusText ?: "Tap below to check for updates.")
+                    // (v2.1.25 Fix 5-ext) The check auto-runs on open,
+                    // so while it runs the status says so instead of
+                    // "Tap below to check for updates." The button
+                    // stays as a manual re-check.
+                    StatusText(spal, update.statusText ?: if (update.checking) "আপডেট দেখা হচ্ছে…" else "Tap below to check for updates.")
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(pal, if (update.checking) "আপডেট দেখা হচ্ছে…" else "Check for updates", enabled = !update.checking) {
+                    AccountPrimaryButton(spal, if (update.checking) "আপডেট দেখা হচ্ছে…" else "Check for updates", enabled = !update.checking) {
                         vm.checkUpdate(manual = true)
                     }
                     if (update.downloaded) {
                         Spacer(Modifier.height(10.dp))
-                        AccountSecondaryButton(pal, "Install downloaded update") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, "Install downloaded update") { vm.installUpdate() }
                     }
                 }
-                ErrorText(pal, update.error)
+                ErrorText(spal, update.error)
                 if (!update.statusText.isNullOrBlank() && (record == null || !record.updateAvailable)) {
-                    StatusText(pal, update.statusText)
+                    StatusText(spal, update.statusText)
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Updates are verified before installing (size, SHA-256, package, versionCode and the app's own signing certificate — ZaynUpdater.verifyApk). " +
                         "The installer never fires on bad bytes.",
-                    color = pal.muted, fontSize = 12.sp,
+                    color = spal.muted, fontSize = 12.sp,
                 )
             }
         }
