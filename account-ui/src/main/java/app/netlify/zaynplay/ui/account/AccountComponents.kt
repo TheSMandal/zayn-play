@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -127,6 +128,13 @@ fun AccountCard(pal: AccountPalette, modifier: Modifier = Modifier, content: @Co
     ) { content() }
 }
 
+/** (v2.1.27 Fix 2) Optical-centring nudge for option-row titles —
+ * see the `opticalCenterTitle` note on AccountRow. 1dp: the
+ * direction (glyphs above the circle) is screenshot-proven on
+ * v2.1.26; the exact magnitude needs on-phone screenshot proof —
+ * do not grow it without one. */
+private val OPTICAL_TITLE_NUDGE = 1.dp
+
 @Composable
 fun AccountRow(
     pal: AccountPalette,
@@ -140,6 +148,21 @@ fun AccountRow(
     // Boolean after `trailing` broke every trailing-lambda call
     // site (CI run 47573975608: 11 errors in account-ui).
     highlight: Boolean = false,
+    // (v2.1.27 Fix 2) Optical centring for rows whose trailing is a
+    // SelectionIndicator (option-list rows). The Row already centres
+    // the title's line box and the 24dp circle geometrically
+    // (CenterVertically, row height = 24dp) — the visible offset is
+    // optical, inside the line box: the glyphs' visual mass sits a
+    // bit ABOVE the line-box centre (font padding + tall-ascender
+    // scripts — Bengali/Devanagari headline and matra — with
+    // descender space the glyphs never use), so the name renders
+    // above its circle. A 1dp downward nudge on the title puts the
+    // glyphs' visual centre on the circle's centre. `offset` (not
+    // padding) so the shift is exact and the row height is
+    // untouched. Default off — only option rows pass true, via
+    // OptionRow in SettingsScreens.kt. NOTE: like `highlight`, this
+    // MUST stay before `trailing` (same trailing-lambda rule).
+    opticalCenterTitle: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
@@ -157,6 +180,7 @@ fun AccountRow(
             Text(
                 title, color = pal.text, fontSize = 16.sp,
                 fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+                modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
