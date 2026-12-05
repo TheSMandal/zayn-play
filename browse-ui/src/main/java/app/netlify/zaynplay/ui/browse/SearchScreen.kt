@@ -163,6 +163,10 @@ fun SearchScreen(
                 onOpen = { viewModel.navigateTo(BrowseDestination.Details(it)) },
                 onLongPress = { lpItem = it },
                 showProvider = true,
+                // (v2.1.27 Fix 6) "What posters show" + "Title max length".
+                showYear = fullState.posterShowYear,
+                showRating = fullState.posterShowRating,
+                titleMaxChars = fullState.titleMaxChars,
                 header = {
                     Column {
                         if (state.query.isBlank()) {
