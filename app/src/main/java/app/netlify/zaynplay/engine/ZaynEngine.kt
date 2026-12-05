@@ -1191,7 +1191,7 @@ class ZaynEngine(
     // ---- E1 ----
 
     private fun engineStatus(): JSONObject = JSONObject()
-        .put("version", "2.1.26")
+        .put("version", "2.1.27")
         // (v1.0.24 L ITEM 4 P0-1) Installed versionCode for the JS
         // banner gate: stored.versionCode > installed, evaluated at
         // paint time. Existing "version" string untouched.
@@ -3136,9 +3136,11 @@ class ZaynEngine(
         // (v2.1.25 Fix 7) Same on-demand load as the global search
         // (Fix 6b): a feed that arrives before the boot plugin load
         // finished must load the provider's stored .cs3 and try again
-        // instead of failing the feed.
-        val api = resolveApi(providerName, null, repoId)
-            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
+        // instead of failing the feed. (v2.1.27 Fix 1) The rescue lives
+        // in resolveApiWithLoad now (it also covers a tab stored under
+        // a plugin name); Home sends repoId, without which the rescue
+        // was dead for every Home feed.
+        val api = resolveApiWithLoad(repoId, providerName)
             ?: run {
                 EngineLogger.log("bridge", "homeFeed provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()}")
                 return err("provider_not_found", "Provider not found")
@@ -3218,8 +3220,9 @@ class ZaynEngine(
         EngineLogger.log("bridge", "homeFeedSection start provider=$providerName repo=${repoId ?: "-"} page=$page sectionIndex=$sectionIndex")
         // (repo-fix-2 §4) Repo-scoped, like homeFeed.
         // (v2.1.25 Fix 7) On-demand load first — see homeFeed.
-        val api = resolveApi(providerName, null, repoId)
-            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
+        // (v2.1.27 Fix 1) Via resolveApiWithLoad (same rescue +
+        // plugin-name fallback as homeFeed).
+        val api = resolveApiWithLoad(repoId, providerName)
             ?: run {
                 EngineLogger.log("bridge", "homeFeedSection provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} sectionIndex=$sectionIndex")
                 return err("provider_not_found", "Provider not found")
@@ -3290,9 +3293,8 @@ class ZaynEngine(
         // (repo-fix-2 §4) Repo-scoped, like homeFeed.
         // (v2.1.25 Fix 7) On-demand load first — see homeFeed (this
         // became suspend for it; its only caller is the suspend
-        // call() dispatch).
-        val api = resolveApi(providerName, null, repoId)
-            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
+        // call() dispatch). (v2.1.27 Fix 1) Via resolveApiWithLoad.
+        val api = resolveApiWithLoad(repoId, providerName)
             ?: return err("provider_not_found", "Provider not found")
         val arr = JSONArray()
         api.mainPage.forEachIndexed { index, data ->
@@ -3313,7 +3315,11 @@ class ZaynEngine(
         if (providerName != null) {
             // (audit P1 #15) Repo-scoped when the caller sends repoId;
             // null keeps the global fallback for old callers.
-            val api = resolveApi(providerName, null, repoId)
+            // (v2.1.27 Fix 1/4) Same on-demand load + plugin-name
+            // fallback as the feed legs (resolveApiWithLoad): the old
+            // bare resolveApi had no rescue at all, so a provider whose
+            // plugin failed at boot could never be single-searched.
+            val api = resolveApiWithLoad(repoId, providerName)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
                 // (v1.0.28 D-F7) Cap the single-provider search at
@@ -3348,8 +3354,9 @@ class ZaynEngine(
             )
         }
         // All-provider fan-out over ON providers only, capped concurrency 8,
-        // 60 s overall (v0.2.11 C-10: the 15 s cap killed every provider on
-        // a slow network before any of them could answer).
+        // 120 s overall (v0.2.11 C-10: the 15 s cap killed every provider on
+        // a slow network before any of them could answer; v2.1.27 Fix 4:
+        // the 60 s cap still starved the later providers when MANY are ON).
         // Targets are (repoId, name) pairs — same-named providers in
         // different repos no longer collapse onto the first match.
         val ordered = onProviderPairsOrdered()
@@ -3366,19 +3373,30 @@ class ZaynEngine(
         // collected per provider from the finished jobs — a timeout keeps
         // what was already fetched instead of discarding the whole
         // in-flight chunk (the V1.0.14 not_attempted fix covered only
-        // later chunks). The 60 s overall cap is unchanged.
+        // later chunks). (v2.1.27 Fix 4) The overall cap is 120 s now
+        // (was 60 s): with MANY providers ON, 60 s starved the later
+        // ones before they ever got a permit.
         // (v2.1.26 Fix 6) One provider's fan-out attempt, shared by the
         // first pass and the retry pass below: resolve (with the v2.1.25
-        // Fix 6b on-demand .cs3 load), then search under a 30 s
-        // per-provider cap, so one hung provider frees its permit
-        // instead of holding it for the whole 60 s budget and starving
-        // later providers. The result key is "repoId|name": the old
-        // bare-name key collapsed same-named providers from different
-        // repos onto one map entry, so the later-finishing job's
-        // outcome was applied to both pairs — a successful provider's
-        // results could be lost entirely, or duplicated. A cancellation
-        // from the enclosing overall budget still propagates (never
-        // laundered into "error", matching the single-provider leg).
+        // Fix 6b on-demand .cs3 load), then search under a per-provider
+        // cap. (v2.1.27 Fix 4) The old flat 30 s cap is the proven
+        // asymmetry behind "single search works, all search doesn't":
+        // a provider answering in 30–120 s works in single search
+        // (cap min(provider timeout, 150 s)) but was timed_out here,
+        // and the 60 s overall budget shared by ALL ON providers at
+        // 8-way concurrency starved the later ones. The cap is now the
+        // SAME as single search — min(provider timeout, 150 s) — so a
+        // slow provider gets the same patience in both legs; the
+        // overall budget below (not this cap) bounds total wall time,
+        // and a provider that still hangs frees its permit when the
+        // overall budget kills the pass. The result key is "repoId|name":
+        // the old bare-name key collapsed same-named providers from
+        // different repos onto one map entry, so the later-finishing
+        // job's outcome was applied to both pairs — a successful
+        // provider's results could be lost entirely, or duplicated. A
+        // cancellation from the enclosing overall budget still
+        // propagates (never laundered into "error", matching the
+        // single-provider leg).
         suspend fun searchOne(
             repoId: String,
             name: String,
@@ -3398,14 +3416,15 @@ class ZaynEngine(
                 // nothing. Load its stored .cs3 on demand first (disk
                 // only, bounded 30 s), then re-resolve — in parallel
                 // with the other providers under the Semaphore(8).
-                val api = resolveApi(name, null, repoId)
-                    ?: (if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
+                // (v2.1.27 Fix 1/4) Via resolveApiWithLoad (same rescue
+                // + plugin-name fallback as the feed legs).
+                val api = resolveApiWithLoad(repoId, name)
                     ?: run {
                         EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=unresolved")
                         return@withPermit Triple(key, null, "unresolved")
                     }
                 val res = try {
-                    withTimeoutOrNull(30_000) {
+                    withTimeoutOrNull(minOf(APIRepository.getTimeout(api.searchTimeoutMs), 150_000)) {
                         APIRepository(api).search(query, page.coerceAtLeast(1))
                     } ?: run {
                         EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=timed_out")
@@ -3440,7 +3459,7 @@ class ZaynEngine(
         }
         var deferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
         try {
-            withTimeout(60_000) {
+            withTimeout(120_000) {
                 coroutineScope {
                     val sem = Semaphore(8)
                     val jobs = ordered.map { (repoId, name) ->
@@ -3457,10 +3476,13 @@ class ZaynEngine(
         collectOutcomes(deferreds)
         // (v2.1.26 Fix 6) ONE retry pass for providers that failed
         // transiently (error / timed_out / not_attempted) — a slow
-        // network must not silently shrink the result set. Unresolved
-        // providers are NOT retried: resolution (incl. the on-demand
-        // .cs3 load) already ran and would just repeat the same
-        // disk/manifest work. Bounded at 30 s overall; a retry that
+        // network must not silently shrink the result set. (v2.1.27
+        // Fix 4) Unresolved providers ARE retried now: the v2.1.26
+        // "would just repeat the same disk/manifest work" rationale
+        // is wrong when the first attempt raced the boot plugin load —
+        // the per-file lock / load job that made the first attempt
+        // fail has settled by the retry, so the same attempt can
+        // succeed. Bounded at 60 s overall (was 30 s); a retry that
         // still fails keeps its honest reason below.
         val retryKeys = ordered.filter { (repoId, name) ->
             val key = "$repoId|$name"
@@ -3470,13 +3492,13 @@ class ZaynEngine(
             // (the Elvis on `?.third` would misread it as missing).
             val reason = if (done != null) done.third
                 else if (started.contains(key)) "timed_out" else "not_attempted"
-            reason == "error" || reason == "timed_out" || reason == "not_attempted"
+            reason == "error" || reason == "timed_out" || reason == "not_attempted" || reason == "unresolved"
         }
         if (retryKeys.isNotEmpty()) {
             EngineLogger.log("bridge", "search fan-out retrying ${retryKeys.size} providers")
             var retryDeferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
             try {
-                withTimeout(30_000) {
+                withTimeout(60_000) {
                     coroutineScope {
                         val sem = Semaphore(8)
                         val jobs = retryKeys.map { (repoId, name) ->
@@ -6571,6 +6593,74 @@ class ZaynEngine(
         } catch (e: Exception) {
             false
         }
+    }
+
+    /**
+     * (v2.1.27 Fix 1 / Fix 4) Resolve a provider's MainAPI with the
+     * on-demand stored-.cs3 load, in ONE place. homeFeed /
+     * homeFeedSection / homeFeedSections / single search / fan-out
+     * searchOne all shared the same 3-line pattern, and the
+     * single-search leg had no rescue at all. Steps, in order:
+     * (1) resolveApi as today (exact / internalName / normalised);
+     * (2) on-demand load via ensureProviderPluginLoaded, then
+     *     re-resolve — the v2.1.25 Fix 6b / Fix 7 rescue. It was DEAD
+     *     for Home: Home never sent repoId, so
+     *     ensureProviderPluginLoaded(null, …) returned false on its
+     *     first line, and every provider whose plugin was not loaded
+     *     at tap time (boot load failure, missed download, feed
+     *     arriving before the boot load finished) failed Home with
+     *     provider_not_found while the same provider could heal in
+     *     global search. Home now sends repoId (HomeViewModel /
+     *     BrowseViewModel fetchFeed);
+     * (3) plugin-name fallback: a tab/row stored under a PLUGIN name
+     *     (collapsed row, e.g. a multi-API plugin such as CNC Verse)
+     *     matches no MainAPI name, so (1)+(2) still fail even though
+     *     the plugin IS loaded. localPluginData finds the stored .cs3
+     *     and its loaded APIs: exactly one API is unambiguous — return
+     *     it. More than one is ambiguous (never guess which service
+     *     the tab meant): expand the plugin-name ON row into its
+     *     per-API rows (the same expandLoadedApis the toggle uses, so
+     *     the next provider refresh shows real per-API tabs) and
+     *     return null — the current call still reports
+     *     provider_not_found / unresolved, honestly, instead of a
+     *     wrong provider's feed.
+     * Null means "no API could be resolved for this name"; callers
+     * keep reporting provider_not_found / unresolved as today.
+     */
+    private suspend fun resolveApiWithLoad(repoId: String?, providerName: String): MainAPI? {
+        resolveApi(providerName, null, repoId)?.let { return it }
+        if (ensureProviderPluginLoaded(repoId, providerName)) {
+            resolveApi(providerName, null, repoId)?.let { return it }
+        }
+        // (3) Plugin-name fallback over the stored plugin's loaded APIs.
+        // Repo-scoped when the repo is known; every repo when it is not
+        // (old global callers) — localPluginData is folder-scoped per
+        // repo, so the scan stays exact.
+        val repos = if (repoId.isNullOrBlank()) RepositoryManager.getRepositories()
+            else listOfNotNull(findRepo(repoId))
+        for (repo in repos) {
+            val apis = localPluginData(repo, providerName)?.second ?: continue
+            if (apis.size == 1) return apis[0]
+            if (apis.size > 1) {
+                // Multi-API plugin under its plugin name: expand the ON
+                // row (needs the SitePlugin; bounded manifest fetch
+                // inside findWrapper, last-good fallback) and fail this
+                // call honestly — the next provider refresh shows
+                // per-API tabs.
+                val rid = repoId(repo.url)
+                try {
+                    findWrapper(repo, providerName)?.let { expandLoadedApis(repo, rid, providerName, it.plugin) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                }
+                EngineLogger.log("bridge", "resolveApiWithLoad $providerName is a multi-API plugin name — expanded rows, current call unresolved")
+                return null
+            }
+            // Stored but nothing loaded (the ensure step already tried
+            // and failed): another repo may still hold a loaded copy.
+        }
+        return null
     }
 
     /** Stored .cs3 for one repo whose remembered MainAPI names include
