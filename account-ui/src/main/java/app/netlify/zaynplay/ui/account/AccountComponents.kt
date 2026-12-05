@@ -133,11 +133,14 @@ fun AccountRow(
     title: String,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
-    trailing: @Composable (() -> Unit)? = null,
     // (v2.1.26 Fix 1) Selected-row highlight: accent-tinted
     // background + bold title. Default off — existing call sites
-    // are unchanged.
+    // are unchanged. NOTE: `highlight` MUST stay before `trailing`:
+    // Kotlin binds a trailing lambda to the LAST parameter, so a
+    // Boolean after `trailing` broke every trailing-lambda call
+    // site (CI run 47573975608: 11 errors in account-ui).
     highlight: Boolean = false,
+    trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
