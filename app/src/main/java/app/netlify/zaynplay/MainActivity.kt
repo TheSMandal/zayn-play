@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -17,15 +18,22 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.WindowManager
 import android.view.ActionMode
+import android.view.Gravity
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.ViewModel
@@ -47,6 +55,7 @@ import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
+import app.netlify.zaynplay.engine.ZaynUpdater
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeNav
@@ -131,6 +140,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engineStore: EngineStore
     private lateinit var zaynEngine: ZaynEngine
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // (v2.1.27 Fix 5) Launch auto-update popup state: shown at most
+    // once per process launch, and at most once per version (the
+    // version is remembered in the "zayn_updater" prefs on dismiss).
+    private var updatePopupShownThisLaunch = false
+    private var updatePopupDialog: AlertDialog? = null
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
@@ -636,6 +651,13 @@ class MainActivity : AppCompatActivity() {
             composeHomeView.visibility = View.VISIBLE
         }
 
+        // (v2.1.27 Fix 5) Launch auto-update popup: runs the boot
+        // update check and pops the changelog dialog when a newer
+        // release exists. HomeViewModel runs its own boot check for
+        // the banner; this one fetches the full record (changelog)
+        // the banner check does not keep.
+        maybeShowUpdatePopup()
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // (Phase 6) Every screen is native: Back pops the topmost
@@ -825,6 +847,11 @@ class MainActivity : AppCompatActivity() {
         // (Phase 5B native Player) Unregister the PiP RemoteAction receiver.
         playerPipManager?.unregister()
         stopSystemVolumeObserver()
+        // (v2.1.27 Fix 5) Dismiss the auto-update popup so its window
+        // cannot leak across destroy (its OnDismissListener marks the
+        // version shown — the user already saw it).
+        updatePopupDialog?.dismiss()
+        updatePopupDialog = null
         // Stop the IO scope (in-flight engine calls cancel with it).
         engineScope.cancel()
         // Phase C: release the player + stop downloads.
@@ -1732,6 +1759,169 @@ class MainActivity : AppCompatActivity() {
         engineScope.launch {
             val valid = try { zaynEngine.validateCloudSession() } catch (e: Exception) { true }
             if (!valid) runOnUiThread { decideBootLogin() }
+        }
+    }
+
+    /**
+     * (v2.1.27 Fix 5) Launch auto-update popup — the auto popup the
+     * owner asked for ("a BEAUTIFUL small AUTO popup ... showing the
+     * changelog"). The boot check itself already runs in HomeViewModel
+     * (manual:false) and drives the Home banner; that check keeps no
+     * changelog, so this launch check fetches the full record here and
+     * shows the popup from it. One extra GitHub releases read per cold
+     * start (unauthenticated limit is 60/hr); the system notification
+     * in ZaynUpdater stays deduped once-per-version by its own pref.
+     * The popup is a classic AppCompat AlertDialog (NOT Compose — the
+     * Compose compiler is deliberately off :app) with a custom view in
+     * the Smoky red-orange gradient. It shows ONLY the real release
+     * notes (ZaynUpdater.cleanChangelog); a blank changelog or a failed
+     * check shows nothing — never placeholder text. Once per version,
+     * remembered in the same "zayn_updater" prefs as the notification.
+     */
+    private fun maybeShowUpdatePopup() {
+        if (updatePopupShownThisLaunch) return
+        updatePopupShownThisLaunch = true
+        // (v2.1.27 Fix 6) The "Update notifications" toggle
+        // (Settings → Backup & Restore): off means no auto popup.
+        // The system notification reads the same setting
+        // (ZaynUpdater.notifyUpdateFound). A manual check
+        // (Settings → Update) still works, and the Home banner
+        // still shows. Default ON, so the popup still appears
+        // unless the user turns the toggle off.
+        if (!updateNotificationsEnabled()) return
+        engineScope.launch {
+            val data = runCatching {
+                val reply = zaynEngine.call("appUpdateCheck", JSONObject().put("manual", false), null)
+                if (!reply.optBoolean("ok", false)) null else reply.optJSONObject("data")
+            }.getOrNull() ?: return@launch
+            if (!data.optBoolean("updateAvailable", false)) return@launch
+            val version = data.optString("version", data.optString("latestVersion", "")).trim()
+            if (version.isBlank()) return@launch
+            val prefs = getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
+            if (prefs.getString("popup_version", "") == version) return@launch
+            val changelog = ZaynUpdater.cleanChangelog(data.optString("changelog", ""))
+            if (changelog.isBlank()) return@launch
+            runOnUiThread { showUpdatePopup(version, changelog) }
+        }
+    }
+
+    /** (v2.1.27 Fix 5) The auto popup itself. Shown only on the Home
+     * screen (never over boot login, Settings, or the player); if Home
+     * is not visible when the check lands, nothing is marked shown, so
+     * a later launch still pops it. Dismissing marks the version shown
+     * — the Home banner stays as the persistent reminder. "View update"
+     * opens the Update screen (same destination as Settings → Update),
+     * which owns the download/install flow — the popup itself never
+     * downloads or installs. */
+    private fun showUpdatePopup(version: String, changelog: String) {
+        if (isFinishing || isDestroyed) return
+        if (updatePopupDialog?.isShowing == true) return
+        if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return
+        // Popup language follows the update notification
+        // (ZaynUpdater.notifyUpdateFound): Bengali when the app
+        // language is Bengali, English otherwise — never invent a
+        // translation for the other 9 languages.
+        val isBn = try {
+            ZaynPrefsStore.get(this).getWrapper("zayn/settings/appLang")
+                ?.let { JSONObject(it).optString("v", "English") } == "Bengali"
+        } catch (e: Exception) { false }
+        val density = resources.displayMetrics.density
+        fun dip(v: Int) = (v * density).toInt()
+        val textPrimary = resolveThemeColor(android.R.attr.textColorPrimary, Color.BLACK)
+        val textSecondary = resolveThemeColor(android.R.attr.textColorSecondary, Color.DKGRAY)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dip(20), dip(4), dip(20), dip(4))
+        }
+        val titleView = TextView(this).apply {
+            text = if (isBn) "নতুন আপডেট এসেছে" else "New update available"
+            setTextColor(textPrimary)
+            textSize = 20f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        content.addView(titleView)
+        val pill = TextView(this).apply {
+            text = "v$version"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#FF2D20"), Color.parseColor("#FF7A18")),
+            ).apply { cornerRadius = 999f }
+            setPadding(dip(14), dip(6), dip(14), dip(6))
+        }
+        content.addView(pill, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(12) })
+        val whatsNewView = TextView(this).apply {
+            text = if (isBn) "নতুন যা আছে" else "What's new"
+            setTextColor(textSecondary)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        content.addView(whatsNewView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(16) })
+        val changelogView = TextView(this).apply {
+            text = changelog
+            setTextColor(textSecondary)
+            textSize = 14f
+            setLineSpacing(0f, 1.25f)
+        }
+        val scroll = ScrollView(this).apply { addView(changelogView) }
+        content.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(6) })
+        // Small popup: cap the notes area at 45% of the screen height
+        // (short notes stay compact — the cap only trims long ones).
+        val maxNotesHeight = (resources.displayMetrics.heightPixels * 0.45).toInt()
+        scroll.post {
+            if (scroll.height > maxNotesHeight) {
+                scroll.layoutParams = scroll.layoutParams.apply { height = maxNotesHeight }
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setView(content)
+            .setPositiveButton(if (isBn) "আপডেট দেখুন" else "View update") { _, _ ->
+                showAccountView(AccountDestination.Updater)
+            }
+            .setNegativeButton(if (isBn) "পরে" else "Later", null)
+            .create()
+        dialog.setOnDismissListener {
+            updatePopupDialog = null
+            getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
+                .edit().putString("popup_version", version).apply()
+        }
+        updatePopupDialog = dialog
+        dialog.show()
+    }
+
+    /** (v2.1.27 Fix 6) Read the `updNotify` setting the way the
+     *  popup's language read below does: the DataStore settings
+     *  wrapper "zayn/settings/updNotify", JSON `{"v": <bool>}`.
+     *  Missing or unreadable = ON (the EngineStore default): a
+     *  broken read must never silence update alerts. */
+    private fun updateNotificationsEnabled(): Boolean {
+        return try {
+            ZaynPrefsStore.get(this).getWrapper("zayn/settings/updNotify")
+                ?.let { JSONObject(it).optBoolean("v", true) } ?: true
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    /** (v2.1.27 Fix 5) Theme-aware text colour for the popup's custom
+     * view (DayNight theme): resolves the attribute's colour, or the
+     * fallback when it cannot be resolved. */
+    private fun resolveThemeColor(attr: Int, fallback: Int): Int {
+        val tv = TypedValue()
+        if (!theme.resolveAttribute(attr, tv, true)) return fallback
+        return try {
+            if (tv.resourceId != 0) resources.getColorStateList(tv.resourceId, theme).defaultColor else tv.data
+        } catch (e: Exception) {
+            fallback
         }
     }
 
