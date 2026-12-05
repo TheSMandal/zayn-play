@@ -6636,7 +6636,7 @@ class ZaynEngine(
         // Repo-scoped when the repo is known; every repo when it is not
         // (old global callers) — localPluginData is folder-scoped per
         // repo, so the scan stays exact.
-        val repos = if (repoId.isNullOrBlank()) RepositoryManager.getRepositories()
+        val repos = if (repoId.isNullOrBlank()) RepositoryManager.getRepositories().toList()
             else listOfNotNull(findRepo(repoId))
         for (repo in repos) {
             val apis = localPluginData(repo, providerName)?.second ?: continue
