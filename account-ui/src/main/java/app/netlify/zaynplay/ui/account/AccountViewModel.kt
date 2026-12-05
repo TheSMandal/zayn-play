@@ -247,6 +247,20 @@ class AccountViewModel(
         onDestinationEntered(dest)
     }
 
+    /**
+     * (v2.1.26 Fix 8) Cross-module entry: opening an Account
+     * destination from Home / Browse / Providers (or a dock button)
+     * RESETS the stack to just that destination, so a stale
+     * SettingsPage / Downloads left from an earlier visit cannot
+     * hijack Back. Within-Account pushes (SettingsHub -> SettingsPage
+     * / Profile / Login -> Otp) still use navigateTo(). The boot-login
+     * path (showNativeLogin) does not use this entry point.
+     */
+    fun navigateAsRoot(dest: AccountDestination) {
+        _uiState.update { it.copy(backStack = listOf(dest)) }
+        onDestinationEntered(dest)
+    }
+
     fun popBack(): Boolean {
         // (whole-app audit W9-L-B) Login/Signup are a `mode` inside the
         // single Login destination, not destinations of their own — so
