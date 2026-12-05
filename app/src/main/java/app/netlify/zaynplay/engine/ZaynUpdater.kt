@@ -92,6 +92,23 @@ class ZaynUpdater(
         // and must never stand in for the extracted APK's).
         private val PER_ABI_SHA_BODY_REGEX =
             Regex("""SHA-256\s+(arm64-v8a|armeabi-v7a|x86_64|x86):\s*([0-9a-fA-F]{64})""")
+        // (v2.1.27 Fix 5) A release-body line carrying machine metadata
+        // the updater itself needs (parsed by VC_BODY_REGEX /
+        // APK_SHA_BODY_REGEX / PER_ABI_SHA_BODY_REGEX above). Display
+        // code strips these lines so the user only ever sees the real
+        // release notes.
+        private val CHANGELOG_META_LINE_REGEX =
+            Regex("""^(versionCode|APK SHA-256|SHA-256\s+(arm64-v8a|armeabi-v7a|x86_64|x86))\s*:.*$""", RegexOption.IGNORE_CASE)
+
+        /** (v2.1.27 Fix 5) Release notes for display: the GitHub release
+         * body minus the machine-metadata lines above. Everything else is
+         * kept verbatim — the auto popup and the Update screen show the
+         * ACTUAL release notes, never placeholder or hardcoded text. */
+        fun cleanChangelog(body: String): String {
+            if (body.isBlank()) return ""
+            val kept = body.lines().filter { !CHANGELOG_META_LINE_REGEX.matches(it.trim()) }
+            return kept.joinToString("\n").trim().replace(Regex("\n{3,}"), "\n\n")
+        }
         // (v1.0.25 F) Release asset names (renamed by the
         // assembly coordinator from the CI split outputs):
         // ZaynPlay-1.0.25-<abi>.apk / ZaynPlay-1.0.25-universal.apk.
@@ -482,8 +499,15 @@ class ZaynUpdater(
 
     /** (v1.0.20 F7 remainder) Post a real system notification the first
      * time a version is found; once per version, best-effort (no
-     * permission = silently skipped, never a crash). */
+     * permission = silently skipped, never a crash).
+     * (v2.1.27 Fix 6) The "Update notifications" toggle (Settings →
+     * Backup & Restore) gates this: off means no unsolicited update
+     * alerts — no system notification here, and no launch auto popup
+     * (MainActivity.maybeShowUpdatePopup reads the same setting). A
+     * manual check (Settings → Update) still shows everything
+     * in-app, and the Home banner still shows. */
     private fun notifyUpdateFound(version: String) {
+        if (!updateNotificationsEnabled()) return
         try {
             val prefs = context.getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
             if (prefs.getString("notified_version", "") == version) return
@@ -526,6 +550,20 @@ class ZaynUpdater(
             prefs.edit().putString("notified_version", version).apply()
         } catch (e: Exception) {
             // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
+        }
+    }
+
+    /** (v2.1.27 Fix 6) Read the `updNotify` setting the way the
+     *  appLang read below does: the DataStore settings wrapper
+     *  "zayn/settings/updNotify", JSON `{"v": <bool>}`. Missing or
+     *  unreadable = ON (the EngineStore default): a broken read must
+     *  never silence update alerts. */
+    private fun updateNotificationsEnabled(): Boolean {
+        return try {
+            ZaynPrefsStore.get(context).getWrapper("zayn/settings/updNotify")
+                ?.let { JSONObject(it).optBoolean("v", true) } ?: true
+        } catch (e: Exception) {
+            true
         }
     }
 
