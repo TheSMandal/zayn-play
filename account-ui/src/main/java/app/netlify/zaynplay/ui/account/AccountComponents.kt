@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,10 +33,20 @@ import androidx.compose.ui.unit.sp
 
 /**
  * (Phase 3) Shared Account UI tokens + rows, mirroring the Browse
- * palette pattern (hardcoded Home tokens). Dark mode (standing rule):
- * pure black (#000000) backgrounds/cards and white main text, but the
- * UI's coloured text/icon/accent colours from light mode stay
- * coloured in dark mode.
+ * palette pattern (hardcoded Home tokens).
+ * (v2.1.22 Smoky Noir, v2.1.25 full-app audit) The DARK palette is
+ * the Smoky tokens, verbatim (= smokyAccountPalette): base #0a0a0f
+ * via Transparent bg (the mesh is drawn behind), glass card
+ * rgba(255,255,255,.06), ink #f5f5f4, muted #b8b8c4, accent amber
+ * #fb923c, line rgba(255,255,255,.14). The old dark values (pure
+ * black bg/card, GREEN #22B05A accent) are gone: every dark screen
+ * already derived the Smoky palette before this change, so rendered
+ * output is unchanged — this aligns the definition itself so the
+ * green/black values cannot leak back through any consumer
+ * (AccountUiHost's host background, the `dest == null` box).
+ * Light keeps its existing standard palette (the app is always dark
+ * since v2.1.23 Fix 16 — ThemePrefs forces MODE_NIGHT_YES — so the
+ * light values never render; they are not re-invented here).
  */
 data class AccountPalette(
     val bg: Color,
@@ -62,15 +73,15 @@ val AccountLightPalette = AccountPalette(
 )
 
 val AccountDarkPalette = AccountPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF000000),
-    text = Color.White,
-    muted = Color(0xFFB0B0B0),
-    accent = Color(0xFF22B05A),
-    accentText = Color(0xFF4ADE80),
+    bg = Color.Transparent,
+    card = Color.White.copy(alpha = 0.06f),
+    text = Color(0xFFF5F5F4),
+    muted = Color(0xFFB8B8C4),
+    accent = Color(0xFFFB923C),
+    accentText = Color(0xFFFB923C),
     danger = Color(0xFFEF5350),
-    green = Color(0xFF22B05A),
-    border = Color(0xFF333333),
+    green = Color(0xFF4ADE80),
+    border = Color.White.copy(alpha = 0.14f),
 )
 
 @Composable
@@ -82,28 +93,26 @@ fun contentWidthModifier(formFactor: String): Modifier =
     if (formFactor == "phone") Modifier.fillMaxWidth()
     else Modifier.fillMaxWidth().padding(horizontal = 24.dp)
 
-/** Settings sub-page header: back + title (+ Home).
- * (v2.1.23) `statusBarsPadding()`: sub-pages put this header first
- * in a full-size Column at y=0 under the edge-to-edge status bar, so
- * the bare 12px vertical padding put the header inside the
- * status-bar area. (v2.1.23 Fix 6 refinement: Home-aligned) top is
- * 10dp so the header content starts at statusBar + 10dp, exactly
- * Home's AppBar top; bottom stays 12dp, horizontal stays 16dp. */
+/** Settings sub-page header: title only — no Back / Home buttons.
+ * (v2.1.25 Fix 8) The "‹ Back" + "Home" TextButtons are removed:
+ * back navigation is the system Back button/gesture only
+ * (MainActivity → AccountViewModel.popBack()). The title keeps its
+ * 20sp Bold. `statusBarsPadding()` + top 10dp puts the title's top
+ * at statusBar + 10dp, exactly Home's AppBar top (HomeScreen
+ * AppBar: same statusBarsPadding + top 10dp); before Fix 8 the two
+ * 40dp TextButtons forced the Row to 40dp and centred the title
+ * ~8dp lower. Bottom stays 12dp, horizontal stays 16dp. */
 @Composable
-fun AccountHeader(pal: AccountPalette, title: String, onBack: () -> Unit, onHome: (() -> Unit)? = null) {
+fun AccountHeader(pal: AccountPalette, title: String) {
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onBack) { Text("‹ Back", color = pal.accentText, fontSize = 16.sp) }
         Text(
             title,
             color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f).padding(start = 4.dp),
         )
-        if (onHome != null) {
-            TextButton(onClick = onHome) { Text("Home", color = pal.accentText, fontSize = 15.sp) }
-        }
     }
 }
 
@@ -144,7 +153,8 @@ fun AccountRow(
             Spacer(Modifier.width(12.dp))
             trailing()
         } else if (onClick != null) {
-            Text("›", color = pal.muted, fontSize = 20.sp)
+            // (v2.1.25 Fix 3) 19sp — the hub list-row chevron size.
+            Text("›", color = pal.muted, fontSize = 19.sp)
         }
     }
 }
@@ -152,7 +162,21 @@ fun AccountRow(
 @Composable
 fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     AccountRow(pal, title, subtitle) {
-        Switch(checked = checked, onCheckedChange = onChange)
+        // (v2.1.25 full-app audit) Explicit Smoky colours: the bare
+        // Switch rendered the M3 default theme primary (purple — no
+        // custom MaterialTheme/colorScheme exists in the app), on every
+        // Settings toggle. Checked track is the palette accent (amber
+        // #fb923c in dark Smoky); unchecked stays M3 default, as on
+        // the Providers switches.
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = pal.accent,
+                checkedThumbColor = Color.White,
+                checkedBorderColor = Color.Transparent,
+            ),
+        )
     }
 }
 
