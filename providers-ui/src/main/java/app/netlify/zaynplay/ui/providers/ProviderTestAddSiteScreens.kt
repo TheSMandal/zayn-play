@@ -44,12 +44,12 @@ private val SITE_LANGS = listOf(
 )
 
 @Composable
-fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel, onBack: () -> Unit) {
+fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
     val state by vm.uiState.collectAsState()
     val bn = state.isBengali
     val scroll = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        ProvidersHeader(pal, ProvidersStrings.testAll(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        ProvidersHeader(pal, ProvidersStrings.testAll(bn))
         val ta = state.testAll
         ProvidersCard(pal) {
             Button(
@@ -93,7 +93,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel, onBack: () -> U
 }
 
 @Composable
-fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String, onBack: () -> Unit) {
+fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String) {
     val state by vm.uiState.collectAsState()
     val bn = state.isBengali
     val scroll = rememberScrollState()
@@ -103,7 +103,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String,
     // Duplicate-name counts, as the JS picker shows them (siteFormHTML, HTML:13335-13420).
     val nameCounts = providers.groupingBy { it.second }.eachCount()
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        ProvidersHeader(pal, ProvidersStrings.addSite(bn), onBack, onHome = { vm.goHome() }, bn = bn)
+        ProvidersHeader(pal, ProvidersStrings.addSite(bn))
         ProvidersCard(pal) {
             // Provider picker.
             Box {
