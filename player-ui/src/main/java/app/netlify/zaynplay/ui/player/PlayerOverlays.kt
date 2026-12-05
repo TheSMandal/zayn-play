@@ -168,7 +168,8 @@ internal fun PauseMetadataOverlay(
             Text(
                 text = PlayerStrings.YOURE_WATCHING,
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color(0xFFB8B8B8),
+                // (v2.1.25 full-app audit) Smoky muted #b8b8c4; was #B8B8B8.
+                color = Color(0xFFB8B8C4),
             )
             Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 12.dp))
 
@@ -192,7 +193,8 @@ internal fun PauseMetadataOverlay(
             Text(
                 text = episodeInfo,
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color(0xFFCCCCCC),
+                // (v2.1.25 full-app audit) Smoky desc #d6d6e2; was #CCCCCC.
+                color = Color(0xFFD6D6E2),
                 modifier = Modifier.padding(top = if (compactHeight) 6.dp else 8.dp),
             )
 
@@ -211,7 +213,8 @@ internal fun PauseMetadataOverlay(
                 Text(
                     text = pauseDescription,
                     style = descriptionStyle,
-                    color = Color(0xFFD6D6D6),
+                    // (v2.1.25 full-app audit) Smoky desc #d6d6e2; was #D6D6D6.
+                    color = Color(0xFFD6D6E2),
                     softWrap = true,
                     textAlign = TextAlign.Start,
                     maxLines = descriptionMaxLines,
