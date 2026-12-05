@@ -420,6 +420,28 @@ object PluginManager {
         } ?: false
     }
 
+    /**
+     * (v2.1.25 Fix 6b / Fix 7) Load one STORED plugin on demand — e.g.
+     * a global search or a Home feed that arrives before the boot load
+     * finished, or after one plugin failed at boot. Disk only: the
+     * .cs3 must already be stored (PluginData from getPluginsOnline());
+     * no manifest fetch, no download. No-op (true) when the plugin is
+     * already loaded — unlike loadPlugin, which unloads + reloads.
+     * Serialised per file on the SAME lock the boot load uses, so a
+     * concurrent boot load of the same file finishes first and this
+     * becomes a no-op instead of a second load (and its load() +
+     * APIHolder registration are complete before the lock releases,
+     * so the caller can resolve the API right after). The caller
+     * bounds the wait (load() itself is bounded at ~30 s inside
+     * loadPlugin).
+     */
+    suspend fun loadStoredPluginIfNeeded(context: Context, data: PluginData): Boolean {
+        return withPluginFileLock(File(data.filePath)) {
+            if (plugins.containsKey(data.filePath)) return@withPluginFileLock true
+            loadPlugin(context, File(data.filePath), data).first
+        }
+    }
+
     @Throws
     private fun assertNonRecursiveCallstack() {
         if (Thread.currentThread().stackTrace.any { it.methodName == "loadPlugin" }) {
