@@ -469,6 +469,10 @@ fun DetailsScreen(
                             showTitle = state.bottomTitles, isTv = isTv,
                             onClick = { viewModel.navigateTo(BrowseDestination.Details(rec)) },
                             onLongClick = { lpItem = rec },
+                            // (v2.1.27 Fix 6) "What posters show" + "Title max length".
+                            showYear = state.posterShowYear,
+                            showRating = state.posterShowRating,
+                            titleMaxChars = state.titleMaxChars,
                         )
                     }
                 }
