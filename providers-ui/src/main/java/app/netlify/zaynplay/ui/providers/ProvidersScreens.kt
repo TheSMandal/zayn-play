@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -75,10 +76,14 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         }
         if (state.catalogError != null && state.repos.isEmpty()) {
             ProvidersCard(pal) {
-                Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent)) {
-                    Text(ProvidersStrings.retry(bn), color = Color.White)
+                // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
+                // children must be laid out in a Column, never stacked.
+                Column {
+                    Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent)) {
+                        Text(ProvidersStrings.retry(bn), color = Color.White)
+                    }
                 }
             }
         }
@@ -151,6 +156,18 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     placeholder = { Text(ProvidersStrings.addRepoPlaceholder(bn), fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
+                    // (v2.1.26 Fix 2) Explicit Smoky colours — the M3
+                    // defaults left the "zaynplay" placeholder nearly
+                    // invisible on the dark card.
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = pal.text,
+                        unfocusedTextColor = pal.text,
+                        focusedPlaceholderColor = pal.muted,
+                        unfocusedPlaceholderColor = pal.muted,
+                        focusedBorderColor = pal.accent,
+                        unfocusedBorderColor = pal.border,
+                        cursorColor = pal.accent,
+                    ),
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
@@ -175,37 +192,41 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         }
         // Test All card (inline results — HTML:13077, testAllInlineHtml).
         ProvidersCard(pal) {
-            Button(
-                onClick = {
-                    vm.navigateTo(ProvidersDestination.TestAll)
-                    vm.runTestAll()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
-            ) {
-                Text(ProvidersStrings.testAll(bn), color = Color.White)
-            }
-            val ta = state.testAll
-            if (ta.total > 0) {
-                Spacer(Modifier.height(10.dp))
-                val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, RoundedCornerShape(99.dp))) {
-                    Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), RoundedCornerShape(99.dp)))
+            // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
+            // children must be laid out in a Column, never stacked.
+            Column {
+                Button(
+                    onClick = {
+                        vm.navigateTo(ProvidersDestination.TestAll)
+                        vm.runTestAll()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                ) {
+                    Text(ProvidersStrings.testAll(bn), color = Color.White)
                 }
-                Spacer(Modifier.height(8.dp))
-                for ((_, row) in testAllJobs(state)) {
-                    val res = state.testResults[row.key] ?: continue
-                    Text(
-                        "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
-                        color = pal.muted, fontSize = 12.sp,
-                    )
+                val ta = state.testAll
+                if (ta.total > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, RoundedCornerShape(99.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), RoundedCornerShape(99.dp)))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    for ((_, row) in testAllJobs(state)) {
+                        val res = state.testResults[row.key] ?: continue
+                        Text(
+                            "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
+                            color = pal.muted, fontSize = 12.sp,
+                        )
+                    }
+                    val sum = if (ta.running) {
+                        ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
+                    } else {
+                        ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
+                    }
+                    Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 }
-                val sum = if (ta.running) {
-                    ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
-                } else {
-                    ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
-                }
-                Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
         }
         // Extensions summary card (last — extSummaryHTML212, HTML:13123-13142).
@@ -216,16 +237,22 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             val off = allRows.count { (!it.notLoaded || it.noApi) && !it.on }
             val pct = if (tot > 0) dl * 100 / tot else 0
             ProvidersCard(pal) {
-                Text(ProvidersStrings.extensions(bn), color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Box(Modifier.fillMaxWidth().height(8.dp).background(pal.border, RoundedCornerShape(4.dp))) {
-                    Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).background(pal.accent, RoundedCornerShape(4.dp)))
+                // (v2.1.26 Fix 3) ProvidersCard is a Box: the four
+                // children below used to stack at top-left, so the
+                // progress bar drew OVER the "Extensions" title. They
+                // are now laid out in a Column, in order.
+                Column {
+                    Text(ProvidersStrings.extensions(bn), color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(pal.border, RoundedCornerShape(4.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).background(pal.accent, RoundedCornerShape(4.dp)))
+                    }
+                    Text(
+                        "${ProvidersStrings.downloaded(bn)}: ${(if (bn) ProvidersStrings.bnNum(dl) else dl.toString())} • " +
+                            "${ProvidersStrings.inactive(bn)}: ${(if (bn) ProvidersStrings.bnNum(off) else off.toString())}",
+                        color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
+                    )
                 }
-                Text(
-                    "${ProvidersStrings.downloaded(bn)}: ${(if (bn) ProvidersStrings.bnNum(dl) else dl.toString())} • " +
-                        "${ProvidersStrings.inactive(bn)}: ${(if (bn) ProvidersStrings.bnNum(off) else off.toString())}",
-                    color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
-                )
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -349,6 +376,25 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                         }
+                        // (v2.1.26 Fix 7 UI) Honest load-failure line: the
+                        // engine keeps the row ON after a failed load and
+                        // reports loadState/loadError on the row JSON
+                        // (providerRowJson, ZaynEngine.kt:1812-1813). Shown
+                        // only when a load actually failed; rows without a
+                        // failure render exactly as before. Same 12sp
+                        // sub-line style as the test-result line above,
+                        // in pal.muted; the typed reason suffix (e.g.
+                        // " — provider is down") reuses testReasonText,
+                        // omitted for plain "load_failed"/null where it
+                        // would duplicate the base text.
+                        if (row.loadState == "failed") {
+                            val reason = if (row.loadError == "load_failed" || row.loadError == null) "" else ProvidersStrings.testReasonText(row.loadError)
+                            Text(
+                                "✗ ${ProvidersStrings.loadFailed(bn)}$reason",
+                                color = pal.muted, fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         TextButton(onClick = { vm.testProvider(repoId, row.name) }, enabled = !testing) {
@@ -377,15 +423,19 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
         val sites = state.customSites.filter { it.repoId == repoId }
         if (sites.isNotEmpty()) {
             ProvidersCard(pal) {
-                for (site in sites) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                        ProviderLogoTile(site.name)
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(site.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(site.url, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        TextButton(onClick = { vm.deleteSite(site.name) }) {
-                            Text(ProvidersStrings.removeSite(bn), color = pal.danger, fontSize = 13.sp)
+                // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — the
+                // per-site Rows must be laid out in a Column, never stacked.
+                Column {
+                    for (site in sites) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            ProviderLogoTile(site.name)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(site.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(site.url, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick = { vm.deleteSite(site.name) }) {
+                                Text(ProvidersStrings.removeSite(bn), color = pal.danger, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
