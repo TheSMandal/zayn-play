@@ -3126,7 +3126,7 @@ class ZaynEngine(
         // finished must load the provider's stored .cs3 and try again
         // instead of failing the feed.
         val api = resolveApi(providerName, null, repoId)
-            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
+            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
             ?: run {
                 EngineLogger.log("bridge", "homeFeed provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()}")
                 return err("provider_not_found", "Provider not found")
@@ -3207,7 +3207,7 @@ class ZaynEngine(
         // (repo-fix-2 §4) Repo-scoped, like homeFeed.
         // (v2.1.25 Fix 7) On-demand load first — see homeFeed.
         val api = resolveApi(providerName, null, repoId)
-            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
+            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
             ?: run {
                 EngineLogger.log("bridge", "homeFeedSection provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} sectionIndex=$sectionIndex")
                 return err("provider_not_found", "Provider not found")
@@ -3280,7 +3280,7 @@ class ZaynEngine(
         // became suspend for it; its only caller is the suspend
         // call() dispatch).
         val api = resolveApi(providerName, null, repoId)
-            ?: if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null
+            ?: (if (ensureProviderPluginLoaded(repoId, providerName)) resolveApi(providerName, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
             ?: return err("provider_not_found", "Provider not found")
         val arr = JSONArray()
         api.mainPage.forEachIndexed { index, data ->
@@ -3379,7 +3379,7 @@ class ZaynEngine(
                                 // re-resolve — in parallel with the
                                 // other providers under the Semaphore(8).
                                 val api = resolveApi(name, null, repoId)
-                                    ?: if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null
+                                    ?: (if (ensureProviderPluginLoaded(repoId, name)) resolveApi(name, null, repoId) else null) // parens load-bearing: without them ?: binds into the else branch
                                     ?: run {
                                         EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=unresolved")
                                         return@async Triple(name, null, "unresolved")
