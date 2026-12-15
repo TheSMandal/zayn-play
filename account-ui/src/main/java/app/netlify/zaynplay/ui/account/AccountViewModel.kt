@@ -62,6 +62,7 @@ data class OtpUiState(
     val sent: Boolean = false,
     val failed: Boolean = false,
     val verifying: Boolean = false,
+    val resendCooldownSec: Int = 0,
     val error: String? = null,
     // Signup fields carried for the resend (HTML:8996-9003 re-sends the same purpose + fields).
     val signupName: String = "",
@@ -139,6 +140,7 @@ data class AccountUiState(
     val update: UpdateUiState = UpdateUiState(),
     val downloads: DownloadsUiState = DownloadsUiState(),
     val backup: BackupUiState = BackupUiState(),
+    val signingOut: Boolean = false,
     val cacheInfo: JSONObject? = null,
     val logcatText: String = "",
     val toast: String? = null,
@@ -166,10 +168,14 @@ class AccountViewModel(
     private val callCounter = AtomicLong(0)
     private var settingsJob: Job? = null
     private var profileJob: Job? = null
-    private var otpJob: Job? = null
+    private var otpSendJob: Job? = null
+    private var otpVerifyJob: Job? = null
+    private var otpCooldownJob: Job? = null
+    private val signingOutGuard = AtomicBoolean(false)
     private var syncJob: Job? = null
     private var syncRetryJob: Job? = null
-    private var downloadsJob: Job? = null
+    private var downloadsLoadJob: Job? = null
+    private var downloadsPollJob: Job? = null
     private var updateJob: Job? = null
     // (v2.1.24 B10) Single-flight for profile saves: two overlapping saves
     // interleave write → read-back → rollback and can undo each other.
@@ -240,11 +246,28 @@ class AccountViewModel(
     // ---- navigation (hand-rolled stack, clean pop) ----
 
     fun navigateTo(dest: AccountDestination) {
+        // (v2.1.29 item 14) Same-destination guard: double-taps must
+        // not stack duplicate destinations.
+        if (_uiState.value.backStack.lastOrNull() == dest) return
         _uiState.update { state ->
             val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
             state.copy(backStack = stack)
         }
         onDestinationEntered(dest)
+    }
+
+    /** (v2.1.29 item 14) Dock Settings tap on a sub-page pops back
+     * to the hub (root-switch to the hub when it is not on the stack). */
+    fun popToHub() {
+        val stack = _uiState.value.backStack
+        val idx = stack.lastIndexOf(AccountDestination.SettingsHub)
+        if (idx >= 0) {
+            if (idx == stack.lastIndex) return
+            _uiState.update { it.copy(backStack = it.backStack.take(idx + 1)) }
+            onDestinationEntered(AccountDestination.SettingsHub)
+        } else {
+            navigateAsRoot(AccountDestination.SettingsHub)
+        }
     }
 
     /**
@@ -461,21 +484,22 @@ class AccountViewModel(
         val body = JSONObject()
             .put("email", email)
             .put("purpose", purpose)
+        _uiState.update { it.copy(login = it.login.copy(busy = true)) }
         if (isSignup) {
             body.put("name", login.name)
                 .put("mobile", login.mobile)
                 .put("sex", login.sex)
                 .put("birth_date", AccountStrings.dobToIso(login.dob))
             if (login.name.isBlank()) {
-                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_name", "", isBengali()))) }
+                _uiState.update { it.copy(login = it.login.copy(busy = false, error = AccountStrings.authReqError(0, "invalid_name", "", isBengali()))) }
                 return
             }
             if (!AccountStrings.validMobile(login.mobile)) {
-                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", isBengali()))) }
+                _uiState.update { it.copy(login = it.login.copy(busy = false, error = AccountStrings.authReqError(0, "invalid_mobile_number", "", isBengali()))) }
                 return
             }
             if (AccountStrings.dobToIso(login.dob).isBlank()) {
-                _uiState.update { it.copy(login = it.login.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", isBengali()))) }
+                _uiState.update { it.copy(login = it.login.copy(busy = false, error = AccountStrings.authReqError(0, "invalid_birth_date", "", isBengali()))) }
                 return
             }
         }
@@ -491,8 +515,8 @@ class AccountViewModel(
             )
         }
         navigateTo(AccountDestination.Otp(email, purpose, isSignup))
-        otpJob?.cancel()
-        otpJob = viewModelScope.launch(Dispatchers.IO) {
+        otpSendJob?.cancel()
+        otpSendJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val params = JSONObject()
                     .put("path", "/auth/otp/request")
@@ -503,7 +527,8 @@ class AccountViewModel(
                 val status = data.optInt("status", 0)
                 val json = data.optJSONObject("json")
                 if (status in 200..299) {
-                    _uiState.update { it.copy(otp = it.otp.copy(sending = false, sent = true, failed = false, error = null)) }
+                    _uiState.update { it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = true, failed = false, error = null)) }
+                    startResendCooldown()
                 } else {
                     val msg = AccountStrings.authReqError(
                         status,
@@ -512,13 +537,28 @@ class AccountViewModel(
                         isBengali(),
                     )
                     // Verify is disabled on failed (audit §3.1) — the user must request again.
-                    _uiState.update { it.copy(otp = it.otp.copy(sending = false, sent = false, failed = true, error = msg)) }
+                    _uiState.update { it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = false, failed = true, error = msg)) }
                 }
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false)) }
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(otp = it.otp.copy(sending = false, sent = false, failed = true, error = "Could not reach the Zayn Play server — check your connection and try again."))
+                    it.copy(login = it.login.copy(busy = false), otp = it.otp.copy(sending = false, sent = false, failed = true, error = "Could not reach the Zayn Play server — check your connection and try again."))
+                }
+            }
+        }
+    }
+
+    /** (v2.1.29 item 7) 30s resend cooldown with a live countdown. */
+    private fun startResendCooldown() {
+        otpCooldownJob?.cancel()
+        _uiState.update { it.copy(otp = it.otp.copy(resendCooldownSec = 30)) }
+        otpCooldownJob = viewModelScope.launch {
+            while (_uiState.value.otp.resendCooldownSec > 0) {
+                delay(1_000L)
+                _uiState.update {
+                    it.copy(otp = it.otp.copy(resendCooldownSec = (it.otp.resendCooldownSec - 1).coerceAtLeast(0)))
                 }
             }
         }
@@ -532,11 +572,13 @@ class AccountViewModel(
 
     fun resendOtp() {
         val otp = _uiState.value.otp
-        if (otp.sending) return
+        // (v2.1.29 item 7) Never cancel an in-flight verify, and
+        // respect the 30s cooldown.
+        if (otp.sending || otp.verifying || otp.resendCooldownSec > 0) return
         // Resend re-sends the same purpose + fields (HTML:8996-9003).
         _uiState.update { it.copy(otp = it.otp.copy(sending = true, failed = false, error = null)) }
-        otpJob?.cancel()
-        otpJob = viewModelScope.launch(Dispatchers.IO) {
+        otpSendJob?.cancel()
+        otpSendJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val body = JSONObject().put("email", otp.email).put("purpose", otp.purpose)
                 if (otp.isSignup) {
@@ -550,6 +592,7 @@ class AccountViewModel(
                 val status = data.optInt("status", 0)
                 if (status in 200..299) {
                     _uiState.update { it.copy(otp = it.otp.copy(sending = false, sent = true, failed = false, error = null)) }
+                    startResendCooldown()
                 } else {
                     val json = data.optJSONObject("json")
                     _uiState.update {
@@ -557,6 +600,7 @@ class AccountViewModel(
                     }
                 }
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(otp = it.otp.copy(sending = false)) }
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(otp = it.otp.copy(sending = false, failed = true, error = "Could not reach the Zayn Play server — check your connection and try again.")) }
@@ -574,8 +618,8 @@ class AccountViewModel(
         val otp = _uiState.value.otp
         if (otp.failed || otp.verifying || otp.code.length != 6) return
         _uiState.update { it.copy(otp = it.otp.copy(verifying = true, error = null)) }
-        otpJob?.cancel()
-        otpJob = viewModelScope.launch(Dispatchers.IO) {
+        otpVerifyJob?.cancel()
+        otpVerifyJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val body = JSONObject()
                     .put("email", otp.email).put("code", otp.code).put("purpose", otp.purpose)
@@ -615,8 +659,8 @@ class AccountViewModel(
                     // and the sync's duration no longer has to be what
                     // lets that flag land. A fresh sign-in supersedes a
                     // stale background sync still running. Launched on
-                    // viewModelScope (a sibling of otpJob, not its
-                    // child) so it survives otpJob finishing.
+                    // viewModelScope (a sibling of the verify job, not its
+                    // child) so it survives the verify job finishing.
                     syncJob?.cancel()
                     syncRetryJob?.cancel()
                     syncJob = viewModelScope.launch(Dispatchers.IO) {
@@ -640,6 +684,7 @@ class AccountViewModel(
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = msg)) }
                 }
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(otp = it.otp.copy(verifying = false)) }
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = "Could not reach the Zayn Play server — check your connection and try again.")) }
@@ -687,6 +732,10 @@ class AccountViewModel(
      * always stays — sign-out never wipes library/progress/downloads/
      * settings. */
     fun signOut() {
+        // (v2.1.29 item 6) Single-flight: double-tap must not run two
+        // sign-out sequences.
+        if (!signingOutGuard.compareAndSet(false, true)) return
+        _uiState.update { it.copy(signingOut = true) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 cloudBackupNow(force = true, quiet = true)
@@ -709,10 +758,13 @@ class AccountViewModel(
                 } catch (e: Exception) {
                 }
             }
-            _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData()) }
+            _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData(), signingOut = false) }
+            signingOutGuard.set(false)
             loadSettings()
-            toast("Signed out")
-            navigateTo(AccountDestination.Login)
+            toast(if (_uiState.value.isBengali) "সাইন আউট হয়েছে" else "Signed out")
+            // (v2.1.29 item 6) Boot-login seam: MainActivity resets the
+            // stack + boot-login mode — Back must not re-enter the app.
+            onNavigate(AccountNav.Go("boot-login"))
         }
     }
 
@@ -728,8 +780,8 @@ class AccountViewModel(
         }
         _uiState.update { it.copy(signedIn = false, signedInEmail = "") }
         loadSettings()
-        toast("Session expired — please sign in again")
-        navigateTo(AccountDestination.Login)
+        toast(if (_uiState.value.isBengali) "সেশন শেষ — আবার সাইন ইন করুন" else "Session expired — please sign in again")
+        onNavigate(AccountNav.Go("boot-login"))
     }
 
     // ---- profile ----
@@ -809,6 +861,10 @@ class AccountViewModel(
      * source='manual', then a settingsGet read-back before applying;
      * rollback on mismatch — the only write-verify on this path. */
     fun saveProfile(name: String, photo: String?, removePhoto: Boolean) {
+        if (name.isBlank()) {
+            toast(if (_uiState.value.isBengali) "নাম খালি রাখা যাবে না" else "Name cannot be blank")
+            return
+        }
         // (v2.1.24 B10) Cancel-and-replace: the latest save wins; an older
         // in-flight save must not read back afterwards and roll back the
         // newer one's values.
@@ -854,13 +910,14 @@ class AccountViewModel(
 
     /** doAct profilePhotoRemove (HTML:14304-14313): photo='' AND source='manual'. */
     fun removeProfilePhoto() {
-        saveProfile(settingString("profileName", "Zayn"), null, removePhoto = true)
+        saveProfile(settingString("profileName", "Zayn").ifBlank { "Zayn" }, null, removePhoto = true)
     }
 
     /** Sync now (doAct cloudSyncNow, HTML:14332-14343): force-upload
      * of the full snapshot even when unchanged. Upload-only, never
      * downloads. */
     fun syncNow() {
+        if (_uiState.value.backup.syncing) return
         viewModelScope.launch(Dispatchers.IO) {
             if (!_uiState.value.signedIn) {
                 toast("Sign in to sync")
@@ -1115,8 +1172,8 @@ class AccountViewModel(
     // ---- downloads ----
 
     fun loadDownloads() {
-        downloadsJob?.cancel()
-        downloadsJob = viewModelScope.launch(Dispatchers.IO) {
+        downloadsLoadJob?.cancel()
+        downloadsLoadJob = viewModelScope.launch(Dispatchers.IO) {
             // (v2.1.28 Fix 3) Known downloads paint instantly; the
             // list itself paints as soon as it lands — storage info
             // and the orphan file-walk (up to 10k entries) used to
@@ -1172,8 +1229,10 @@ class AccountViewModel(
      * re-reads the `downloads` arm on a 2 s poll while visible, with a
      * single-flight job that is cancelled on leave). */
     fun startDownloadsPolling() {
-        downloadsJob?.cancel()
-        downloadsJob = viewModelScope.launch(Dispatchers.IO) {
+        // (v2.1.29 item 9) Polling has its OWN job — it must never
+        // cancel the storage/orphan load.
+        downloadsPollJob?.cancel()
+        downloadsPollJob = viewModelScope.launch(Dispatchers.IO) {
             while (true) {
                 try {
                     val data = callData("downloads", JSONObject())
@@ -1192,7 +1251,13 @@ class AccountViewModel(
     }
 
     fun stopDownloadsPolling() {
-        downloadsJob?.cancel()
+        downloadsPollJob?.cancel()
+    }
+
+    private fun restartPollingIfOnDownloads() {
+        if (_uiState.value.backStack.lastOrNull() is AccountDestination.Downloads) {
+            startDownloadsPolling()
+        }
     }
 
     private fun parseDownloads(arr: JSONArray): List<DownloadRow> {
@@ -1229,6 +1294,7 @@ class AccountViewModel(
             try {
                 callData("downloadControl", JSONObject().put("id", id).put("action", action))
                 loadDownloads()
+                restartPollingIfOnDownloads()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1248,8 +1314,9 @@ class AccountViewModel(
                     .put("providerName", row.providerName)
                     .put("poster", row.poster)
                 callData("downloadStart", params)
-                toast("Download started")
+                toast(if (_uiState.value.isBengali) "ডাউনলোড শুরু হয়েছে" else "Download started")
                 loadDownloads()
+                restartPollingIfOnDownloads()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1283,6 +1350,49 @@ class AccountViewModel(
         }
     }
 
+    /** (v2.1.29 item 9) Delete every completed download (two-tap
+     * confirm lives in the UI; this loops the existing delete arm). */
+    fun deleteCompletedDownloads() {
+        val done = _uiState.value.downloads.items.filter { it.status == "done" }
+        if (done.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var deleted = 0
+            for (row in done) {
+                try {
+                    callData("downloadControl", JSONObject().put("id", row.id).put("action", "delete"))
+                    deleted++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                }
+            }
+            loadDownloads()
+            restartPollingIfOnDownloads()
+            toast(
+                if (_uiState.value.isBengali) "${deleted}টি ডাউনলোড মুছে ফেলা হয়েছে"
+                else "Deleted $deleted download(s)",
+            )
+        }
+    }
+
+    /** (v2.1.29 item 11) Clear watch history via the engine arm. */
+    fun clearWatchHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("progressClearAll", JSONObject())
+                val cleared = data.optInt("cleared", 0)
+                toast(
+                    if (_uiState.value.isBengali) "দেখার ইতিহাস মুছে ফেলা হয়েছে (${cleared}টি)"
+                    else "Watch history cleared ($cleared)",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(if (_uiState.value.isBengali) "ইতিহাস মোছা যায়নি" else "Could not clear watch history")
+            }
+        }
+    }
+
     // ---- updater ----
 
     private fun loadInstalledVersion() {
@@ -1311,7 +1421,7 @@ class AccountViewModel(
                 val data = callData("appUpdateCheck", JSONObject().put("manual", manual))
                 val error = data.optString("error", "")
                 if (error.isNotBlank()) {
-                    _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError(error))) }
+                    _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError(error, _uiState.value.isBengali))) }
                     return@launch
                 }
                 val available = data.optBoolean("updateAvailable", false)
@@ -1344,7 +1454,7 @@ class AccountViewModel(
                         it.copy(
                             update = it.update.copy(
                                 checking = false,
-                                error = AccountStrings.updateCheckError("unknown_installed_version"),
+                                error = AccountStrings.updateCheckError("unknown_installed_version", _uiState.value.isBengali),
                             ),
                         )
                     }
@@ -1362,15 +1472,20 @@ class AccountViewModel(
                                 it.update.record?.versionCode == record.versionCode,
                             checking = false,
                             record = if (available && newer) record else record.copy(updateAvailable = false),
-                            statusText = if (available && newer) "নতুন ভার্সন এসেছে — v${record.version}"
-                            else "আপনার অ্যাপ হালনাগাদ আছে ✓ (সর্বশেষ v${record.latestVersion})",
+                            statusText = if (available && newer) {
+                                if (_uiState.value.isBengali) "নতুন ভার্সন এসেছে — v${record.version}"
+                                else "New version available — v${record.version}"
+                            } else {
+                                if (_uiState.value.isBengali) "আপনার অ্যাপ হালনাগাদ আছে ✓ (সর্বশেষ v${record.latestVersion})"
+                                else "Your app is up to date ✓ (latest v${record.latestVersion})"
+                            },
                         ),
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError("network_error"))) }
+                _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError("network_error", _uiState.value.isBengali))) }
             }
         }
     }
@@ -1494,9 +1609,13 @@ class AccountViewModel(
     fun resetSettings() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                callData("settingsReset", JSONObject())
+                val data = callData("settingsReset", JSONObject())
                 loadSettingsAwait()
                 toast("Settings reset to defaults")
+                // (v2.1.29) Engine re-applied DNS/backup side effects;
+                // layout returns to "auto", so recreate like a layout
+                // pick does (reload flag from settingsReset).
+                if (data.optBoolean("reload", false)) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
