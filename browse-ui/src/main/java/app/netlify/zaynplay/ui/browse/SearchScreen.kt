@@ -3,6 +3,7 @@ package app.netlify.zaynplay.ui.browse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
@@ -115,6 +117,20 @@ fun SearchScreen(
                         }
                         innerTextField()
                     }
+                    // (v2.1.29 Bug 36) Clear-query button.
+                    if (state.query.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "✕",
+                            color = pal.ink2,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { viewModel.onSearchQueryChanged("", providerScope) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             },
             modifier = Modifier
@@ -137,7 +153,7 @@ fun SearchScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clickable { viewModel.navigateTo(BrowseDestination.ProviderSearch) },
+                        .clickable { viewModel.switchRoot(BrowseDestination.ProviderSearch) },
                 )
             }
         } else {
@@ -149,7 +165,7 @@ fun SearchScreen(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clickable { viewModel.navigateTo(BrowseDestination.Search) },
+                    .clickable { viewModel.switchRoot(BrowseDestination.Search) },
             )
         }
         Box(modifier = Modifier.weight(1f)) {
@@ -160,7 +176,11 @@ fun SearchScreen(
                 showTitle = fullState.bottomTitles,
                 isTv = isTv,
                 gridState = gridState,
-                onOpen = { viewModel.navigateTo(BrowseDestination.Details(it)) },
+                onOpen = {
+                    // (v2.1.29) Recent searches record on result tap only.
+                    viewModel.recordRecentSearch(state.query)
+                    viewModel.navigateTo(BrowseDestination.Details(it))
+                },
                 onLongPress = { lpItem = it },
                 showProvider = true,
                 // (v2.1.27 Fix 6) "What posters show" + "Title max length".
@@ -178,8 +198,51 @@ fun SearchScreen(
                                 modifier = Modifier.padding(vertical = 6.dp),
                             )
                         }
+                        // (v2.1.29 Bug 36) Loading state rendered — a
+                        // slow search no longer looks like "no results".
+                        if (state.loading) {
+                            StatusLine(pal, BrowseStrings.loading(bn))
+                        }
                         if (state.status != null) {
                             StatusLine(pal, state.status)
+                        }
+                        // (v2.1.29) Recent searches on empty query, both
+                        // scopes; chip tap reuses the query text in the
+                        // CURRENT scope only (scoping untouched).
+                        if (state.query.isBlank() && fullState.searchHistory.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
+                            ) {
+                                Text(
+                                    text = BrowseStrings.recentSearches(bn),
+                                    color = pal.ink,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = BrowseStrings.clear(bn),
+                                    color = BrowseAccent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { viewModel.clearRecentSearches() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
+                                for (q in fullState.searchHistory) {
+                                    FilterChip(pal, q, false) {
+                                        viewModel.onSearchQueryChanged(q, providerScope)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
                         if (state.noResult && state.query.isNotBlank()) {
                             StatusLine(
@@ -195,7 +258,11 @@ fun SearchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // (v2.1.29 Bug 36/P7) Chips scroll, never overflow.
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            ) {
                                 for (name in state.popular) {
                                     FilterChip(pal, name, false) { viewModel.openPopularSearch(name) }
                                 }
@@ -222,10 +289,7 @@ fun SearchScreen(
             onPlayFromBeginning = null,
             onMarkWatched = {
                 lpItem = null
-                val entry = fullState.library.entries.firstOrNull {
-                    it.url == item.url && it.providerName == item.providerName
-                }
-                if (entry != null) viewModel.markWatched(entry)
+                viewModel.markWatchedItem(item)
             },
             onLibraryToggle = {
                 lpItem = null
