@@ -61,6 +61,9 @@ internal class ZaynPlayerRuntime(
     var sourceLabel by mutableStateOf("")
     var audioLang by mutableStateOf<String?>(null)
     var errorMessage by mutableStateOf<String?>(null)
+    // (v2.1.29 seek-error) App language for the error reason text,
+    // loaded with the other player settings (loadPlayerSettings).
+    var isBengaliUi by mutableStateOf(false)
     var initialLoadCompleted by mutableStateOf(false)
 
     // ---- Metadata (set by MainActivity from the played item) ----
@@ -206,6 +209,11 @@ internal class ZaynPlayerRuntime(
     // the old empty-params externalPlay call here always failed
     // silently (provider_not_found, swallowed).
     var onOpenExternalPlayer: (() -> Unit)? = null
+    // (v2.1.29 seek-error) Error-overlay Retry: MainActivity re-plays
+    // the current title at the current position with fresh links
+    // (fastest server); null (a download) falls back to the engine's
+    // same-source "retry" control.
+    var onRetryPlayback: (() -> Unit)? = null
     private var subtitleDelayPersistJob: Job? = null
 
     // ---- PiP ----
@@ -258,7 +266,7 @@ internal class ZaynPlayerRuntime(
     private fun applyControlReply(reply: JSONObject) {
         if (!reply.optBoolean("ok", false)) {
             if (reply.str("code") == "playback_error") {
-                errorMessage = PlayerStrings.PLAYBACK_ERROR
+                showPlaybackError(reply.str("detail", ""))
             }
             return
         }
@@ -278,7 +286,7 @@ internal class ZaynPlayerRuntime(
         val videoW = json.optInt("videoW", 0)
         val videoH = json.optInt("videoH", 0)
         if (json.has("error") && !json.isNull("error")) {
-            errorMessage = PlayerStrings.PLAYBACK_ERROR
+            showPlaybackError(json.str("errorClass", ""))
         }
         snapshot = PlayerPlaybackSnapshot(
             isLoading = buffering,
@@ -303,11 +311,44 @@ internal class ZaynPlayerRuntime(
             nextEpisodeInfo != null && !nextEpisodeDismissed
     }
 
+    /** (v2.1.29 seek-error) Show the error overlay with the REAL
+     *  reason for the engine's error class — the subtitle used to
+     *  repeat the "Playback error" title. Only reached when the
+     *  engine's recovery (same source, then next server) is
+     *  exhausted: a recovering error never fires playerError. */
+    fun showPlaybackError(errorClass: String?) {
+        errorMessage = PlayerStrings.playbackErrorReason(errorClass, isBengaliUi)
+        controlsVisible = true
+    }
+
+    /** (v2.1.29 seek-error) Error-overlay Retry at the same
+     *  position. The overlay clears at once; if the retry also
+     *  fails, a fresh overlay with its reason replaces it. */
+    fun retryPlayback() {
+        errorMessage = null
+        isEnded = false
+        initialLoadCompleted = false
+        controlsVisible = true
+        val retry = onRetryPlayback
+        if (retry != null) retry() else engineCall("retry")
+    }
+
     fun onEngineEvent(type: String, data: JSONObject) {
         when (type) {
             "playerState" -> applyStateSnapshot(data)
             "playerTracksChanged" -> refreshTracks()
-            "playerFirstFrame" -> initialLoadCompleted = true
+            // (v2.1.29 seek-error) The final-failure event was
+            // previously IGNORED here: the overlay only appeared
+            // later, when a seek/resume hit the dead-session latch
+            // (owner: "when I seek, this shows"). Show it when it
+            // happens, with its reason; a retry starting or a first
+            // frame clears it.
+            "playerError" -> showPlaybackError(data.str("errorClass", ""))
+            "playerRetry" -> errorMessage = null
+            "playerFirstFrame" -> {
+                initialLoadCompleted = true
+                errorMessage = null
+            }
             "playerEnded" -> {
                 isEnded = true
                 controlsVisible = !playerControlsLocked
@@ -1140,6 +1181,7 @@ internal class ZaynPlayerRuntime(
             holdToSpeedEnabled = settings.optBoolean("gHold2x", true)
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
+            isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
             // default "1"): applied once per play mount, even when
