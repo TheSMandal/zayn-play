@@ -109,6 +109,9 @@ class PlayerViewModel(
     var onOpenExternalPlayer: (() -> Unit)?
         get() = runtime.onOpenExternalPlayer
         set(value) { runtime.onOpenExternalPlayer = value }
+    var onRetryPlayback: (() -> Unit)?
+        get() = runtime.onRetryPlayback
+        set(value) { runtime.onRetryPlayback = value }
 
     val hasSources: Boolean get() = runtime.sourceLinks.isNotEmpty()
     val isInPip: Boolean get() = runtime.isInPip
@@ -116,6 +119,12 @@ class PlayerViewModel(
     /** MainActivity's onPictureInPictureModeChanged pushes here. */
     fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
         runtime.isInPip = isInPictureInPictureMode
+    }
+
+    /** (v2.1.29 seek-error) A manual Retry whose fresh play failed:
+     *  put the error overlay back with its reason. */
+    fun showPlaybackError(errorClass: String?) {
+        runtime.showPlaybackError(errorClass)
     }
 
     fun togglePlayback() {
