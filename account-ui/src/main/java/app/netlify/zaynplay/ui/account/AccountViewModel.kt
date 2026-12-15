@@ -193,6 +193,63 @@ class AccountViewModel(
      * Cleared by goHome() on successful sign-in. */
     var bootLoginMode: Boolean = false
 
+    /** (v2.1.29 account provider state) Fired after a cloud/file
+     * restore lands provider state in the store. MainActivity wires
+     * it to a Home provider reload: the post-login restore runs in
+     * the background AFTER Home already painted, and nothing used to
+     * tell Home — restored ON providers sat in the store while Home
+     * stayed on "No provider selected" until Try Again / restart. */
+    var onProvidersRestored: (() -> Unit)? = null
+
+    private var cloudPushJob: Job? = null
+    private var startPullDone = false
+
+    /** (v2.1.29 account provider state) Debounced quiet snapshot
+     * push after a provider toggle, so the account remembers ON/OFF
+     * even if the app is killed before sign-out (previously the
+     * snapshot was pushed only on sign-out / manual sync, so toggles
+     * never reached the account). No-op signed out; respects the
+     * restore-failed upload block inside cloudBackupNow. */
+    fun scheduleCloudBackup() {
+        cloudPushJob?.cancel()
+        cloudPushJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(8_000L)
+            refreshSignedInAwait()
+            if (_uiState.value.signedIn) {
+                cloudBackupNow(force = true, quiet = true)
+            }
+        }
+    }
+
+    /** (v2.1.29 account provider state) Cold start already signed
+     * in, but no ON provider locally (restore missed, data cleared,
+     * first start after reinstall-login): pull the account snapshot
+     * once in the background so saved providers come back on their
+     * own. Scoped to the empty-local case — a device with providers
+     * ON is never blanked or reverted by a start pull; the full
+     * pull still happens at login. Pull failure leaves local state
+     * untouched and schedules the existing retry. */
+    fun pullCloudStateOnStart() {
+        if (startPullDone) return
+        startPullDone = true
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(Dispatchers.IO) {
+            refreshSignedInAwait()
+            if (!_uiState.value.signedIn) return@launch
+            val localOn = try {
+                val data = callData("providersLocal", JSONObject().put("nsfw", false))
+                data.optJSONArray("providers")?.length() ?: 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                -1
+            }
+            if (localOn != 0) return@launch
+            restoreOrUpload()
+            if (restoreFailedInSession) retrySync()
+        }
+    }
+
     /** (Phase 5A) True between the signup photo pick request and the
      * picker result, so MainActivity routes the downscaled image into
      * the signup staging slot instead of saveProfile(). */
@@ -1036,6 +1093,8 @@ class AccountViewModel(
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, restoreResult = summary)) }
                 toast(summary)
                 loadSettings()
+                // (v2.1.29) Same Home refresh as the cloud restore.
+                onProvidersRestored?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1135,6 +1194,10 @@ class AccountViewModel(
             callData("backupImport", JSONObject().put("json", stripped.toString()))
             clearRestoreFailed()
             loadSettings()
+            // (v2.1.29) Restored providers must appear on Home by
+            // themselves — Home painted before this background
+            // restore landed.
+            onProvidersRestored?.invoke()
             return true
         } catch (e: CancellationException) {
             throw e
