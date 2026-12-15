@@ -77,7 +77,10 @@ class SplashActivity : AppCompatActivity() {
         // (v2.1.24 P0-1) The splash is a fixed 3 s wait on every launch
         // and does no warm-up work in that time — the timer is pure tax.
         // 1.5 s still shows the picked splash; MainActivity starts after.
-        handler.postDelayed(openApp, 1500)
+        // (v2.1.28 Fix 3) 800 ms: the splash still shows in full,
+        // but a fixed 1.5 s tax on every cold start read as "the app
+        // opens slowly" (owner). Tap still skips instantly.
+        handler.postDelayed(openApp, 800)
     }
 
     /**
