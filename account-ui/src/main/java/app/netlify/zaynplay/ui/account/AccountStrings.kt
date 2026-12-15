@@ -29,24 +29,24 @@ object AccountStrings {
 
     /** Updater manual-check error mapping (HTML:14165-14189, error-first:
      * a failed check is NEVER reported as "up to date"). */
-    fun updateCheckError(error: String): String = when (error) {
-        "network_error" -> "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন"
-        "rate_limited" -> "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন"
-        "no_usable_asset" -> "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন"
+    fun updateCheckError(error: String, bn: Boolean = false): String = when (error) {
+        "network_error" -> if (bn) "ইন্টারনেট সমস্যা — আবার চেষ্টা করুন" else "Internet problem — please try again"
+        "rate_limited" -> if (bn) "অনেকবার চেষ্টা হয়েছে — একটু পরে চেষ্টা করুন" else "Too many tries — please try again later"
+        "no_usable_asset" -> if (bn) "আপডেটের তথ্য পাওয়া যায়নি — আবার চেষ্টা করুন" else "Update info not found — please try again"
         // (whole-app audit W9-U-C) Installed versionCode unknown (0):
         // the check cannot say "up to date" — fail open, not silent.
-        "unknown_installed_version" -> "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন"
-        else -> "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন"
+        "unknown_installed_version" -> if (bn) "ইনস্টল করা ভার্সন জানা যায়নি — আবার চেষ্টা করুন" else "Installed version unknown — please try again"
+        else -> if (bn) "আপডেট দেখা যায়নি ($error) — আবার চেষ্টা করুন" else "Could not check for updates ($error) — please try again"
     }
 
     /** dlStateText (HTML:10828-10838). */
-    fun downloadStateText(status: String, fileMissing: Boolean): String = when {
-        fileMissing -> "File missing"
-        status == "done" -> "Downloaded"
-        status == "downloading" -> "Downloading…"
-        status == "queued" -> "Queued"
-        status == "paused" -> "Paused"
-        status == "failed" -> "Failed"
+    fun downloadStateText(status: String, fileMissing: Boolean, bn: Boolean = false): String = when {
+        fileMissing -> if (bn) "ফাইল পাওয়া যাচ্ছে না" else "File missing"
+        status == "done" -> if (bn) "ডাউনলোড হয়েছে" else "Downloaded"
+        status == "downloading" -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
+        status == "queued" -> if (bn) "অপেক্ষায় আছে" else "Queued"
+        status == "paused" -> if (bn) "থামানো আছে" else "Paused"
+        status == "failed" -> if (bn) "ব্যর্থ হয়েছে" else "Failed"
         else -> status
     }
 
