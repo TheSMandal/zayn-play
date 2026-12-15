@@ -628,6 +628,61 @@ class EngineStore(private val context: Context) : HomeSettings {
 
     fun providerOnCount(): Int = room.providerRows().count { it.on }
 
+    /** (v2.1.29 account provider state) Decision timestamps for the
+     * backup/cloud snapshot: key -> updatedAt (the moment of the
+     * user's explicit ON/OFF toggle). Exported next to provOn so a
+     * pull can apply latest-explicit-toggle-wins instead of the old
+     * keep-local rule, which could never restore an ON onto a device
+     * holding a stale OFF row (owner: ON stays ON, OFF stays OFF,
+     * across logout/login). */
+    fun providerDecisionMap(): JSONObject {
+        val out = JSONObject()
+        for (row in room.providerRows()) out.put(row.key, row.updatedAt)
+        return out
+    }
+
+    /** (v2.1.29 account provider state) Merge imported ON/OFF
+     * decisions by timestamp: an incoming decision applies only when
+     * it is NEWER than the local row's decision time, so a stale pull
+     * can neither resurrect an explicit OFF nor turn off an explicit
+     * ON (E-11 lesson). A key with no local row is created with the
+     * incoming value (fresh device: the account state applies fully).
+     * Snapshots without timestamps (pre-v2.1.29) keep the old
+     * keep-local rule for existing rows. Applied rows keep the
+     * INCOMING decision time, never import time. Returns applied
+     * count. */
+    fun mergeProviderDecisions(on: JSONObject?, at: JSONObject?): Int {
+        if (on == null) return 0
+        var applied = 0
+        synchronized(mapLock) {
+            val keys = on.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.contains("|")) continue
+                val incomingOn = on.optBoolean(k, false)
+                val incomingAt = at?.optLong(k, 0L) ?: 0L
+                val local = room.providerRow(k)
+                when {
+                    local == null -> {
+                        room.upsertProvider(
+                            ProviderRow(k, incomingOn, false, null, "", incomingAt),
+                        )
+                        applied++
+                    }
+                    incomingAt > local.updatedAt -> {
+                        room.upsertProvider(
+                            local.copy(on = incomingOn, updatedAt = incomingAt),
+                        )
+                        applied++
+                    }
+                    // Older or untimestamped incoming decision: the
+                    // local explicit toggle stands.
+                }
+            }
+        }
+        return applied
+    }
+
     fun providerOnCount(repoId: String): Int =
         room.providerRows().count { it.on && it.key.startsWith("$repoId|") }
 
@@ -986,13 +1041,20 @@ class EngineStore(private val context: Context) : HomeSettings {
                             KEY_PROV_ON -> row.copy(on = map.optBoolean(row.key, false))
                             KEY_PROV_AUTO_OFF -> row.copy(autoOff = map.optBoolean(row.key, false))
                             KEY_PROV_HEALTH -> row.copy(
-                                health = if (map.has(row.key)) map.str(row.key, null) else null,
+                                health = if (map.has(row.key)) map.strOrNull(row.key) else null,
                             )
                             else -> row.copy(
                                 healthDetail = map.optJSONObject(row.key)?.toString() ?: "",
                             )
                         }
-                        room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
+                        // (v2.1.29 account provider state) Import
+                        // writes must NOT bump updatedAt: it is the
+                        // explicit ON/OFF decision timestamp (E-11),
+                        // and stamping every row at import time made
+                        // stale rows look like fresh decisions.
+                        // Decision merges stamp via
+                        // mergeProviderDecisions with the real time.
+                        room.upsertProvider(next)
                     }
                     // Keys in the map with no row yet get created.
                     val keys = map.keys()
@@ -1000,10 +1062,10 @@ class EngineStore(private val context: Context) : HomeSettings {
                         val k = keys.next()
                         if (room.providerRow(k) == null) {
                             val row = when (key) {
-                                KEY_PROV_ON -> ProviderRow(k, map.optBoolean(k, false), false, null, "", System.currentTimeMillis())
-                                KEY_PROV_AUTO_OFF -> ProviderRow(k, false, map.optBoolean(k, false), null, "", System.currentTimeMillis())
-                                KEY_PROV_HEALTH -> ProviderRow(k, false, false, map.str(k, null), "", System.currentTimeMillis())
-                                else -> ProviderRow(k, false, false, null, map.optJSONObject(k)?.toString() ?: "", System.currentTimeMillis())
+                                KEY_PROV_ON -> ProviderRow(k, map.optBoolean(k, false), false, null, "", 0L)
+                                KEY_PROV_AUTO_OFF -> ProviderRow(k, false, map.optBoolean(k, false), null, "", 0L)
+                                KEY_PROV_HEALTH -> ProviderRow(k, false, false, map.strOrNull(k), "", 0L)
+                                else -> ProviderRow(k, false, false, null, map.optJSONObject(k)?.toString() ?: "", 0L)
                             }
                             room.upsertProvider(row)
                         }
@@ -1044,7 +1106,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                     val next = when (key) {
                         KEY_PROV_ON -> row.copy(on = entry.optBoolean(entryId, entry.optBoolean("v", false)))
                         KEY_PROV_AUTO_OFF -> row.copy(autoOff = entry.optBoolean(entryId, false))
-                        KEY_PROV_HEALTH -> row.copy(health = entry.str(entryId, null))
+                        KEY_PROV_HEALTH -> row.copy(health = entry.strOrNull(entryId))
                         else -> row.copy(healthDetail = entry.toString())
                     }
                     room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
