@@ -82,7 +82,7 @@ import app.netlify.zaynplay.accountui.R
  * Behaviour is UNCHANGED: same auth flow, same OTP logic, same bridge
  * calls, same boot routing, same double-back-to-exit (system Back).
  * Only the visuals of the 4 login screens (Welcome/Login/Signup/OTP)
- * are restyled. The logo is ic_logo_mark (Logo #1 "Crimson Play",
+ * are restyled. The logo is ic_logo_mark (L6 "Spotlight Stage",
  * copied byte-identical from :app into this module's res/drawable).
  *
  * Deliberate, owner-visible deviations from the static gallery mock
@@ -132,32 +132,40 @@ private data class HeroPalette(
     val redText: Color,
     val accent: Color,
     val ok: Color,
+    // (v2.1.30 B&W) CTA pill + its text (white/black in dark,
+    // black/white in light).
+    val cta: Color,
+    val onCta: Color,
 )
 
-private val HeroRed = Color(0xFFE8261C)
+private val HeroRed = Color(0xFF262626) // (v2.1.30 B&W) legacy name, grey now
 
 private fun heroPalette(dark: Boolean): HeroPalette =
     if (dark) {
         HeroPalette(
-            pageBg = Color(0xFF0A0A0F),
-            field = Color.White.copy(alpha = 0.06f),
+            pageBg = Color(0xFF000000),
+            field = Color(0xFF161618),
             fieldBd = Color.White.copy(alpha = 0.16f),
-            text = Color(0xFFF5F5F4),
-            muted = Color(0xFFB8B8C4),
-            redText = Color(0xFFFF6B61),
-            accent = Color(0xFFFB923C),
-            ok = Color(0xFF4ADE80),
+            text = Color(0xFFFFFFFF),
+            muted = Color(0xFFD9D9DE),
+            redText = Color(0xFFFFFFFF),
+            accent = Color(0xFFFFFFFF),
+            ok = Color(0xFFFFFFFF),
+            cta = Color(0xFFFFFFFF),
+            onCta = Color(0xFF000000),
         )
     } else {
         HeroPalette(
-            pageBg = Color(0xFFF2F3F5),
-            field = Color(0xFFF2F3F5),
-            fieldBd = Color(0xFFD1D5DB),
-            text = Color(0xFF14141C),
-            muted = Color(0xFF4B5563),
-            redText = Color(0xFFC81E14),
-            accent = Color(0xFFC81E14),
-            ok = Color(0xFF15803D),
+            pageBg = Color(0xFFFFFFFF),
+            field = Color(0xFFF2F2F4),
+            fieldBd = Color(0xFFD9D9D9),
+            text = Color(0xFF0A0A0B),
+            muted = Color(0xFF3D3D44),
+            redText = Color(0xFF000000),
+            accent = Color(0xFF000000),
+            ok = Color(0xFF000000),
+            cta = Color(0xFF000000),
+            onCta = Color(0xFFFFFFFF),
         )
     }
 
@@ -179,8 +187,8 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                     // Linear ember base first.
                     drawRect(
                         brush = Brush.linearGradient(
-                            0.0f to Color(0xFF1C0A00),
-                            1.0f to Color(0xFF0A0A0F),
+                            0.0f to Color(0xFF000000),
+                            1.0f to Color(0xFF000000),
                             start = Offset.Zero,
                             end = Offset(0f, size.height),
                         ),
@@ -190,7 +198,7 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                     val amberR = maxOf(120.dp.toPx(), 90.dp.toPx())
                     drawOval(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFFB923C).copy(alpha = 0.38f), Color.Transparent),
+                            colors = listOf(Color(0xFFFFFFFF).copy(alpha = 0.10f), Color.Transparent),
                             center = amberC,
                             radius = amberR,
                         ),
@@ -202,7 +210,7 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                     val emberR = maxOf(130.dp.toPx(), 110.dp.toPx())
                     drawOval(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF7C2D12).copy(alpha = 0.55f), Color.Transparent),
+                            colors = listOf(Color(0xFFFFFFFF).copy(alpha = 0.06f), Color.Transparent),
                             center = emberC,
                             radius = emberR,
                         ),
@@ -212,9 +220,9 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                 } else {
                     drawRect(
                         brush = Brush.linearGradient(
-                            0.0f to Color(0xFFFF5147),
-                            0.5f to HeroRed,
-                            1.0f to Color(0xFFB3000C),
+                            0.0f to Color(0xFF262626),
+                            0.5f to Color(0xFF000000),
+                            1.0f to Color(0xFF000000),
                             start = Offset.Zero,
                             end = Offset(size.width, size.height),
                         ),
@@ -277,13 +285,13 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
             .fillMaxWidth()
             .padding(top = 16.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) HeroRed else HeroRed.copy(alpha = 0.5f))
+            .background(if (enabled) pal.cta else pal.cta.copy(alpha = 0.5f))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+            text, color = pal.onCta, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -412,15 +420,15 @@ private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Bo
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) HeroRed else Color.Transparent)
-            .border(1.dp, if (selected) HeroRed else pal.fieldBd, RoundedCornerShape(10.dp))
+            .background(if (selected) pal.cta else Color.Transparent)
+            .border(1.dp, if (selected) pal.cta else pal.fieldBd, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (selected) Color.White else pal.text,
+            color = if (selected) pal.onCta else pal.text,
             fontSize = 14.sp, fontWeight = FontWeight.Bold,
         )
     }
@@ -550,7 +558,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF0A0A0F) else hero.pageBg)
+            .background(if (dark) Color(0xFF000000) else hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
@@ -725,7 +733,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF0A0A0F) else hero.pageBg)
+            .background(if (dark) Color(0xFF000000) else hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
