@@ -2,11 +2,13 @@
 package app.netlify.zaynplay
 import com.lagradost.cloudstream3.InternalAPI
 
+import android.Manifest
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
@@ -63,6 +65,7 @@ import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
 import app.netlify.zaynplay.ui.browse.BrowseDestination
 import app.netlify.zaynplay.ui.browse.BrowseNav
+import app.netlify.zaynplay.ui.browse.EpisodeRow
 import app.netlify.zaynplay.ui.browse.BrowseUiHost
 import app.netlify.zaynplay.ui.browse.BrowseViewModel
 import app.netlify.zaynplay.ui.browse.HealedTitlesBridge
@@ -75,12 +78,14 @@ import app.netlify.zaynplay.ui.providers.ProvidersNav
 import app.netlify.zaynplay.ui.providers.ProvidersUiHost
 import app.netlify.zaynplay.ui.providers.ProvidersViewModel
 import app.netlify.zaynplay.ui.player.PlayerEngine
+import app.netlify.zaynplay.ui.player.PlayerEpisode
 import app.netlify.zaynplay.ui.player.ZaynPlayerLink
 import app.netlify.zaynplay.ui.player.PlayerUiHost
 import app.netlify.zaynplay.ui.player.PlayerViewModel
 import app.netlify.zaynplay.ui.player.ZaynPictureInPictureManager
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -219,7 +224,12 @@ class MainActivity : AppCompatActivity() {
     private var lastProgressSaveMs = 0L
     private var playerReturnView: View? = null
 
-    /** Identity of the current play (JS TITLES entry, native form). */
+    /** Identity of the current play (JS TITLES entry, native form).
+     *  (v2.1.29) Also carries the played item + the full episode
+     *  list/index when the play came from Details, so the player's
+     *  Episodes panel / Next-episode can switch episodes through
+     *  the same starter. item is null for a download play (no
+     *  episode switching there). */
     private data class CurrentPlay(
         val title: String,
         val url: String,
@@ -228,6 +238,9 @@ class MainActivity : AppCompatActivity() {
         val epKey: String,
         val isSeries: Boolean,
         val releaseInfo: String?,
+        val item: HomeItem? = null,
+        val episodes: List<EpisodeRow> = emptyList(),
+        val episodeIndex: Int = -1,
     )
 
     // True while the player is fullscreen: the immersive hide must be
@@ -255,11 +268,28 @@ class MainActivity : AppCompatActivity() {
         // register-before-STARTED rule).
         restoreFileLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri == null) return@registerForActivityResult
-            try {
-                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                accountViewModel?.restoreFromJson(text)
-            } catch (e: Exception) {
-                accountViewModel?.toast("Could not read the backup file")
+            // (v2.1.29 Bug 2) Read off the main thread with a size
+            // cap, like the photo picker below: the old main-thread
+            // readText() blocked the UI on a large/wrong file (ANR)
+            // and could OOM on a huge one. 16 MB is far above a
+            // real backup (profile photo alone caps at 200k chars).
+            engineScope.launch {
+                val text = try {
+                    readRestoreFileCapped(uri)
+                } catch (e: RestoreFileTooLarge) {
+                    withContext(Dispatchers.Main) {
+                        accountViewModel?.toast("Backup file is too large")
+                    }
+                    return@launch
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        accountViewModel?.toast("Could not read the backup file")
+                    }
+                    return@launch
+                }
+                withContext(Dispatchers.Main) {
+                    accountViewModel?.restoreFromJson(text)
+                }
             }
         }
         profilePhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -467,15 +497,56 @@ class MainActivity : AppCompatActivity() {
             // unconditionally after swallowed exceptions, so the page
             // believed plugins were ready when they were not.
             var pluginLoadError: String? = null
+            // (v2.1.29 E-27) Per-plugin guard: one bad .cs3 must not
+            // abort every later online plugin AND all local plugins
+            // (the old single try did exactly that, and markReady
+            // never fired). Online plugins load in parallel (the
+            // same amap shape loadAllOnlinePlugins uses), each in
+            // its own guard via the stored-plugin loader the engine
+            // already uses for feed rescue; local plugins keep
+            // their own separate guard (their loader already guards
+            // per file internally). Errors are redacted before they
+            // can reach the UI/log surfaces.
             try {
-                PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(this@MainActivity, false)
+                val online = PluginManager.getPluginsOnline().toList()
+                val failed = online.amap { data ->
+                    try {
+                        if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data)) {
+                            0
+                        } else {
+                            1
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        EngineLogger.log(
+                            "engine",
+                            "boot plugin load failed ${t.javaClass.simpleName}: " +
+                                ZaynLogRedactor.redactText(t.message),
+                        )
+                        1
+                    }
+                }.sum()
+                if (failed > 0) {
+                    pluginLoadError = "$failed plugin(s) failed to load"
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
-                // (v2.1.28 Fix 3) Throwable: a broken .cs3 throws
-                // Errors (NoClassDefFoundError etc.), not Exceptions —
-                // the old catch let one bad plugin crash every launch.
-                pluginLoadError = "${t.javaClass.simpleName}: ${t.message}"
-                EngineLogger.log("engine", "initial plugin load threw ${ZaynLogRedactor.redactText(t.message)}")
+                pluginLoadError = "${t.javaClass.simpleName}: " +
+                    ZaynLogRedactor.redactText(t.message)
+                EngineLogger.log("engine", "initial online plugin load threw ${ZaynLogRedactor.redactText(t.message)}")
+            }
+            try {
+                PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(this@MainActivity, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (pluginLoadError == null) {
+                    pluginLoadError = "${t.javaClass.simpleName}: " +
+                        ZaynLogRedactor.redactText(t.message)
+                }
+                EngineLogger.log("engine", "initial local plugin load threw ${ZaynLogRedactor.redactText(t.message)}")
             }
             // (v0.2.1-g) APIHolder.initAll() was never called: apply
             // MainAPI.init() / clone-site overrides to every loaded API.
@@ -484,15 +555,20 @@ class MainActivity : AppCompatActivity() {
             try {
                 com.lagradost.cloudstream3.APIHolder.initAll()
             } catch (t: Throwable) {
-                if (pluginLoadError == null) pluginLoadError = "${t.javaClass.simpleName}: ${t.message}"
+                if (pluginLoadError == null) {
+                    pluginLoadError = "${t.javaClass.simpleName}: " +
+                        ZaynLogRedactor.redactText(t.message)
+                }
                 EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(t.message)}")
             }
-            if (pluginLoadError != null) {
-                pushEngineEvent("pluginsChanged", JSONObject().put("ready", false).put("error", pluginLoadError))
-            } else {
-                zaynEngine.markReady()
-                pushEngineEvent("pluginsChanged", JSONObject().put("ready", true))
-            }
+            // (v2.1.29 E-27) Always markReady: whatever loaded is
+            // usable, and a partial failure must not leave the
+            // engine "not ready" forever. The error detail rides
+            // along, redacted.
+            zaynEngine.markReady()
+            val readyEvent = JSONObject().put("ready", true)
+            if (pluginLoadError != null) readyEvent.put("error", pluginLoadError)
+            pushEngineEvent("pluginsChanged", readyEvent)
             EngineLogger.logPerf("boot", "[boot] plugins ready ms=${SystemClock.elapsedRealtime() - bootPluginsT0} error=${pluginLoadError != null}")
             // (v1.0.20 P20-B7) C-11 is stale: the boot plugin check was
             // restored in v1.0.4 (F5) and lives in the page's JS now
@@ -544,6 +620,25 @@ class MainActivity : AppCompatActivity() {
         savedInstanceState?.getString("composeSelectedKey")?.let { hvm.applySavedProvider(it) }
         HomeUiHost.attach(composeHomeView, hvm)
 
+        // (v2.1.29 Bug 5) Process-death restore: only the module
+        // that was VISIBLE is restored. Before, all three stacks
+        // were saved and restored in order, so the last restored
+        // stack won — Home with a stale Providers stack reopened
+        // on Providers, and a restored Providers stack applied
+        // after the boot-login decision hid the login gate.
+        // Bundles saved by older versions carry no visible-module
+        // key: fall back to the old last-wins outcome for those
+        // (the boot-login decision below still wins over it).
+        val restoredVisibleModule = savedInstanceState?.getString("composeVisibleModule")
+        val restoreModule = if (restoredVisibleModule != null) {
+            restoredVisibleModule
+        } else when {
+            !savedInstanceState?.getString("composeProvidersStack").isNullOrBlank() -> "providers"
+            !savedInstanceState?.getString("composeAccountStack").isNullOrBlank() -> "account"
+            !savedInstanceState?.getString("composeBrowseStack").isNullOrBlank() -> "browse"
+            else -> "home"
+        }
+
         val bvm = ViewModelProvider(
             this,
             object : ViewModelProvider.Factory {
@@ -562,7 +657,7 @@ class MainActivity : AppCompatActivity() {
         readSavedProvider()
         val restoredBrowseStack = savedInstanceState?.getString("composeBrowseStack")
             ?.let { BrowseDestination.decodeStack(it) }.orEmpty()
-        if (restoredBrowseStack.isNotEmpty()) {
+        if (restoredBrowseStack.isNotEmpty() && restoreModule == "browse") {
             composeHomeView.visibility = View.GONE
             composeBrowseView.visibility = View.VISIBLE
             bvm.restoreStack(restoredBrowseStack)
@@ -586,7 +681,7 @@ class MainActivity : AppCompatActivity() {
         val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
             ?.let { AccountDestination.decodeStack(it) }.orEmpty()
         val restoredBootLogin = savedInstanceState?.getBoolean("bootLoginActive", false) == true
-        if (restoredAccountStack.isNotEmpty()) {
+        if (restoredAccountStack.isNotEmpty() && restoreModule == "account") {
             composeHomeView.visibility = View.GONE
             composeBrowseView.visibility = View.GONE
             composeAccountView.visibility = View.VISIBLE
@@ -594,26 +689,23 @@ class MainActivity : AppCompatActivity() {
         }
         // (Phase 5A) Rotation / process death mid-OTP: the boot-login
         // state survives recreation like the other Compose state, so the
-        // user is not dropped to Home. A restored stack already made the
-        // view visible above; only re-show Login when no stack survived.
+        // user is not dropped to Home. (v2.1.29 Bug 5) The restored
+        // account stack only stands when Account was the visible
+        // module (the mid-OTP case); otherwise boot login resets to
+        // Login — a stale stack from another module must not sit
+        // under, or instead of, the login gate.
         if (restoredBootLogin) {
             bootLoginActive = true
             avm.bootLoginMode = true
-            if (restoredAccountStack.isEmpty()) {
+            if (!(restoreModule == "account" && restoredAccountStack.isNotEmpty())) {
                 composeHomeView.visibility = View.GONE
                 composeBrowseView.visibility = View.GONE
                 if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
                 composeAccountView.visibility = View.VISIBLE
-                avm.navigateTo(AccountDestination.Login)
+                avm.navigateAsRoot(AccountDestination.Login)
             }
         }
         AccountUiHost.attach(composeAccountView, avm)
-
-        // (Phase 5A) Boot login decision, once the engine exists: the
-        // encrypted-store token is the synchronous signed-in truth, so
-        // no bridge round-trip is needed. Signed-in -> nothing (Compose
-        // Home is the boot screen); signed-out -> native Compose Login.
-        decideBootLogin()
 
         val pvm = ViewModelProvider(
             this,
@@ -631,7 +723,7 @@ class MainActivity : AppCompatActivity() {
         composeProvidersView = findViewById(R.id.compose_providers)
         val restoredProvidersStack = savedInstanceState?.getString("composeProvidersStack")
             ?.let { ProvidersDestination.decodeStack(it) }.orEmpty()
-        if (restoredProvidersStack.isNotEmpty()) {
+        if (restoredProvidersStack.isNotEmpty() && restoreModule == "providers") {
             composeHomeView.visibility = View.GONE
             composeBrowseView.visibility = View.GONE
             composeAccountView.visibility = View.GONE
@@ -665,6 +757,12 @@ class MainActivity : AppCompatActivity() {
         }
         plvm.onServerSelected = { link -> replayFromServer(link) }
         plvm.onSourcesRequested = { fetchSourcesForCurrentPlay() }
+        // (v2.1.29) Episodes panel / Next-episode switch and the
+        // in-player open-in-external button route back here: this
+        // activity owns the episode rows, the play starter and
+        // lastPlayParams.
+        plvm.onEpisodeSelected = { episode -> onPlayerEpisodeSelected(episode) }
+        plvm.onOpenExternalPlayer = { openCurrentPlayExternal() }
         playerPipManager = ZaynPictureInPictureManager(
             activity = this,
             scope = plvm.viewModelScope,
@@ -681,6 +779,23 @@ class MainActivity : AppCompatActivity() {
             composeProvidersView.visibility != View.VISIBLE
         ) {
             composeHomeView.visibility = View.VISIBLE
+        }
+
+        // (Phase 5A) Boot login decision, once the engine exists: the
+        // encrypted-store token is the synchronous signed-in truth, so
+        // no bridge round-trip is needed. Signed-in -> nothing (Compose
+        // Home is the boot screen); signed-out -> native Compose Login.
+        // (v2.1.29 Bug 5) It runs AFTER every module restore above
+        // and wins over them: a signed-out user with a restored
+        // Browse/Providers/Account stack lands on Login, never past
+        // the gate.
+        decideBootLogin()
+
+        // (v2.1.29) Notification permission: once, only when Home
+        // is actually showing (signed-in entry — never before
+        // login). showHome() covers the post-login entry.
+        if (!bootLoginActive && composeHomeView.visibility == View.VISIBLE) {
+            maybeRequestNotificationPermission()
         }
 
         // (v2.1.27 Fix 5) Launch auto-update popup: runs the boot
@@ -741,6 +856,14 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 if (::composeHomeView.isInitialized && composeHomeView.visibility == View.VISIBLE) {
+                    // (v2.1.29 Bug 9) The provider-picker sheet is
+                    // plain Home state: Back closes it first, like
+                    // every other sheet — it must not arm/execute
+                    // the double-back exit underneath it.
+                    if (homeViewModel?.uiState?.value?.showPicker == true) {
+                        homeViewModel?.setPickerVisible(false)
+                        return
+                    }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastComposeBackPress < 2000) {
                         isEnabled = false
@@ -764,24 +887,54 @@ class MainActivity : AppCompatActivity() {
             }
         })
     }
-    /** Persist the Compose stacks across recreation / process death. */
+    /** Persist the Compose stacks across recreation / process death.
+     *  (v2.1.29 Bug 5) Only the VISIBLE module's stack is saved,
+     *  with the module named: saving all three let a stale stack
+     *  from a module the user had left win the restore (and, for
+     *  Providers, hide the boot login). While the player is up,
+     *  the visible module is the screen it will return to.
+     *  bootLoginActive always rides along so a mid-OTP kill
+     *  restores the boot login, not Home. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         homeViewModel?.uiState?.value?.selectedKey?.let { outState.putString("composeSelectedKey", it) }
-        browseViewModel?.uiState?.value?.backStack?.let { stack ->
-            if (stack.isNotEmpty()) outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
-        }
-        // The Account view is always mounted, so its stack is saved
-        // whenever it exists. bootLoginActive rides with it so a
-        // mid-OTP kill restores the boot login, not Home.
-        if (::composeAccountView.isInitialized) {
-            outState.putBoolean("bootLoginActive", bootLoginActive)
-            accountViewModel?.uiState?.value?.backStack?.let { stack ->
-                if (stack.isNotEmpty()) outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
+        val visibleModule = visibleModuleName()
+        outState.putString("composeVisibleModule", visibleModule)
+        outState.putBoolean("bootLoginActive", bootLoginActive)
+        when (visibleModule) {
+            "browse" -> browseViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) {
+                    outState.putString("composeBrowseStack", BrowseDestination.encodeStack(stack))
+                }
+            }
+            "account" -> accountViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) {
+                    outState.putString("composeAccountStack", AccountDestination.encodeStack(stack))
+                }
+            }
+            "providers" -> providersViewModel?.uiState?.value?.backStack?.let { stack ->
+                if (stack.isNotEmpty()) {
+                    outState.putString("composeProvidersStack", ProvidersDestination.encodeStack(stack))
+                }
             }
         }
-        providersViewModel?.uiState?.value?.backStack?.let { stack ->
-            if (stack.isNotEmpty()) outState.putString("composeProvidersStack", ProvidersDestination.encodeStack(stack))
+    }
+
+    /** Which module is on screen ("home" when none/other). While
+     *  the player is visible this is its return screen. */
+    private fun visibleModuleName(): String {
+        val view = if (::composePlayerView.isInitialized &&
+            composePlayerView.visibility == View.VISIBLE
+        ) {
+            playerReturnView
+        } else {
+            currentVisibleComposeView()
+        }
+        return when {
+            ::composeBrowseView.isInitialized && view == composeBrowseView -> "browse"
+            ::composeAccountView.isInitialized && view == composeAccountView -> "account"
+            ::composeProvidersView.isInitialized && view == composeProvidersView -> "providers"
+            else -> "home"
         }
     }
 
@@ -997,7 +1150,11 @@ class MainActivity : AppCompatActivity() {
      * first frame. enter/exit are main-thread-only.
      */
     private fun enterNativePlayer(play: CurrentPlay) {
-        playerReturnView = currentVisibleComposeView()
+        // (v2.1.29) An episode switch re-enters while the player is
+        // already visible: keep the original return screen instead
+        // of overwriting it with null (exit would go Home, not back
+        // to Details).
+        currentVisibleComposeView()?.let { playerReturnView = it }
         isPlayerFullscreen = true
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         setImmersiveMode(true)
@@ -1007,31 +1164,66 @@ class MainActivity : AppCompatActivity() {
         applyStageRectPx(0, 0, w, h)
         playerSurface.visibility = surfaceTargetVisibility()
         showOnly(composePlayerView)
+        // (v2.1.29) Real episode metadata + the episode feed: the
+        // season/episode/title were hardcoded nulls, and the
+        // Episodes panel / Next-episode were never fed. Mapping
+        // lives here because :player-ui cannot see EpisodeRow.
+        // released stays null — the details reply's date is not
+        // parsed into EpisodeRow, and no date is invented.
+        val currentRow = play.episodes.getOrNull(play.episodeIndex)
         playerViewModel?.setMetadata(
             title = play.title,
             streamTitle = play.title,
             providerName = play.providerName,
             releaseInfo = play.releaseInfo,
-            seasonNumber = null,
-            episodeNumber = null,
-            episodeTitle = null,
+            seasonNumber = currentRow?.season,
+            episodeNumber = currentRow?.episode,
+            episodeTitle = currentRow?.name?.takeIf { it.isNotBlank() },
             artworkUrl = play.poster.takeIf { it.isNotBlank() },
             isSeries = play.isSeries,
         )
+        playerViewModel?.setEpisodes(
+            play.episodes.mapIndexed { index, row ->
+                PlayerEpisode(
+                    id = index.toString(),
+                    season = row.season,
+                    episode = row.episode,
+                    title = row.name.ifBlank {
+                        "Episode ${row.episode ?: (index + 1)}"
+                    },
+                    thumbnail = row.posterUrl.ifBlank { null },
+                    overview = row.description.ifBlank { null },
+                    released = null,
+                    dub = row.dub,
+                )
+            },
+            play.episodeIndex,
+        )
+        // (v2.1.29) A new play/episode must not inherit the
+        // previous one's server list (fetch-on-open checks
+        // hasSources, so a stale list would never refresh).
+        playerViewModel?.setSources(emptyList())
         playerViewModel?.setSourcesAvailable(true)
         playerViewModel?.onStageVisible()
         startFrameProbe()
         postSurfaceCheck()
     }
 
-    private fun exitNativePlayer(stopPlayback: Boolean = true) {
+    private fun exitNativePlayer(
+        stopPlayback: Boolean = true,
+        saveProgress: Boolean = true,
+    ) {
         // (Phase 6) Port of JS exitPlayerCleanup (zaynplay-app.html:8891):
         // save progress, stop the player (unless PiP keeps it playing),
         // restore the system brightness + the form orientation, hide the
         // surface + controls, and return to the screen the player came
         // from (Home when there is none).
         val wasFullscreen = isPlayerFullscreen
-        if (wasFullscreen) saveCurrentProgress()
+        // (v2.1.29) saveProgress=false on a failed/external episode
+        // switch: currentPlay already names the NEW episode while
+        // the position is still the old one's — saving would write
+        // the old position under the new episode's key.
+        if (wasFullscreen && saveProgress) saveCurrentProgress()
         val inPip = playerViewModel?.isInPip == true
         // (v2.1.24 B1) A play still resolving must not start after the user
         // left: cancel the starter job and bump the token so a late resolve
@@ -1062,7 +1254,27 @@ class MainActivity : AppCompatActivity() {
         lastPlayParams = null
         if (target != null) {
             showOnly(target)
-            if (target == composeHomeView) homeViewModel?.onReturnedToHome()
+            when {
+                target == composeHomeView -> homeViewModel?.onReturnedToHome()
+                // (v2.1.29 Bug 22) Returning from the player is not
+                // an "entry", so nothing re-read progress: Library /
+                // Details / CW showed pre-play resume labels, and
+                // Downloads showed pre-play state. Refresh the
+                // module actually returned to.
+                ::composeBrowseView.isInitialized && target == composeBrowseView -> {
+                    browseViewModel?.refreshProgress()
+                    val top = browseViewModel?.uiState?.value?.backStack?.lastOrNull()
+                    if (top is BrowseDestination.Library || top is BrowseDestination.List) {
+                        browseViewModel?.loadLibrary()
+                    }
+                }
+                ::composeAccountView.isInitialized && target == composeAccountView -> {
+                    val top = accountViewModel?.uiState?.value?.backStack?.lastOrNull()
+                    if (top is AccountDestination.Downloads) {
+                        accountViewModel?.loadDownloads()
+                    }
+                }
+            }
         } else {
             showHome()
         }
@@ -1093,6 +1305,9 @@ class MainActivity : AppCompatActivity() {
         showOnly(composeHomeView)
         readSavedProvider(allowOverride = true)
         homeViewModel?.onReturnedToHome()
+        // (v2.1.29) Post-login Home entry is where the one-time
+        // notification permission ask belongs (never before login).
+        maybeRequestNotificationPermission()
         // (v2.1.28) A launch update popup that landed while Home was
         // hidden shows now, on this Home entry (once per launch).
         tryShowPendingUpdatePopup()
@@ -1109,13 +1324,29 @@ class MainActivity : AppCompatActivity() {
      * loading overlay up; a failed start exits it and toasts the engine
      * error. Duplicate-play guard + supersede token mirror the JS.
      */
-    private fun startNativePlay(item: HomeItem, resumeSec: Int, episodeData: String?, episodeKey: String) {
+    private fun startNativePlay(
+        item: HomeItem,
+        resumeSec: Int,
+        episodeData: String?,
+        episodeKey: String,
+        episodes: List<EpisodeRow> = emptyList(),
+        episodeIndex: Int = -1,
+    ) {
         // (v2.1.24 B11) Identity is url + provider + episode, not the title.
-        val playKey = "${item.url}|${item.providerName}|$episodeKey"
+        // (v2.1.29) The episode index rides along: S1E1 -> S2E1 (or a
+        // sub/dub switch) shares the "E1" key, and the duplicate
+        // guard must not swallow that switch while a resolve runs.
+        val playKey = "${item.url}|${item.providerName}|$episodeKey|$episodeIndex"
         if (starterInFlightKey == playKey && starterJob?.isActive == true) return
+        // (v2.1.29) True when this play replaces one already on
+        // screen (episode switch): failure/external exits then must
+        // not save progress (see exitNativePlayer saveProgress).
+        val wasPlayerVisible = ::composePlayerView.isInitialized &&
+            composePlayerView.visibility == View.VISIBLE
         // (v2.1.24 B1) Supersede the previous starter: cancel its resolve so
         // it cannot start media after this play took over.
         starterJob?.cancel()
+        sourcesJob?.cancel()
         val token = ++starterToken
         starterInFlightKey = playKey
         val isSeries = item.type.equals("series", ignoreCase = true)
@@ -1128,6 +1359,9 @@ class MainActivity : AppCompatActivity() {
             epKey = episodeKey,
             isSeries = isSeries,
             releaseInfo = releaseInfo,
+            item = item,
+            episodes = episodes,
+            episodeIndex = episodeIndex,
         )
         currentPlay = play
         lastPlayParams = buildPlayParams(item, episodeData, episodeKey, resumeSec)
@@ -1139,7 +1373,11 @@ class MainActivity : AppCompatActivity() {
                 if (engineStore.getSettingString("player", "internal") == "external") {
                     val d0 = runCatching { zaynEngine.call("externalPlay", params, null) }.getOrNull()
                     if (token != starterToken) return@launch
-                    if (d0?.optBoolean("launched", false) == true) {
+                    // (v2.1.29) externalPlay replies ok({launched}) —
+                    // the flag lives under data. Reading it at the
+                    // top level always missed, so an external launch
+                    // ALSO fell through into the internal player.
+                    if (d0?.optJSONObject("data")?.optBoolean("launched", false) == true) {
                         externalLaunched = true
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
@@ -1154,6 +1392,15 @@ class MainActivity : AppCompatActivity() {
                 if (externalLaunched) {
                     currentPlay = null
                     lastPlayParams = null
+                    // (v2.1.29) Episode switch with the external
+                    // setting on: the internal player is still up
+                    // showing the old episode — leave it (without
+                    // saving the old position under the new key).
+                    if (wasPlayerVisible) {
+                        withContext(Dispatchers.Main) {
+                            exitNativePlayer(stopPlayback = true, saveProgress = false)
+                        }
+                    }
                 } else {
                     withContext(Dispatchers.Main) { enterNativePlayer(play) }
                     if (engineStore.getSettingString("mode", "auto") == "manual") {
@@ -1162,10 +1409,15 @@ class MainActivity : AppCompatActivity() {
                         if (token == starterToken) {
                             withContext(Dispatchers.Main) {
                                 if (d == null || !d.optBoolean("ok", false)) {
-                                    exitNativePlayer(stopPlayback = false)
+                                    exitNativePlayer(
+                                        stopPlayback = false,
+                                        saveProgress = !wasPlayerVisible,
+                                    )
                                     Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
                                 } else {
-                                    playerViewModel?.setSources(parseLinks(d.optJSONArray("links")))
+                                    playerViewModel?.setSources(
+                                        parseLinks(d.optJSONObject("data")?.optJSONArray("links")),
+                                    )
                                     playerViewModel?.showSourcesPanel()
                                 }
                             }
@@ -1174,7 +1426,10 @@ class MainActivity : AppCompatActivity() {
                         val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
                         if (token == starterToken && (d == null || !d.optBoolean("ok", false))) {
                             withContext(Dispatchers.Main) {
-                                exitNativePlayer(stopPlayback = false)
+                                exitNativePlayer(
+                                    stopPlayback = false,
+                                    saveProgress = !wasPlayerVisible,
+                                )
                                 Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -1197,7 +1452,10 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 if (token == starterToken) {
                     withContext(Dispatchers.Main) {
-                        exitNativePlayer(stopPlayback = false)
+                        exitNativePlayer(
+                            stopPlayback = false,
+                            saveProgress = !wasPlayerVisible,
+                        )
                         Toast.makeText(this@MainActivity, "Could not start playback", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -1334,11 +1592,145 @@ class MainActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (params !== lastPlayParams) return@withContext
                 if (d != null && d.optBoolean("ok", false)) {
-                    vm.setSources(parseLinks(d.optJSONArray("links")))
+                    // (v2.1.29) links reply is ok({links}) — the
+                    // array lives under data; reading the top level
+                    // always gave an empty server list.
+                    vm.setSources(parseLinks(d.optJSONObject("data")?.optJSONArray("links")))
                 } else {
                     vm.setSourcesLoading(false, playErrorText(d))
                 }
             }
+        }
+    }
+
+    /**
+     * (v2.1.29) Episodes-panel tap / Next-episode: save the current
+     * episode's progress first (same as the exit path), then run
+     * the ordinary starter for the chosen row — same item, the
+     * row's opaque episodeData, the existing "E<n>" progress key
+     * format (unchanged), resume from progressGet with the usual
+     * resume sanity (<=10 s or finished starts over). The starter
+     * token supersede machinery makes the switch just a new play.
+     */
+    private fun onPlayerEpisodeSelected(episode: PlayerEpisode) {
+        val play = currentPlay ?: return
+        val item = play.item ?: return
+        val index = episode.id.toIntOrNull() ?: return
+        val row = play.episodes.getOrNull(index) ?: return
+        if (index == play.episodeIndex) return
+        saveCurrentProgress()
+        val epKey = if (row.episode != null) "E${row.episode}" else ""
+        engineScope.launch {
+            val data = runCatching {
+                zaynEngine.call(
+                    "progressGet",
+                    JSONObject()
+                        .put("title", item.title)
+                        .put("url", item.url)
+                        .put("providerName", item.providerName)
+                        .put("ep", epKey),
+                    null,
+                )
+            }.getOrNull()?.optJSONObject("data")
+            val pos = data?.optInt("posSec", 0) ?: 0
+            val dur = data?.optInt("durSec", 0) ?: 0
+            val resume = if (pos <= 10 || (dur > 0 && pos >= dur - 30)) 0 else pos
+            withContext(Dispatchers.Main) {
+                // Stale when the user exited or already switched:
+                // currentPlay is a new object per play.
+                if (currentPlay !== play) return@withContext
+                startNativePlay(
+                    item,
+                    resume,
+                    row.data.ifBlank { null },
+                    epKey,
+                    play.episodes,
+                    index,
+                )
+            }
+        }
+    }
+
+    /**
+     * (v2.1.29) In-player open-in-external: externalPlay with the
+     * real last play params (providerName, url/episodeData, title —
+     * the stored extApp picks the app engine-side). Failure toasts
+     * the engine's message; never silent. A download play has no
+     * stream params, so it says so instead of failing quietly.
+     */
+    private fun openCurrentPlayExternal() {
+        val params = lastPlayParams
+        if (params == null) {
+            Toast.makeText(
+                this,
+                "No stream info to open externally",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        engineScope.launch {
+            val reply = runCatching {
+                zaynEngine.call("externalPlay", JSONObject(params.toString()), null)
+            }.getOrNull()
+            val launched = reply?.optJSONObject("data")
+                ?.optBoolean("launched", false) == true
+            if (launched) {
+                // The external app owns playback now: pause the
+                // internal player so both do not play at once.
+                runCatching {
+                    zaynEngine.call(
+                        "playerControl",
+                        JSONObject().put("action", "pause"),
+                        null,
+                    )
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (launched) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        reply?.optString("message", "")?.takeIf { it.isNotBlank() }
+                            ?: "Could not open external player",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /**
+     * (v2.1.29) POST_NOTIFICATIONS runtime request (Android 13+):
+     * once ever, after login/Home first entry — never before
+     * login, never repeated. The manifest already declares the
+     * permission; downloads/updater notifications were silently
+     * skipped without the grant. The asked flag is persisted
+     * (ThemePrefs prefs file) before requesting, so a process
+     * death mid-dialog cannot re-nag.
+     */
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (bootLoginActive) return
+        try {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            if (ThemePrefs.notificationPermissionAsked(this)) return
+            ThemePrefs.markNotificationPermissionAsked(this)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2901)
+        } catch (e: Exception) {
+            EngineLogger.log(
+                "settings",
+                "notification permission request failed: " +
+                    ZaynLogRedactor.redactText(e.message),
+            )
         }
     }
 
@@ -1681,6 +2073,11 @@ class MainActivity : AppCompatActivity() {
                     "settings" -> showAccountView(AccountDestination.SettingsHub)
                     "downloads" -> showAccountView(AccountDestination.Downloads)
                     "providers-webview" -> showProvidersView(ProvidersDestination.List)
+                    // (v2.1.29 Bug 6) Sign-out / session expiry:
+                    // boot-login mode, account stack reset to Login,
+                    // player hidden — Back can no longer re-enter
+                    // the signed-in screens or go Home.
+                    "boot-login" -> showNativeLogin()
                     else -> Unit
                 }
                 is AccountNav.PlayDownload -> {
@@ -1689,9 +2086,15 @@ class MainActivity : AppCompatActivity() {
                             zaynEngine.call("downloadOpen", JSONObject().put("id", nav.downloadId), null)
                         }.getOrNull()
                         withContext(Dispatchers.Main) {
-                            if (reply?.optBoolean("playing", false) == true) {
+                            // (v2.1.29) downloadOpen replies
+                            // ok({playing,title}) — under data.
+                            // Reading the top level always missed,
+                            // so a download tap toasted "not found"
+                            // while playback started behind Downloads.
+                            val data = reply?.optJSONObject("data")
+                            if (data?.optBoolean("playing", false) == true) {
                                 val play = CurrentPlay(
-                                    title = reply.optString("title", ""),
+                                    title = data.optString("title", ""),
                                     url = "",
                                     providerName = "Downloads",
                                     poster = "",
@@ -1749,50 +2152,66 @@ class MainActivity : AppCompatActivity() {
     /** (Phase 5A) Show the native Compose Login as the boot /
      * signed-out entry point. Sets bootLoginActive so Back (system + the
      * Login screen's Back button) double-backs to exit instead of taking
-     * a signed-out user Home. Idempotent: a second call while Login is
-     * already the top destination does not push a duplicate Login onto
-     * the stack. */
+     * a signed-out user Home.
+     * (v2.1.29 Bugs 5/6/17) The account stack RESETS to Login (a
+     * Login pushed over Profile/Settings let Back re-enter the
+     * signed-in screens after sign-out), and the player is hidden
+     * and stopped (login and player could both be visible, with
+     * Back handled by the player). A live OTP destination is the
+     * one stack kept: it is the login flow itself, mid-flight. */
     private fun showNativeLogin() {
         if (!::composeAccountView.isInitialized) return
+        // Leave the player first, before the boot-login flags go
+        // up: exitNativePlayer can land on showHome(), which clears
+        // them. Progress saves on the way out, as on a normal exit.
+        if (::composePlayerView.isInitialized &&
+            composePlayerView.visibility == View.VISIBLE
+        ) {
+            exitNativePlayer()
+        }
         bootLoginActive = true
         accountViewModel?.bootLoginMode = true
-        if (::composeHomeView.isInitialized) composeHomeView.visibility = View.GONE
-        if (::composeBrowseView.isInitialized) composeBrowseView.visibility = View.GONE
-        if (::composeProvidersView.isInitialized) composeProvidersView.visibility = View.GONE
-        composeAccountView.visibility = View.VISIBLE
-        val stack = accountViewModel?.uiState?.value?.backStack
-        if (stack?.lastOrNull() !is AccountDestination.Login) accountViewModel?.navigateTo(AccountDestination.Login)
+        showOnly(composeAccountView)
+        val top = accountViewModel?.uiState?.value?.backStack?.lastOrNull()
+        if (top !is AccountDestination.Otp) {
+            accountViewModel?.navigateAsRoot(AccountDestination.Login)
+        }
     }
 
     /** (Phase 5A) Native boot login decision (see the call site in
-     * onCreate, after the Account mount): signed-in -> nothing, Compose
-     * Home is the boot screen; signed-out -> showNativeLogin().
-     * Skipped when a boot-login state was just restored, or when the
-     * Account view is already visible (e.g. a restored Settings stack
-     * for a signed-out user — the boot login must not yank them out of
-     * Settings).
+     * onCreate, after every module restore): signed-in -> nothing;
+     * signed-out -> showNativeLogin(), which wins over any restored
+     * stack. Skipped only when a boot-login state was just restored
+     * (mid-OTP).
      * (audit P2 #43 / W1-3) A non-blank token is not proof the
      * session is alive: after the local decision, validate the token
      * against the server in the background (one GET /me). Only a
      * CONFIRMED 401 signs out proactively — validateCloudSession
-     * keeps the session on any transport failure — and the decision
-     * is then re-run (guards re-checked, login shown only if the
-     * user is still on the plain boot Home). An expired token now
-     * bounces to login at boot instead of mid-session on the first
-     * sync call. */
-    private fun decideBootLogin() {
+     * keeps the session on any transport failure.
+     * (v2.1.29 Bug 17) That async 401 must not yank the user to
+     * Login mid-use: the re-run only shows Login when Home is the
+     * visible view and the player is not. Anywhere else it waits —
+     * the next boot decision or a sign-out/expiry seam handles it. */
+    private fun decideBootLogin(fromAsyncValidation: Boolean = false) {
         if (!::zaynEngine.isInitialized || !::composeAccountView.isInitialized) return
         if (accountViewModel == null) return
         if (bootLoginActive) return
-        if (composeAccountView.visibility == View.VISIBLE) return
+        if (fromAsyncValidation) {
+            val homeVisible = ::composeHomeView.isInitialized &&
+                composeHomeView.visibility == View.VISIBLE
+            val playerVisible = ::composePlayerView.isInitialized &&
+                composePlayerView.visibility == View.VISIBLE
+            if (!homeVisible || playerVisible) return
+        }
         val signedIn = try { zaynEngine.cloudSignedIn() } catch (e: Exception) { false }
         if (!signedIn) {
             showNativeLogin()
             return
         }
+        if (fromAsyncValidation) return
         engineScope.launch {
             val valid = try { zaynEngine.validateCloudSession() } catch (e: Exception) { true }
-            if (!valid) runOnUiThread { decideBootLogin() }
+            if (!valid) runOnUiThread { decideBootLogin(fromAsyncValidation = true) }
         }
     }
 
@@ -2025,6 +2444,30 @@ class MainActivity : AppCompatActivity() {
         providersViewModel?.navigateAsRoot(dest)
     }
 
+    /** (v2.1.29 Bug 2) Restore-file size cap breach. */
+    private class RestoreFileTooLarge : Exception()
+
+    /** (v2.1.29 Bug 2) Read a picked backup file on IO with a
+     *  16 MB cap: streams in chunks and stops at the cap instead
+     *  of materialising an unbounded file. Throws
+     *  RestoreFileTooLarge past the cap. */
+    private fun readRestoreFileCapped(uri: android.net.Uri): String {
+        val capBytes = 16 * 1024 * 1024
+        val input = contentResolver.openInputStream(uri)
+            ?: throw java.io.IOException("no input stream")
+        input.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > capBytes) throw RestoreFileTooLarge()
+                out.write(buffer, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     /** (Phase 3) Downscale a picked profile photo to the same shape as
      * before: max ~256 px JPEG data URL, tried at qualities 0.85 / 0.7 /
      * 0.6, must fit in 200,000 chars. Null when undecodable (stages
@@ -2074,7 +2517,14 @@ class MainActivity : AppCompatActivity() {
         // from there, and showOnly() sets view visibility (main-thread-only).
         runOnUiThread {
             when (nav) {
-                is BrowseNav.Play -> startNativePlay(nav.item, nav.resumeSec, nav.episodeData, nav.episodeKey)
+                is BrowseNav.Play -> startNativePlay(
+                    nav.item,
+                    nav.resumeSec,
+                    nav.episodeData,
+                    nav.episodeKey,
+                    nav.episodes,
+                    nav.episodeIndex,
+                )
                 is BrowseNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is BrowseNav.Go -> when (nav.route) {
                     "home" -> showHome()
@@ -2121,6 +2571,9 @@ class MainActivity : AppCompatActivity() {
                     browseViewModel?.showCwMenu(nav.entry)
                 }
                 is HomeNav.SeeAll -> {
+                    // kind passes through unchanged ("section|<name>"
+                    // included); only a plain numeric kind carries a
+                    // section index.
                     val key = homeViewModel?.uiState?.value?.selectedKey ?: ""
                     val idx = nav.kind.toIntOrNull() ?: -1
                     showBrowseView(BrowseDestination.List(nav.kind, key, idx))
@@ -2132,6 +2585,12 @@ class MainActivity : AppCompatActivity() {
                     "library" -> showBrowseView(BrowseDestination.Library)
                     "settings" -> showAccountView(AccountDestination.SettingsHub)
                     "downloads" -> showAccountView(AccountDestination.Downloads)
+                    // (v2.1.29 Bug 34) Mislabelled entry points now
+                    // land where their labels say: Providers list,
+                    // Updater, Profile — not the Settings hub.
+                    "providers" -> showProvidersView(ProvidersDestination.List)
+                    "updater" -> showAccountView(AccountDestination.Updater)
+                    "profile" -> showAccountView(AccountDestination.Profile)
                     else -> Unit
                 }
             }
@@ -2173,16 +2632,30 @@ class MainActivity : AppCompatActivity() {
      * (never a blank heal over a real value). No schema change beyond
      * the new setting key.
      */
+    // (v2.1.29 E-15) Serialises the healed-titles read-modify-write:
+    // concurrent heals from a Browse/Home fan-out used to snapshot
+    // the whole map, mutate, and overwrite each other's entries.
+    private val healedTitlesLock = Any()
+
+    /** Targeted healedTitles read: the one settings wrapper,
+     *  instead of settingsSnapshot() re-parsing every setting
+     *  (profile photo included) on each heal. */
+    private fun readHealedTitles(): JSONObject? = try {
+        ZaynPrefsStore.get(this).getWrapper("zayn/settings/healedTitles")
+            ?.let { JSONObject(it).optJSONObject("v") }
+    } catch (e: Exception) {
+        null
+    }
+
     private val healedTitlesBridge = object : HealedTitlesBridge {
-        override suspend fun readAll(): JSONObject? = try {
-            engineStore.settingsSnapshot().optJSONObject("healedTitles")
-        } catch (e: Exception) {
-            null
+        override suspend fun readAll(): JSONObject? = synchronized(healedTitlesLock) {
+            readHealedTitles()
         }
 
         override fun write(provider: String, url: String, title: String, syn: String, type: String) {
+            synchronized(healedTitlesLock) {
             try {
-                val m = engineStore.settingsSnapshot().optJSONObject("healedTitles")
+                val m = readHealedTitles()
                     ?.let { JSONObject(it.toString()) } ?: JSONObject()
                 val k = "$provider|$url"
                 val prev = m.optJSONObject(k) ?: JSONObject()
@@ -2199,6 +2672,7 @@ class MainActivity : AppCompatActivity() {
                 engineStore.setSetting("healedTitles", m)
             } catch (e: Exception) {
                 EngineLogger.log("store", "healedTitles write failed: ${ZaynLogRedactor.redactText(e.message)}")
+            }
             }
         }
     }
