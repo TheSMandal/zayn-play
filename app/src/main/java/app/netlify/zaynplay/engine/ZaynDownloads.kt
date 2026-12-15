@@ -86,6 +86,32 @@ class ZaynDownloads(
             never deletes anything. */
         private const val ORPHAN_SWEEP_MAX_DEPTH = 8
         private const val ORPHAN_SWEEP_MAX_ENTRIES = 10_000
+        /** (v2.1.29 E-19) Foreground-service notification id. */
+        const val FGS_NOTIFICATION_ID = 3099
+
+        /** (v2.1.29 E-19) Notification the FGS shows; reuses the
+         * download progress title/text/pct. */
+        fun buildFgsNotification(
+            context: Context, title: String, text: String, pct: Int,
+        ): android.app.Notification {
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val pi = launch?.let {
+                android.app.PendingIntent.getActivity(
+                    context, 0, it,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                        android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("Zayn Play — $title")
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+            if (pi != null) builder.setContentIntent(pi)
+            builder.setProgress(100, pct.coerceIn(0, 100), pct < 0)
+            return builder.build()
+        }
     }
 
     // (v2.1.28 Fix 3) Handler: a download job throw must mark the
@@ -101,7 +127,26 @@ class ZaynDownloads(
     /** (v1.0.16 P10-15) In-flight OkHttp calls per download, so a pause /
         cancel can interrupt blocking I/O immediately instead of waiting
         for the current chunk/segment to finish. */
-    private val activeCalls = ConcurrentHashMap<String, MutableList<Call>>()
+    // (v2.1.29 E-04) Concurrent set per download (was plain MutableList).
+    private val activeCalls = ConcurrentHashMap<String, MutableSet<Call>>()
+
+    // (v2.1.29 E-20) Launch lock + per-download generation: pause/cancel/
+    // delete bump the generation so a stale job can never write status,
+    // resurrect a row, or remove a newer job from the map.
+    private val launchLock = Any()
+    private val generations = ConcurrentHashMap<String, Long>()
+    private fun generationOf(id: String): Long = generations[id] ?: 0L
+    private fun bumpGeneration(id: String): Long =
+        generations.merge(id, 1L) { a, b -> a + b } ?: 1L
+
+    // (v2.1.29 E-42) Stable unique notification ids (hash ids collided).
+    private val notifIds = ConcurrentHashMap<String, Int>()
+    private val notifCounter = java.util.concurrent.atomic.AtomicInteger(NOTIF_BASE)
+    private fun notifIdFor(id: String): Int =
+        notifIds.getOrPut(id) { notifCounter.incrementAndGet() }
+
+    // (v2.1.29 E-55) Last persisted status+pct per download.
+    private val lastStatusWrite = ConcurrentHashMap<String, String>()
 
     /** (v1.0.16 P10-05) Live byte counters per download, persisted into
         the entry on each throttled progress write. */
@@ -163,10 +208,14 @@ class ZaynDownloads(
         val status = entry.optString("status", "")
         val fileMissing = (status == "done" || status == "paused") &&
             path.isNotBlank() && !File(path).exists()
-        val prog = progressStates[id]
+        // (v2.1.29 E-42) Live counters only while actually downloading;
+        // terminal rows show stored values and zero speed.
+        val prog = if (status == "downloading" || status == "queued") progressStates[id] else null
         val downloadedBytes = prog?.downloadedBytes ?: entry.optLong("downloadedBytes", 0L)
         val totalBytes = prog?.totalBytes ?: entry.optLong("totalBytes", -1L)
-        val speedBps = prog?.speedBps ?: entry.optLong("downloadSpeed", 0L)
+        val speedBps = if (status == "downloading") {
+            prog?.speedBps ?: entry.optLong("downloadSpeed", 0L)
+        } else 0L
         val pct = entry.optInt("progressPct", 0)
         // (v1.0.16) episodeUrl is stored as JSONObject.NULL when absent,
         // and optString() would render that as the literal "null" — treat
@@ -233,11 +282,21 @@ class ZaynDownloads(
             val stat = StatFs(dir.absolutePath)
             val total = stat.totalBytes
             val free = stat.freeBytes
+            // (v2.1.29 E-42) usedBytes is the whole filesystem — label
+            // it honestly and add the downloads folder's own bytes.
+            var downloadsBytes = 0L
+            dir.listFiles()?.forEach { f ->
+                downloadsBytes += if (f.isFile) f.length() else {
+                    f.walkTopDown().take(10000).filter { it.isFile }.sumOf { it.length() }
+                }
+            }
             JSONObject()
                 .put("v", CONTRACT_VERSION)
                 .put("totalBytes", total)
                 .put("freeBytes", free)
                 .put("usedBytes", (total - free).coerceAtLeast(0L))
+                .put("usedScope", "filesystem")
+                .put("downloadsBytes", downloadsBytes)
                 .put("path", dir.absolutePath)
         } catch (e: Exception) {
             JSONObject()
@@ -378,6 +437,10 @@ class ZaynDownloads(
         return File(base, "Zayn Play").apply { mkdirs() }
     }
 
+    /** (v2.1.29) wifiOnly gate for resume/retry/pump, not just start. */
+    private fun wifiBlocked(): Boolean =
+        store.getSettingBoolean("wifiOnly", false) && !isWifi()
+
     private fun isWifi(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val net = cm.activeNetwork ?: return false
@@ -419,6 +482,15 @@ class ZaynDownloads(
             val st = existing.optString("status")
             if (st == "downloading" || st == "queued") return id
         }
+        // (v2.1.29 E-21) Partial bound to URL+quality: a different link
+        // must never resume onto the old partial (corrupt mix).
+        val linkChanged = existing != null &&
+            (existing.optString("url", "") != link.url ||
+                existing.optInt("quality", 0) != link.quality)
+        if (linkChanged && existing != null) {
+            deleteFilesFor(existing)
+            progressStates.remove(id)
+        }
         val safeTitle = sanitizeFilename(title.ifBlank { "video" })
         val now = System.currentTimeMillis()
         val entry = JSONObject()
@@ -427,12 +499,12 @@ class ZaynDownloads(
             .put("type", type)
             .put("poster", poster)
             .put("status", "queued")
-            .put("progressPct", existing?.optInt("progressPct", 0) ?: 0)
-            .put("downloadedBytes", existing?.optLong("downloadedBytes", 0L) ?: 0L)
-            .put("totalBytes", existing?.optLong("totalBytes", -1L) ?: -1L)
+            .put("progressPct", if (linkChanged) 0 else existing?.optInt("progressPct", 0) ?: 0)
+            .put("downloadedBytes", if (linkChanged) 0L else existing?.optLong("downloadedBytes", 0L) ?: 0L)
+            .put("totalBytes", if (linkChanged) -1L else existing?.optLong("totalBytes", -1L) ?: -1L)
             .put("downloadSpeed", 0L)
-            .put("sizeMB", existing?.optDouble("sizeMB", 0.0) ?: 0.0)
-            .put("path", existing?.optString("path", "") ?: "")
+            .put("sizeMB", if (linkChanged) 0.0 else existing?.optDouble("sizeMB", 0.0) ?: 0.0)
+            .put("path", if (linkChanged) "" else existing?.optString("path", "") ?: "")
             .put("url", link.url)
             .put("source", link.source)
             .put("providerName", providerName)
@@ -461,13 +533,46 @@ class ZaynDownloads(
     /** (v1.0.16 P10-08) Launch a queued entry when a slot is free;
         otherwise it stays queued (visible, not lost). */
     private fun maybeLaunch(id: String) {
-        if (jobs.containsKey(id)) return
-        if (jobs.size >= MAX_CONCURRENT) return
-        launchFromEntry(id)
+        // (v2.1.29) wifiOnly: blocked stays paused, honestly labelled.
+        if (wifiBlocked()) {
+            val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: return
+            entry.put("status", "paused")
+                .put("errorDetail", "Waiting for Wi-Fi (Wi-Fi only is on)")
+                .put("updatedAt", System.currentTimeMillis())
+            store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, entry)
+            pushProgress(id, "paused")
+            return
+        }
+        synchronized(launchLock) {
+            if (jobs.containsKey(id)) return
+            if (jobs.size >= MAX_CONCURRENT) return
+            launchFromEntryLocked(id)
+        }
+    }
+
+    /** (v2.1.29 E-19) FGS on while any download job is active. */
+    private fun updateFgs(title: String = "Zayn Play", pct: Int = -1) {
+        if (jobs.isEmpty()) {
+            ZaynDownloadService.stop(context)
+        } else {
+            val firstId = jobs.keys.firstOrNull()
+            val entry = firstId?.let { store.mapEntry(EngineStore.KEY_DOWNLOADS, it) }
+            val t = entry?.optString("title", title) ?: title
+            val p = entry?.optInt("progressPct", pct) ?: pct
+            ZaynDownloadService.start(
+                context, t,
+                "Downloading…" + if (p >= 0) " $p%" else "", p,
+            )
+        }
     }
 
     /** (v1.0.16 P10-08) Pump queued entries (oldest first) into free slots. */
     private fun pumpQueue() {
+        if (wifiBlocked()) return
+        synchronized(launchLock) { pumpQueueLocked() }
+    }
+
+    private fun pumpQueueLocked() {
         if (jobs.size >= MAX_CONCURRENT) return
         val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
         val queued = mutableListOf<Pair<Long, String>>()
@@ -480,7 +585,7 @@ class ZaynDownloads(
             }
         }
         queued.sortedBy { it.first }.forEach { (_, id) ->
-            if (jobs.size < MAX_CONCURRENT) launchFromEntry(id)
+            if (jobs.size < MAX_CONCURRENT) launchFromEntryLocked(id)
         }
     }
 
@@ -490,10 +595,20 @@ class ZaynDownloads(
      * the URL suffix — extensionless HLS/DASH URLs would resume down the
      * wrong path as a plain .mp4). Used by resume, retry and the queue pump.
      */
-    private fun launchFromEntry(id: String) {
+    private fun launchFromEntryLocked(id: String) {
+        if (jobs.containsKey(id)) return
+        if (wifiBlocked()) return
         val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: return
         val url = entry.optString("url")
-        if (url.isBlank()) return
+        if (url.isBlank()) {
+            // (v2.1.29 E-06) Imported rows have no URL (stripped): honest
+            // paused state instead of a silently stuck queue row.
+            entry.put("status", "paused")
+                .put("errorDetail", "Download link not in backup — download again")
+                .put("updatedAt", System.currentTimeMillis())
+            store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, entry)
+            return
+        }
         val headersObj = entry.optJSONObject("headers")
         val headers = mutableMapOf<String, String>()
         if (headersObj != null) {
@@ -512,6 +627,7 @@ class ZaynDownloads(
         entry.put("status", "queued")
         entry.put("updatedAt", System.currentTimeMillis())
         store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, entry)
+        val gen = bumpGeneration(id)
         jobs[id] = scope.launch {
             val link = com.lagradost.cloudstream3.utils.newExtractorLink(
                 entry.optString("source", "Zayn Play"),
@@ -523,25 +639,39 @@ class ZaynDownloads(
                 quality = entry.optInt("quality", 0)
                 this.headers = headers
             }
-            runDownload(id, entry, link, fileBase)
+            runDownload(id, gen, entry, link, fileBase)
         }
     }
 
     private suspend fun runDownload(
         id: String,
+        gen: Long,
         entry: JSONObject,
         link: ExtractorLink,
         fileBase: File,
     ) {
         setStatus(id, "downloading", entry.optInt("progressPct", 0))
+        updateFgs(entry.optString("title", "Zayn Play"), entry.optInt("progressPct", 0))
         try {
+            // (v2.1.29 E-21) DASH refused honestly, never saved as .mp4.
+            if (link.isDash || link.type == ExtractorLinkType.DASH ||
+                link.url.substringBefore("?").endsWith(".mpd", ignoreCase = true)
+            ) {
+                throw IllegalStateException("DASH downloads are not supported")
+            }
             val (path, sizeMB) = if (link.isM3u8) {
                 downloadHls(id, link, fileBase)
             } else {
                 downloadFile(id, link, fileBase)
             }
-            // Re-read: the entry may have been re-written while we ran.
-            val cur = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: entry
+            // (v2.1.29 E-12/E-20) Deleted/stale generation: never
+            // resurrect the row; drop the just-downloaded files.
+            if (gen != generationOf(id)) return
+            val cur = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
+            if (cur == null) {
+                deleteFilesFor(JSONObject().put("path", path))
+                return
+            }
             val prog = progressStates[id]
             cur.put("status", "done")
                 .put("progressPct", 100)
@@ -556,7 +686,7 @@ class ZaynDownloads(
             onEvent("downloadDone", downloadItem(cur))
             EngineLogger.log("download", "done $id $sizeMB MB")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            markPaused(id, entry)
+            if (gen == generationOf(id)) markPaused(id, entry)
             throw e
         } catch (e: Exception) {
             // (v1.0.16 P10-15) A pause/cancel interrupts blocking OkHttp I/O
@@ -564,9 +694,10 @@ class ZaynDownloads(
             // coroutine itself is cancelled, so this is a pause, not a
             // failure. Never report a user pause as a failed download.
             if (!currentCoroutineContext().isActive) {
-                markPaused(id, entry)
+                if (gen == generationOf(id)) markPaused(id, entry)
                 throw kotlinx.coroutines.CancellationException("paused")
             }
+            if (gen != generationOf(id)) return
             // (v1.0.16 P10-03) A delete that already removed the row must
             // not resurrect it as "failed".
             val cur = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
@@ -585,9 +716,24 @@ class ZaynDownloads(
             onEvent("downloadFailed", downloadItem(cur).put("code", "download_failed"))
             EngineLogger.log("download", "failed $id $raw")
         } finally {
-            jobs.remove(id)
-            activeCalls.remove(id)
-            lastPushMsById.remove(id)
+            // (v2.1.29 E-20) Identity-checked removal: a stale job never
+            // removes a newer job for the same id.
+            synchronized(launchLock) {
+                if (gen == generationOf(id)) {
+                    jobs.remove(id)
+                    activeCalls.remove(id)
+                    lastPushMsById.remove(id)
+                    lastStatusWrite.remove(id)
+                    // (v2.1.29 E-42) Terminal: clear live counters unless
+                    // paused (resume keeps its byte accounting).
+                    val st = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
+                        ?.optString("status", "") ?: ""
+                    if (st != "paused" && st != "downloading" && st != "queued") {
+                        progressStates.remove(id)
+                    }
+                }
+            }
+            updateFgs()
             pumpQueue()
         }
     }
@@ -615,7 +761,7 @@ class ZaynDownloads(
      * anything unrecognised stays generic.
      */
     fun friendlyError(e: Exception): Pair<String, String> {
-        val raw = "${e.javaClass.simpleName}: ${e.message}"
+        val raw = ZaynLogRedactor.redactText("${e.javaClass.simpleName}: ${e.message}")
         val msg = e.message ?: ""
         val friendly = when {
             msg.contains("HTTP 403") -> "This server blocked the download (403)"
@@ -625,6 +771,11 @@ class ZaynDownloads(
             msg.contains("No space left") || msg.contains("ENOSPC") -> "Not enough storage space"
             e is java.net.SocketTimeoutException -> "Download timed out — check the connection"
             e is java.net.UnknownHostException || e is java.net.ConnectException -> "Couldn't download — check the connection"
+            msg.contains("DASH") -> "DASH downloads are not supported"
+            msg.contains("live HLS") -> "Live streams cannot be downloaded"
+            msg.contains("byte-range HLS") -> "This stream uses byte-range segments and cannot be downloaded"
+            msg.contains("separate-audio HLS") -> "This stream has separate audio and cannot be downloaded"
+            msg.contains("Not enough storage") -> "Not enough storage space"
             e is java.io.IOException && msg.contains("Canceled") -> "Download stopped"
             else -> "Couldn't download — try again"
         }
@@ -632,6 +783,13 @@ class ZaynDownloads(
     }
 
     private fun setStatus(id: String, status: String, pct: Int) {
+        // (v2.1.29 E-55) Persist only on status/% change.
+        val stamp = "$status|$pct"
+        if (status == "downloading" && lastStatusWrite[id] == stamp) {
+            pushProgress(id, status)
+            return
+        }
+        lastStatusWrite[id] = stamp
         val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: return
         entry.put("status", status).put("progressPct", pct)
         progressStates[id]?.let {
@@ -690,22 +848,37 @@ class ZaynDownloads(
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setContentTitle("Zayn Play — $title")
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                // (v2.1.29 E-61) Downloading icon while downloading.
+                .setSmallIcon(
+                    if (done) android.R.drawable.stat_sys_download_done
+                    else android.R.drawable.stat_sys_download,
+                )
                 .setOngoing(!done)
                 .setOnlyAlertOnce(true)
+            // (v2.1.29 E-42) Tap opens the app.
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+                builder.setContentIntent(
+                    android.app.PendingIntent.getActivity(
+                        context, notifIdFor(id), launch,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                            android.app.PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+            }
             if (!done) builder.setProgress(100, pct.coerceIn(0, 100), pct < 0)
-            notifManager.notify(NOTIF_BASE + (id.hashCode() and 0x7FFF), builder.build())
+            notifManager.notify(notifIdFor(id), builder.build())
+            if (!done) updateFgs(title, pct)
         } catch (e: Exception) {
             // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
         }
     }
 
     private fun trackCall(id: String, call: Call) {
-        activeCalls.getOrPut(id) { mutableListOf() }.add(call)
+        activeCalls.computeIfAbsent(id) { ConcurrentHashMap.newKeySet() }.add(call)
     }
 
     private fun cancelCalls(id: String) {
-        activeCalls.remove(id)?.forEach { call ->
+        activeCalls.remove(id)?.toList()?.forEach { call ->
             try {
                 call.cancel()
             } catch (e: Exception) {
@@ -718,62 +891,104 @@ class ZaynDownloads(
         link: ExtractorLink,
         fileBase: File,
     ): Pair<String, Double> = withContext(Dispatchers.IO) {
-        val outFile = File(fileBase.parentFile, fileBase.name + ".mp4")
-        val downloaded = if (outFile.exists()) outFile.length() else 0L
-        val request = Request.Builder()
-            .url(link.url)
-            .apply {
-                link.getAllHeaders().forEach { (k, v) -> header(k, v) }
-                if (downloaded > 0) header("Range", "bytes=$downloaded-")
+        // (v2.1.29 E-21) Real extension from the URL; an existing partial
+        // with a known extension wins so resume keeps its file.
+        val knownExts = listOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m4v", "mp3", "aac")
+        val urlExt = link.url.substringBefore("?").substringBefore("#")
+            .substringAfterLast(".", "").lowercase()
+        val ext = if (urlExt in knownExts) urlExt else "mp4"
+        val existingPartial = knownExts
+            .map { File(fileBase.parentFile, fileBase.name + "." + it) }
+            .filter { it.exists() && it.length() > 0 }
+            .maxByOrNull { it.length() }
+        val outFile = existingPartial ?: File(fileBase.parentFile, fileBase.name + "." + ext)
+        var attempt = 0
+        while (true) {
+            attempt++
+            val downloaded = if (outFile.exists()) outFile.length() else 0L
+            val request = Request.Builder()
+                .url(link.url)
+                .apply {
+                    link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                    if (downloaded > 0) header("Range", "bytes=$downloaded-")
+                }
+                .build()
+            val call = app.baseClient.newCall(request)
+            trackCall(id, call)
+            val response = call.execute()
+            // (v2.1.29 E-21) 416 with a partial = already complete.
+            if (response.code == 416 && downloaded > 0) {
+                val total416 = response.header("Content-Range")
+                    ?.substringAfter("*/")?.trim()?.toLongOrNull()
+                response.close()
+                if (total416 == null || total416 == downloaded) {
+                    noteBytes(id, downloaded, downloaded)
+                    return@withContext outFile.absolutePath to (downloaded / 1048576.0)
+                }
+                if (attempt >= 2) throw IllegalStateException("HTTP 416")
+                outFile.delete()
+                continue
             }
-            .build()
-        val call = app.baseClient.newCall(request)
-        trackCall(id, call)
-        val response = call.execute()
-        if (!response.isSuccessful && response.code != 206) {
-            response.close()
-            throw IllegalStateException("HTTP ${response.code}")
-        }
-        // (v2.1.24 B9) response.use closes the response on every path — a
-        // throw inside the body copy (network drop, pause-cancel, disk
-        // error) previously leaked the connection, because close() sat at
-        // the end of the function with no try/finally.
-        response.use {
-            // Server ignored Range (200, not 206): restart from zero or the
-            // file would be a corrupt mix of old + full content.
-            val effectiveDownloaded = if (downloaded > 0 && response.code != 206) 0L else downloaded
-            val total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
-                .let { if (it < 0) -1L else it + effectiveDownloaded }
-            val body = response.body ?: throw IllegalStateException("empty body")
-            var written = effectiveDownloaded
-            var lastReport = System.currentTimeMillis()
-            noteBytes(id, written, total)
-            RandomAccessFile(outFile, "rw").use { raf ->
-                if (effectiveDownloaded == 0L) raf.setLength(0)
-                raf.seek(effectiveDownloaded)
-                body.byteStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        raf.write(buf, 0, n)
-                        written += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 500) {
-                            lastReport = now
-                            noteBytes(id, written, total)
-                            // (v1.0.16 P10-05) No % when the total is unknown
-                            // (pct -1): show MB downloaded only, never invent.
-                            val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
-                            setStatus(id, "downloading", pct)
-                            notify(id, fileBase.name, "Downloading… " + if (pct >= 0) "$pct%" else "", pct)
+            if (!response.isSuccessful && response.code != 206) {
+                response.close()
+                throw IllegalStateException("HTTP ${response.code}")
+            }
+            // (v2.1.29 E-21) Verify Content-Range start == resume offset;
+            // a lying 206 restarts from zero once instead of corrupting.
+            if (downloaded > 0 && response.code == 206) {
+                val rangeStart = response.header("Content-Range")
+                    ?.substringAfter("bytes ", "")?.substringBefore("-")
+                    ?.trim()?.toLongOrNull()
+                if (rangeStart != null && rangeStart != downloaded) {
+                    response.close()
+                    if (attempt >= 2) throw IllegalStateException("bad Content-Range")
+                    outFile.delete()
+                    continue
+                }
+            }
+            val result = response.use {
+                val effectiveDownloaded = if (downloaded > 0 && response.code != 206) 0L else downloaded
+                val total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
+                    .let { if (it < 0) -1L else it + effectiveDownloaded }
+                // (v2.1.29 E-21) Quota vs known total.
+                if (total > 0) {
+                    val free = freeBytes()
+                    if (free in 0 until (total - effectiveDownloaded)) {
+                        throw IllegalStateException("Not enough storage space")
+                    }
+                }
+                val body = response.body ?: throw IllegalStateException("empty body")
+                var written = effectiveDownloaded
+                var lastReport = System.currentTimeMillis()
+                noteBytes(id, written, total)
+                RandomAccessFile(outFile, "rw").use { raf ->
+                    if (effectiveDownloaded == 0L) raf.setLength(0)
+                    raf.seek(effectiveDownloaded)
+                    body.byteStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            raf.write(buf, 0, n)
+                            written += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 500) {
+                                lastReport = now
+                                noteBytes(id, written, total)
+                                val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
+                                setStatus(id, "downloading", pct)
+                                notify(id, fileBase.name, "Downloading… " + if (pct >= 0) "$pct%" else "", pct)
+                            }
                         }
                     }
                 }
+                outFile.absolutePath to (written / 1048576.0)
             }
-            outFile.absolutePath to (written / 1048576.0)
+            return@withContext result
         }
+        @Suppress("UNREACHABLE_CODE")
+        throw IllegalStateException("download failed")
     }
 
     /**
@@ -794,22 +1009,44 @@ class ZaynDownloads(
         val dir = File(fileBase.parentFile, fileBase.name + "_hls").apply { mkdirs() }
         val playlistUrl = link.url
         val playlistText = fetchText(id, playlistUrl, link)
-        // Variant playlist? Follow the first (highest-bandwidth) variant.
+        // (v2.1.29 E-13) Variant by highest BANDWIDTH (was: first).
         val lines = playlistText.lines()
-        val variant = lines.firstOrNull { it.startsWith("#EXT-X-STREAM-INF") }
         var mediaText = playlistText
         var mediaBase = playlistUrl.substringBeforeLast("/") + "/"
-        if (variant != null) {
-            val idx = lines.indexOf(variant)
-            val variantUrl = lines.getOrNull(idx + 1)?.trim().orEmpty()
-            if (variantUrl.isNotBlank() && !variantUrl.startsWith("#")) {
-                val abs = resolveUrl(mediaBase, variantUrl)
-                mediaText = fetchText(id, abs, link)
-                mediaBase = abs.substringBeforeLast("/") + "/"
+        var bestVariantUrl: String? = null
+        var bestBandwidth = -1L
+        for (i in lines.indices) {
+            val l = lines[i].trim()
+            if (!l.startsWith("#EXT-X-STREAM-INF")) continue
+            val bw = Regex("BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val next = lines.getOrNull(i + 1)?.trim().orEmpty()
+            if (next.isNotBlank() && !next.startsWith("#") && bw >= bestBandwidth) {
+                bestBandwidth = bw
+                bestVariantUrl = next
             }
+        }
+        if (bestVariantUrl != null) {
+            val abs = resolveUrl(mediaBase, bestVariantUrl)
+            mediaText = fetchText(id, abs, link)
+            mediaBase = abs.substringBeforeLast("/") + "/"
+        }
+        // (v2.1.29 E-13) Refuse shapes we cannot store correctly
+        // instead of writing a corrupt "done" playlist.
+        if (!mediaText.contains("#EXT-X-ENDLIST")) {
+            throw IllegalStateException("live HLS cannot be downloaded")
+        }
+        if (mediaText.contains("#EXT-X-BYTERANGE") ||
+            Regex("#EXT-X-MAP:[^\\n]*BYTERANGE").containsMatchIn(mediaText)
+        ) {
+            throw IllegalStateException("byte-range HLS cannot be downloaded")
+        }
+        if (Regex("#EXT-X-MEDIA:[^\\n]*TYPE=AUDIO[^\\n]*URI=").containsMatchIn(mediaText)) {
+            throw IllegalStateException("separate-audio HLS cannot be downloaded")
         }
         val out = StringBuilder()
         var segIndex = 0
+        var keyIndex = 0
+        var mapIndex = 0
         var totalBytes = 0L
         // Bytes already on disk from an earlier (paused) attempt count
         // toward the total — a resume does not pretend to start at 0.
@@ -822,12 +1059,14 @@ class ZaynDownloads(
                 line.startsWith("#EXT-X-KEY") -> {
                     val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
                     if (uri != null) {
-                        val keyFile = File(dir, "key.bin")
+                        // (v2.1.29 E-13) Per-key file (rotation-safe).
+                        val keyName = "key-%d.bin".format(keyIndex++)
+                        val keyFile = File(dir, keyName)
                         if (!(keyFile.exists() && keyFile.length() > 0)) {
                             downloadToFile(id, resolveUrl(mediaBase, uri), link, keyFile, 0)
                         }
                         totalBytes += keyFile.length()
-                        out.appendLine(line.replace(uri, "key.bin"))
+                        out.appendLine(line.replace(uri, keyName))
                     } else {
                         out.appendLine(line)
                     }
@@ -835,18 +1074,25 @@ class ZaynDownloads(
                 line.startsWith("#EXT-X-MAP") -> {
                     val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
                     if (uri != null) {
-                        val mapFile = File(dir, "init.mp4")
+                        // (v2.1.29 E-13) Per-map file.
+                        val mapExt = uri.substringBefore("?").substringAfterLast(".", "mp4")
+                            .lowercase().takeIf { it in listOf("mp4", "m4s", "ts") } ?: "mp4"
+                        val mapName = "init-%d.%s".format(mapIndex++, mapExt)
+                        val mapFile = File(dir, mapName)
                         if (!(mapFile.exists() && mapFile.length() > 0)) {
                             downloadToFile(id, resolveUrl(mediaBase, uri), link, mapFile, 0)
                         }
                         totalBytes += mapFile.length()
-                        out.appendLine(line.replace(uri, "init.mp4"))
+                        out.appendLine(line.replace(uri, mapName))
                     } else {
                         out.appendLine(line)
                     }
                 }
                 line.isNotBlank() && !line.startsWith("#") -> {
-                    val segFile = File(dir, "seg-%05d.ts".format(segIndex))
+                    // (v2.1.29 E-13) Real segment extension.
+                    val segExt = line.substringBefore("?").substringAfterLast(".", "ts")
+                        .lowercase().takeIf { it in listOf("ts", "m4s", "mp4", "aac", "mp3") } ?: "ts"
+                    val segFile = File(dir, "seg-%05d.%s".format(segIndex, segExt))
                     // (v1.0.16 P10-11) Segment-level resume: an existing
                     // segment is kept, not re-fetched.
                     if (!(segFile.exists() && segFile.length() > 0)) {
@@ -889,7 +1135,18 @@ class ZaynDownloads(
         trackCall(id, call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            return resp.body?.string() ?: throw IllegalStateException("empty playlist")
+            // (v2.1.29 E-13) Bounded playlist body (5 MB).
+            val body = resp.body ?: throw IllegalStateException("empty playlist")
+            val src = body.source()
+            val buf = okio.Buffer()
+            var total = 0L
+            while (true) {
+                val n = src.read(buf, 64 * 1024)
+                if (n == -1L) break
+                total += n
+                if (total > 5L * 1024 * 1024) throw IllegalStateException("playlist too large")
+            }
+            return buf.readUtf8()
         }
     }
 
@@ -906,8 +1163,17 @@ class ZaynDownloads(
         call.execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
             val body = resp.body ?: throw IllegalStateException("empty body")
-            FileOutputStream(out, resumeFrom > 0).use { fos ->
+            // (v2.1.29 E-13) .part + rename: a partial segment is never
+            // mistaken for a complete one on resume.
+            val part = File(out.parentFile, out.name + ".part")
+            part.delete()
+            FileOutputStream(part, false).use { fos ->
                 body.byteStream().use { input -> input.copyTo(fos) }
+            }
+            out.delete()
+            if (!part.renameTo(out)) {
+                part.copyTo(out, overwrite = true)
+                part.delete()
             }
         }
     }
@@ -922,11 +1188,11 @@ class ZaynDownloads(
             ?: return JSONObject().put("status", JSONObject.NULL)
         return when (action) {
             "pause" -> {
-                // (v1.0.16 P10-15) Cancel the in-flight HTTP call too:
-                // cancelling the coroutine alone cannot interrupt a
-                // blocking OkHttp read.
+                // (v2.1.29 E-20) Bump generation first: the dying job
+                // can no longer write status over this pause.
+                synchronized(launchLock) { bumpGeneration(id) }
                 cancelCalls(id)
-                jobs.remove(id)?.cancel()
+                synchronized(launchLock) { jobs.remove(id) }?.cancel()
                 progressStates[id]?.let { it.speedBps = 0L }
                 entry.put("status", "paused")
                 entry.put("downloadSpeed", 0L)
@@ -942,6 +1208,15 @@ class ZaynDownloads(
                 // same id (the old code overwrote jobs[id], orphaning the
                 // first job, which still wrote the store on completion).
                 if (jobs.containsKey(id)) return JSONObject().put("status", entry.optString("status"))
+                // (v2.1.29) wifiOnly on resume/retry: stays paused.
+                if (wifiBlocked()) {
+                    entry.put("status", "paused")
+                        .put("errorDetail", "Waiting for Wi-Fi (Wi-Fi only is on)")
+                        .put("updatedAt", System.currentTimeMillis())
+                    store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, entry)
+                    pushProgress(id, "paused")
+                    return JSONObject().put("status", "paused").put("blocked", "wifi")
+                }
                 if (action == "retry") {
                     entry.put("error", "")
                     entry.put("errorDetail", "")
@@ -952,31 +1227,22 @@ class ZaynDownloads(
                 maybeLaunch(id)
                 JSONObject().put("status", "queued")
             }
-            "cancel" -> {
+            "cancel", "delete" -> {
+                synchronized(launchLock) { bumpGeneration(id) }
                 cancelCalls(id)
-                jobs.remove(id)?.cancel()
+                synchronized(launchLock) { jobs.remove(id) }?.cancel()
                 progressStates.remove(id)
                 lastPushMsById.remove(id)
+                lastStatusWrite.remove(id)
                 deleteFilesFor(entry)
                 store.removeMapEntry(EngineStore.KEY_DOWNLOADS, id)
                 try {
-                    notifManager.cancel(NOTIF_BASE + (id.hashCode() and 0x7FFF))
+                    notifManager.cancel(notifIdFor(id))
                 } catch (e: Exception) {
                 }
-                JSONObject().put("status", "cancelled")
-            }
-            "delete" -> {
-                cancelCalls(id)
-                jobs.remove(id)?.cancel()
-                progressStates.remove(id)
-                lastPushMsById.remove(id)
-                deleteFilesFor(entry)
-                store.removeMapEntry(EngineStore.KEY_DOWNLOADS, id)
-                try {
-                    notifManager.cancel(NOTIF_BASE + (id.hashCode() and 0x7FFF))
-                } catch (e: Exception) {
-                }
-                JSONObject().put("status", "deleted")
+                notifIds.remove(id)
+                updateFgs()
+                JSONObject().put("status", if (action == "cancel") "cancelled" else "deleted")
             }
             else -> JSONObject().put("status", entry.optString("status"))
         }
@@ -991,7 +1257,20 @@ class ZaynDownloads(
      */
     private fun deleteFilesFor(entry: JSONObject) {
         val path = entry.optString("path", "")
-        if (path.isBlank()) return
+        if (path.isBlank()) {
+            // (v2.1.29 E-12) Derive partial paths from title+id (the
+            // fileBase scheme) — a blank-path partial must not orphan.
+            val id = entry.optString("id", "")
+            if (id.isBlank()) return
+            val base = sanitizeFilename(entry.optString("title", "video")) + "-" + id
+            val dir = downloadDir()
+            for (ext in listOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m4v", "mp3", "aac")) {
+                File(dir, "$base.$ext").delete()
+                File(dir, "$base.$ext.part").delete()
+            }
+            File(dir, base + "_hls").takeIf { it.isDirectory }?.deleteRecursively()
+            return
+        }
         try {
             val f = File(path)
             if (f.isDirectory) {
@@ -1011,7 +1290,9 @@ class ZaynDownloads(
             if (parent != null) {
                 val base = f.nameWithoutExtension
                 File(parent, base + "_hls").takeIf { it.isDirectory }?.deleteRecursively()
-                File(parent, base + ".mp4").takeIf { it != f }?.delete()
+                for (ext in listOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m4v", "mp3", "aac")) {
+                    File(parent, "$base.$ext").takeIf { it != f }?.delete()
+                }
             }
         } catch (e: Exception) {
         }
@@ -1034,6 +1315,7 @@ class ZaynDownloads(
         activeCalls.keys.toList().forEach { cancelCalls(it) }
         jobs.values.forEach { it.cancel() }
         jobs.clear()
+        ZaynDownloadService.stop(context)
         scope.cancel()
     }
 }
