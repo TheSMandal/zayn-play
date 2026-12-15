@@ -299,7 +299,7 @@ fun PosterImage(
         animationSpec = tween(150),
         label = "posterFade",
     )
-    Box(modifier = modifier.background(Color(0xFF19191D))) {
+    Box(modifier = modifier.background(Color(0xFF1A1A1A))) {
         if (current != null) {
             Image(
                 bitmap = current,
