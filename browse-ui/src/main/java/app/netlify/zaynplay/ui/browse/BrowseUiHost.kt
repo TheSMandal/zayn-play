@@ -11,7 +11,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -77,8 +77,11 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (dark) SmokyBrowseMeshBackground(tokens!!)
-        Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
-            Box(modifier = Modifier.weight(1f)) {
+        // (v2.1.30) Reference floating pill nav (owner, 2026-12-16):
+        // content fills the WHOLE screen behind/under the floating
+        // glass pill — no black band; each screen's scroll bottom
+        // padding clears the pill.
+        Box(modifier = Modifier.fillMaxSize().background(pal.bg)) {
             // (v2.1.29 P1) Screen transition: fade 180 ms + slide
             // 12dp, direction by back-stack depth (push forward,
             // pop/root-switch back). Dock stays outside, unanimated.
@@ -107,13 +110,13 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
                     is BrowseDestination.Library -> LibraryScreen(pal, sizes, isTv, viewModel, onBack)
                 }
             }
-        }
         // (v2.1.22) Bottom dock on every Browse page that shows one
         // in the preview — Search, ProviderSearch, Library AND Details
         // (the preview's Details phone shows the 5-item dock with Home
         // active; Q11's no-dock-on-Details rule is superseded by the
         // preview). List keeps no dock (not one of the 8 preview
         // pages). Downloads/Settings leave Browse via BrowseNav.Go.
+        Box(modifier = Modifier.align(Alignment.BottomCenter)) {
         when (dest) {
             is BrowseDestination.Search -> BrowseDock(
                 pal, "search",
@@ -148,6 +151,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
                 onSettings = { viewModel.goSettings() },
             )
             else -> Unit
+        }
         }
         }
     }
