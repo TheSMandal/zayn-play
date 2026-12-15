@@ -62,7 +62,7 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 - **Downloads** — download to watch offline, with progress and a Downloaded badge.
 - **Backup & Restore** — back up your whole setup to a file and restore it.
 - **Cache control** — video and image caches are capped so they never pile up; one-tap Clear cache in Settings → Playback → Cache.
-- **11 languages** — English, Bengali, Hindi, Marathi, Telugu, Tamil, Gujarati, Urdu, Kannada, Odia, Malayalam. Pick one and the whole app switches to it.
+- **11 languages** — English, Bengali, Hindi, Marathi, Telugu, Tamil, Gujarati, Urdu, Kannada, Odia, Malayalam. English and Bengali are fully translated today; the other nine currently show the English interface while their translations are completed.
 
 ## Installation
 
