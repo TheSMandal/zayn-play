@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Phase C FileProvider paths (authority app.netlify.zaynplay.provider):
-     the updater APK in cacheDir, downloaded videos in the app's external
-     files dir, subtitle files in cacheDir. -->
+<!-- (v2.1.29 E-45) Narrowed: updater APK + subtitle files live at the
+     cache root; downloads live in external-files Download/Zayn Play.
+     The whole files dir is no longer exposed. -->
 <paths>
     <cache-path name="cache" path="." />
-    <external-files-path name="external" path="." />
-    <files-path name="files" path="." />
+    <external-files-path name="downloads" path="Download/Zayn Play/" />
 </paths>
