@@ -13,8 +13,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -59,7 +59,7 @@ internal fun SubtitleStylePanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Default.Remove,
+                    imageVector = Icons.Outlined.Remove,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
                     tint = Color.White,
                     modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
@@ -72,7 +72,7 @@ internal fun SubtitleStylePanel(
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 )
                 Icon(
-                    imageVector = Icons.Default.Add,
+                    imageVector = Icons.Outlined.Add,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
                     tint = Color.White,
                     modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
@@ -152,7 +152,7 @@ internal fun SubtitleStylePanel(
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(text = label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                            Text(text = label, color = if (isSelected) Color.Black else Color.White, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
             }
@@ -177,7 +177,7 @@ internal fun SubtitleStylePanel(
                 ) {
                     Text(
                         text = if (style.bold) PlayerStrings.ON else PlayerStrings.OFF,
-                        color = Color.White,
+                        color = if (style.bold) Color.Black else Color.White,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
