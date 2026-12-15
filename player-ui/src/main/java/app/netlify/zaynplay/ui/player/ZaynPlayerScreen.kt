@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -126,11 +128,11 @@ internal fun ZaynPlayerScreen(
                             true
                         }
                         Key.DirectionLeft -> {
-                            runtime.seekBy(-PlayerDoubleTapSeekStepMs)
+                            runtime.seekBy(-runtime.doubleTapSeekStepMs)
                             true
                         }
                         Key.DirectionRight -> {
-                            runtime.seekBy(PlayerDoubleTapSeekStepMs)
+                            runtime.seekBy(runtime.doubleTapSeekStepMs)
                             true
                         }
                         Key.DirectionUp -> {
@@ -246,8 +248,8 @@ internal fun ZaynPlayerScreen(
                         onLockToggle = { runtime.lockPlayerControls() },
                         onBack = onBack,
                         onTogglePlayback = { runtime.togglePlayback() },
-                        onSeekBack = { runtime.seekBy(-PlayerDoubleTapSeekStepMs) },
-                        onSeekForward = { runtime.seekBy(PlayerDoubleTapSeekStepMs) },
+                        onSeekBack = { runtime.seekBy(-runtime.doubleTapSeekStepMs) },
+                        onSeekForward = { runtime.seekBy(runtime.doubleTapSeekStepMs) },
                         onResizeModeClick = { runtime.cycleResizeMode() },
                         onSpeedClick = { runtime.cyclePlaybackSpeed() },
                         onSubtitleClick = {
@@ -257,6 +259,10 @@ internal fun ZaynPlayerScreen(
                         onAudioClick = {
                             runtime.refreshTracks()
                             runtime.showAudioModal = true
+                        },
+                        onQualityClick = {
+                            runtime.refreshTracks()
+                            runtime.showQualityModal = true
                         },
                         onSourcesClick = if (runtime.sourcesAvailable) {
                             { runtime.requestSourcesPanel() }
@@ -396,6 +402,23 @@ internal fun ZaynPlayerScreen(
                         )
                         else -> null
                     }
+                    // (v2.1.29 null-fix round, owner screenshot
+                    // 2026-12-16) Bottom cues sat ~112dp up (slider
+                    // offset + 96dp) even while watching with controls
+                    // hidden — two-thirds down the screen. Now: low at
+                    // watermark level (12dp, watermark is 10dp) while
+                    // watching, lifted clear of the controls only
+                    // while they are visible.
+                    val cueBottomPadding by animateDpAsState(
+                        targetValue = when {
+                            style.verticalPosition != "bottom" -> 0.dp
+                            runtime.controlsVisible ->
+                                runtime.overlayBottomPadding + 96.dp
+                            else -> 12.dp
+                        },
+                        animationSpec = tween(250),
+                        label = "cueBottom",
+                    )
                     Box(
                         modifier = Modifier
                             .align(cueAlignment)
@@ -403,11 +426,7 @@ internal fun ZaynPlayerScreen(
                                 start = 24.dp,
                                 end = 24.dp,
                                 top = if (style.verticalPosition == "top") 48.dp else 0.dp,
-                                bottom = if (style.verticalPosition == "bottom") {
-                                    runtime.overlayBottomPadding + 96.dp
-                                } else {
-                                    0.dp
-                                },
+                                bottom = cueBottomPadding,
                             )
                             .background(style.backgroundColor)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -449,96 +468,98 @@ internal fun ZaynPlayerScreen(
                 }
 
                 // ---- Panels / modals ----
-                if (runtime.showAudioModal) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                // (v2.1.29, owner order 2026-12-16) Centered glass
+                // cards via PlayerOverlayScaffold + PlayerSidePanel;
+                // visible=flag (not if) so the close animation plays.
+                PlayerOverlayScaffold(
+                    visible = runtime.showAudioModal,
+                    onDismiss = { runtime.showAudioModal = false },
+                ) {
+                    AudioTrackModal(
+                        tracks = runtime.audioTracks,
+                        selectedIndex = runtime.selectedAudioIndex,
+                        onSelect = { runtime.selectAudioTrack(it) },
                         onDismiss = { runtime.showAudioModal = false },
-                    ) {
-                        AudioTrackModal(
-                            tracks = runtime.audioTracks,
-                            selectedIndex = runtime.selectedAudioIndex,
-                            onSelect = { runtime.selectAudioTrack(it) },
-                            onDismiss = { runtime.showAudioModal = false },
-                        )
-                    }
+                    )
                 }
-                if (runtime.showSubtitleModal) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                PlayerOverlayScaffold(
+                    visible = runtime.showQualityModal,
+                    onDismiss = { runtime.showQualityModal = false },
+                ) {
+                    QualityModal(
+                        tracks = runtime.videoTracks,
+                        selectedIndex = runtime.selectedVideoIndex,
+                        onSelect = { runtime.selectQualityTrack(it) },
+                        onDismiss = { runtime.showQualityModal = false },
+                    )
+                }
+                PlayerOverlayScaffold(
+                    visible = runtime.showSubtitleModal,
+                    onDismiss = { runtime.showSubtitleModal = false },
+                ) {
+                    SubtitleModal(
+                        embeddedTracks = runtime.subtitleTracks,
+                        selectedSubtitleIndex = runtime.selectedSubtitleIndex,
+                        addonSubtitles = runtime.addonSubtitles,
+                        selectedAddonSubtitleId = runtime.selectedAddonSubtitleId,
+                        isLoadingAddonSubtitles = runtime.isLoadingAddonSubtitles,
+                        useCustomSubtitles = runtime.useCustomSubtitles,
+                        subtitleStyle = runtime.subtitleStyle,
+                        subtitleDelayMs = runtime.subtitleDelayMs,
+                        onSubtitleStyleChange = { runtime.updateSubtitleStyle(it) },
+                        onSubtitleDelayChange = { runtime.setSubtitleDelay(it) },
+                        onSelectEmbedded = { runtime.selectSubtitleTrack(it) },
+                        onSelectOff = { runtime.selectSubtitleTrack(-1) },
+                        onSelectAddon = { runtime.loadSearchedSubtitle(it) },
+                        onFetchAddons = { runtime.fetchAddonSubtitles() },
                         onDismiss = { runtime.showSubtitleModal = false },
-                    ) {
-                        SubtitleModal(
-                            embeddedTracks = runtime.subtitleTracks,
-                            selectedSubtitleIndex = runtime.selectedSubtitleIndex,
-                            addonSubtitles = runtime.addonSubtitles,
-                            selectedAddonSubtitleId = runtime.selectedAddonSubtitleId,
-                            isLoadingAddonSubtitles = runtime.isLoadingAddonSubtitles,
-                            useCustomSubtitles = runtime.useCustomSubtitles,
-                            subtitleStyle = runtime.subtitleStyle,
-                            subtitleDelayMs = runtime.subtitleDelayMs,
-                            onSubtitleStyleChange = { runtime.updateSubtitleStyle(it) },
-                            onSubtitleDelayChange = { runtime.setSubtitleDelay(it) },
-                            onSelectEmbedded = { runtime.selectSubtitleTrack(it) },
-                            onSelectOff = { runtime.selectSubtitleTrack(-1) },
-                            onSelectAddon = { runtime.loadSearchedSubtitle(it) },
-                            onFetchAddons = { runtime.fetchAddonSubtitles() },
-                            onDismiss = { runtime.showSubtitleModal = false },
-                        )
-                    }
+                    )
                 }
-                if (runtime.showSourcesPanel) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                PlayerOverlayScaffold(
+                    visible = runtime.showSourcesPanel,
+                    onDismiss = { runtime.showSourcesPanel = false },
+                ) {
+                    PlayerSourcesPanel(
+                        sources = runtime.sourceLinks,
+                        loading = runtime.sourcesLoading,
+                        error = runtime.sourcesError,
+                        onSelect = { runtime.selectServer(it) },
                         onDismiss = { runtime.showSourcesPanel = false },
-                    ) {
-                        PlayerSourcesPanel(
-                            sources = runtime.sourceLinks,
-                            loading = runtime.sourcesLoading,
-                            error = runtime.sourcesError,
-                            onSelect = { runtime.selectServer(it) },
-                            onDismiss = { runtime.showSourcesPanel = false },
-                        )
-                    }
+                    )
                 }
-                if (runtime.showEpisodesPanel) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                PlayerOverlayScaffold(
+                    visible = runtime.showEpisodesPanel,
+                    onDismiss = { runtime.showEpisodesPanel = false },
+                ) {
+                    PlayerEpisodesPanel(
+                        episodes = runtime.episodes,
+                        currentEpisodeId = runtime.currentEpisodeId,
+                        onSelect = { runtime.selectEpisode(it) },
                         onDismiss = { runtime.showEpisodesPanel = false },
-                    ) {
-                        PlayerEpisodesPanel(
-                            episodes = runtime.episodes,
-                            currentEpisodeId = runtime.currentEpisodeId,
-                            onSelect = { runtime.selectEpisode(it) },
-                            onDismiss = { runtime.showEpisodesPanel = false },
-                        )
-                    }
+                    )
                 }
-                if (runtime.showChaptersPanel) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                PlayerOverlayScaffold(
+                    visible = runtime.showChaptersPanel,
+                    onDismiss = { runtime.showChaptersPanel = false },
+                ) {
+                    PlayerChaptersPanel(
+                        chapters = runtime.chapters,
+                        currentPositionMs = runtime.displayedPositionMs,
+                        onSelect = { runtime.selectChapter(it) },
                         onDismiss = { runtime.showChaptersPanel = false },
-                    ) {
-                        PlayerChaptersPanel(
-                            chapters = runtime.chapters,
-                            currentPositionMs = runtime.displayedPositionMs,
-                            onSelect = { runtime.selectChapter(it) },
-                            onDismiss = { runtime.showChaptersPanel = false },
-                        )
-                    }
+                    )
                 }
-                if (runtime.showStreamInfo) {
-                    PlayerOverlayScaffold(
-                        visible = true,
+                PlayerOverlayScaffold(
+                    visible = runtime.showStreamInfo,
+                    onDismiss = { runtime.showStreamInfo = false },
+                ) {
+                    StreamInfoOverlay(
+                        mediaInfo = runtime.mediaInfo,
+                        qualityLabel = runtime.qualityLabel,
+                        sourceLabel = runtime.sourceLabel,
+                        audioLang = runtime.audioLang,
                         onDismiss = { runtime.showStreamInfo = false },
-                    ) {
-                        StreamInfoOverlay(
-                            mediaInfo = runtime.mediaInfo,
-                            qualityLabel = runtime.qualityLabel,
-                            sourceLabel = runtime.sourceLabel,
-                            audioLang = runtime.audioLang,
-                            onDismiss = { runtime.showStreamInfo = false },
-                        )
-                    }
+                    )
                 }
 
                 // ---- THE ONE ZAYN ADDITION: watermark, drawn last. ----
