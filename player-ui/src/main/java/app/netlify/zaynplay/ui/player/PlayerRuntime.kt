@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -162,13 +163,24 @@ internal class ZaynPlayerRuntime(
         get() = showAudioModal || showSubtitleModal || showSourcesPanel ||
             showEpisodesPanel || showChaptersPanel || showStreamInfo
 
-    // ---- Chapters / skip / episodes / sources (empty until a feed exists) ----
+    // ---- Chapters / skip / episodes / sources ----
+    // (v2.1.29) Episodes/next are fed by MainActivity; chapters and
+    // skip intervals still have no data source and stay empty, so
+    // their actions stay hidden — honest, never faked.
     var chapters by mutableStateOf<List<PlayerChapter>>(emptyList())
     var skipIntervals by mutableStateOf<List<SkipInterval>>(emptyList())
     var skipIntervalDismissed by mutableStateOf(false)
     var nextEpisodeInfo by mutableStateOf<NextEpisodeInfo?>(null)
     var showNextEpisodeCard by mutableStateOf(false)
+    // (v2.1.29) Next-episode card dismissal for THIS play only:
+    // reset on every play mount / episode feed, so dismissing the
+    // card once never silences it for the next episode.
+    var nextEpisodeDismissed by mutableStateOf(false)
     var episodes by mutableStateOf<List<PlayerEpisode>>(emptyList())
+    // (v2.1.29) Id (list index string) of the episode now playing,
+    // for the Episodes-panel highlight — matched by id, never by
+    // episode number (S1E1 and S2E1 share a number).
+    var currentEpisodeId by mutableStateOf<String?>(null)
     var sourceLinks by mutableStateOf<List<ZaynPlayerLink>>(emptyList())
     var sourcesLoading by mutableStateOf(false)
     var sourcesError by mutableStateOf<String?>(null)
@@ -180,6 +192,15 @@ internal class ZaynPlayerRuntime(
     var sourcesAvailable by mutableStateOf(false)
     var onServerSelected: ((ZaynPlayerLink) -> Unit)? = null
     var onSourcesRequested: (() -> Unit)? = null
+    // (v2.1.29) Episode tap / Next-episode: MainActivity owns the
+    // episode rows' opaque data + the play starter, so the switch
+    // routes back there (same pattern as onServerSelected).
+    var onEpisodeSelected: ((PlayerEpisode) -> Unit)? = null
+    // (v2.1.29) Open-in-external: MainActivity owns lastPlayParams;
+    // the old empty-params externalPlay call here always failed
+    // silently (provider_not_found, swallowed).
+    var onOpenExternalPlayer: (() -> Unit)? = null
+    private var subtitleDelayPersistJob: Job? = null
 
     // ---- PiP ----
     var isInPip by mutableStateOf(false)
@@ -269,6 +290,11 @@ internal class ZaynPlayerRuntime(
         sourceLabel = json.optString("source", "")
         audioLang = json.optString("audio", "").takeIf { it.isNotBlank() }
         if (playing) isEnded = false
+        // (v2.1.29) Next-episode card: manual tap only (no autoplay
+        // countdown), shown in the last 30 s when a next episode
+        // exists and the user has not dismissed it for this play.
+        showNextEpisodeCard = durMs > 0L && durMs - posMs <= 30_000L &&
+            nextEpisodeInfo != null && !nextEpisodeDismissed
     }
 
     fun onEngineEvent(type: String, data: JSONObject) {
@@ -287,8 +313,8 @@ internal class ZaynPlayerRuntime(
     /** Subtitle cue text from the engine (ZaynPlayer emits subtitleCues
      *  with {text}; the page renders it in #sub-overlay — hidden while the
      *  native player is up, so Compose renders it). The style-panel delay
-     *  shifts display by subtitleDelayMs (in-memory only: Zayn has no
-     *  subtitle-delay engine API). */
+     *  shifts display by subtitleDelayMs (persisted as subDelayMs;
+     *  Zayn has no subtitle-delay engine API, so the shift is here). */
     private fun onSubtitleCue(text: String) {
         subtitleCueJob?.cancel()
         if (subtitleDelayMs == 0) {
@@ -385,11 +411,11 @@ internal class ZaynPlayerRuntime(
     }
 
     fun openInExternalPlayer() {
-        // externalPlay with no app param uses the stored extApp setting
-        // (ZaynEngine.kt: externalPlay reads store extApp, default VLC).
-        scope.launch {
-            runCatching { engine.call("externalPlay", JSONObject()) }
-        }
+        // (v2.1.29) Route through MainActivity, which holds the real
+        // lastPlayParams (providerName, url/episodeData, title) and
+        // toasts on failure. The old empty-params call here resolved
+        // nothing and swallowed the error — the button never worked.
+        onOpenExternalPlayer?.invoke()
     }
 
     // ---- Lock (Nuvio GestureActions.kt lockPlayerControls/unlockPlayerControls) ----
@@ -799,12 +825,91 @@ internal class ZaynPlayerRuntime(
 
     fun setSubtitleDelay(delayMs: Int) {
         subtitleDelayMs = delayMs.coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
+        // (v2.1.29) Persist (subDelayMs, restored by
+        // loadPlayerSettings on the next play). Debounced: the
+        // slider fires continuously while dragging, and a settings
+        // write per step would spam the store.
+        subtitleDelayPersistJob?.cancel()
+        val value = subtitleDelayMs
+        subtitleDelayPersistJob = scope.launch {
+            delay(400)
+            runCatching {
+                engine.call(
+                    "settingsSet",
+                    JSONObject().put("key", "subDelayMs").put("value", value),
+                )
+            }
+        }
     }
 
     // (No setSubtitleStyle() function: the `var subtitleStyle` property
     // above already generates that JVM setter — an explicit fun with the
-    // same signature is a platform declaration clash. Callers assign the
-    // property directly.)
+    // same signature is a platform declaration clash. Panel changes go
+    // through updateSubtitleStyle() below so they persist.)
+
+    /** (v2.1.29) Style-panel change: apply + persist back to the
+     *  Settings subtitle keys (subColor/subSize/subBg/subBold), so
+     *  the panel and Settings are one system and the style survives
+     *  a restart. Only changed fields are written. The panel's
+     *  extra swatches have no Settings value of their own (the
+     *  schema holds five colours), so they persist as the nearest
+     *  of the five; black has no near value and is not persisted. */
+    fun updateSubtitleStyle(newStyle: SubtitleStyleState) {
+        val old = subtitleStyle
+        subtitleStyle = newStyle
+        val writes = mutableListOf<Pair<String, Any>>()
+        if (newStyle.textColor != old.textColor) {
+            subColorValueFor(newStyle.textColor)?.let { writes.add("subColor" to it) }
+        }
+        if (newStyle.fontSizeSp != old.fontSizeSp) {
+            writes.add(
+                "subSize" to when {
+                    newStyle.fontSizeSp <= 14 -> "small"
+                    newStyle.fontSizeSp <= 18 -> "medium"
+                    newStyle.fontSizeSp <= 24 -> "large"
+                    else -> "xlarge"
+                },
+            )
+        }
+        if (newStyle.backgroundColor != old.backgroundColor) {
+            writes.add("subBg" to (newStyle.backgroundColor.alpha > 0f))
+        }
+        if (newStyle.bold != old.bold) {
+            writes.add("subBold" to newStyle.bold)
+        }
+        if (writes.isEmpty()) return
+        scope.launch {
+            for ((key, value) in writes) {
+                runCatching {
+                    engine.call(
+                        "settingsSet",
+                        JSONObject().put("key", key).put("value", value),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Settings subColor value -> cue colour. The five colours are
+     *  the panel swatches themselves, so a seeded style highlights
+     *  its swatch in the panel. */
+    private fun colorForSubColor(value: String): Color = when (value) {
+        "হলুদ" -> Color(0xFFFFD700)
+        "সবুজ" -> Color(0xFF22C55E)
+        "আকাশি" -> Color(0xFF00E5FF)
+        "গোলাপি" -> Color(0xFFFF5C5C)
+        else -> Color.White
+    }
+
+    /** Panel swatch -> Settings subColor value (nearest of five). */
+    private fun subColorValueFor(color: Color): String? = when (color) {
+        Color.White -> "সাদা"
+        Color(0xFFFFD700), Color(0xFFF97316) -> "হলুদ"
+        Color(0xFF22C55E), Color(0xFF00FF88) -> "সবুজ"
+        Color(0xFF00E5FF), Color(0xFF3B82F6) -> "আকাশি"
+        Color(0xFFFF5C5C), Color(0xFF9B59B6) -> "গোলাপি"
+        else -> null
+    }
 
     // ---- Skip intro / next episode (Nuvio skip package; data-fed only) ----
 
@@ -816,11 +921,68 @@ internal class ZaynPlayerRuntime(
         skipIntervalDismissed = true
     }
 
+    /** (v2.1.29) Episode feed from MainActivity (mapped from the
+     *  details EpisodeRows there — :player-ui cannot see
+     *  :browse-ui types). An empty list clears the panel, the
+     *  highlight and Next — a movie/download play must never show
+     *  the previous series' episodes. Next is the following row
+     *  within the same dub when the current row carries a dub
+     *  status (anime sub/dub lists are grouped in one list);
+     *  without a dub it is simply the next row. */
+    fun setEpisodes(list: List<PlayerEpisode>, currentIndex: Int) {
+        episodes = list
+        val current = list.getOrNull(currentIndex)
+        currentEpisodeId = current?.id
+        nextEpisodeDismissed = false
+        showNextEpisodeCard = false
+        val next = if (current == null) {
+            null
+        } else {
+            val dub = current.dub?.takeIf { it.isNotBlank() }
+            list.drop(currentIndex + 1).firstOrNull { row ->
+                dub == null || row.dub == dub
+            }
+        }
+        nextEpisodeInfo = next?.let { row ->
+            NextEpisodeInfo(
+                videoId = row.id,
+                season = row.season ?: 0,
+                episode = row.episode ?: 0,
+                title = row.title,
+                thumbnail = row.thumbnail,
+                overview = row.overview,
+                released = row.released,
+                // A listed row is playable; no air-date data exists
+                // in the details reply, so none is invented.
+                hasAired = true,
+                isWatched = false,
+                unairedMessage = null,
+            )
+        }
+    }
+
+    /** Episodes-panel tap: close the panel and switch via
+     *  MainActivity (progress save + re-play live there). Tapping
+     *  the episode already playing only closes the panel. */
+    fun selectEpisode(episode: PlayerEpisode) {
+        showEpisodesPanel = false
+        if (episode.id == currentEpisodeId) return
+        controlsVisible = true
+        onEpisodeSelected?.invoke(episode)
+    }
+
     fun playNextEpisode() {
-        // No-op until the episode feed exists: Zayn's next-episode play
-        // needs the episode's opaque episodeData, which the native
-        // player cannot see yet (episode feed not ported in Phase 6 —
-        // see the migration report).
+        // (v2.1.29) Manual next: the same switch path as a panel
+        // tap, with the next row computed in setEpisodes.
+        val nextId = nextEpisodeInfo?.videoId ?: return
+        val next = episodes.firstOrNull { it.id == nextId } ?: return
+        showNextEpisodeCard = false
+        onEpisodeSelected?.invoke(next)
+    }
+
+    fun dismissNextEpisode() {
+        nextEpisodeDismissed = true
+        showNextEpisodeCard = false
     }
 
     /** Open the Sources panel; fetch the list on demand when empty. */
@@ -863,6 +1025,9 @@ internal class ZaynPlayerRuntime(
         }
         errorMessage = null
         isEnded = false
+        // (v2.1.29) A new play mount re-arms the next-episode card.
+        nextEpisodeDismissed = false
+        showNextEpisodeCard = false
         scrubbingPositionMs = null
         isScrubbingTimeline = false
         refreshTracks()
@@ -890,6 +1055,40 @@ internal class ZaynPlayerRuntime(
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
             applySavedAspectRatio(settings.optString("aspectRatio", "fill"))
+            // (v2.1.29) Default playback speed (playSpeed pick,
+            // default "1"): applied once per play mount, even when
+            // it is 1 — the engine keeps lastRate in-process, so a
+            // previous session's speed must never leak into a play
+            // whose default is 1x. setPlaybackSpeed applies to the
+            // next media too (lastRate), so racing the resolve is
+            // safe.
+            val playSpeed = settings.optString("playSpeed", "1").toDoubleOrNull() ?: 1.0
+            engineCall("rate", playSpeed)
+            // (v2.1.29) Persisted subtitle delay, restored per play.
+            subtitleDelayMs = settings.optInt("subDelayMs", 0)
+                .coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS)
+            // (v2.1.29) Subtitle appearance from Settings — these
+            // keys were persisted but never applied (the cue
+            // renderer ran on SubtitleStyleState.DEFAULT). Panel
+            // changes persist back via updateSubtitleStyle.
+            subtitleStyle = subtitleStyle.copy(
+                textColor = colorForSubColor(settings.optString("subColor", "সাদা")),
+                fontSizeSp = when (settings.optString("subSize", "medium")) {
+                    "small" -> 14
+                    "large" -> 24
+                    "xlarge" -> 30
+                    else -> 18
+                },
+                backgroundColor = if (settings.optBoolean("subBg", false)) {
+                    Color.Black.copy(alpha = 0.55f)
+                } else {
+                    Color.Transparent
+                },
+                bold = settings.optBoolean("subBold", false),
+                verticalPosition = settings.optString("subPosV", "bottom"),
+                horizontalPosition = settings.optString("subPosH", "center"),
+                edgeStyle = settings.optString("subStyle", "outline"),
+            )
         }
     }
 
