@@ -1198,6 +1198,11 @@ class AccountViewModel(
             // themselves — Home painted before this background
             // restore landed.
             onProvidersRestored?.invoke()
+            // (v2.1.30 restore consistency) Push the merged state
+            // back (debounced): a restore that healed rows/names on
+            // this device must reach the account, or the next
+            // reinstall restores the same stale snapshot again.
+            scheduleCloudBackup()
             return true
         } catch (e: CancellationException) {
             throw e
