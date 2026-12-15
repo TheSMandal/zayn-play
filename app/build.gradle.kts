@@ -361,11 +361,8 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    // (v2.1.1) RESIDUAL: the PIN lock (v1.0.29 item 5) is removed
-    // and no code uses this dependency any more. It stays in place
-    // on purpose — removing a dependency risks build churn for zero
-    // user benefit.
-    implementation("androidx.biometric:biometric:1.1.0")
+    // (v2.1.29 size) biometric dep removed: zero references in tree
+    // (PIN lock removed in v2.1.1); owner asked for safe size cuts.
     // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui
     // (BOM 2024.09.00 + ui / ui-graphics / foundation / material3 there).
     // :app keeps ONLY the plain androidx.compose.ui:ui runtime artifact:
