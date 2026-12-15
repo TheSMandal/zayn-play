@@ -123,7 +123,7 @@ fun DetailsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(pal.bg),
-        contentPadding = PaddingValues(bottom = 32.dp),
+        contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
     ) {
         item {
             // Hero (300px, full-bleed): real poster + bottom fade +
@@ -141,7 +141,7 @@ fun DetailsScreen(
                 )
                 // Fade: bottom 110px -> rgba(10,10,15,.94) (dark) or
                 // the light bg at .94 (light).
-                val fadeTo = if (dark) Color(0xFF0A0A0F) else pal.bg
+                val fadeTo = if (dark) Color(0xFF000000) else pal.bg
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -208,14 +208,14 @@ fun DetailsScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .background(
                                 Brush.horizontalGradient(
-                                    listOf(pal.gradient1, tokens?.badgeRed2 ?: Color(0xFFFF3B30)),
+                                    listOf(pal.gradient1, tokens?.badgeRed2 ?: pal.gradient2),
                                 ),
                             )
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
                             text = item.type.uppercase(),
-                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+                            color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 1.sp,
                         )
                     }
@@ -239,7 +239,7 @@ fun DetailsScreen(
                             if (item.year.isNotBlank()) append(item.year)
                             if (item.rating != null) {
                                 if (item.year.isNotBlank()) append("  •  ")
-                                withStyle(SpanStyle(color = tokens?.star ?: Color(0xFFFBBF24), fontWeight = FontWeight.ExtraBold)) {
+                                withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
                                     append("★")
                                 }
                                 append(" %.1f".format(item.rating))
@@ -259,7 +259,7 @@ fun DetailsScreen(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(tokens?.providerBlue ?: Color(0xFF0EA5E9)),
+                            .background(tokens?.providerBlue ?: Color(0xFF262626)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -278,7 +278,7 @@ fun DetailsScreen(
                     }
                 }
                 if (provider?.healthBad == true) {
-                    Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = BrowseAccent, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = pal.ink, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 }
                 // Genre chips ABOVE Play (`.dchips`: gap 8, margin-top 14).
                 if (details.genres.isNotEmpty()) {
@@ -314,7 +314,7 @@ fun DetailsScreen(
                             }
                             else -> "▶ Play"
                         },
-                        color = Color.White,
+                        color = pal.onGradient,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
@@ -343,7 +343,7 @@ fun DetailsScreen(
                     ) {
                         Text(
                             text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
-                            color = if (isPtw) Color.White else pal.ink,
+                            color = if (isPtw) pal.onGradient else pal.ink,
                             fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         )
                     }
@@ -381,7 +381,7 @@ fun DetailsScreen(
                         )
                         Text(
                             text = BrowseStrings.retry(viewModel.isBengali()),
-                            color = BrowseAccent, fontSize = 14.sp,
+                            color = pal.ink, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -412,7 +412,7 @@ fun DetailsScreen(
                         // (v2.1.25 full-app audit) Smoky amber link in
                         // dark (was the off-token red #FF5347); light
                         // keeps its existing red.
-                        color = if (dark) tokens!!.amber else Color(0xFFFF5347),
+                        color = if (dark) tokens!!.amber else pal.ink,
                         fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .padding(top = 8.dp)
