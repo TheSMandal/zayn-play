@@ -491,7 +491,7 @@ class ZaynEngine(
             // banner Retry (fresh auto-play) never re-picks it inside
             // the TTL.
             if (failingUri != null && ap != null) {
-                try { recordFailedUrl(library.progressKey(ap.params.optString("url", ""), ap.params.optString("providerName", ""), ap.params.optString("ep", "")), failingUri) } catch (e: Exception) {}
+                try { recordFailedUrl(library.progressKey(ap.params.str("url", ""), ap.params.str("providerName", ""), ap.params.str("ep", "")), failingUri) } catch (e: Exception) {}
             }
             EngineLogger.log(
                 "player",
@@ -715,9 +715,9 @@ class ZaynEngine(
             putLastLink(
                 ap.title,
                 library.progressKey(
-                    ap.params.optString("url", ""),
-                    ap.params.optString("providerName", ""),
-                    ap.params.optString("ep", ""),
+                    ap.params.str("url", ""),
+                    ap.params.str("providerName", ""),
+                    ap.params.str("ep", ""),
                 ),
                 next,
                 link.url, link.source, link.quality,
@@ -783,7 +783,7 @@ class ZaynEngine(
             failPlaySession(ap, "retry re-resolve found no links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
-        val ranked = rankLinks(resolved.links, ap.params.optString("providerName", ""))
+        val ranked = rankLinks(resolved.links, ap.params.str("providerName", ""))
         if (ranked.isEmpty()) {
             failPlaySession(ap, "retry re-resolve found no playable links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
@@ -804,7 +804,7 @@ class ZaynEngine(
                 next++
                 continue
             }
-            if (probePlayable(c.link, ap.params.optString("providerName", ""))) {
+            if (probePlayable(c.link, ap.params.str("providerName", ""))) {
                 candidate = c
                 break
             }
@@ -840,7 +840,7 @@ class ZaynEngine(
                 next++
                 continue
             }
-            if (!probePlayable(c.link, ap.params.optString("providerName", ""))) {
+            if (!probePlayable(c.link, ap.params.str("providerName", ""))) {
                 next++
                 continue
             }
@@ -897,8 +897,8 @@ class ZaynEngine(
                 // must fail honestly before the UI gives up (repoAdd 120 s,
                 // repoRemove 60 s, providerSetOn 120 s). MainActivity maps
                 // the TimeoutCancellationException to a "timeout" reply.
-                "repoAdd" -> withTimeout(120_000) { repoAdd(params.optString("input", "")) }
-                "repoRemove" -> withTimeout(60_000) { repoRemove(params.optString("repoId", "")) }
+                "repoAdd" -> withTimeout(120_000) { repoAdd(params.str("input", "")) }
+                "repoRemove" -> withTimeout(60_000) { repoRemove(params.str("repoId", "")) }
                 // (repo-fix-3 A5) Bound to the longest JS cap
                 // (firstRead 120 s; rebuild uses 30 s): a hung
                 // manifest fetch now ENDS natively instead of
@@ -906,7 +906,7 @@ class ZaynEngine(
                 // dropped ("Engine timed out — try again" with no
                 // native cancellation). Single-flight lives in
                 // repoProviders itself.
-                "repoProviders" -> withTimeout(120_000) { repoProviders(params.optString("repoId", "")) }
+                "repoProviders" -> withTimeout(120_000) { repoProviders(params.str("repoId", "")) }
                 // (v2.1.25 Fix 2) Local-first provider list: ON
                 // providers from the disk snapshot + live Room state,
                 // no network. Home calls this first at cold start so
@@ -918,11 +918,11 @@ class ZaynEngine(
                 // Providers screen: last-good snapshot rows joined with
                 // live Room ON state, no network — the screen paints
                 // instantly and the manifest refresh follows.
-                "repoProvidersLocal" -> ok(repoProvidersLocal(params.optString("repoId", "")))
+                "repoProvidersLocal" -> ok(repoProvidersLocal(params.str("repoId", "")))
                 "providerSetOn" -> withTimeout(120_000) {
                     providerSetOn(
-                        params.optString("repoId", ""),
-                        params.optString("providerName", ""),
+                        params.str("repoId", ""),
+                        params.str("providerName", ""),
                         params.optBoolean("on", false),
                     )
                 }
@@ -931,14 +931,14 @@ class ZaynEngine(
                 // cancels the DOWNLOAD leg only, never the state write.
                 "providerLoadState" -> ok(
                     providerLoadState(
-                        params.optString("repoId", ""),
-                        params.optString("providerName", ""),
+                        params.str("repoId", ""),
+                        params.str("providerName", ""),
                     )
                 )
                 "providerLoadCancel" -> ok(
                     providerLoadCancel(
-                        params.optString("repoId", ""),
-                        params.optString("providerName", ""),
+                        params.str("repoId", ""),
+                        params.str("providerName", ""),
                     )
                 )
                 // (v2.1.9) Owner provider control: does this provider have an
@@ -947,8 +947,8 @@ class ZaynEngine(
                 // (user-turned-ON/OFF, or a restore wrote it) is respected.
                 // Absence of a row is not OFF (v1.0.26 item 6).
                 "providerHasRow" -> ok(JSONObject().put("exists", store.hasProviderRow(
-                    params.optString("repoId", ""),
-                    params.optString("providerName", ""),
+                    params.str("repoId", ""),
+                    params.str("providerName", ""),
                 )))
                 // (repo-fix-3 A7) Bound to the JS 180 s cap: a
                 // timed-out native download must not keep running
@@ -961,8 +961,8 @@ class ZaynEngine(
                 // (never relabelled) through downloadPluginDetailed.
                 "providerTest" -> withTimeout(180_000) {
                     providerTest(
-                        params.optString("repoId", ""),
-                        params.optString("providerName", ""),
+                        params.str("repoId", ""),
+                        params.str("providerName", ""),
                     )
                 }
                 "providerHealth" -> ok(JSONObject().put("records", store.providerHealthDetails()))
@@ -980,21 +980,21 @@ class ZaynEngine(
                 // the native job). Decision recorded: bound, not accept.
                 "homeFeed" -> withTimeout(150_000) {
                     homeFeed(
-                        params.optString("repoId", "").takeIf { it.isNotBlank() },
-                        params.optString("providerName", ""),
+                        params.str("repoId", "").takeIf { it.isNotBlank() },
+                        params.str("providerName", ""),
                         params.optInt("page", 1),
                     )
                 }
                 // (v1.0.14 P7 F5) Per-section feed: one section per call.
                 "homeFeedSection" -> withTimeout(150_000) {
                     homeFeedSection(
-                        params.optString("repoId", "").takeIf { it.isNotBlank() },
-                        params.optString("providerName", ""),
+                        params.str("repoId", "").takeIf { it.isNotBlank() },
+                        params.str("providerName", ""),
                         params.optInt("page", 1),
                         params.optInt("sectionIndex", 0),
                     )
                 }
-                "homeFeedSections" -> ok(homeFeedSections(params.optString("repoId", "").takeIf { it.isNotBlank() }, params.optString("providerName", "")))
+                "homeFeedSections" -> ok(homeFeedSections(params.str("repoId", "").takeIf { it.isNotBlank() }, params.str("providerName", "")))
                 // (audit P1 #15 / W10-1 + W2-S3) Repo-scoped search:
                 // the JS side passes repoId in the engineCall params
                 // (same key as homeFeed); blank means an old caller —
@@ -1003,15 +1003,15 @@ class ZaynEngine(
                 // pair; only the single-provider leg was global.
                 // (v2.1.29 E-38/E-25) Overall search budget cap.
                 "search" -> withTimeout(150_000) { search(
-                    params.optString("query", ""),
-                    if (params.has("providerName") && !params.isNull("providerName")) params.optString("providerName") else null,
+                    params.str("query", ""),
+                    if (params.has("providerName") && !params.isNull("providerName")) params.str("providerName") else null,
                     params.optInt("page", 1),
-                    params.optString("repoId", "").takeIf { it.isNotBlank() },
+                    params.str("repoId", "").takeIf { it.isNotBlank() },
                 ) }
                 "details" -> withTimeout(150_000) { details(
-                    params.optString("url", ""),
-                    params.optString("providerName", ""),
-                    params.optString("repoId", "").takeIf { it.isNotBlank() },
+                    params.str("url", ""),
+                    params.str("providerName", ""),
+                    params.str("repoId", "").takeIf { it.isNotBlank() },
                 ) }
                 "settingsGet" -> ok(JSONObject().put("settings", store.settingsSnapshot()))
                 "settingsSet" -> settingsSet(params)
@@ -1041,28 +1041,28 @@ class ZaynEngine(
                 // trickle gap as the manifest). The dispatch cap kills
                 // the coroutine; app.get is cancellable.
                 "subtitlesSearch" -> withTimeout(30_000) { subtitlesSearch(params) }
-                "subtitlesLoad" -> withTimeout(30_000) { subtitlesLoad(params.optString("id", "")) }
+                "subtitlesLoad" -> withTimeout(30_000) { subtitlesLoad(params.str("id", "")) }
                 // ---- Phase C: library / progress (E19–E21) ----
                 "library" -> ok(library.library())
                 "librarySet" -> librarySet(params)
                 "progressGet" -> ok(
                     library.progressGet(
-                        params.optString("title", ""),
-                        params.optString("url", ""),
-                        params.optString("providerName", ""),
-                        params.optString("ep", ""),
+                        params.str("title", ""),
+                        params.str("url", ""),
+                        params.str("providerName", ""),
+                        params.str("ep", ""),
                     ),
                 )
                 "progressSet" -> ok(
                     library.progressSet(
-                        params.optString("title", ""),
+                        params.str("title", ""),
                         params.optInt("posSec", 0),
                         params.optInt("durSec", 0),
-                        params.optString("url", ""),
-                        params.optString("providerName", ""),
-                        params.optString("poster", ""),
-                        params.optString("ep", ""),
-                        params.optString("syn", ""),
+                        params.str("url", ""),
+                        params.str("providerName", ""),
+                        params.str("poster", ""),
+                        params.str("ep", ""),
+                        params.str("syn", ""),
                     ),
                 )
                 "progressAll" -> ok(library.progressAll())
@@ -1073,10 +1073,10 @@ class ZaynEngine(
                 // Same route shape as progressSet — no new protocol.
                 "clearProgress" -> {
                     library.clearProgress(
-                        params.optString("title", ""),
-                        params.optString("url", ""),
-                        params.optString("providerName", ""),
-                        params.optString("ep", ""),
+                        params.str("title", ""),
+                        params.str("url", ""),
+                        params.str("providerName", ""),
+                        params.str("ep", ""),
                     )
                     ok(JSONObject().put("cleared", true))
                 }
@@ -1100,11 +1100,11 @@ class ZaynEngine(
                 "downloadStart" -> withTimeout(90_000) { downloadStart(params) }
                 "downloadControl" -> ok(
                     downloads.control(
-                        params.optString("id", ""),
-                        params.optString("action", ""),
+                        params.str("id", ""),
+                        params.str("action", ""),
                     ),
                 )
-                "downloadOpen" -> downloadOpen(params.optString("id", ""))
+                "downloadOpen" -> downloadOpen(params.str("id", ""))
                 // ---- Phase C: updater (E29–E30) ----
                 // (audit P2 #37 / W7-8) Bound to the JS 60 s wait: the
                 // GitHub releases fetch rides app.get with no timeout
@@ -1114,22 +1114,22 @@ class ZaynEngine(
                 // link legitimately takes minutes.
                 "appUpdateDownload" -> withTimeout(1_800_000) { ok(
                     updater.downloadUpdate(
-                        params.optString("url", ""),
+                        params.str("url", ""),
                         params.optBoolean("autoInstall", true),
                         params.optLong("size", -1),
-                        params.optString("sha256", "").ifBlank { null },
+                        params.str("sha256", "").ifBlank { null },
                         params.optLong("versionCode", -1),
-                        params.optString("apkSha256", "").ifBlank { null },
+                        params.str("apkSha256", "").ifBlank { null },
                     ),
                 ) }
                 "appUpdateInstall" -> ok(
                     updater.installDownloadedApk(
-                        params.optString("apkSha256", "").ifBlank { null },
+                        params.str("apkSha256", "").ifBlank { null },
                         params.optLong("versionCode", -1),
                     ),
                 )
                 // ---- Phase C: accounts (E31–E34) ----
-                "accountLoginUrl" -> accountLoginUrl(params.optString("provider", ""))
+                "accountLoginUrl" -> accountLoginUrl(params.str("provider", ""))
                 // (audit P2 #50 / W7-14) accountLoginComplete deleted:
                 // it was a dead stub that always returned
                 // loggedIn:false (no provider key exists, so no login
@@ -1138,7 +1138,7 @@ class ZaynEngine(
                 // An unknown_method reply is now the honest answer if
                 // anything ever calls it again.
                 "accountStatus" -> ok(accounts.status())
-                "accountLogout" -> ok(accounts.logout(params.optString("provider", "")))
+                "accountLogout" -> ok(accounts.logout(params.str("provider", "")))
                 // ---- (v2.1.7) Zayn Play cloud — OTP auth + sync (TRACE-2.1.7) ----
                 // The token never leaves native code (ZaynCloud captures it
                 // from the verify reply into the encrypted store).
@@ -1151,12 +1151,12 @@ class ZaynEngine(
                 // (v2.1.1) PIN lock REMOVED — no lock bridge case here.
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
-                "backupImport" -> withTimeout(120_000) { backupImport(params.optString("json", "")) }
+                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
                 // (v1.0.18 P16-04) Native backup: JS calls backupSave, the
                 // file is written natively into backupFolder. The old
                 // blob-click path cannot save in this WebView at all.
                 "backupSave" -> withTimeout(60_000) { backupSave() }
-                "backupRestore" -> withTimeout(120_000) { backupImport(params.optString("json", "")) }
+                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
                 "cacheClear" -> withTimeout(60_000) { ok(cacheClear()) }
                 // (v1.0.18 P16-06) Real cache sizes (never the old 248 MB).
                 "cacheSize" -> ok(cacheSize())
@@ -1169,7 +1169,7 @@ class ZaynEngine(
                         "prefetched",
                         posterCache.prefetch(
                             params.optJSONArray("urls")?.let { arr ->
-                                (0 until arr.length()).map { arr.optString(it, "") }.filter { it.isNotBlank() }
+                                (0 until arr.length()).map { arr.str(it, "") }.filter { it.isNotBlank() }
                             } ?: emptyList(),
                         ),
                     ),
@@ -1691,15 +1691,15 @@ class ZaynEngine(
             // Last-good snapshot for this repo (or none on first launch).
             val snapshotRows: List<JSONObject> = snapshotRowsFor(repo)
             for (row in snapshotRows) {
-                val name = row.optString("name", "")
+                val name = row.str("name", "")
                 if (name.isBlank()) continue
                 val key = "$rid|$name"
                 if (key !in onKeys) continue
                 if (!seen.add(key)) continue
                 if (rowsByKey["$rid|$name"]?.autoOff == true) continue
-                if (pluginHasNoApiByInternalName(repo, row.optString("internalName", ""))) continue
+                if (pluginHasNoApiByInternalName(repo, row.str("internalName", ""))) continue
                 val types = (0 until (row.optJSONArray("types")?.length() ?: 0)).map { k ->
-                    row.optJSONArray("types")!!.optString(k, "")
+                    row.optJSONArray("types")!!.str(k, "")
                 }
                 // NSFW-only providers stay hidden while NSFW is off (HomeViewModel rule).
                 if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
@@ -1777,8 +1777,8 @@ class ZaynEngine(
         val order = try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
         val rows = (0 until out.length()).map { out.optJSONObject(it) }
         val sorted = rows.sortedWith(
-            compareBy<JSONObject> { order.indexOf(it.optString("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                .thenBy { it.optString("name", "").lowercase() },
+            compareBy<JSONObject> { order.indexOf(it.str("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+                .thenBy { it.str("name", "").lowercase() },
         )
         val arr = JSONArray()
         for (r in sorted) arr.put(r)
@@ -1795,7 +1795,7 @@ class ZaynEngine(
         val rows = snapshotRowsFor(repo)
         val out = JSONArray()
         for (row in rows) {
-            val name = row.optString("name", "")
+            val name = row.str("name", "")
             if (name.isBlank()) continue
             val live = store.providerRowSnapshot(rid, name)
             val loadInfo = loadInfoFor(rid, name)
@@ -1803,7 +1803,7 @@ class ZaynEngine(
                 .put("on", live?.on ?: false)
                 .put("autoOff", live?.autoOff ?: false)
                 .put("health", live?.health ?: JSONObject.NULL)
-                .put("loadState", loadInfo?.state ?: row.optString("loadState", "idle"))
+                .put("loadState", loadInfo?.state ?: row.str("loadState", "idle"))
                 .put("loadError", loadInfo?.error ?: JSONObject.NULL))
         }
         return JSONObject().put("repoId", rid).put("snapshot", rows.isNotEmpty()).put("providers", out)
@@ -1837,11 +1837,11 @@ class ZaynEngine(
      * this repo without a manifest fetch. */
     private fun snapshotRowFor(repo: RepositoryData, providerName: String): JSONObject? {
         val rows = snapshotRowsFor(repo)
-        rows.firstOrNull { it.optString("name", "") == providerName }?.let { return it }
+        rows.firstOrNull { it.str("name", "") == providerName }?.let { return it }
         val want = normaliseName(providerName)
         // (v2.1.29 E-39) Ambiguous normalised match = refuse.
         val matches = rows.filter { row ->
-            listOf(row.optString("name", ""), row.optString("pluginName", ""), row.optString("internalName", ""))
+            listOf(row.str("name", ""), row.str("pluginName", ""), row.str("internalName", ""))
                 .any { it.isNotBlank() && normaliseName(it) == want }
         }
         return if (matches.size == 1) matches[0] else null
@@ -1856,10 +1856,10 @@ class ZaynEngine(
             .put("repoId", rid)
             .put("name", name)
             .put("parent", repo.name)
-            .put("internalName", snapshotRow.optString("internalName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
-            .put("pluginName", snapshotRow.optString("pluginName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
-            .put("lang", snapshotRow.optString("lang", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
-            .put("mainUrl", snapshotRow.optString("mainUrl", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("internalName", snapshotRow.str("internalName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("pluginName", snapshotRow.str("pluginName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("lang", snapshotRow.str("lang", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("mainUrl", snapshotRow.str("mainUrl", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("types", snapshotRow.optJSONArray("types") ?: JSONArray())
             .put("on", true)
             .put("autoOff", row?.autoOff ?: false)
@@ -2086,7 +2086,7 @@ class ZaynEngine(
         val repo = findRepo(rid)
         val internal = repo?.let {
             localPluginData(it, providerName)?.first?.internalName
-                ?: snapshotRowFor(it, providerName)?.optString("internalName", "")
+                ?: snapshotRowFor(it, providerName)?.str("internalName", "")
                     ?.takeIf { n -> n.isNotBlank() }
         }
         return if (internal != null) "$rid|@$internal" else "$rid|$providerName"
@@ -2227,7 +2227,7 @@ class ZaynEngine(
                 // force this API back OFF on the next refresh.
                 val pluginNames = listOfNotNull(
                     wrapper?.plugin?.name,
-                    snapshotRowFor(repo, providerName)?.optString("pluginName", "")
+                    snapshotRowFor(repo, providerName)?.str("pluginName", "")
                         ?.takeIf { it.isNotBlank() },
                     local?.first?.internalName,
                 ).distinct()
@@ -2254,7 +2254,7 @@ class ZaynEngine(
             // the OFF when the plugin loads again.
             val loadedApis = local?.second ?: emptyList()
             val internalName = local?.first?.internalName ?: wrapper?.plugin?.internalName
-                ?: snapshotRowFor(repo, providerName)?.optString("internalName", "")?.takeIf { it.isNotBlank() }
+                ?: snapshotRowFor(repo, providerName)?.str("internalName", "")?.takeIf { it.isNotBlank() }
             val rememberedApis = if (loadedApis.isEmpty() && internalName != null) {
                 store.providerApiNames(repoId, internalName)
             } else {
@@ -2322,7 +2322,7 @@ class ZaynEngine(
         // fetch (or provider_not_found). The snapshot row carries
         // both names; remembered API names cover the same gap.
         val snapshotInternal = snapshotRowFor(repo, providerName)
-            ?.optString("internalName", "")?.takeIf { it.isNotBlank() }
+            ?.str("internalName", "")?.takeIf { it.isNotBlank() }
         val exact = mutableListOf<Pair<PluginData, List<MainAPI>>>()
         val fuzzy = mutableListOf<Pair<PluginData, List<MainAPI>>>()
         for (data in candidates) {
@@ -3090,8 +3090,8 @@ class ZaynEngine(
      * records the failure + last error but leaves the summary alone (one
      * bad link is not proof the provider is dead). */
     private fun providerHealthRecord(params: JSONObject): JSONObject {
-        val repoId = canonicalRepoId(params.optString("repoId", ""))
-        val name = params.optString("providerName", "")
+        val repoId = canonicalRepoId(params.str("repoId", ""))
+        val name = params.str("providerName", "")
         if (repoId.isBlank() || name.isBlank()) return err("invalid_input", "Missing provider")
         val update = JSONObject()
         if (params.has("playback") && !params.isNull("playback")) {
@@ -3102,7 +3102,7 @@ class ZaynEngine(
                 store.setProviderHealth(repoId, name, "ok")
             }
         }
-        if (params.has("lastError") && !params.isNull("lastError")) update.put("lastError", params.optString("lastError"))
+        if (params.has("lastError") && !params.isNull("lastError")) update.put("lastError", params.str("lastError"))
         if (params.has("playerPrep") && !params.isNull("playerPrep")) update.put("playerPrep", params.optBoolean("playerPrep", false))
         store.updateProviderHealthDetail(repoId, name, update)
         return ok(JSONObject().put("repoId", repoId).put("providerName", name))
@@ -3346,9 +3346,9 @@ class ZaynEngine(
             if (!d.isCompleted) continue
             val probe = try { d.getCompleted() } catch (t: Throwable) { continue }
             results.put(probe)
-            when (probe.optString("change", "")) {
-                "off" -> autoOff.put(probe.optString("providerName", ""))
-                "on" -> autoOn.put(probe.optString("providerName", ""))
+            when (probe.str("change", "")) {
+                "off" -> autoOff.put(probe.str("providerName", ""))
+                "on" -> autoOn.put(probe.str("providerName", ""))
             }
         }
         return ok(
@@ -3970,7 +3970,7 @@ class ZaynEngine(
         var titledSearch = 0
         var firstSearchTitleLen = -1
         for (i in 0 until results.length()) {
-            val rt = results.optJSONObject(i)?.optString("title", "") ?: ""
+            val rt = results.optJSONObject(i)?.str("title", "") ?: ""
             if (firstSearchTitleLen < 0) firstSearchTitleLen = rt.length
             if (rt.isNotBlank()) titledSearch++
         }
@@ -3978,7 +3978,7 @@ class ZaynEngine(
         // count, item count — the numbers the on-phone report needs.
         var timedOut = 0
         for (i in 0 until failures.length()) {
-            if (failures.optJSONObject(i)?.optString("reason") == "timed_out") timedOut++
+            if (failures.optJSONObject(i)?.str("reason") == "timed_out") timedOut++
         }
         EngineLogger.logPerf(
             "perf",
@@ -4028,7 +4028,7 @@ class ZaynEngine(
     // ---- E26 / E27 (settingsGet is inline in call(); settingsSet here) ----
 
     private fun settingsSet(params: JSONObject): JSONObject {
-        val key = params.optString("key", "")
+        val key = params.str("key", "")
         if (!params.has("value")) {
             return err("invalid_input", "Missing value")
         }
@@ -4233,7 +4233,7 @@ class ZaynEngine(
      * mid-warm behaves exactly as today. The returned JSON only says
      * whether a job was launched; the outcome is in the log. */
     private fun warmLinks(params: JSONObject): JSONObject {
-        val providerName = params.optString("providerName", "")
+        val providerName = params.str("providerName", "")
         if (providerName.isBlank()) return ok(JSONObject().put("warming", false))
         if (warmLinksDone.get()) {
             EngineLogger.log("bridge", "warmLinks already warmed this process provider=$providerName — skipping")
@@ -4248,7 +4248,7 @@ class ZaynEngine(
             try {
                 // (audit P1 #15) Repo-scoped when the caller sends
                 // repoId; null keeps the global fallback for old callers.
-                val api = resolveApi(providerName, null, params.optString("repoId", "").takeIf { it.isNotBlank() })
+                val api = resolveApi(providerName, null, params.str("repoId", "").takeIf { it.isNotBlank() })
                 if (api == null) {
                     EngineLogger.log("bridge", "warmLinks provider_not_found provider=$providerName")
                     return@launch
@@ -4262,7 +4262,7 @@ class ZaynEngine(
                     EngineLogger.log("bridge", "warmLinks no_data provider=$providerName")
                     return@launch
                 }
-                val warmDataForLinks = normalizeLoadData(data, params.optString("title", "")) ?: data
+                val warmDataForLinks = normalizeLoadData(data, params.str("title", "")) ?: data
                 var warmLinksFound = 0
                 val result = APIRepository(api).loadLinks(warmDataForLinks, false, {}) { warmLinksFound++ }
                 val warmMs = System.currentTimeMillis() - warmT0
@@ -4295,9 +4295,9 @@ class ZaynEngine(
 
     /** Resolve the loadLinks input: explicit data/episodeData, else load(url) first. */
     private suspend fun resolveLinkData(params: JSONObject, api: MainAPI): String? {
-        val direct = params.optString("episodeData", "").ifBlank { params.optString("data", "") }
+        val direct = params.str("episodeData", "").ifBlank { params.str("data", "") }
         if (direct.isNotBlank()) return direct
-        val url = params.optString("episodeUrl", "").ifBlank { params.optString("url", "") }
+        val url = params.str("episodeUrl", "").ifBlank { params.str("url", "") }
         if (url.isBlank()) return null
         val loaded = try {
             APIRepository(api).load(url)
@@ -4334,7 +4334,7 @@ class ZaynEngine(
 
     private suspend fun resolveLinks(params: JSONObject, repoId: String? = null): Pair<ResolvedLinks?, String?> {
         val resolveStartMs = System.currentTimeMillis()
-        val providerName = params.optString("providerName", "")
+        val providerName = params.str("providerName", "")
         // (audit P1 #15) Repo-scoped when the caller sends repoId
         // (links dispatch passes it); null keeps the global fallback
         // for play / downloadStart, which do not send one.
@@ -4352,7 +4352,7 @@ class ZaynEngine(
         // <60 s ago for the same provider + data — reuse it instead of
         // running loadLinks a third time for the same play.
         // (v2.1.29 E-34) Repo-scoped cache key.
-        val linksCacheKey = "${repoId ?: params.optString("repoId", "")}|$providerName|${sha256Hex16(data)}"
+        val linksCacheKey = "${repoId ?: params.str("repoId", "")}|$providerName|${sha256Hex16(data)}"
         resolvedLinksCache[linksCacheKey]?.let { entry ->
             if (System.currentTimeMillis() - entry.atMs < 60_000) {
                 EngineLogger.log("bridge", "resolveLinks cache hit provider=$providerName")
@@ -4362,12 +4362,12 @@ class ZaynEngine(
             }
         }
         val dataSource = when {
-            params.optString("episodeData", "").isNotBlank() -> "episodeData"
-            params.optString("data", "").isNotBlank() -> "data"
+            params.str("episodeData", "").isNotBlank() -> "episodeData"
+            params.str("data", "").isNotBlank() -> "data"
             else -> "fresh"
         }
-        val playTitle = params.optString("title", "")
-        val pageUrl = params.optString("episodeUrl", "").ifBlank { params.optString("url", "") }
+        val playTitle = params.str("title", "")
+        val pageUrl = params.str("episodeUrl", "").ifBlank { params.str("url", "") }
         // (v1.0.13 P2-C P2) LoadData Completed. (v1.0.22 D ITEM 10 /
         // spec §5) P2 now also records the validation inputs — data
         // source, title presence and URL presence — so the
@@ -4803,9 +4803,9 @@ class ZaynEngine(
 
     private fun stashRanked(params: JSONObject, ranked: List<RankedLink>) {
         val key = library.progressKey(
-            params.optString("url", ""), params.optString("providerName", ""),
-            params.optString("ep", ""),
-        ).ifBlank { params.optString("title", "") }
+            params.str("url", ""), params.str("providerName", ""),
+            params.str("ep", ""),
+        ).ifBlank { params.str("title", "") }
         if (key.isBlank()) return
         if (lastRankedIdentities.size > 32) lastRankedIdentities.clear()
         lastRankedIdentities[key] = System.currentTimeMillis() to ranked.map {
@@ -5700,7 +5700,7 @@ class ZaynEngine(
     private suspend fun links(params: JSONObject): JSONObject {
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
         // blank keeps the global fallback for old callers.
-        val (resolved, reason) = resolveLinks(params, params.optString("repoId", "").takeIf { it.isNotBlank() })
+        val (resolved, reason) = resolveLinks(params, params.str("repoId", "").takeIf { it.isNotBlank() })
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
@@ -5714,7 +5714,7 @@ class ZaynEngine(
             else if (resolved.timedOut) err("timeout", "Loading the links timed out — try again")
             else err("no_links", "No playable links found")
         }
-        val ranked = rankLinks(resolved.links, params.optString("providerName", ""))
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
         stashRanked(params, ranked)
         if (ranked.isEmpty()) {
             // (v0.2.11) C-8: links existed but all were torrent/magnet.
@@ -5780,8 +5780,8 @@ class ZaynEngine(
         // resolution, probe, ranking and auto-retry above it are
         // engine-independent and untouched.
         lastProbeSkipReason = null
-        val mode = params.optString("mode", store.getSettingString("mode", "auto"))
-        val titleForLog = params.optString("title", "")
+        val mode = params.str("mode", store.getSettingString("mode", "auto"))
+        val titleForLog = params.str("title", "")
         val linkIndexForLog = if (params.has("linkIndex") && !params.isNull("linkIndex")) params.optInt("linkIndex", -1) else -1
         EngineLogger.log("player", "play request ${requestId ?: "?"} linkIndex=$linkIndexForLog mode=$mode")
         // (v1.0.20 P21-B3) First-frame timing anchor: request start +
@@ -5803,7 +5803,7 @@ class ZaynEngine(
             else if (resolved.timedOut) reject("timeout", "Loading the links timed out — try again", requestId)
             else reject("no_links", "No playable links found", requestId)
         }
-        val ranked = rankLinks(resolved.links, params.optString("providerName", ""))
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
         if (ranked.isEmpty()) return reject("torrent_only", "This provider only has torrent links, which are not supported", requestId)
         // (v2.1.12) Banner-Retry gap: filter URLs this title failed on
         // within the last 10 min — auto picks only (an explicit server
@@ -5811,7 +5811,7 @@ class ZaynEngine(
         // Never filter everything away: if every link failed, keep the
         // full list (the retry tries them again rather than failing
         // with "no links").
-        val contentKeyForFailed = library.progressKey(params.optString("url", ""), params.optString("providerName", ""), params.optString("ep", ""))
+        val contentKeyForFailed = library.progressKey(params.str("url", ""), params.str("providerName", ""), params.str("ep", ""))
         val failedForTitle = failedUrlsFor(contentKeyForFailed)
         val rankedFiltered = if (failedForTitle.isEmpty()) ranked else {
             val kept = ranked.filter { it.link.url !in failedForTitle }
@@ -5833,14 +5833,14 @@ class ZaynEngine(
         var reusedPick = false
         if (linkIndex >= 0) {
             val contentKey0 = library.progressKey(
-                params.optString("url", ""), params.optString("providerName", ""),
-                params.optString("ep", ""),
-            ).ifBlank { params.optString("title", "") }
+                params.str("url", ""), params.str("providerName", ""),
+                params.str("ep", ""),
+            ).ifBlank { params.str("title", "") }
             val stash = lastRankedIdentities[contentKey0]
                 ?.takeIf { System.currentTimeMillis() - it.first < 600_000 }
                 ?.second?.getOrNull(linkIndex)
-            val wantUrl = params.optString("linkUrl", "").ifBlank { stash?.getOrNull(0) ?: "" }
-            val wantSource = params.optString("linkSource", "").ifBlank { stash?.getOrNull(1) ?: "" }
+            val wantUrl = params.str("linkUrl", "").ifBlank { stash?.getOrNull(0) ?: "" }
+            val wantSource = params.str("linkSource", "").ifBlank { stash?.getOrNull(1) ?: "" }
             val wantQuality = stash?.getOrNull(2)?.toIntOrNull()
             val found = when {
                 wantUrl.isNotBlank() -> ranked.indexOfFirst { it.link.url == wantUrl }
@@ -5865,10 +5865,10 @@ class ZaynEngine(
         if (!explicitIndex) {
             // (v2.1.29) Reuse: prefer the last-played link within the
             // reuse window, validated + probed first.
-            val title0 = params.optString("title", "")
+            val title0 = params.str("title", "")
             val contentKey0 = library.progressKey(
-                params.optString("url", ""), params.optString("providerName", ""),
-                params.optString("ep", ""),
+                params.str("url", ""), params.str("providerName", ""),
+                params.str("ep", ""),
             )
             if (store.getSettingBoolean("reuse", true) && title0.isNotBlank()) {
                 val last = lastLinkEntry(title0, contentKey0)
@@ -5876,8 +5876,8 @@ class ZaynEngine(
                 if (last != null &&
                     System.currentTimeMillis() - last.optLong("atMs", 0) < durH * 3600_000L
                 ) {
-                    val lastUrl = last.optString("url", "")
-                    val lastSource = last.optString("source", "")
+                    val lastUrl = last.str("url", "")
+                    val lastSource = last.str("source", "")
                     val lastQuality = last.optInt("quality", -1)
                     val reuseIdx = when {
                         lastUrl.isNotBlank() ->
@@ -5888,7 +5888,7 @@ class ZaynEngine(
                         else -> -1
                     }
                     if (reuseIdx >= 0 && playRanked[reuseIdx].link !is DrmExtractorLink &&
-                        probePlayable(playRanked[reuseIdx].link, params.optString("providerName", ""))
+                        probePlayable(playRanked[reuseIdx].link, params.str("providerName", ""))
                     ) {
                         pickedIdx = reuseIdx
                         reusedPick = true
@@ -5916,7 +5916,7 @@ class ZaynEngine(
                 val c = playRanked[i]
                 if (c.link is DrmExtractorLink) continue
                 probes++
-                if (probePlayable(c.link, params.optString("providerName", ""))) {
+                if (probePlayable(c.link, params.str("providerName", ""))) {
                     pickedIdx = i
                     break
                 }
@@ -5943,7 +5943,7 @@ class ZaynEngine(
         // already loaded: return ok with the existing session instead of
         // re-preparing. Auto re-plays (linkIndex -1) and other-server picks
         // never match, and an ended session (hasActiveMedia false) replays.
-        val title = params.optString("title", "")
+        val title = params.str("title", "")
         val ap0 = activePlay
         if (explicitIndex && ap0 != null && ap0.title == title && ap0.index == pickedIdx &&
             ap0.ranked.getOrNull(ap0.index)?.link?.url == ranked.getOrNull(pickedIdx)?.link?.url &&
@@ -5967,9 +5967,9 @@ class ZaynEngine(
         // (v1.0.18 P17-09) Reuse is content-keyed (url + provider +
         // episode), never bare-title.
         val contentKey = library.progressKey(
-            params.optString("url", ""),
-            params.optString("providerName", ""),
-            params.optString("ep", ""),
+            params.str("url", ""),
+            params.str("providerName", ""),
+            params.str("ep", ""),
         )
         var reused = reusedPick
         // (v1.0.14 G1c) An explicit startAtSec (even 0) from the UI is
@@ -5988,9 +5988,9 @@ class ZaynEngine(
             title.isNotBlank() ->
                 library.progressGet(
                     title,
-                    params.optString("url", ""),
-                    params.optString("providerName", ""),
-                    params.optString("ep", ""),
+                    params.str("url", ""),
+                    params.str("providerName", ""),
+                    params.str("ep", ""),
                 ).optInt("posSec", 0)
             else -> 0
         }
@@ -5999,9 +5999,9 @@ class ZaynEngine(
         // which ended playback at once ("starts at 23 min then cuts").
         val savedDurSec = library.progressGet(
             title,
-            params.optString("url", ""),
-            params.optString("providerName", ""),
-            params.optString("ep", ""),
+            params.str("url", ""),
+            params.str("providerName", ""),
+            params.str("ep", ""),
         ).optInt("durSec", 0)
         val safeStartSec = if (startAtSec > 0 && savedDurSec > 0 && startAtSec >= savedDurSec - 30) 0 else startAtSec
         // (v1.0.18 P17-03) subLang "Off" used to fall through to "bn"
@@ -6013,12 +6013,12 @@ class ZaynEngine(
         // may be picked — the preferred-language pick AND the fallback.
         val filterCode = store.getSettingString("subFilter", "All").let { if (it == "All") null else audioCodeOf(it) }
         // (v1.0.22 B) In-player subtitle pick (JS curSubSel, via playParamsFor) beats the Settings pick: a provider URL rides as the subtitle, Off suppresses every subtitle input (including a downloaded text). No pick -> Settings behaviour unchanged.
-        val subUrlOverride = if (params.has("subtitleUrl") && !params.isNull("subtitleUrl")) params.optString("subtitleUrl") else null
+        val subUrlOverride = if (params.has("subtitleUrl") && !params.isNull("subtitleUrl")) params.str("subtitleUrl") else null
         val subOffOverride = params.optBoolean("subtitleOff", false)
         val providerSub = if (subOffOverride || subUrlOverride != null) null else resolved.subtitles.firstOrNull { (it.langTag == subLangCode || it.lang == subLangCode) && (filterCode == null || it.langTag == filterCode || it.lang == filterCode) }
             ?: if (subOffOverride || subUrlOverride != null) null else resolved.subtitles.firstOrNull { filterCode == null || it.langTag == filterCode || it.lang == filterCode }
-        val subtitleText = if (subOffOverride) null else if (params.has("subtitleText") && !params.isNull("subtitleText")) params.optString("subtitleText") else null
-        val subtitleLang = if (subOffOverride) null else if (params.has("subtitleLang")) params.optString("subtitleLang") else subLangCode
+        val subtitleText = if (subOffOverride) null else if (params.has("subtitleText") && !params.isNull("subtitleText")) params.str("subtitleText") else null
+        val subtitleLang = if (subOffOverride) null else if (params.has("subtitleLang")) params.str("subtitleLang") else subLangCode
         val subtitleUrl = subUrlOverride ?: providerSub?.url
         val playLink = ZaynPlayer.PlayLink(
             url = link.url,
@@ -6043,7 +6043,7 @@ class ZaynEngine(
         player.diagSessionId = session
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
-        providerDiag("P7", "Player Selected", "engine=exoplayer", params.optString("providerName", ""))
+        providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
         // (v2.1.12) Arm the auto-retry session (attempt 1 of
         // ranked.size, floor 2) and name the picked link (URL + type +
         // quality) in the log. The tried-set starts with the picked URL.
@@ -6170,7 +6170,7 @@ class ZaynEngine(
     }
 
     private suspend fun playerControl(params: JSONObject, requestId: String? = null): JSONObject {
-        val action = params.optString("action", "")
+        val action = params.str("action", "")
         // (v1.0.7) Log the action on every call: the V1.0.6 log recorded
         // playerControl ids only, so whether the 4x "first frame rendered"
         // re-fires were seeks or surface re-attachment was unknowable.
@@ -6202,23 +6202,29 @@ class ZaynEngine(
                 ok(JSONObject().put("state", activeStateSnapshot()))
             }
             "setSubtitle" -> {
-                val text = if (params.has("text") && !params.isNull("text")) params.optString("text") else null
-                player.setSubtitleText(text, params.optString("lang", ""))
+                val text = if (params.has("text") && !params.isNull("text")) params.str("text") else null
+                player.setSubtitleText(text, params.str("lang", ""))
                 ok(JSONObject().put("state", activeStateSnapshot()))
             }
             // (v1.0.22 B) In-player audio/subtitle picks, applied to the CURRENT stream (no re-play). setAudio/setSubtitleTrack select a manifest track by id (or language); setSubtitleUrl attaches a provider subtitle URL; setSubtitleOff clears every subtitle. A pick the KNOWN inventory contradicts is refused (invalid_input) instead of silently keeping the old track; with no inventory yet the pick is accepted and the JS confirm loop (playerTracks re-query) verifies the selected track.
             "setAudio" -> {
-                val ok2 = player.setAudioTrack(params.optString("trackId", ""), params.optString("lang", ""))
+                val ok2 = player.setAudioTrack(params.str("trackId", ""), params.str("lang", ""))
                 if (ok2) ok(JSONObject().put("state", activeStateSnapshot())) else err("invalid_input", "That audio track is not available")
             }
             "setSubtitleTrack" -> {
-                val ok2 = player.setSubtitleTrack(params.optString("trackId", ""), params.optString("lang", ""))
+                val ok2 = player.setSubtitleTrack(params.str("trackId", ""), params.str("lang", ""))
                 if (ok2) ok(JSONObject().put("state", activeStateSnapshot())) else err("invalid_input", "That subtitle track is not available")
             }
+            // (v2.1.29 quality) Resolution pick: trackId "v:g:t" pins
+            // that rendition; blank = Auto (adaptive under link cap).
+            "setQuality" -> {
+                val ok2 = player.setVideoTrack(params.str("trackId", ""))
+                if (ok2) ok(JSONObject().put("state", activeStateSnapshot())) else err("invalid_input", "That resolution is not available")
+            }
             "setSubtitleUrl" -> {
-                val url = params.optString("url", "")
+                val url = params.str("url", "")
                 if (url.isBlank()) return err("invalid_input", "No subtitle URL")
-                player.setSubtitleUrl(url, params.optString("lang", ""))
+                player.setSubtitleUrl(url, params.str("lang", ""))
                 ok(JSONObject().put("state", activeStateSnapshot()))
             }
             "setSubtitleOff" -> {
@@ -6231,7 +6237,7 @@ class ZaynEngine(
                 // a derived id ("<id>/nextEp") so the internal re-play is
                 // logged + deduped against the outer call, not as an
                 // unrelated anonymous play.
-                val epData = params.optString("episodeData", "")
+                val epData = params.str("episodeData", "")
                 if (epData.isBlank()) return err("invalid_input", "No next episode")
                 val playParams = JSONObject(params.toString())
                 playParams.put("data", epData)
@@ -6247,14 +6253,14 @@ class ZaynEngine(
     // also re-reports the stage rect (playerStage) sized to the new
     // frame, so the view and the player agree on the target aspect.
     private fun playerAspect(params: JSONObject): JSONObject {
-        val ratio = params.optString("ratio", "fit").ifBlank { "fit" }
+        val ratio = params.str("ratio", "fit").ifBlank { "fit" }
         val ok = player.setAspectRatio(ratio)
         return if (ok) ok(JSONObject().put("ratio", ratio))
         else err("invalid_input", "Unknown aspect ratio")
     }
 
     private suspend fun externalPlay(params: JSONObject): JSONObject {
-        val appName = params.optString("app", store.getSettingString("extApp", "VLC"))
+        val appName = params.str("app", store.getSettingString("extApp", "VLC"))
         val pkg = when (appName) {
             "MX Player" -> "com.mxtech.videoplayer.ad"
             "JustPlayer" -> "com.brouken.player"
@@ -6274,7 +6280,7 @@ class ZaynEngine(
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
         }
-        val ranked = rankLinks(resolved.links, params.optString("providerName", ""))
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
         // (v2.1.29 E-31) Probe like auto play; first playable wins.
         var picked: RankedLink? = null
         var probes = 0
@@ -6282,7 +6288,7 @@ class ZaynEngine(
             if (c.link is DrmExtractorLink) continue
             if (probes >= 8) break
             probes++
-            if (probePlayable(c.link, params.optString("providerName", ""))) {
+            if (probePlayable(c.link, params.str("providerName", ""))) {
                 picked = c
                 break
             }
@@ -6336,9 +6342,9 @@ class ZaynEngine(
     // ---- E17–E18: subtitles ----
 
     private suspend fun subtitlesSearch(params: JSONObject): JSONObject {
-        val title = params.optString("title", "")
+        val title = params.str("title", "")
         if (title.isBlank()) return err("invalid_input", "Missing title")
-        val lang = params.optString("lang", "en").ifBlank { "en" }
+        val lang = params.str("lang", "en").ifBlank { "en" }
         val year = if (params.has("year") && !params.isNull("year")) params.optInt("year", 0).takeIf { it > 0 } else null
         val rows = try {
             subtitles.searchAddic7ed(title, year, lang)
@@ -6353,7 +6359,7 @@ class ZaynEngine(
             // (v1.0.28 D-F12) Bounded to 64 like manifestValidationCache
             // (was: entries added, never evicted, for the process life).
             if (subtitleCache.size >= 64) subtitleCache.clear()
-            subtitleCache[row.optString("id")] = row.optString("url")
+            subtitleCache[row.str("id")] = row.str("url")
         }
         return ok(JSONObject().put("subtitles", rows))
     }
@@ -6384,20 +6390,20 @@ class ZaynEngine(
     private fun librarySet(params: JSONObject): JSONObject {
         // (v0.2.11) C-16: playback-end calls librarySet with the bookmark
         // id only ({id, status}); resolve by id instead of dropping it.
-        val libId = params.optString("id", "")
+        val libId = params.str("id", "")
         if (libId.isNotBlank()) {
-            return ok(library.librarySetById(libId, params.optString("status", "")))
+            return ok(library.librarySetById(libId, params.str("status", "")))
         }
         return ok(
             library.librarySet(
-                params.optString("url", ""),
-                params.optString("providerName", ""),
-                params.optString("status", ""),
-                params.optString("title", ""),
-                params.optString("type", "movie"),
-                params.optString("poster", ""),
-                params.optString("year", ""),
-                params.optString("syn", ""),
+                params.str("url", ""),
+                params.str("providerName", ""),
+                params.str("status", ""),
+                params.str("title", ""),
+                params.str("type", "movie"),
+                params.str("poster", ""),
+                params.str("year", ""),
+                params.str("syn", ""),
             ),
         )
     }
@@ -6405,15 +6411,15 @@ class ZaynEngine(
     // ---- E22–E25: downloads ----
 
     private suspend fun downloadStart(params: JSONObject): JSONObject {
-        val title = params.optString("title", "")
-        val url = params.optString("url", "")
+        val title = params.str("title", "")
+        val url = params.str("url", "")
         if (title.isBlank() || url.isBlank()) return err("invalid_input", "Missing title or link")
         val (resolved, reason) = resolveLinks(params)
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
         }
-        val ranked = rankLinks(resolved.links, params.optString("providerName", ""))
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
         if (ranked.isEmpty()) return err("no_links", "No downloadable links found")
         val wantQ = store.getSettingString("dlQuality", "Auto")
         // (v2.1.29) Nearest-quality ladder: exact, else best
@@ -6456,7 +6462,7 @@ class ZaynEngine(
         // hex chars, keeping the "dl-" prefix. The old 32-bit hashCode id
         // could collide across different title+URL pairs and silently
         // overwrite the other download's entry/file.
-        val idInput = title + "|" + url + "|" + params.optString("episodeData", "")
+        val idInput = title + "|" + url + "|" + params.str("episodeData", "")
         val idDigest = MessageDigest.getInstance("SHA-256").digest(idInput.toByteArray(Charsets.UTF_8))
         val idHex = idDigest.joinToString("") { "%02x".format(it) }.take(16)
         val id = "dl-$idHex"
@@ -6464,10 +6470,10 @@ class ZaynEngine(
             id,
             link,
             title,
-            params.optString("type", "movie"),
-            params.optString("poster", ""),
-            params.optString("providerName", ""),
-            params.optString("episodeUrl", "").ifBlank { null },
+            params.str("type", "movie"),
+            params.str("poster", ""),
+            params.str("providerName", ""),
+            params.str("episodeUrl", "").ifBlank { null },
         )
         if (started == null) {
             return err("download_failed", "Wi-Fi only downloads are on — connect to Wi-Fi to download")
@@ -6507,7 +6513,7 @@ class ZaynEngine(
             JSONObject()
                 .put("launched", true)
                 .put("playing", true)
-                .put("title", entry?.optString("title", "") ?: ""),
+                .put("title", entry?.str("title", "") ?: ""),
         )
     }
 
@@ -6581,7 +6587,7 @@ class ZaynEngine(
         } catch (e: Exception) {
             return err("invalid_backup", "That file is not a Zayn Play backup")
         }
-        val format = json.optString("format", "")
+        val format = json.str("format", "")
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0" && !json.has("installed")) {
             return err("invalid_backup", "That file is not a Zayn Play backup")
         }
@@ -6606,14 +6612,14 @@ class ZaynEngine(
         // the backup — a single stale value used to wipe a whole
         // restore. Unknown keys were already skipped, not an error.
         if (invalidKeys.length() > 0) {
-            EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.optString(it) }}")
+            EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.str(it) }}")
         }
         var restoredRepos = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
         if (reposArr != null) {
             for (i in 0 until reposArr.length()) {
                 val r = reposArr.optJSONObject(i) ?: continue
-                val url = r.optString("url", "")
+                val url = r.str("url", "")
                 if (url.isBlank()) continue
                 if (RepositoryManager.getRepositories().any { it.url == url }) {
                     restoredRepos++
@@ -6636,7 +6642,7 @@ class ZaynEngine(
         var settingsApplied = 0
         var settingsSkippedInvalid = 0
         if (settingsObj != null) {
-            val invalidSet = (0 until invalidKeys.length()).map { invalidKeys.optString(it) }.toSet()
+            val invalidSet = (0 until invalidKeys.length()).map { invalidKeys.str(it) }.toSet()
             val keys = settingsObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
@@ -6695,14 +6701,14 @@ class ZaynEngine(
             if (cur != null) {
                 for (i in 0 until cur.length()) {
                     val site = cur.optJSONObject(i) ?: continue
-                    val sig = site.optString("name", "") + "|" + site.optString("url", "")
+                    val sig = site.str("name", "") + "|" + site.str("url", "")
                     if (seen.add(sig)) out.put(site)
                 }
             }
             for (i in 0 until inc.length()) {
                 val site = inc.optJSONObject(i) ?: continue
-                val name = site.optString("name", "")
-                val url = site.optString("url", "")
+                val name = site.str("name", "")
+                val url = site.str("url", "")
                 if (name.isBlank() || url.isBlank()) continue
                 if (seen.add("$name|$url")) {
                     out.put(site)
@@ -6726,9 +6732,9 @@ class ZaynEngine(
             val newEntry = JSONObject(rawEntry.toString())
             when (key) {
                 EngineStore.KEY_LIBRARY -> {
-                    val status = newEntry.optString("status", "")
-                    if (newEntry.optString("url", "").isBlank() ||
-                        newEntry.optString("title", "").isBlank() ||
+                    val status = newEntry.str("status", "")
+                    if (newEntry.str("url", "").isBlank() ||
+                        newEntry.str("title", "").isBlank() ||
                         status !in setOf(
                             "watching", "plantowatch", "completed", "added",
                             "onhold", "dropped",
@@ -6744,11 +6750,11 @@ class ZaynEngine(
                     ) continue
                 }
                 EngineStore.KEY_DOWNLOADS -> {
-                    val st = newEntry.optString("status", "")
+                    val st = newEntry.str("status", "")
                     if (st == "downloading" || st == "queued") {
                         newEntry.put("status", "paused")
                     } else if (st == "done") {
-                        val path = newEntry.optString("path", "")
+                        val path = newEntry.str("path", "")
                         if (path.isBlank() || !File(path).exists()) {
                             newEntry.put("status", "paused")
                             newEntry.put(
@@ -7273,7 +7279,7 @@ class ZaynEngine(
         // remembered names map it back to its plugin wrapper, so a
         // never-downloaded ON provider can still download on feed.
         val snapshotInternal = snapshotRowFor(repo, providerName)
-            ?.optString("internalName", "")?.takeIf { it.isNotBlank() }
+            ?.str("internalName", "")?.takeIf { it.isNotBlank() }
         if (snapshotInternal != null) {
             wrappers.firstOrNull { it.plugin.internalName == snapshotInternal }?.let { return it }
         }
