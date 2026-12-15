@@ -610,6 +610,21 @@ class EngineStore(private val context: Context) : HomeSettings {
         upsertProviderField(repoId, providerName) { it.copy(on = on) }
     }
 
+    /** (v2.1.30 restore consistency) Write ON/OFF keeping an EXISTING
+     * decision time instead of stamping now: expanding a restored
+     * plugin-name ON row into its per-API rows is not a new user
+     * toggle, and stamping import time would let a stale restore
+     * outrank a newer explicit OFF made on another device. */
+    fun setProviderOnAt(repoId: String, providerName: String, on: Boolean, at: Long) {
+        if (at <= 0L) {
+            setProviderOn(repoId, providerName, on)
+            return
+        }
+        upsertProviderField(repoId, providerName, stampUpdatedAt = false) {
+            it.copy(on = on, updatedAt = at)
+        }
+    }
+
     /** (v0.2.11) C-10: ON providers as (repoId, name) pairs. Keys are
         "<repoId>|<name>"; a name alone cannot tell two repos apart. */
     fun providerOnPairs(): List<Pair<String, String>> {
@@ -651,9 +666,16 @@ class EngineStore(private val context: Context) : HomeSettings {
      * keep-local rule for existing rows. Applied rows keep the
      * INCOMING decision time, never import time. Returns applied
      * count. */
-    fun mergeProviderDecisions(on: JSONObject?, at: JSONObject?): Int {
-        if (on == null) return 0
-        var applied = 0
+    fun mergeProviderDecisions(on: JSONObject?, at: JSONObject?): Int =
+        mergeProviderDecisionsApplied(on, at).size
+
+    /** (v2.1.30 restore consistency) Same merge, returning the keys
+     * whose decision was applied, so the caller can make the restore
+     * REAL: install/load applied-ON plugins that are not on this
+     * device yet and unload applied-OFF plugins still loaded. */
+    fun mergeProviderDecisionsApplied(on: JSONObject?, at: JSONObject?): List<String> {
+        if (on == null) return emptyList()
+        val applied = mutableListOf<String>()
         synchronized(mapLock) {
             val keys = on.keys()
             while (keys.hasNext()) {
@@ -667,13 +689,13 @@ class EngineStore(private val context: Context) : HomeSettings {
                         room.upsertProvider(
                             ProviderRow(k, incomingOn, false, null, "", incomingAt),
                         )
-                        applied++
+                        applied += k
                     }
                     incomingAt > local.updatedAt -> {
                         room.upsertProvider(
                             local.copy(on = incomingOn, updatedAt = incomingAt),
                         )
-                        applied++
+                        applied += k
                     }
                     // Older or untimestamped incoming decision: the
                     // local explicit toggle stands.
@@ -690,7 +712,14 @@ class EngineStore(private val context: Context) : HomeSettings {
         providerRow(repoId, providerName)?.autoOff ?: false
 
     fun setProviderAutoOff(repoId: String, providerName: String, autoOff: Boolean) {
-        upsertProviderField(repoId, providerName) { it.copy(autoOff = autoOff) }
+        // (v2.1.30 restore consistency) autoOff is health
+        // bookkeeping, not a user decision: never stamp the
+        // decision time (same E-11 rule as health writes), or a
+        // health autoOff on a stale ON row exports a fresh
+        // provOnAt that outranks an explicit OFF from the account.
+        upsertProviderField(repoId, providerName, stampUpdatedAt = false) {
+            it.copy(autoOff = autoOff)
+        }
     }
 
     /** (repo-fix-2 OFF-2 closure) Delete one provider row
