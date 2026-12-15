@@ -64,6 +64,9 @@ data class AudioTrack(
     val label: String,
     val language: String? = null,
     val isSelected: Boolean = false,
+    /** Real secondary detail for the row subtitle (codec / manifest
+     *  label) — null hides the subtitle line. */
+    val detail: String? = null,
 )
 
 data class SubtitleTrack(
@@ -74,6 +77,17 @@ data class SubtitleTrack(
     val isSelected: Boolean = false,
     val isForced: Boolean = false,
     val formatBadge: SubtitleFormatBadge? = null,
+)
+
+/** One real video rendition for the Quality panel (v2.1.29): label is
+ *  the real resolution ("1080p"), detail the real dimensions/bitrate. */
+data class VideoTrack(
+    val index: Int,
+    val id: String,
+    val label: String,
+    val detail: String? = null,
+    val height: Int = 0,
+    val isSelected: Boolean = false,
 )
 
 enum class SubtitleFormatBadge(val label: String) {
