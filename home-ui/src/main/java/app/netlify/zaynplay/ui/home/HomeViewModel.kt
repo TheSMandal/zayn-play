@@ -109,6 +109,11 @@ sealed class HomeNav {
 data class HomeUiState(
     val providers: List<HomeProvider> = emptyList(),
     val selectedKey: String? = null,
+    /** Provider key the currently painted feed belongs to. A tab tap
+     * must never leave another provider's feed painted under the new
+     * tab (owner report 2026-12-16: Disney tap kept showing the
+     * previous provider until manual refresh). */
+    val feedKey: String? = null,
     val providersLoading: Boolean = true,
     val feedLoading: Boolean = false,
     val refreshing: Boolean = false,
@@ -699,19 +704,48 @@ class HomeViewModel(
         // stale content, so the old guard swallowed every re-tap on
         // that tab forever — the user could never retry it by tapping.
         // A present feedError means "this tab has something to retry".
-        if (!force && state.selectedKey == key && state.feedError == null && (state.heroItems.isNotEmpty() || state.feedLoading)) return
+        // (v2.1.29 Disney tap) The guard must also let a STALE cached
+        // feed refresh on re-tap: it used to return before the cache
+        // check, so a stale (or wrong) painted feed never refreshed
+        // on tap and only pull-to-refresh — which removes the cache
+        // and foreground-loads — ever switched the content.
+        if (!force && state.selectedKey == key && state.feedError == null && (state.heroItems.isNotEmpty() || state.feedLoading)) {
+            val cachedSame = feedMem[key]
+            if (!state.feedLoading && cachedSame != null &&
+                System.currentTimeMillis() - cachedSame.at >= FEED_FRESH_MS
+            ) {
+                loadFeed(key, force = false, background = true)
+            }
+            return
+        }
         feedJob?.cancel()
+        val cached = feedMem[key]
         _uiState.update {
             it.copy(
                 selectedKey = key,
                 feedError = null,
                 heroIndex = 0,
-                // Keep the previous feed on screen until the new one paints (JS paints cached first).
+                // (v2.1.29 Disney tap) No cached feed for THIS provider
+                // and the painted feed belongs to another one: clear
+                // it so this provider's own skeleton shows. Keeping
+                // the previous provider's content painted under the
+                // new tab (with no loading indicator) read as "the
+                // tap did not switch" — worst on the first tap after
+                // turning a provider ON, while its plugin downloads.
+                // With a cache, its own stale feed paints instantly
+                // below, as before. Continue Watching is
+                // provider-independent and stays.
+                dynamicSections = if (cached == null && it.feedKey != key) emptyList() else it.dynamicSections,
+                trending = if (cached == null && it.feedKey != key) emptyList() else it.trending,
+                series = if (cached == null && it.feedKey != key) emptyList() else it.series,
+                movies = if (cached == null && it.feedKey != key) emptyList() else it.movies,
+                heroItems = if (cached == null && it.feedKey != key) emptyList() else it.heroItems,
+                byw = if (cached == null && it.feedKey != key) emptyList() else it.byw,
+                feedLoading = if (cached == null) true else it.feedLoading,
                 showPicker = false,
             )
         }
         if (state.selectedKey != key) onProviderSelected?.invoke(key)
-        val cached = feedMem[key]
         if (cached != null) {
             // (v2.1.28 Fix 1) Cache-first tab switch: a known feed
             // paints instantly at ANY age; a stale one refreshes in
@@ -793,9 +827,15 @@ class HomeViewModel(
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        // Background refresh over a cached feed fails
-                        // silently: the cached feed stays, no banner.
-                        feedError = if (background) it.feedError else message,
+                        // (v2.1.29 Disney tap) Background refresh
+                        // failure is honest too: silently keeping a
+                        // stale feed with no banner and a same-tab
+                        // guard that swallows re-taps left the tap
+                        // permanently stuck on old content; only
+                        // pull-to-refresh recovered. Banner + Try
+                        // Again over the stale feed, like foreground.
+                        // Never banner a tab the user already left.
+                        feedError = if (it.selectedKey == key) message else it.feedError,
                     )
                 }
             } catch (e: CancellationException) {
@@ -807,7 +847,9 @@ class HomeViewModel(
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        feedError = if (background) it.feedError else message,
+                        // (v2.1.29 Disney tap) Honest banner for
+                        // background failures too — see timeout branch.
+                        feedError = if (it.selectedKey == key) message else it.feedError,
                     )
                 }
                 // (v2.1.28 Fix 1) A plugin-name tab expands to per-API
@@ -831,6 +873,19 @@ class HomeViewModel(
         else -> message?.takeIf { it.isNotBlank() } ?: "Content did not load."
     }
 
+    /** (v2.1.29 Disney tap) A feed reply must belong to the tapped
+     * provider: the engine stamps the resolved API's real name in
+     * `provider.name`. A mismatch (wrong sibling API of a multi-API
+     * plugin resolved while it was still loading) must never paint
+     * or cache under this tab's key — that poisoned cache then
+     * showed the previous provider's content on every tap. */
+    private fun verifyFeedProvider(data: JSONObject, provider: HomeProvider) {
+        val replyName = data.optJSONObject("provider")?.str("name", "") ?: ""
+        if (replyName.isNotBlank() && !providerNameEquivalent(replyName, provider.name)) {
+            throw EngineError("provider_mismatch", "Content did not load.")
+        }
+    }
+
     /** Home-feed fetch: section list first, then per-section or whole-feed (Disney rule). */
     private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
         // (v2.1.27 Fix 1) repoId rides along (the tab key is
@@ -850,7 +905,9 @@ class HomeViewModel(
         }
         val sectionCount = listData?.optInt("sectionCount", 0) ?: 0
         if (listData == null || sectionCount <= 1) {
-            return parseFeedSections(callData("homeFeed", JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)), provider)
+            val data = callData("homeFeed", JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1))
+            verifyFeedProvider(data, provider)
+            return parseFeedSections(data, provider)
         }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
@@ -863,6 +920,7 @@ class HomeViewModel(
                         "homeFeedSection",
                         JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
+                    verifyFeedProvider(data, provider)
                     parseFeedSections(data, provider).forEach { byIndex[i] = it }
                     publishPartialSections(byIndex, sectionCount, provider)
                 } catch (e: CancellationException) {
@@ -882,6 +940,7 @@ class HomeViewModel(
                                     "homeFeedSection",
                                     JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                                 )
+                                verifyFeedProvider(data, provider)
                                 val secs = parseFeedSections(data, provider)
                                 // (v2.1.29 optimization) Paint on
                                 // completion, not in index order: a
@@ -994,6 +1053,8 @@ class HomeViewModel(
         val movies = if (showFixed) flat.filter { it.type == "movie" }.distinctBy { it.id } else emptyList()
         _uiState.update {
             it.copy(
+                // (v2.1.29 Disney tap) Record whose feed is painted.
+                feedKey = providerKey,
                 dynamicSections = dynamic,
                 trendingLabel = trendingLabel,
                 trending = if (showFixed) trendingItems else emptyList(),
