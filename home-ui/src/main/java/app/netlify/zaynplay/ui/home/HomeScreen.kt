@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -43,6 +45,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,6 +68,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -105,6 +112,14 @@ data class HomePalette(
     val ink2: Color,
     val cardBorder: Color,
     val dockBg: Color,
+    // (v2.1.30) Near-opaque sheet surface for overlays that float
+    // over posters (provider picker): panel is 6%-white glass,
+    // fine in-flow over the mesh but unreadable as a sheet —
+    // content showed straight through the provider names.
+    // sheetBg keeps the glass feel at the player popups' ~94%
+    // opacity (Smoky Noir #12121A dark / white light): text fully
+    // readable, only a hint of the posters behind.
+    val sheetBg: Color,
     // (v2.1.22) Preview gradient pair (#ff2d20 -> #ff7a18) + amber
     // accent (#fb923c) + search-pill border (white .18) + inactive
     // hero dot — dark values are the preview's; light values keep
@@ -139,6 +154,7 @@ private val DarkPalette = HomePalette(
     // dockBg is used ONLY by SmokyHomeDock. Light mode stays solid
     // white (unchanged); Settings dock untouched.
     dockBg = Color(0xFF19191D),
+    sheetBg = Color(0xF012121A),
     gradient1 = Color(0xFFFF2D20),
     gradient2 = Color(0xFFFF7A18),
     amber = Color(0xFFFB923C),
@@ -160,6 +176,7 @@ private val LightPalette = HomePalette(
     // dockBg is used ONLY by SmokyHomeDock, so this is a dock-only
     // change. (Was 0xC8FFFFFF.)
     dockBg = Color.White,
+    sheetBg = Color(0xF2FFFFFF),
     gradient1 = Color(0xFFE8261C),
     gradient2 = Color(0xFFFF7A1A),
     amber = Color(0xFFE8261C),
@@ -1222,8 +1239,25 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
+    // (v2.1.30 provider reorder) Long-press drag to arrange
+    // providers in the owner's own order; Home tabs follow it.
+    // `rows` is the sheet's working copy — live-swapped while
+    // dragging, committed to the ViewModel on release. It re-syncs
+    // from state whenever providers change and no drag is active.
+    val rows = remember { mutableStateListOf<HomeProvider>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var rowHeightPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.providers) {
+        if (draggingKey == null) {
+            rows.clear()
+            rows.addAll(state.providers)
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1234,13 +1268,26 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(pal.panel)
-                .border(1.dp, pal.line, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                // (v2.1.30) Near-opaque glass sheet (was pal.panel,
+                // 6%-white glass — posters and text showed straight
+                // through the provider names, unreadable). sheetBg
+                // keeps a hint of glass at ~94% opacity.
+                .background(pal.sheetBg)
+                .border(1.dp, pal.line, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 // Consume taps on the sheet so they do not dismiss via the scrim.
                 .clickable { }
                 .padding(bottom = 24.dp),
         ) {
+            // Drag handle.
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .size(width = 40.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pal.lineStrong),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1248,25 +1295,87 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = "Select Provider", color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Column {
+                    Text(text = "Select Provider", color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Long-press and drag to arrange your order",
+                        color = pal.ink2,
+                        fontSize = 12.sp,
+                    )
+                }
                 Text(
                     text = "✕",
                     color = pal.ink2,
                     fontSize = 18.sp,
-                    modifier = Modifier.clickable { viewModel.setPickerVisible(false) },
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { viewModel.setPickerVisible(false) }
+                        .padding(6.dp),
                 )
             }
-            LazyColumn(modifier = Modifier.fillMaxWidth().height(320.dp)) {
-                items(state.providers, key = { it.key }) { provider ->
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                items(rows, key = { it.key }) { provider ->
                     val selected = provider.key == state.selectedKey
+                    val dragging = provider.key == draggingKey
                     Row(
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                            .onSizeChanged { rowHeightPx = it.height }
+                            .zIndex(if (dragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (dragging) {
+                                    translationY = dragOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected || dragging) pal.panel2 else Color.Transparent)
+                            .pointerInput(provider.key) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingKey = provider.key
+                                        dragIndex = rows.indexOfFirst { it.key == provider.key }
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragEnd = {
+                                        viewModel.reorderProviders(rows.map { it.key })
+                                        draggingKey = null
+                                        dragIndex = -1
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        viewModel.reorderProviders(rows.map { it.key })
+                                        draggingKey = null
+                                        dragIndex = -1
+                                        dragOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (rowHeightPx <= 0 || dragIndex < 0) return@detectDragGesturesAfterLongPress
+                                        dragOffsetY += dragAmount.y
+                                        while (dragOffsetY > rowHeightPx / 2f && dragIndex < rows.lastIndex) {
+                                            val moved = rows.removeAt(dragIndex)
+                                            dragIndex++
+                                            rows.add(dragIndex, moved)
+                                            dragOffsetY -= rowHeightPx
+                                        }
+                                        while (dragOffsetY < -rowHeightPx / 2f && dragIndex > 0) {
+                                            val moved = rows.removeAt(dragIndex)
+                                            dragIndex--
+                                            rows.add(dragIndex, moved)
+                                            dragOffsetY += rowHeightPx
+                                        }
+                                    },
+                                )
+                            }
                             .clickable {
                                 viewModel.selectProvider(provider.key)
                                 viewModel.setPickerVisible(false)
                             }
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -1293,6 +1402,25 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                         }
                         if (selected) {
                             Text(text = "✓", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        }
+                        // Drag handle affordance (long-press anywhere
+                        // on the row starts the drag).
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            repeat(3) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    repeat(2) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(pal.ink2.copy(alpha = 0.55f)),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
