@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,8 +27,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,9 +37,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -82,56 +90,166 @@ private val LANGS = listOf(
  */
 private data class OptionSpec(
     val key: String,
-    val title: String,
+    val titleEn: String,
+    val titleBn: String,
     val options: List<String>,
-    val labels: List<String>? = null,
+    val labelsEn: List<String>? = null,
+    val labelsBn: List<String>? = null,
     val multi: Boolean = false,
-)
+    // (v2.1.29 item 2) Real EngineStore default, shown before the
+    // settings snapshot lands (never options.first()).
+    val default: String = "",
+    val defaultMulti: List<String> = emptyList(),
+) {
+    fun title(bn: Boolean): String = if (bn) titleBn else titleEn
+    fun label(index: Int, bn: Boolean): String {
+        val labels = if (bn) labelsBn else labelsEn
+        return labels?.getOrNull(index) ?: options.getOrNull(index)?.let { capitalise(it) } ?: ""
+    }
+    fun displayLabel(value: String, bn: Boolean): String {
+        val i = options.indexOf(value)
+        return if (i >= 0) label(i, bn) else capitalise(value)
+    }
+}
+
+private fun capitalise(v: String): String =
+    if (v.isEmpty()) v else v.replaceFirstChar { it.uppercaseChar() }
 
 // Playback page (rPlay).
-private val OPT_MODE = OptionSpec("mode", "সার্ভার বাছাই", listOf("auto", "manual"), listOf("Auto — fastest server", "Manual — choose yourself"))
-private val OPT_RES = OptionSpec("res", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"))
-private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", LANGS)
-private val OPT_AUDIO2 = OptionSpec("audio2", "Second audio language", LANGS)
-private val OPT_AUDIO3 = OptionSpec("audio3", "Third audio language", listOf("none") + LANGS)
-private val OPT_TIMEOUT = OptionSpec("timeout", "সার্ভারের জন্য অপেক্ষা", listOf("Instant", "5s", "10s", "15s", "30s", "Unlimited"))
-private val OPT_REUSE_DUR = OptionSpec("reuseDur", "লিংক কতক্ষণ মনে রাখবে", listOf("1h", "6h", "24h", "7d"))
-private val OPT_SRC_PRIO = OptionSpec("srcPrio", "সোর্সের অগ্রাধিকার", listOf("quality", "speed"), listOf("Quality first", "Speed first"))
-private val OPT_EXT_APP = OptionSpec("extApp", "External player app", listOf("VLC", "MX Player", "JustPlayer"))
-private val OPT_TITLE_CHARS = OptionSpec("titleChars", "Title max length", listOf("30", "50", "80", "120", "0"))
+private val OPT_MODE = OptionSpec(
+    "mode", "Server selection", "সার্ভার বাছাই", listOf("auto", "manual"),
+    listOf("Auto — fastest server", "Manual — choose yourself"),
+    listOf("অটো — দ্রুততম সার্ভার", "ম্যানুয়াল — নিজে বেছে নিন"), default = "auto",
+)
+private val OPT_PLAYER = OptionSpec(
+    "player", "Player", "প্লেয়ার", listOf("internal", "external"),
+    listOf("In-app player", "External player"),
+    listOf("অ্যাপের ভিতরের প্লেয়ার", "বাইরের প্লেয়ার"), default = "internal",
+)
+private val OPT_PLAY_SPEED = OptionSpec(
+    "playSpeed", "Playback speed", "প্লেব্যাক গতি",
+    listOf("0.5", "0.75", "1", "1.25", "1.5", "2"),
+    listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"),
+    listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"), default = "1",
+)
+private val OPT_RES = OptionSpec("res", "Video quality", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto")
+private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", "প্রথম অডিও ভাষা", LANGS, default = "हिन्दी")
+private val OPT_AUDIO2 = OptionSpec(
+    "audio2", "Second audio language", "দ্বিতীয় অডিও ভাষা", listOf("none") + LANGS,
+    listOf("None") + LANGS, listOf("কোনোটিই নয়") + LANGS, default = "বাংলা",
+)
+private val OPT_AUDIO3 = OptionSpec(
+    "audio3", "Third audio language", "তৃতীয় অডিও ভাষা", listOf("none") + LANGS,
+    listOf("None") + LANGS, listOf("কোনোটিই নয়") + LANGS, default = "English",
+)
+private val OPT_TIMEOUT = OptionSpec(
+    "timeout", "Server wait time", "সার্ভারের জন্য অপেক্ষা",
+    listOf("Instant", "5s", "10s", "15s", "30s", "Unlimited"),
+    listOf("Instant", "5s", "10s", "15s", "30s", "Unlimited"),
+    listOf("এখনই", "5s", "10s", "15s", "30s", "সীমাহীন"), default = "30s",
+)
+private val OPT_REUSE_DUR = OptionSpec(
+    "reuseDur", "Remember link for", "লিংক কতক্ষণ মনে রাখবে", listOf("1h", "6h", "24h", "7d"),
+    listOf("1 hour", "6 hours", "24 hours", "7 days"),
+    listOf("১ ঘণ্টা", "৬ ঘণ্টা", "২৪ ঘণ্টা", "৭ দিন"), default = "24h",
+)
+private val OPT_SRC_PRIO = OptionSpec(
+    "srcPrio", "Source priority", "সোর্সের অগ্রাধিকার", listOf("quality", "speed"),
+    listOf("Quality first", "Speed first"), listOf("মান আগে", "গতি আগে"), default = "quality",
+)
+private val OPT_EXT_APP = OptionSpec("extApp", "External player app", "বাইরের প্লেয়ার অ্যাপ", listOf("VLC", "MX Player", "JustPlayer"), default = "VLC")
+private val OPT_TITLE_CHARS = OptionSpec("titleChars", "Title max length", "শিরোনামের সর্বোচ্চ দৈর্ঘ্য", listOf("30", "50", "80", "120", "0"), default = "50")
 // Subtitles page (rSubs).
-private val OPT_SUB_LANG = OptionSpec("subLang", "Subtitle language", listOf("Off") + LANGS)
-private val OPT_SUB_FILTER = OptionSpec("subFilter", "Which subtitle languages", listOf("All") + LANGS)
-private val OPT_SUB_SIZE = OptionSpec("subSize", "Subtitle size", listOf("small", "medium", "large", "xlarge"))
-private val OPT_SUB_COLOR = OptionSpec("subColor", "Subtitle colour", listOf("সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"))
-private val OPT_SUB_STYLE = OptionSpec("subStyle", "Subtitle style", listOf("outline", "shadow", "raised", "depressed", "none"))
-private val OPT_SUB_POS_V = OptionSpec("subPosV", "Subtitle position (vertical)", listOf("top", "middle", "bottom"))
-private val OPT_SUB_POS_H = OptionSpec("subPosH", "Subtitle position (horizontal)", listOf("left", "center", "right"))
+private val OPT_SUB_LANG = OptionSpec(
+    "subLang", "Subtitle language", "সাবটাইটেলের ভাষা", listOf("Off") + LANGS,
+    listOf("Off") + LANGS, listOf("বন্ধ") + LANGS, default = "বাংলা",
+)
+private val OPT_SUB_FILTER = OptionSpec(
+    "subFilter", "Which subtitle languages", "কোন সাবটাইটেল ভাষা", listOf("All") + LANGS,
+    listOf("All") + LANGS, listOf("সব") + LANGS, default = "All",
+)
+private val OPT_SUB_SIZE = OptionSpec(
+    "subSize", "Subtitle size", "সাবটাইটেলের আকার", listOf("small", "medium", "large", "xlarge"),
+    listOf("Small", "Medium", "Large", "Extra large"),
+    listOf("ছোট", "মাঝারি", "বড়", "অতি বড়"), default = "medium",
+)
+private val OPT_SUB_COLOR = OptionSpec(
+    "subColor", "Subtitle colour", "সাবটাইটেলের রং",
+    listOf("সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"),
+    listOf("White", "Yellow", "Green", "Sky", "Pink"),
+    listOf("সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"), default = "সাদা",
+)
+private val OPT_SUB_STYLE = OptionSpec(
+    "subStyle", "Subtitle style", "সাবটাইটেলের ধরন",
+    listOf("outline", "shadow", "raised", "depressed", "none"),
+    listOf("Outline", "Shadow", "Raised", "Depressed", "None"),
+    listOf("আউটলাইন", "ছায়া", "উঁচু", "নিচু", "কোনোটিই নয়"), default = "outline",
+)
+private val OPT_SUB_POS_V = OptionSpec(
+    "subPosV", "Subtitle position (vertical)", "সাবটাইটেলের অবস্থান (উপর-নিচ)",
+    listOf("top", "middle", "bottom"),
+    listOf("Top", "Middle", "Bottom"), listOf("উপরে", "মাঝে", "নিচে"), default = "bottom",
+)
+private val OPT_SUB_POS_H = OptionSpec(
+    "subPosH", "Subtitle position (horizontal)", "সাবটাইটেলের অবস্থান (বাম-ডান)",
+    listOf("left", "center", "right"),
+    listOf("Left", "Center", "Right"), listOf("বামে", "মাঝে", "ডানে"), default = "center",
+)
 // Cache page (rCache).
-private val OPT_BUFFER = OptionSpec("buffer", "Buffering", listOf("verylow", "low", "normal", "high", "veryhigh"))
-private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", listOf("100 MB", "250 MB", "500 MB", "1 GB"))
+private val OPT_BUFFER = OptionSpec(
+    "buffer", "Buffering", "বাফারিং", listOf("verylow", "low", "normal", "high", "veryhigh"),
+    listOf("Very low", "Low", "Normal", "High", "Very high"),
+    listOf("খুব কম", "কম", "স্বাভাবিক", "বেশি", "খুব বেশি"), default = "normal",
+)
+private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", "ডিস্ক বাফারের আকার", listOf("100 MB", "250 MB", "500 MB", "1 GB"), default = "100 MB")
 // Look page (rLook).
-private val OPT_LAYOUT = OptionSpec("layout", "App layout", listOf("auto", "phone", "tablet", "tv"))
-private val OPT_POSTER_UI = OptionSpec("posterUI", "What posters show", listOf("রেটিং", "সাল"), multi = true)
+private val OPT_LAYOUT = OptionSpec(
+    "layout", "App layout", "অ্যাপের লেআউট", listOf("auto", "phone", "tablet", "tv"),
+    listOf("Auto", "Phone", "Tablet", "TV"), listOf("অটো", "ফোন", "ট্যাবলেট", "টিভি"), default = "auto",
+)
+private val OPT_POSTER_UI = OptionSpec(
+    "posterUI", "What posters show", "পোস্টারে যা দেখাবে", listOf("রেটিং", "সাল"),
+    listOf("Rating", "Year"), listOf("রেটিং", "সাল"),
+    multi = true, defaultMulti = listOf("রেটিং", "সাল"),
+)
 // Updates and Backup page (rUpd).
-private val OPT_BACKUP_FREQ = OptionSpec("backupFreq", "Automatic backup", listOf("never", "daily", "weekly", "monthly"))
-private val OPT_BACKUP_FOLDER = OptionSpec("backupFolder", "Backup folder", listOf("/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"))
+private val OPT_BACKUP_FREQ = OptionSpec(
+    "backupFreq", "Automatic backup", "স্বয়ংক্রিয় ব্যাকআপ",
+    listOf("never", "daily", "weekly", "monthly"),
+    listOf("Never", "Daily", "Weekly", "Monthly"),
+    listOf("কখনো নয়", "প্রতিদিন", "প্রতি সপ্তাহে", "প্রতি মাসে"), default = "weekly",
+)
+private val OPT_BACKUP_FOLDER = OptionSpec(
+    "backupFolder", "Backup folder", "ব্যাকআপ ফোল্ডার",
+    listOf("/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"),
+    default = "/Zayn Play/Backup",
+)
 // General page (rGen).
-private val OPT_DL_QUALITY = OptionSpec("dlQuality", "Download quality", listOf("Auto", "4K", "2K", "1080p", "720p", "480p"))
-private val OPT_DNS = OptionSpec("dns", "Secure DNS", listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"))
+private val OPT_DL_QUALITY = OptionSpec(
+    "dlQuality", "Download quality", "ডাউনলোডের মান",
+    listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto",
+)
+private val OPT_DNS = OptionSpec(
+    "dns", "Secure DNS", "নিরাপদ DNS",
+    listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
+    listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
+    listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
+    default = "cloudflare",
+)
 // Preferred Media page.
+private val MEDIA_TYPES = listOf(
+    "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
+    "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
+    "AudioBook", "CustomMedia", "Audio", "Podcast", "Video",
+)
 private val OPT_MEDIA = OptionSpec(
-    "media", "Preferred Media",
-    listOf(
-        "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
-        "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
-        "AudioBook", "CustomMedia", "Audio", "Podcast", "Video",
-    ),
-    multi = true,
+    "media", "Preferred Media", "পছন্দের মিডিয়া",
+    MEDIA_TYPES + "NSFW",
+    multi = true, defaultMulti = MEDIA_TYPES,
 )
 
 private val OPTION_SPEC_BY_KEY = listOf(
-    OPT_MODE, OPT_RES, OPT_AUDIO1, OPT_AUDIO2, OPT_AUDIO3, OPT_TIMEOUT,
+    OPT_MODE, OPT_PLAYER, OPT_PLAY_SPEED, OPT_RES, OPT_AUDIO1, OPT_AUDIO2, OPT_AUDIO3, OPT_TIMEOUT,
     OPT_REUSE_DUR, OPT_SRC_PRIO, OPT_EXT_APP, OPT_TITLE_CHARS,
     OPT_SUB_LANG, OPT_SUB_FILTER, OPT_SUB_SIZE, OPT_SUB_COLOR,
     OPT_SUB_STYLE, OPT_SUB_POS_V, OPT_SUB_POS_H,
@@ -204,24 +322,40 @@ private fun OptionRow(pal: AccountPalette, label: String, selected: Boolean, onC
     }
 }
 
-/**
- * (v2.1.27 Fix 3) NO popups in Settings any more — the v2.1.26
- * M3 DropdownMenu popup (Fix 4) is REVERSED by the owner's
- * explicit decision. A PickRow is now a plain row that opens its
- * dedicated option page (SettingsPage("opt:<key>")), exactly the
- * LanguagePage pattern: full page, option list, SelectionIndicator
- * + selected-row highlight, title at top. The row still shows the
- * current value ONCE, as the trailing accent text + ▾ (v2.1.26
- * Fix 5 — the value is never duplicated as a subtitle), and the ▾
- * stays so users know the row opens. Save behaviour is identical:
- * the option page calls vm.setSetting(key, opt) on tap.
- */
+/** Current single-select value, or the spec's real default before
+ * the snapshot lands / when the key is absent. */
+private fun currentPickValue(vm: AccountViewModel, spec: OptionSpec): String {
+    val settings = vm.uiState.value.settings
+    return if (settings != null && settings.has(spec.key)) {
+        settings.optString(spec.key, spec.default)
+    } else {
+        spec.default
+    }
+}
+
+private fun currentMultiValue(vm: AccountViewModel, spec: OptionSpec): List<String> {
+    val settings = vm.uiState.value.settings
+    if (settings == null || !settings.has(spec.key)) return spec.defaultMulti
+    return try {
+        settings.optJSONArray(spec.key)?.let { arr ->
+            (0 until arr.length()).map { arr.optString(it, "") }
+        } ?: spec.defaultMulti
+    } catch (e: Exception) {
+        spec.defaultMulti
+    }
+}
+
 @Composable
 private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
-    val current = vm.settingString(spec.key, spec.options.firstOrNull() ?: "")
-    AccountRow(pal, spec.title, null, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
+    val bn = vm.uiState.value.isBengali
+    val current = currentPickValue(vm, spec)
+    AccountRow(pal, spec.title(bn), null, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(current, color = pal.accentText, fontSize = 14.sp)
+            Text(
+                spec.displayLabel(current, bn), color = pal.accentText, fontSize = 14.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 140.dp),
+            )
             Text(
                 " ▾",
                 color = pal.muted, fontSize = 14.sp,
@@ -230,25 +364,16 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
     }
 }
 
-/**
- * (v2.1.27 Fix 3) Multi-select twin of PickRow: same no-popup
- * rule, same dedicated option page. The row shows the joined
- * selection ONCE, as the subtitle (too long for the trailing
- * slot); the trailing is just ▾. The option page toggles the
- * JSONArray per tap and stays open, so several options can be
- * toggled in one visit — the old popup's stay-open behaviour,
- * kept. Save behaviour is identical (vm.setSetting(key, JSONArray)).
- */
 @Composable
 private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
-    val current = try {
-        vm.uiState.value.settings?.optJSONArray(spec.key)?.let { arr ->
-            (0 until arr.length()).map { arr.optString(it, "") }
-        } ?: emptyList()
-    } catch (e: Exception) {
-        emptyList()
-    }
-    AccountRow(pal, spec.title, current.joinToString(", ").ifBlank { "—" }, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
+    val bn = vm.uiState.value.isBengali
+    val current = currentMultiValue(vm, spec)
+    val shown = current.map { spec.displayLabel(it, bn) }.joinToString(", ").ifBlank { "—" }
+    AccountRow(
+        pal, spec.title(bn), shown,
+        onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) },
+        subtitleMaxLines = 2,
+    ) {
         Text(
             "▾",
             color = pal.muted, fontSize = 14.sp,
@@ -256,43 +381,27 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
     }
 }
 
-/**
- * (v2.1.27 Fix 3) The dedicated option page for one OptionSpec —
- * the LanguagePage pattern, reused for every PickRow/MultiRow.
- * Title at top comes from SettingsPageScreen (spec.title); the
- * list is the spec's options with the SelectionIndicator +
- * selected-row highlight (OptionRow, incl. the Fix 2 optical
- * centring). Single-select: tap saves via vm.setSetting and the
- * page stays open (LanguagePage behaviour — Back returns to the
- * parent page). Multi-select: tap toggles the option in the
- * JSONArray, page stays open. Labels show where the spec defines
- * them; the saved value is always the raw option string.
- */
 @Composable
 private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
             if (spec.multi) {
-                val current = try {
-                    vm.uiState.value.settings?.optJSONArray(spec.key)?.let { arr ->
-                        (0 until arr.length()).map { arr.optString(it, "") }
-                    } ?: emptyList()
-                } catch (e: Exception) {
-                    emptyList()
-                }
-                spec.options.forEach { opt ->
+                val current = currentMultiValue(vm, spec)
+                spec.options.forEachIndexed { i, opt ->
+                    if (i > 0) AccountDivider(pal)
                     val checked = current.contains(opt)
-                    OptionRow(pal, opt, checked) {
+                    OptionRow(pal, spec.label(i, bn), checked) {
                         val next = if (current.contains(opt)) current - opt else current + opt
                         vm.setSetting(spec.key, JSONArray(next))
                     }
                 }
             } else {
-                val current = vm.settingString(spec.key, spec.options.firstOrNull() ?: "")
+                val current = currentPickValue(vm, spec)
                 spec.options.forEachIndexed { i, opt ->
-                    val label = spec.labels?.getOrNull(i) ?: opt
+                    if (i > 0) AccountDivider(pal)
                     val selected = opt == current
-                    OptionRow(pal, label, selected) {
+                    OptionRow(pal, spec.label(i, bn), selected) {
                         vm.setSetting(spec.key, opt)
                     }
                 }
@@ -335,19 +444,20 @@ fun SettingsScaffold(
             // they get the mesh + dock like every other sub-page.
             if (smoky) {
                 val dark = isSmokyDark()
-                val tokens = if (dark) smokyDarkTokens() else null
+                val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
                 SmokyDock(
                     active = "settings",
                     onHome = { vm.goHome() },
                     onSearch = { vm.onNavigate(AccountNav.Go("search")) },
                     onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
-                    onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
-                    onSettings = {},
+                    onDownloads = { vm.navigateAsRoot(AccountDestination.Downloads) },
+                    onSettings = { vm.popToHub() },
                     muted = pal.muted,
                     glassCard = pal.card,
                     line = pal.border,
                     gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
                     gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                    bn = vm.uiState.value.isBengali,
                 )
             }
         }
@@ -356,59 +466,135 @@ fun SettingsScaffold(
 
 @Composable
 fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
-    // (v2.1.22) Smoky Noir #19 'Tiles + List' (the v2.1.20/21 theme
-    // file is deleted — see SmokyNoir.kt). The preview's
-    // EXACT structure, verbatim: centred profile (84px avatar, 20px
-    // name, 12.5px email, no card), search pill (999px, 11/14px
-    // padding, 13.5px), 4 tiles in a 2-col grid (14px padding, 14px
-    // title, 11.5px subtitle, 44px icon + 2px amber underline, no
-    // chevron) + 4 list rows as individual 16px-radius cards (12px
-    // padding, 15px title, 12px subtitle, 19px chevron), footer
-    // 'Zayn Play • v2.1.28' (12px), floating 5-item dock. NO art
-    // header, NO 'Settings' section title, NO Profile/Backup/Restore/
-    // Downloads/Updater hub rows — none of those are in #19 (every one
-    // of those destinations stays reachable: Profile via the profile
-    // card, Downloads via the dock, Backup/Restore via the
-    // 'Backup & Restore' page, Updater via the hub "Update" row).
-    // Dark mode renders the preview's exact tokens; light mode keeps
-    // the standard light palette.
     val dark = isSmokyDark()
-    val tokens = if (dark) smokyDarkTokens() else null
-    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
+    val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+    val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     val state = vm.uiState.value
+    val bn = state.isBengali
     var query by remember { mutableStateOf("") }
-    // Preferred Media count for the tile badge (EngineStore 'media'
-    // default is 17 types; the preview shows '17 selected').
+    val context = LocalContext.current
+    val versionName = remember(context) { liveVersionName(context) }
+    // Preferred Media count for the tile badge (default 17 types).
     val mediaCount = try {
-        vm.uiState.value.settings?.optJSONArray("media")?.length() ?: 17
+        val settings = vm.uiState.value.settings
+        if (settings != null && settings.has("media")) {
+            settings.optJSONArray("media")?.length() ?: 17
+        } else {
+            17
+        }
     } catch (e: Exception) {
         17
     }
     data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null, val onClick: (() -> Unit)? = null)
     val tiles = listOf(
-        HubMenu("General", "App language, downloads, ISP bypass", "g-gen", SmokyIconKind.SLIDERS),
-        // (v2.1.25 Fix 5) Providers goes DIRECTLY to the native list —
-        // no intermediate page (ProviderPage is deleted).
-        HubMenu("Providers", "Add repos, turn providers on or off", "g-provider", SmokyIconKind.GRID,
-            onClick = { vm.onNavigate(AccountNav.Go("providers-webview")) }),
-        HubMenu("Playback", "Playback, subtitles, gestures, cache", "g-play", SmokyIconKind.PLAY_CIRCLE),
-        HubMenu("Preferred Media", "Movies / series / anime priority", "g-media", SmokyIconKind.FILM, "$mediaCount selected"),
+        HubMenu(
+            if (bn) "সাধারণ" else "General",
+            if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history",
+            "g-gen", SmokyIconKind.SLIDERS,
+        ),
+        HubMenu(
+            if (bn) "প্রোভাইডার" else "Providers",
+            if (bn) "রেপো যোগ করুন, প্রোভাইডার চালু/বন্ধ করুন" else "Add repos, turn providers on or off",
+            "g-provider", SmokyIconKind.GRID,
+            onClick = { vm.onNavigate(AccountNav.Go("providers-webview")) },
+        ),
+        HubMenu(
+            if (bn) "প্লেব্যাক" else "Playback",
+            if (bn) "প্লেব্যাক, সাবটাইটেল, জেসচার, ক্যাশ" else "Playback, subtitles, gestures, cache",
+            "g-play", SmokyIconKind.PLAY_CIRCLE,
+        ),
+        HubMenu(
+            if (bn) "পছন্দের মিডিয়া" else "Preferred Media",
+            if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
+            "g-media", SmokyIconKind.FILM,
+            if (bn) "${mediaCount}টি নির্বাচিত" else "$mediaCount selected",
+        ),
     )
     val rows = listOf(
-        HubMenu("Look", "Theme, poster size, UI features", "g-look", SmokyIconKind.EYE),
-        HubMenu("Language", "App Language", "g-lang", SmokyIconKind.GLOBE),
-        // (v2.1.27 Fix 5a) "Update" goes DIRECTLY to the Updater
-        // screen (which has the "check your update" option) — no
-        // intermediate menu. "Backup & Restore" keeps the old
-        // g-upd page (now without the update-check row).
-        HubMenu("Update", "Check for updates, see what's new", "g-upd", SmokyIconKind.DOWNLOADS,
-            onClick = { vm.navigateTo(AccountDestination.Updater) }),
-        HubMenu("Backup & Restore", "Back up & restore your data", "g-upd", SmokyIconKind.DOWNLOADS),
-        HubMenu("About", "About", "g-about", SmokyIconKind.INFO),
+        HubMenu(
+            if (bn) "লুক" else "Look",
+            if (bn) "লেআউট, পোস্টার, হোম সারি" else "Layout, posters, home rows",
+            "g-look", SmokyIconKind.EYE,
+        ),
+        HubMenu(
+            if (bn) "ভাষা" else "Language",
+            if (bn) "অ্যাপের ভাষা" else "App Language",
+            "g-lang", SmokyIconKind.GLOBE,
+        ),
+        HubMenu(
+            if (bn) "আপডেট" else "Update",
+            if (bn) "আপডেট দেখুন, নতুন কী আছে দেখুন" else "Check for updates, see what's new",
+            "g-upd", SmokyIconKind.DOWNLOADS,
+            onClick = { vm.navigateTo(AccountDestination.Updater) },
+        ),
+        HubMenu(
+            if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore",
+            if (bn) "আপনার তথ্য ব্যাকআপ ও রিস্টোর করুন" else "Back up & restore your data",
+            "g-upd", SmokyIconKind.DOWNLOADS,
+        ),
+        HubMenu(
+            if (bn) "সম্পর্কে" else "About",
+            if (bn) "অ্যাপ সম্পর্কে" else "About",
+            "g-about", SmokyIconKind.INFO,
+        ),
+    )
+    // (v2.1.29 item 1) Keyword index over inner settings: title +
+    // keywords -> target page. Searching "subtitles"/"colour"/
+    // "downloads" now finds the inner setting, not an empty hub.
+    data class SearchEntry(val title: String, val subtitle: String, val keywords: String, val page: String)
+    fun entry(en: String, bnTitle: String, subEn: String, subBn: String, keywords: String, page: String) =
+        SearchEntry(if (bn) bnTitle else en, if (bn) subBn else subEn, keywords, page)
+    val searchIndex = listOf(
+        entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "play-subs"),
+        entry("Subtitle colour", "সাবটাইটেলের রং", "Subtitles", "সাবটাইটেল", "colour color subtitle রং রঙ", "opt:subColor"),
+        entry("Subtitle size", "সাবটাইটেলের আকার", "Subtitles", "সাবটাইটেল", "subtitle size আকার", "opt:subSize"),
+        entry("Subtitle language", "সাবটাইটেলের ভাষা", "Subtitles", "সাবটাইটেল", "subtitle language ভাষা", "opt:subLang"),
+        entry("Subtitle style", "সাবটাইটেলের ধরন", "Subtitles", "সাবটাইটেল", "subtitle style outline shadow", "opt:subStyle"),
+        entry("Subtitle position", "সাবটাইটেলের অবস্থান", "Subtitles", "সাবটাইটেল", "subtitle position অবস্থান", "opt:subPosV"),
+        entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "play-gesture"),
+        entry("Seek amount", "সিকের পরিমাণ", "Gestures", "জেসচার", "seek amount seconds", "play-gesture"),
+        entry("Cache", "ক্যাশ", "Playback", "প্লেব্যাক", "cache clear buffer ক্যাশ", "play-cache"),
+        entry("Buffering", "বাফারিং", "Cache", "ক্যাশ", "buffer buffering বাফার", "opt:buffer"),
+        entry("Downloads", "ডাউনলোড", "Downloads", "ডাউনলোড", "downloads download offline ডাউনলোড", "downloads"),
+        entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
+        entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
+        entry("Secure DNS", "নিরাপদ DNS", "General", "সাধারণ", "dns secure cloudflare google isp bypass", "opt:dns"),
+        entry("Clear watch history", "দেখার ইতিহাস মুছুন", "General", "সাধারণ", "history clear continue watching resume ইতিহাস", "g-gen"),
+        entry("Reset settings", "সেটিংস রিসেট", "General", "সাধারণ", "reset defaults রিসেট", "g-gen"),
+        entry("Battery settings", "ব্যাটারি সেটিংস", "General", "সাধারণ", "battery ব্যাটারি", "g-gen"),
+        entry("Backup", "ব্যাকআপ", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", "backup ব্যাকআপ", "g-upd"),
+        entry("Restore from backup", "ব্যাকআপ থেকে রিস্টোর", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", "restore backup রিস্টোর", "g-upd"),
+        entry("Automatic backup", "স্বয়ংক্রিয় ব্যাকআপ", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", "backup frequency automatic", "opt:backupFreq"),
+        entry("Backup folder", "ব্যাকআপ ফোল্ডার", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", "backup folder ফোল্ডার", "opt:backupFolder"),
+        entry("App log", "অ্যাপ লগ", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", "log logcat crash লগ", "logcat"),
+        entry("Language", "ভাষা", "Language", "ভাষা", "language app language ভাষা bengali english", "g-lang"),
+        entry("Playback speed", "প্লেব্যাক গতি", "Playback", "প্লেব্যাক", "speed playback speed গতি", "opt:playSpeed"),
+        entry("Player", "প্লেয়ার", "Playback", "প্লেব্যাক", "player internal external প্লেয়ার", "opt:player"),
+        entry("External player app", "বাইরের প্লেয়ার অ্যাপ", "Playback", "প্লেব্যাক", "external player vlc mx justplayer", "opt:extApp"),
+        entry("Audio language", "অডিও ভাষা", "Playback", "প্লেব্যাক", "audio language অডিও ভাষা", "opt:audio1"),
+        entry("Video quality", "ভিডিওর মান", "Playback", "প্লেব্যাক", "video quality resolution 1080p মান", "opt:res"),
+        entry("Server selection", "সার্ভার বাছাই", "Playback", "প্লেব্যাক", "server auto manual সার্ভার", "opt:mode"),
+        entry("Source priority", "সোর্সের অগ্রাধিকার", "Playback", "প্লেব্যাক", "source priority quality speed", "opt:srcPrio"),
+        entry("Resume playback", "রিজিউম প্লেব্যাক", "Playback", "প্লেব্যাক", "resume playback", "g-play"),
+        entry("App layout", "অ্যাপের লেআউট", "Look", "লুক", "layout phone tablet tv লেআউট", "opt:layout"),
+        entry("What posters show", "পোস্টারে যা দেখাবে", "Look", "লুক", "poster rating year পোস্টার", "opt:posterUI"),
+        entry("Continue Watching row", "Continue Watching সারি", "Look", "লুক", "continue watching row trending home", "g-look"),
+        entry("Preferred Media", "পছন্দের মিডিয়া", "Preferred Media", "পছন্দের মিডিয়া", "media movie anime nsfw মিডিয়া", "g-media"),
+        entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
+        entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
+        entry("Profile", "প্রোফাইল", "Profile", "প্রোফাইল", "profile name photo email প্রোফাইল", "profile"),
+        entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
     )
     val q = query.trim()
-    val tilesShown = tiles.filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
-    val rowsShown = rows.filter { q.isBlank() || it.title.contains(q, ignoreCase = true) }
+    val searchResults = if (q.isBlank()) {
+        emptyList()
+    } else {
+        searchIndex.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.subtitle.contains(q, ignoreCase = true) ||
+                it.keywords.contains(q, ignoreCase = true)
+        }
+    }
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
@@ -418,85 +604,132 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
-                    // (v2.1.23 Fix 6, refined: Home-aligned)
-                    // Edge-to-edge: this column starts at y=0, so the
-                    // profile header needs statusBarsPadding(). Column
-                    // top is 10dp (was 16dp) — the avatar then starts
-                    // at statusBar + 10dp, exactly Home's AppBar top.
-                    // The mesh background stays full-bleed behind
-                    // the bar.
                     .statusBarsPadding()
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
             ) {
-                // Centred profile (gallery .s-centre .prof: column,
-                // centred, gap 10px; avatar 84px, name 20px/800,
-                // email 12.5px muted). NO card — #19 has none.
                 Column(
-                    modifier = Modifier.fillMaxWidth().clickable {
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
                         if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
                         else vm.navigateTo(AccountDestination.Login)
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val name = state.profile.profileName.ifBlank { "Zayn" }
-                    // (v2.1.25 Fix 4-ext) Same photo Home shows:
-                    // profile.photo is the profilePhoto data URL
-                    // (loadSettings populates it on hub entry); the
-                    // centred initial shows only when no photo is set.
                     SmokyProfilePhoto(state.profile.photo, name.firstOrNull()?.toString() ?: "Z")
                     Spacer(Modifier.height(10.dp))
                     Text(
                         name,
                         color = spal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                     )
+                    // (E4) One email source: profile.email, signedInEmail fallback.
+                    val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
                     Text(
-                        if (state.signedIn) state.signedInEmail else "Not signed in — tap to sign in",
-                        color = spal.muted, fontSize = 12.5.sp,
+                        if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
+                        // (E2) desc token over the ember blob.
+                        color = if (dark) Color(0xFFD6D6E2) else spal.muted, fontSize = 12.5.sp,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 3.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
                     )
                 }
-                // Search pill (gallery .sch: margin-top 14px, padding
-                // 11/14px, radius 999px, 13.5px, 18px icon).
-                TextField(
-                    value = query, onValueChange = { query = it },
-                    placeholder = { Text("Search settings... e.g. subtitles, colour, downloads") },
-                    leadingIcon = { SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = cardBg,
-                        unfocusedContainerColor = cardBg,
-                        disabledContainerColor = cardBg,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                        focusedTextColor = spal.text,
-                        unfocusedTextColor = spal.text,
-                        cursorColor = spal.accent,
-                        focusedPlaceholderColor = spal.muted,
-                        unfocusedPlaceholderColor = spal.muted,
-                    ),
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.5.sp),
-                )
-                // Tiles: 2-col grid, gap 10px, margin-top 14px.
-                // Tile (gallery .rows.tiles .row): column, flex-start,
-                // gap 10px, padding 14px, 16px-radius card, 1px line
-                // border; title 14px bold, subtitle 11.5px muted;
-                // value badge 12px/700 amber, card bg, 5/9px padding,
-                // 99px radius, 1px line border; NO chevron.
-                if (tilesShown.isNotEmpty()) {
+                // (S14) Search pill = SearchScreen geometry: BasicTextField,
+                // pad h14/v11, 14sp input, 13.5sp muted placeholder.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(cardBg, RoundedCornerShape(999.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp)
+                    Spacer(Modifier.width(10.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = spal.text, fontSize = 14.sp),
+                        cursorBrush = SolidColor(spal.accent),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { innerTextField ->
+                            Box {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        if (bn) "সেটিংস খুঁজুন... যেমন সাবটাইটেল, রং, ডাউনলোড" else "Search settings... e.g. subtitles, colour, downloads",
+                                        color = spal.muted, fontSize = 13.5.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                }
+                if (q.isNotBlank()) {
+                    if (searchResults.isEmpty()) {
+                        Text(
+                            if (bn) "কোনো সেটিংস পাওয়া যায়নি" else "No settings found",
+                            color = spal.muted, fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier.padding(top = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            searchResults.forEach { result ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(cardBg, RoundedCornerShape(16.dp))
+                                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            when (result.page) {
+                                                "downloads" -> vm.navigateAsRoot(AccountDestination.Downloads)
+                                                "updater" -> vm.navigateTo(AccountDestination.Updater)
+                                                "profile" -> vm.navigateTo(
+                                                    if (state.signedIn) AccountDestination.Profile else AccountDestination.Login,
+                                                )
+                                                "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
+                                                else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
+                                            }
+                                        }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            result.title, color = spal.text, fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            result.subtitle, color = spal.muted, fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                    Text("›", color = spal.muted, fontSize = 19.sp)
+                                }
+                            }
+                        }
+                    }
+                } else {
                     Column(modifier = Modifier.padding(top = 14.dp)) {
-                        tilesShown.chunked(2).forEach { pair ->
+                        tiles.chunked(2).forEach { pair ->
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(bottom = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 pair.forEach { menu ->
                                     Box(
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                            .clip(RoundedCornerShape(16.dp))
                                             .background(cardBg, RoundedCornerShape(16.dp))
                                             .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
                                             .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
@@ -505,14 +738,24 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             SmokyMenuIcon(menu.icon, iconColor)
                                             Column {
-                                                Text(menu.title, color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                                Text(menu.subtitle, color = spal.muted, fontSize = 11.5.sp, lineHeight = 15.5.sp, modifier = Modifier.padding(top = 2.dp))
+                                                Text(
+                                                    menu.title, color = spal.text, fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    menu.subtitle, color = spal.muted, fontSize = 11.5.sp,
+                                                    lineHeight = 15.5.sp,
+                                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 2.dp),
+                                                )
                                             }
                                             if (menu.badge != null) {
                                                 Text(
                                                     menu.badge,
                                                     color = if (dark) tokens!!.amber else spal.accentText,
                                                     fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier
                                                         .background(cardBg, RoundedCornerShape(99.dp))
                                                         .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
@@ -526,19 +769,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             }
                         }
                     }
-                }
-                // List rows (gallery .rows + .row): individual 16px
-                // cards, gap 10px, margin-top 14px, padding 12px;
-                // title 15px bold, subtitle 12px muted (line-height
-                // 1.35), chevron 19px muted.
-                if (rowsShown.isNotEmpty()) {
                     Column(
-                        modifier = Modifier.padding(top = 14.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        rowsShown.forEach { menu ->
+                        rows.forEach { menu ->
                             Row(
                                 modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(cardBg, RoundedCornerShape(16.dp))
                                     .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
                                     .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
@@ -548,8 +786,17 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                 SmokyMenuIcon(menu.icon, iconColor)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(menu.title, color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                    Text(menu.subtitle, color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
+                                    Text(
+                                        menu.title, color = spal.text, fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        menu.subtitle, color = spal.muted, fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
                                 }
                                 Text("›", color = spal.muted, fontSize = 19.sp)
                             }
@@ -557,27 +804,25 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.28",
+                    "Zayn Play • v$versionName",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
                 )
             }
-            // Floating 5-item dock (preview .nav .n-float). Every
-            // item navigates: Search/Library go through the account
-            // nav seam (MainActivity routes them to Browse).
             SmokyDock(
                 active = "settings",
                 onHome = { vm.goHome() },
                 onSearch = { vm.onNavigate(AccountNav.Go("search")) },
                 onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
-                onDownloads = { vm.navigateTo(AccountDestination.Downloads) },
+                onDownloads = { vm.navigateAsRoot(AccountDestination.Downloads) },
                 onSettings = {},
                 muted = spal.muted,
                 glassCard = cardBg,
                 line = cardBorder,
                 gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
                 gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                bn = bn,
             )
         }
     }
@@ -585,38 +830,28 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
 
 @Composable
 fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, onBack: () -> Unit) {
-    // (v2.1.25 Fix 5) The intermediate Providers page is gone — the
-    // hub tile goes straight to the native list. A stale restored
-    // back stack (MainActivity persists composeAccountStack across
-    // process death) can still hold "g-provider": redirect it the
-    // same way instead of showing "Unknown page".
     if (page == "g-provider") {
         LaunchedEffect(Unit) { vm.onNavigate(AccountNav.Go("providers-webview")) }
         return
     }
+    val bn = vm.uiState.value.isBengali
     val title = when (page) {
-        "g-play" -> "Playback"
-        "play-subs" -> "Subtitles"
-        "play-gesture" -> "Gestures"
-        "play-cache" -> "Cache"
-        "g-look" -> "Look"
-        "g-lang" -> "Language"
-        "g-upd" -> "Backup & Restore"
-        "g-gen" -> "General"
-        "g-media" -> "Preferred Media"
-        "g-about" -> "About"
-        "disclaimer" -> "Disclaimer"
-        "logcat" -> "Log"
-        // (v2.1.27 Fix 3) Option-list pages: title is the spec's
-        // title (the row's title). Unknown "opt:" keys fall through
-        // to "Settings" + the "Unknown page" body below.
-        else -> OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]?.title ?: "Settings"
+        "g-play" -> if (bn) "প্লেব্যাক" else "Playback"
+        "play-subs" -> if (bn) "সাবটাইটেল" else "Subtitles"
+        "play-gesture" -> if (bn) "জেসচার" else "Gestures"
+        "play-cache" -> if (bn) "ক্যাশ" else "Cache"
+        "g-look" -> if (bn) "লুক" else "Look"
+        "g-lang" -> if (bn) "ভাষা" else "Language"
+        "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
+        "g-gen" -> if (bn) "সাধারণ" else "General"
+        "g-media" -> if (bn) "পছন্দের মিডিয়া" else "Preferred Media"
+        "g-about" -> if (bn) "সম্পর্কে" else "About"
+        "disclaimer" -> if (bn) "দায় অস্বীকার" else "Disclaimer"
+        "logcat" -> if (bn) "লগ" else "Log"
+        else -> OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]?.title(bn) ?: (if (bn) "সেটিংস" else "Settings")
     }
-    // (v2.1.22) Smoky Noir for every Settings sub-page.
-    // (v2.1.23 Fix 16) The app is always dark — no light mode exists
-    // any more, so fpal is always the Smoky dark palette.
     val dark = isSmokyDark()
-    val fpal = if (dark) smokyAccountPalette(smokyDarkTokens()) else pal
+    val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     SettingsScaffold(fpal, vm, title, onBack, smoky = true) {
         when (page) {
             "g-play" -> PlaybackPage(fpal, vm)
@@ -629,13 +864,16 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-gen" -> GeneralPage(fpal, vm)
             "g-media" -> PreferredMediaPage(fpal, vm)
             "g-about" -> AboutPage(fpal, vm)
-            "disclaimer" -> DisclaimerPage(fpal)
+            "disclaimer" -> DisclaimerPage(fpal, vm)
             "logcat" -> LogcatPage(fpal, vm)
             else -> {
-                // (v2.1.27 Fix 3) Option-list pages render here.
                 val spec = OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]
                 if (page.startsWith("opt:") && spec != null) OptionListPage(fpal, vm, spec)
-                else Text("Unknown page", color = fpal.text, modifier = Modifier.padding(16.dp))
+                else Text(
+                    if (bn) "অজানা পেজ" else "Unknown page",
+                    color = fpal.text, fontSize = 15.sp,
+                    modifier = Modifier.padding(16.dp),
+                )
             }
         }
     }
@@ -643,41 +881,64 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
 
 @Composable
 private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
-            // rPlay (HTML:12868-12894). `player` is UI-removed v1.0.23
-            // (audit R-7) — deliberately not offered here.
             PickRow(pal, vm, OPT_MODE)
+            AccountDivider(pal)
+            PickRow(pal, vm, OPT_PLAYER)
+            AccountDivider(pal)
+            PickRow(pal, vm, OPT_PLAY_SPEED)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_RES)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_AUDIO1)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_AUDIO2)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_AUDIO3)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_TIMEOUT)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_REUSE_DUR)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SRC_PRIO)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_EXT_APP)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_TITLE_CHARS)
-            AccountToggleRow(pal, "Show info", null, vm.settingBool("showInfo", true)) { vm.setSetting("showInfo", it) }
-            AccountToggleRow(pal, "Resume playback", null, vm.settingBool("resume", true)) { vm.setSetting("resume", it) }
-            AccountToggleRow(pal, "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
-            AccountRow(pal, "Subtitles", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-subs")) })
-            AccountRow(pal, "Gestures", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-gesture")) })
-            AccountRow(pal, "Cache", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-cache")) })
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "তথ্য দেখান" else "Show info", null, vm.settingBool("showInfo", true)) { vm.setSetting("showInfo", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "রিজিউম প্লেব্যাক" else "Resume playback", null, vm.settingBool("resume", true)) { vm.setSetting("resume", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "লিংক আবার ব্যবহার" else "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "সাবটাইটেল" else "Subtitles", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-subs")) })
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "জেসচার" else "Gestures", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-gesture")) })
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "ক্যাশ" else "Cache", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-cache")) })
         }
     }
 }
 
 @Composable
 private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rSubs (HTML:12895-12906) + the EngineStore subtitle keys.
     SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, OPT_SUB_LANG)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_FILTER)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_SIZE)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_COLOR)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_STYLE)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_POS_V)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_POS_H)
         }
     }
@@ -685,37 +946,41 @@ private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
-    // rGesture (HTML:12907-12917): seekAmt slider 5–60 step 5.
-    // Commit on release (audit U-13: commit event unverified).
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
-            AccountToggleRow(pal, "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
-            AccountToggleRow(pal, "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
-            AccountToggleRow(pal, "Double-tap to seek", null, vm.settingBool("gDtSeek", true)) { vm.setSetting("gDtSeek", it) }
-            AccountToggleRow(pal, "Double-tap to pause", null, vm.settingBool("gDtPause", false)) { vm.setSetting("gDtPause", it) }
-            AccountToggleRow(pal, "Hold for 2x speed", null, vm.settingBool("gHold2x", true)) { vm.setSetting("gHold2x", it) }
+            AccountToggleRow(pal, if (bn) "সোয়াইপ করে সিক" else "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "সোয়াইপে উজ্জ্বলতা/শব্দ" else "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "ডাবল-ট্যাপে সিক" else "Double-tap to seek", null, vm.settingBool("gDtSeek", true)) { vm.setSetting("gDtSeek", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "ডাবল-ট্যাপে থামান" else "Double-tap to pause", null, vm.settingBool("gDtPause", false)) { vm.setSetting("gDtPause", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "ধরে রাখলে 2x গতি" else "Hold for 2x speed", null, vm.settingBool("gHold2x", true)) { vm.setSetting("gHold2x", it) }
+            AccountDivider(pal)
             val seek = try {
                 vm.uiState.value.settings?.optInt("seekAmt", 10) ?: 10
             } catch (e: Exception) {
                 10
             }
             var sliderVal by remember(seek) { mutableStateOf(seek.toFloat()) }
-            Text("Seek amount: ${sliderVal.toInt()}s", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 12.dp))
+            Text(
+                if (bn) "সিকের পরিমাণ: ${sliderVal.toInt()}s" else "Seek amount: ${sliderVal.toInt()}s",
+                color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp),
+            )
             Slider(
                 value = sliderVal, onValueChange = { sliderVal = it },
                 valueRange = 5f..60f, steps = 10,
                 onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
-                // (v2.1.25 full-app audit) Explicit Smoky colours: the
-                // bare Slider rendered the M3 default theme primary
-                // (purple — no custom MaterialTheme/colorScheme exists
-                // in the app). Thumb + active track are the palette
-                // accent (amber #fb923c in dark Smoky); inactive track
-                // is the palette line.
                 colors = SliderDefaults.colors(
                     thumbColor = pal.accent,
                     activeTrackColor = pal.accent,
                     inactiveTrackColor = pal.border,
                 ),
+                modifier = Modifier.padding(horizontal = 8.dp),
             )
         }
     }
@@ -723,31 +988,58 @@ private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
-    // rCache (HTML:12918-12961): buffer / bufDisk, clearCache row,
-    // per-area breakdown from cacheSize().
+    val bn = vm.uiState.value.isBengali
     val info = vm.uiState.value.cacheInfo
-    // (v2.1.25 Fix 5-ext) Load the sizes on open — the page's content
-    // IS the breakdown, so "Show cache sizes" is a redundant tap.
-    // The button stays as a manual retry if the load fails.
     LaunchedEffect(Unit) { vm.loadCacheInfo() }
     SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, OPT_BUFFER)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_BUF_DISK)
-            AccountRow(pal, "Clear cache", onClick = { vm.clearCache() })
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "ক্যাশ মুছুন" else "Clear cache", onClick = { vm.clearCache() })
             if (info != null) {
-                Spacer(Modifier.height(8.dp))
-                listOf("exoplayer", "posters", "http_cache", "subtitle", "updater", "db", "plugins", "downloads").forEach { area ->
-                    val bytes = info.optLong(area, -1)
+                // (v2.1.29 item 3) Sizes are nested under "areas".
+                val areas = info.optJSONObject("areas")
+                val areaLabels = listOf(
+                    "exoplayer" to (if (bn) "ভিডিও ক্যাশ" else "Video cache"),
+                    "posters" to (if (bn) "পোস্টার" else "Posters"),
+                    "http_cache" to (if (bn) "নেটওয়ার্ক ক্যাশ" else "Network cache"),
+                    "subtitle" to (if (bn) "সাবটাইটেল" else "Subtitles"),
+                    "updater" to (if (bn) "আপডেট" else "Updates"),
+                    "db" to (if (bn) "ডেটাবেস" else "Database"),
+                    "plugins" to (if (bn) "প্লাগইন" else "Plugins"),
+                    "downloads" to (if (bn) "ডাউনলোড" else "Downloads"),
+                )
+                var shownAny = false
+                areaLabels.forEach { (area, label) ->
+                    val bytes = areas?.optLong(area, -1) ?: -1
                     if (bytes >= 0) {
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text(area, color = pal.muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            Text(AccountStrings.formatBytes(bytes), color = pal.text, fontSize = 14.sp)
+                        if (!shownAny) {
+                            AccountDivider(pal)
+                            shownAny = true
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                label, color = pal.muted, fontSize = 13.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                AccountStrings.formatBytes(bytes), color = pal.text, fontSize = 13.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             } else {
-                TextButton(onClick = { vm.loadCacheInfo() }) { Text("Show cache sizes", color = pal.accentText) }
+                TextButton(onClick = { vm.loadCacheInfo() }) {
+                    Text(if (bn) "ক্যাশের আকার দেখুন" else "Show cache sizes", color = pal.accentText, fontSize = 14.sp)
+                }
             }
         }
     }
@@ -755,28 +1047,22 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rLook (HTML:12962-12980).
-    // (v2.1.23 Fix 16) No Theme row and no Accent colour row: the app is
-    // always Smoky Noir dark and the accent stays the default red
-    // #e8261c. The rest of the Look page stays exactly as it was.
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, OPT_LAYOUT)
-            AccountToggleRow(pal, "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "পোস্টারের নিচে শিরোনাম" else "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
+            AccountDivider(pal)
             MultiRow(pal, vm, OPT_POSTER_UI)
-            AccountToggleRow(pal, "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
-            AccountToggleRow(pal, "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "ট্রেন্ডিং সারি" else "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "Continue Watching সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
         }
     }
 }
 
-/** (v2.1.23 Fix 19) appLang is stored under its ENGLISH name
- * (EngineStore.APP_LANGS_11 — the validator rejects anything else, so
- * saving the native name "বাংলা" failed with "Could not save setting"
- * and Bengali could never be selected). LANGS shows native names; the
- * saved value is the English name at the same index. A stored native
- * name (e.g. from a cloud-sync restore that bypassed the validator)
- * still matches the indicator via the same index lookup. */
 private val APP_LANG_ENGLISH = listOf(
     "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
     "Gujarati", "Urdu", "Kannada", "Odia", "Malayalam",
@@ -784,71 +1070,128 @@ private val APP_LANG_ENGLISH = listOf(
 
 @Composable
 private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
-    // g-lang (HTML:12990-13012): the 11-language list.
+    val bn = vm.uiState.value.isBengali
     val current = vm.settingString("appLang", "English")
     val currentEnglish = APP_LANG_ENGLISH.getOrNull(LANGS.indexOf(current)) ?: current
     SmokySettingsCard(pal) {
         Column {
             LANGS.forEachIndexed { index, lang ->
+                if (index > 0) AccountDivider(pal)
                 val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
                 val selected = english == currentEnglish
-                // (v2.1.26 Fix 1) 24dp filled-circle + checkmark
-                // indicator (was a 16sp circle text glyph) plus
-                // the selected-row highlight (accent tint + bold).
-                // (v2.1.27 Fix 2) OptionRow: the title is optically
-                // centred against the indicator (see AccountRow).
                 OptionRow(pal, lang, selected) { vm.setSetting("appLang", english) }
             }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (bn) {
+                    "কিছু ভাষায় আপাতত ইংরেজি ইন্টারফেস দেখাবে।"
+                } else {
+                    "Some languages currently show the English interface."
+                },
+                color = pal.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
     }
 }
 
 @Composable
 private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rUpd (HTML:13563-13580).
+    val bn = vm.uiState.value.isBengali
     val backup = vm.uiState.value.backup
     val profile = vm.uiState.value.profile
     SmokySettingsCard(pal) {
         Column {
-            // (v2.1.27 Fix 5a) No "Check for updates" row here any
-            // more — the hub "Update" row goes directly to the
-            // Updater screen. This page is backup & restore only.
-            AccountToggleRow(pal, "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
-            AccountToggleRow(pal, "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
-            AccountRow(pal, "Back up now", "Save a backup file to Downloads", onClick = { vm.navigateTo(AccountDestination.Backup) })
+            AccountToggleRow(pal, if (bn) "আপডেটের নোটিফিকেশন" else "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "স্বয়ংক্রিয় প্লাগইন আপডেট" else "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
+            AccountDivider(pal)
+            AccountRow(
+                pal,
+                if (bn) "এখন ব্যাকআপ করুন" else "Back up now",
+                if (bn) "ডাউনলোডে ব্যাকআপ ফাইল রাখুন" else "Save a backup file to Downloads",
+                onClick = { vm.navigateTo(AccountDestination.Backup) },
+            )
             if (profile.lastBackup.isNotBlank()) {
-                // (v2.1.25 Fix 4) Readable local date/time, not the raw
-                // ISO string (AccountStrings.lastSyncDisplay).
-                Text("Last cloud sync: ${AccountStrings.lastSyncDisplay(profile.lastBackup)}", color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    (if (bn) "শেষ ক্লাউড সিঙ্ক: " else "Last cloud sync: ") +
+                        AccountStrings.lastSyncDisplay(profile.lastBackup),
+                    color = pal.muted, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
             if (!backup.lastSyncError.isNullOrBlank()) {
-                Text("Last sync error: ${backup.lastSyncError}", color = pal.danger, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + backup.lastSyncError,
+                    color = pal.danger, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_BACKUP_FREQ)
-            AccountRow(pal, "Restore from backup", onClick = { vm.navigateTo(AccountDestination.Restore) })
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "ব্যাকআপ থেকে রিস্টোর" else "Restore from backup", onClick = { vm.navigateTo(AccountDestination.Restore) })
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_BACKUP_FOLDER)
-            AccountRow(pal, "App log", onClick = { vm.navigateTo(AccountDestination.SettingsPage("logcat")) })
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "অ্যাপ লগ" else "App log", onClick = { vm.navigateTo(AccountDestination.SettingsPage("logcat")) })
         }
     }
 }
 
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rGen (HTML:13581-13591).
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
             PickRow(pal, vm, OPT_DL_QUALITY)
-            AccountToggleRow(pal, "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
-            AccountRow(pal, "Battery settings", "Open system battery settings", onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) })
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
+            AccountDivider(pal)
+            AccountRow(
+                pal,
+                if (bn) "ব্যাটারি সেটিংস" else "Battery settings",
+                if (bn) "সিস্টেমের ব্যাটারি সেটিংস খুলুন" else "Open system battery settings",
+                onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) },
+            )
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_DNS)
-            // (v2.1.28 Fix 3) Reset settings — the engine arm existed
-            // with no control. Same two-tap arm pattern as the
-            // Providers delete confirm; exact AccountRow component.
+            AccountDivider(pal)
+            var clearArmed by remember { mutableStateOf(false) }
+            AccountRow(
+                pal,
+                when {
+                    clearArmed && bn -> "আবার ট্যাপ করুন — ইতিহাস মুছে যাবে"
+                    clearArmed -> "Tap again — history will be cleared"
+                    bn -> "দেখার ইতিহাস মুছুন"
+                    else -> "Clear watch history"
+                },
+                if (bn) {
+                    "Continue Watching ও রিজিউম অবস্থান মুছে যাবে"
+                } else {
+                    "Removes Continue Watching and resume positions"
+                },
+                onClick = {
+                    if (clearArmed) {
+                        clearArmed = false
+                        vm.clearWatchHistory()
+                    } else {
+                        clearArmed = true
+                    }
+                },
+            )
+            AccountDivider(pal)
             var resetArmed by remember { mutableStateOf(false) }
             AccountRow(
                 pal,
-                if (resetArmed) "Tap again — settings will reset" else "Reset settings",
-                "Restore all settings to defaults",
+                when {
+                    resetArmed && bn -> "আবার ট্যাপ করুন — সেটিংস রিসেট হবে"
+                    resetArmed -> "Tap again — settings will reset"
+                    bn -> "সেটিংস রিসেট"
+                    else -> "Reset settings"
+                },
+                if (bn) "সব সেটিংস ডিফল্টে ফিরিয়ে নিন" else "Restore all settings to defaults",
                 onClick = {
                     if (resetArmed) {
                         resetArmed = false
@@ -864,16 +1207,13 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
-    // (v2.1.22) Settings #19 'Preferred Media' tile: the EngineStore
-    // 'media' key — 17 types by default (the preview's '17 selected').
-    // A MultiRow over the exact default list; the count on the hub
-    // tile badge is the live length of the same key.
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
             Text(
-                "Movies / series / anime priority",
+                if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
                 color = pal.muted, fontSize = 13.sp,
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             )
             MultiRow(pal, vm, OPT_MEDIA)
         }
@@ -882,59 +1222,85 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rAbout (HTML:13619-13649): version row, website/GitHub links,
-    // disclaimer, developer Samim Mandal. NO developer email row.
+    val bn = vm.uiState.value.isBengali
+    val context = LocalContext.current
+    val versionName = remember(context) { liveVersionName(context) }
+    val versionCode = remember(context) { liveVersionCode(context) }
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.28 (2128)")
-            AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
-            AccountRow(pal, "Developer", "Samim Mandal")
-            AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
+            AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
+            AccountDivider(pal)
+            AccountRow(
+                pal,
+                if (bn) "ওয়েবসাইট" else "Website",
+                "github.com/TheSMandal/zayn-play",
+                onClick = {
+                    try {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://github.com/TheSMandal/zayn-play"),
+                        )
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        vm.toast(if (bn) "ওয়েবসাইট খোলা যায়নি" else "Could not open website")
+                    }
+                },
+            )
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "ডেভেলপার" else "Developer", "Samim Mandal")
+            AccountDivider(pal)
+            AccountRow(pal, if (bn) "দায় অস্বীকার" else "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
         }
     }
 }
 
 @Composable
-private fun DisclaimerPage(pal: AccountPalette) {
+private fun DisclaimerPage(pal: AccountPalette, vm: AccountViewModel) {
+    val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Text(
-            "Zayn Play is a streaming app. Content is provided by third-party providers; " +
-                "Zayn Play does not host any media. Use is at your own discretion.",
+            if (bn) {
+                "Zayn Play একটি স্ট্রিমিং অ্যাপ। কনটেন্ট তৃতীয় পক্ষের প্রোভাইডাররা দেয়; " +
+                    "Zayn Play কোনো মিডিয়া হোস্ট করে না। ব্যবহার নিজের বিবেচনায় করুন।"
+            } else {
+                "Zayn Play is a streaming app. Content is provided by third-party providers; " +
+                    "Zayn Play does not host any media. Use is at your own discretion."
+            },
             color = pal.text, fontSize = 15.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
         )
     }
 }
 
 @Composable
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
-    // rLogcat (HTML:13757-13769).
+    val bn = vm.uiState.value.isBengali
     val text = vm.uiState.value.logcatText
-    // (v2.1.25 Fix 5-ext) Load the log on open — the page's content
-    // IS the log, so "tap Refresh" is a redundant tap. The button
-    // stays as a manual refresh.
     LaunchedEffect(Unit) { vm.loadLogcat(200) }
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     SmokySettingsCard(pal) {
         Column {
             Row {
-                TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
-                // (v2.1.28 Fix 3) Copy the log + crash report so it can
-                // be sent for diagnosis (text selection is suppressed
-                // app-wide, so without this the report is unshareable).
+                TextButton(onClick = { vm.loadLogcat(200) }) {
+                    Text(if (bn) "লগ রিফ্রেশ" else "Refresh log", color = pal.accentText, fontSize = 14.sp)
+                }
                 TextButton(onClick = {
                     try {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("Zayn Play log", text))
-                        vm.toast("Log copied")
+                        vm.toast(if (bn) "লগ কপি হয়েছে" else "Log copied")
                     } catch (e: Exception) {
-                        vm.toast("Could not copy log")
+                        vm.toast(if (bn) "লগ কপি করা যায়নি" else "Could not copy log")
                     }
-                }) { Text("Copy log", color = pal.accentText) }
+                }) {
+                    Text(if (bn) "লগ কপি" else "Copy log", color = pal.accentText, fontSize = 14.sp)
+                }
             }
             Text(
-                text.ifBlank { "No log lines yet — tap Refresh." },
-                color = pal.text, fontSize = 12.sp,
+                text.ifBlank { if (bn) "এখনো লগ নেই — রিফ্রেশ ট্যাপ করুন।" else "No log lines yet — tap Refresh." },
+                color = pal.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
     }
@@ -942,32 +1308,26 @@ private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
-    // rProfile (HTML:13656-13750). Standing field order (audit §4.2):
-    // Name, Email id, Mobile number, Date of birth, Sex LAST.
-    // Missing value shows —; the row is never hidden (HTML:13708-13715).
-    // (v2.1.25 Fix 4) Smoky palette like every other Settings page
-    // (smoky=true — the old plain-black + green-accent look is gone),
-    // round profile photo at the top, readable Last sync. Field order
-    // and all logic are unchanged — presentation only.
     val state = vm.uiState.value
+    val bn = state.isBengali
     val profile = state.profile
     var editing by remember { mutableStateOf(false) }
     var editName by remember(profile.profileName) { mutableStateOf(profile.profileName) }
-    // Same palette derivation as SettingsPageScreen (v2.1.23 Fix 16:
-    // the app is always dark, so fpal is always the Smoky palette).
     val dark = isSmokyDark()
-    val fpal = if (dark) smokyAccountPalette(smokyDarkTokens()) else pal
+    val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val displayName = profile.profileName.ifBlank { "Zayn" }
-    SettingsScaffold(fpal, vm, "Profile", onBack, smoky = true) {
+    SettingsScaffold(fpal, vm, if (bn) "প্রোফাইল" else "Profile", onBack, smoky = true) {
         SmokySettingsCard(fpal) {
             Column {
                 if (!state.signedIn) {
-                    Text("Not signed in", color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (bn) "সাইন ইন করা নেই" else "Not signed in",
+                        color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(fpal, "Sign in") { vm.navigateTo(AccountDestination.Login) }
+                    AccountPrimaryButton(fpal, if (bn) "সাইন ইন" else "Sign in") { vm.navigateTo(AccountDestination.Login) }
                 } else {
-                    // Round photo at the top, hub avatar logic: the
-                    // real photo when set, else the centred initial.
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -978,24 +1338,35 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             displayName,
                             color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                         )
                     }
                     Spacer(Modifier.height(12.dp))
                     fun disp(v: String) = v.ifBlank { "—" }
-                    AccountRow(fpal, "Name", disp(profile.name))
-                    AccountRow(fpal, "Email id", disp(profile.email))
-                    AccountRow(fpal, "Mobile number", disp(profile.mobile))
-                    AccountRow(fpal, "Date of birth", disp(AccountStrings.dobDisplay(profile.dobIso)))
-                    AccountRow(fpal, "Sex", when (profile.sex) {
-                        "male" -> "Male"
-                        "female" -> "Female"
-                        else -> disp(profile.sex)
-                    })
+                    AccountRow(fpal, if (bn) "নাম" else "Name", disp(profile.name))
+                    AccountDivider(fpal)
+                    AccountRow(fpal, if (bn) "ইমেল" else "Email id", disp(profile.email.ifBlank { state.signedInEmail }))
+                    AccountDivider(fpal)
+                    AccountRow(fpal, if (bn) "মোবাইল নম্বর" else "Mobile number", disp(profile.mobile))
+                    AccountDivider(fpal)
+                    AccountRow(fpal, if (bn) "জন্ম তারিখ" else "Date of birth", disp(AccountStrings.dobDisplay(profile.dobIso)))
+                    AccountDivider(fpal)
+                    AccountRow(
+                        fpal,
+                        if (bn) "লিঙ্গ" else "Sex",
+                        when (profile.sex) {
+                            "male" -> if (bn) "পুরুষ" else "Male"
+                            "female" -> if (bn) "মহিলা" else "Female"
+                            else -> disp(profile.sex)
+                        },
+                    )
                     Spacer(Modifier.height(12.dp))
                     if (editing) {
                         OutlinedTextField(
                             value = editName, onValueChange = { editName = it },
-                            label = { Text("Display name") }, singleLine = true,
+                            label = { Text(if (bn) "দেখানো নাম" else "Display name") }, singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = fpal.accent,
                                 unfocusedBorderColor = fpal.border,
@@ -1008,30 +1379,58 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(12.dp))
-                        AccountPrimaryButton(fpal, "Save") {
-                            vm.saveProfile(editName.trim(), null, removePhoto = false)
-                            editing = false
+                        AccountPrimaryButton(fpal, if (bn) "রাখুন" else "Save") {
+                            if (editName.isBlank()) {
+                                vm.toast(if (bn) "নাম খালি রাখা যাবে না" else "Name cannot be blank")
+                            } else {
+                                vm.saveProfile(editName.trim(), null, removePhoto = false)
+                                editing = false
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, "Change photo") { vm.onNavigate(AccountNav.PickProfilePhoto) }
+                        AccountSecondaryButton(fpal, if (bn) "ছবি বদলান" else "Change photo") { vm.onNavigate(AccountNav.PickProfilePhoto) }
                         Spacer(Modifier.height(8.dp))
-                        AccountDangerButton(fpal, "Remove photo") { vm.removeProfilePhoto() }
+                        AccountDangerButton(fpal, if (bn) "ছবি সরান" else "Remove photo") { vm.removeProfilePhoto() }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, "Cancel") { editing = false }
+                        AccountSecondaryButton(fpal, if (bn) "বাতিল" else "Cancel") { editing = false }
                     } else {
-                        AccountSecondaryButton(fpal, "Edit name / photo") { editing = true }
+                        AccountSecondaryButton(fpal, if (bn) "নাম / ছবি বদলান" else "Edit name / photo") { editing = true }
                     }
                     Spacer(Modifier.height(16.dp))
-                    AccountPrimaryButton(fpal, if (state.backup.syncing) "Syncing…" else "Sync now") { vm.syncNow() }
+                    AccountPrimaryButton(
+                        fpal,
+                        when {
+                            state.backup.syncing && bn -> "সিঙ্ক হচ্ছে…"
+                            state.backup.syncing -> "Syncing…"
+                            bn -> "এখন সিঙ্ক করুন"
+                            else -> "Sync now"
+                        },
+                        enabled = !state.backup.syncing && !state.signingOut,
+                    ) { vm.syncNow() }
                     if (profile.lastBackup.isNotBlank()) {
-                        // Readable local date/time, not the raw ISO string.
-                        StatusText(fpal, "Last sync: ${AccountStrings.lastSyncDisplay(profile.lastBackup)}")
+                        StatusText(
+                            fpal,
+                            (if (bn) "শেষ সিঙ্ক: " else "Last sync: ") +
+                                AccountStrings.lastSyncDisplay(profile.lastBackup),
+                        )
                     }
                     if (!state.backup.lastSyncError.isNullOrBlank()) {
-                        ErrorText(fpal, "Last sync error: ${state.backup.lastSyncError}")
+                        ErrorText(
+                            fpal,
+                            (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + state.backup.lastSyncError,
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
-                    AccountDangerButton(fpal, "Sign out") { vm.signOut() }
+                    AccountDangerButton(
+                        fpal,
+                        when {
+                            state.signingOut && bn -> "সাইন আউট হচ্ছে…"
+                            state.signingOut -> "Signing out…"
+                            bn -> "সাইন আউট"
+                            else -> "Sign out"
+                        },
+                        enabled = !state.signingOut && !state.backup.syncing,
+                    ) { vm.signOut() }
                 }
             }
         }
