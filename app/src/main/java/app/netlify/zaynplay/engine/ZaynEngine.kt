@@ -62,6 +62,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -256,6 +257,12 @@ class ZaynEngine(
         // (v2.1.29 E-01) Concurrent tried set + retry in-flight guard.
         var triedUrls: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val retryInFlight: AtomicBoolean = AtomicBoolean(false),
+        // (v2.1.29 seek-error) Bounded same-source recoveries spent on
+        // the CURRENT incident, and where that incident happened. A
+        // failure after real progress past the last incident is a new
+        // incident with a fresh recovery budget (see onPlaybackError).
+        @Volatile var sameSourceRetries: Int = 0,
+        @Volatile var lastIncidentPosSec: Int = -1,
     )
 
     // (v2.1.29 E-01) Volatile: player callbacks vs bridge threads.
@@ -310,6 +317,16 @@ class ZaynEngine(
     // the next play() arms a new session and clears it.
     @Volatile
     private var playbackFailed: Boolean = false
+
+    // (v2.1.29 seek-error) Class of the failure that ended the last
+    // session, so the error overlay can name the real reason instead
+    // of repeating "Playback error". Cleared on a new play.
+    @Volatile
+    private var lastPlaybackErrorClass: String? = null
+    // Same-source recovery counters for a play with no retry session
+    // (a download): bounded exactly like the streamed path.
+    @Volatile private var noSessionSameSourceRetries: Int = 0
+    @Volatile private var noSessionLastIncidentPosSec: Int = -1
 
     // (v1.0.14 CAUSE-2) Last probe skip reason (validator verdict, e.g.
     // "media playlist has no segments"), set by probePlayable() and
@@ -451,7 +468,7 @@ class ZaynEngine(
         // left (attempts=1)"). When the list is exhausted but attempts
         // remain, re-resolve links for a NEW ranked list instead — a retry
         // of the same URL after a transient transport drop is worth it too.
-        player.onPlaybackError = { error ->
+        player.onPlaybackError = errorHook@{ error ->
             val ap = activePlay
             // (v1.0.13 P4-B, P6-B) Classify the failure once; the class drives
             // both the log line below and the recovery route after it.
@@ -479,6 +496,94 @@ class ZaynEngine(
                 }
             }
             val errorClass = player.classifyPlaybackError(error)
+            lastPlaybackErrorClass = errorClass.name
+            // (v2.1.29 seek-error) A failure after sustained successful
+            // playback is a NEW incident, not a continuation of the
+            // start-up link hunt: the attempt budget used to be
+            // session-lifetime, so a transient segment failure on a
+            // seek long after the initial retries were spent went
+            // straight to the dead-session overlay. Real progress
+            // (>=30 s past the last incident) replenishes the budget.
+            val incidentPosSec = (player.positionMs() / 1000).toInt()
+            if (ap != null && ap.lastIncidentPosSec >= 0 &&
+                incidentPosSec >= ap.lastIncidentPosSec + 30
+            ) {
+                ap.attempts = 1
+                ap.authReresolved = false
+                ap.sourceReresolved = false
+                ap.sameSourceRetries = 0
+                val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
+                ap.triedUrls.retainAll(setOfNotNull(currentUrl))
+                EngineLogger.log("player", "recovery budget replenished after progress posSec=$incidentPosSec session=${ap.session}")
+            }
+            if (ap == null && noSessionLastIncidentPosSec >= 0 &&
+                incidentPosSec >= noSessionLastIncidentPosSec + 30
+            ) {
+                noSessionSameSourceRetries = 0
+            }
+            // (v2.1.29 seek-error) Transient classes first recover on
+            // the SAME source at the same position (bounded, with a
+            // short backoff): seeking into an unbuffered position can
+            // fail one segment fetch while the server itself is fine,
+            // and switching servers for that loses the chosen
+            // server/resolution and often the session. Only when
+            // same-source recovery is exhausted does the routing
+            // below move to the next server / fresh re-resolve. The
+            // failed URL is deliberately NOT recorded yet — recording
+            // it here poisoned the fresh re-resolve and the manual
+            // Retry for 10 minutes.
+            val transientClass = errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK ||
+                errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT ||
+                errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_HTTP ||
+                errorClass == ZaynPlayer.PlaybackErrorClass.PLAYBACK_INTERRUPTED ||
+                errorClass == ZaynPlayer.PlaybackErrorClass.STALLED ||
+                errorClass == ZaynPlayer.PlaybackErrorClass.OTHER
+            val sameSourceSpent = if (ap != null) ap.sameSourceRetries else noSessionSameSourceRetries
+            if (transientClass && sameSourceSpent < 2 && player.currentLink() != null) {
+                val attemptNo = sameSourceSpent + 1
+                if (ap != null) {
+                    ap.sameSourceRetries = attemptNo
+                    ap.lastIncidentPosSec = incidentPosSec
+                } else {
+                    noSessionSameSourceRetries = attemptNo
+                    noSessionLastIncidentPosSec = incidentPosSec
+                }
+                val recoverPosMs = if (ap != null && ap.safeStartSec > 0) {
+                    ap.safeStartSec * 1000L
+                } else {
+                    val dur = player.durationMs()
+                    val pos = player.positionMs()
+                    if (dur > 1000 && pos >= dur - 1000) dur - 1000 else pos
+                }
+                val recoverPlay = player.playWhenReadyAtError()
+                EngineLogger.log("player", "recovery errorClass=$errorClass action=same-source attempt=$attemptNo posSec=$incidentPosSec session=${ap?.session ?: 0}")
+                val launch: suspend () -> Unit = {
+                    delay(700L * attemptNo)
+                    if (ap == null || activePlay === ap) {
+                        if (!player.recoverCurrent(recoverPosMs, recoverPlay)) {
+                            // Nothing loaded any more: end honestly
+                            // instead of leaving a silent dead player.
+                            if (ap != null) {
+                                if (activePlay === ap) failPlaySession(ap, "same-source recovery found no loaded media")
+                            } else {
+                                playbackFailed = true
+                                onEvent(
+                                    "playerError",
+                                    JSONObject()
+                                        .put("code", "playback_error")
+                                        .put("message", "Video could not be played")
+                                        .put("errorClass", errorClass.name)
+                                        .put("retryable", true),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (ap != null) launchRetry(ap, launch) else bridgeScope.launch { launch() }
+                return@errorHook true
+            }
+            if (ap != null) ap.lastIncidentPosSec = incidentPosSec
+            else noSessionLastIncidentPosSec = incidentPosSec
             // (v1.0.13 P2-B) Log the failure in full: message + cause chain +
             // failing URI, token-redacted — the V1.0.12 log recorded only the
             // errorCodeName, which cannot distinguish top-level-malformed
@@ -759,6 +864,7 @@ class ZaynEngine(
             JSONObject()
                 .put("code", "playback_error")
                 .put("message", "Video could not be played")
+                .put("errorClass", lastPlaybackErrorClass ?: "OTHER")
                 .put("retryable", true),
         )
     }
@@ -6079,6 +6185,7 @@ class ZaynEngine(
         // (v1.0.13 P6-C) A new play clears the dead-session latch from any
         // earlier failed session — the new session owns the controls now.
         playbackFailed = false
+        lastPlaybackErrorClass = null
         activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) })
         EngineLogger.log("player", "play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)} session=$session${tokenAgeSuffix(link.url)}")
         if (title.isNotBlank()) {
@@ -6213,7 +6320,21 @@ class ZaynEngine(
         // Volume/mute stay live (harmless on a dead session).
         if (playbackFailed && (action == "seek" || action == "resume" || action == "toggle" || action == "rate")) {
             EngineLogger.log("player", "playerControl $action rejected — dead session (playback_error)")
-            return err("playback_error", "Video could not be played")
+            return err("playback_error", "Video could not be played", lastPlaybackErrorClass)
+        }
+        // (v2.1.29 seek-error) Manual Retry for a play with no stream
+        // params to re-resolve (a download): re-prepare the same
+        // source at the same position and clear the dead-session
+        // latch. Streamed plays retry through a fresh play() from
+        // MainActivity (fresh links, fastest server) instead.
+        if (action == "retry") {
+            val posMs = player.positionMs()
+            if (!player.recoverCurrent(posMs, true)) {
+                return err("playback_error", "Video could not be played", lastPlaybackErrorClass)
+            }
+            playbackFailed = false
+            noSessionSameSourceRetries = 0
+            return ok(JSONObject().put("state", activeStateSnapshot()))
         }
         return when (action) {
             "toggle", "pause", "resume", "seek", "rate", "volume", "mute" -> {
@@ -6519,6 +6640,9 @@ class ZaynEngine(
         // retries the previous title.
         activePlay = null
         playbackFailed = false
+        lastPlaybackErrorClass = null
+        noSessionSameSourceRetries = 0
+        noSessionLastIncidentPosSec = -1
         val link = ZaynPlayer.PlayLink(
             url = Uri.fromFile(File(path)).toString(),
             source = "Downloads",
