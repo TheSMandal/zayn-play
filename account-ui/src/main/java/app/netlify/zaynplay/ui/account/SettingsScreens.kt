@@ -364,7 +364,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // title, 11.5px subtitle, 44px icon + 2px amber underline, no
     // chevron) + 4 list rows as individual 16px-radius cards (12px
     // padding, 15px title, 12px subtitle, 19px chevron), footer
-    // 'Zayn Play • v2.1.27' (12px), floating 5-item dock. NO art
+    // 'Zayn Play • v2.1.28' (12px), floating 5-item dock. NO art
     // header, NO 'Settings' section title, NO Profile/Backup/Restore/
     // Downloads/Updater hub rows — none of those are in #19 (every one
     // of those destinations stays reachable: Profile via the profile
@@ -557,7 +557,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     }
                 }
                 Text(
-                    "Zayn Play • v2.1.27",
+                    "Zayn Play • v2.1.28",
                     color = spal.muted, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
@@ -841,6 +841,23 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountToggleRow(pal, "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
             AccountRow(pal, "Battery settings", "Open system battery settings", onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) })
             PickRow(pal, vm, OPT_DNS)
+            // (v2.1.28 Fix 3) Reset settings — the engine arm existed
+            // with no control. Same two-tap arm pattern as the
+            // Providers delete confirm; exact AccountRow component.
+            var resetArmed by remember { mutableStateOf(false) }
+            AccountRow(
+                pal,
+                if (resetArmed) "Tap again — settings will reset" else "Reset settings",
+                "Restore all settings to defaults",
+                onClick = {
+                    if (resetArmed) {
+                        resetArmed = false
+                        vm.resetSettings()
+                    } else {
+                        resetArmed = true
+                    }
+                },
+            )
         }
     }
 }
@@ -869,7 +886,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     // disclaimer, developer Samim Mandal. NO developer email row.
     SmokySettingsCard(pal) {
         Column {
-            AccountRow(pal, "Version", "Zayn Play v2.1.27 (2127)")
+            AccountRow(pal, "Version", "Zayn Play v2.1.28 (2128)")
             AccountRow(pal, "Website", "github.com/TheSMandal/zayn-play")
             AccountRow(pal, "Developer", "Samim Mandal")
             AccountRow(pal, "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
@@ -896,9 +913,25 @@ private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
     // IS the log, so "tap Refresh" is a redundant tap. The button
     // stays as a manual refresh.
     LaunchedEffect(Unit) { vm.loadLogcat(200) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     SmokySettingsCard(pal) {
         Column {
-            TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
+            Row {
+                TextButton(onClick = { vm.loadLogcat(200) }) { Text("Refresh log", color = pal.accentText) }
+                // (v2.1.28 Fix 3) Copy the log + crash report so it can
+                // be sent for diagnosis (text selection is suppressed
+                // app-wide, so without this the report is unshareable).
+                TextButton(onClick = {
+                    try {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Zayn Play log", text))
+                        vm.toast("Log copied")
+                    } catch (e: Exception) {
+                        vm.toast("Could not copy log")
+                    }
+                }) { Text("Copy log", color = pal.accentText) }
+            }
             Text(
                 text.ifBlank { "No log lines yet — tap Refresh." },
                 color = pal.text, fontSize = 12.sp,
