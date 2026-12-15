@@ -85,7 +85,9 @@ class APIRepository(val api: MainAPI) {
             withTimeout(getTimeout(api.loadTimeoutMs)) {
                 if (isInvalidData(url)) throw ErrorLoadingException()
                 val fixedUrl = api.fixUrl(url)
-                val lookingForHash = Pair(api.name, fixedUrl)
+                // (v2.1.29 E-37) Scope the cache key to this plugin
+                // instance (class + mainUrl), not bare api.name.
+                val lookingForHash = Pair(api.javaClass.name + "|" + api.mainUrl + "|" + api.name, fixedUrl)
 
                 val cached = cache.withLock {
                     var found: LoadResponse? = null
@@ -106,8 +108,11 @@ class APIRepository(val api: MainAPI) {
                     val add = SavedLoadResponse(unixTime, response, lookingForHash)
 
                     cache.withLock {
+                        // (v2.1.29 E-37) Replace-on-write + drop expired:
+                        // duplicates no longer eat the 20 slots.
+                        cache.removeAll { it.hash == lookingForHash || (unixTime - it.unixTime) >= 60 * 10 }
                         if (cache.size >= CACHE_SIZE) {
-                            cache[cacheIndex] = add // rolling cache
+                            cache[cacheIndex % cache.size] = add // rolling cache
                             cacheIndex = (cacheIndex + 1) % CACHE_SIZE
                         } else {
                             cache.add(add)
@@ -158,10 +163,27 @@ class APIRepository(val api: MainAPI) {
 
                 nameIndex?.let { api.mainPage.getOrNull(it) }?.let { data ->
                     listOf(
-                        api.getMainPage(
-                            page,
-                            MainPageRequest(data.name, data.data, data.horizontalImages)
-                        )
+                        try {
+                            // (v2.1.29 E-37) Sequential sections isolated
+                            // like the parallel branch: one throw = null
+                            // section, never a dead feed.
+                            try {
+                                api.getMainPage(
+                                    page,
+                                    MainPageRequest(data.name, data.data, data.horizontalImages)
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                EngineLogger.log("feed", "section failed: ${e.javaClass.simpleName}")
+                                null
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            EngineLogger.log("feed", "section failed: ${e.javaClass.simpleName}")
+                            null
+                        }
                     )
                 } ?: run {
                     if (api.sequentialMainPage) {
@@ -225,20 +247,30 @@ class APIRepository(val api: MainAPI) {
         callback: (ExtractorLink) -> Unit,
     ): LoadLinksResult {
         if (isInvalidData(data)) return LoadLinksResult(false, "invalid_data") // this makes providers cleaner
+        // (v2.1.29 E-37) Callbacks after timeout/completion are dropped.
+        val active = java.util.concurrent.atomic.AtomicBoolean(true)
         return try {
             val ok = withTimeout(getTimeout(api.loadLinksTimeoutMs)) {
-                api.loadLinks(data, isCasting, subtitleCallback, callback)
+                api.loadLinks(
+                    data, isCasting,
+                    { s -> if (active.get()) subtitleCallback(s) },
+                    { l -> if (active.get()) callback(l) },
+                )
             }
             LoadLinksResult(ok, null)
         } catch (throwable: CancellationException) {
             throw throwable
         } catch (throwable: Throwable) {
-            logError(throwable)
+            // (v2.1.29 E-37/E-44) Redacted error, no raw throwable log.
+            val msg = ZaynLogRedactor.redactText(throwable.message)
+            EngineLogger.log("links", "loadLinks failed ${throwable.javaClass.simpleName}: $msg")
             LoadLinksResult(
                 false,
-                "${throwable.javaClass.simpleName}: ${throwable.message ?: "no message"}"
+                "${throwable.javaClass.simpleName}: $msg"
                     .replace('\n', ' ').take(200)
             )
+        } finally {
+            active.set(false)
         }
     }
 }
