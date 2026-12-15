@@ -38,8 +38,15 @@ import org.json.JSONObject
 class ZaynLibrary(private val store: EngineStore) {
 
     companion object {
-        /** Exact upstream derivation (ResultViewModel2.kt:376). */
+        /** (v2.1.29 E-10) Provider-scoped id, slashes kept: same slug on
+         * two providers (or /a/b vs /ab) can no longer collide. */
         fun bookmarkId(url: String, apiName: String): Int {
+            val mainUrl = APIHolder.getApiFromNameNull(apiName)?.mainUrl ?: ""
+            return (apiName.lowercase() + "|" + url.replace(mainUrl, "")).hashCode()
+        }
+
+        /** Pre-v2.1.29 derivation, for legacy-row fallback/migration. */
+        fun legacyBookmarkId(url: String, apiName: String): Int {
             val mainUrl = APIHolder.getApiFromNameNull(apiName)?.mainUrl ?: ""
             return url.replace(mainUrl, "").replace("/", "").hashCode()
         }
@@ -68,11 +75,17 @@ class ZaynLibrary(private val store: EngineStore) {
                 if (cur == null) {
                     episodeBest[base] = cand to ep
                 } else {
+                    // (v2.1.29 E-50) Latest watched wins (updatedAt),
+                    // not furthest position.
+                    val candAt = cand.optLong("updatedAt", 0L)
+                    val curAt = cur.first.optLong("updatedAt", 0L)
                     val candPos = cand.optInt("posSec", 0)
                     val curPos = cur.first.optInt("posSec", 0)
                     val candNum = ep.removePrefix("E").toIntOrNull() ?: 0
                     val curNum = cur.second.removePrefix("E").toIntOrNull() ?: 0
-                    if (candPos > curPos || (candPos == curPos && candNum > curNum)) {
+                    if (candAt > curAt ||
+                        (candAt == curAt && (candPos > curPos || (candPos == curPos && candNum > curNum)))
+                    ) {
                         episodeBest[base] = cand to ep
                     }
                 }
@@ -92,15 +105,17 @@ class ZaynLibrary(private val store: EngineStore) {
             // resume leak was removed from progressGet, and library() must
             // not reintroduce it through its own lookup.
             val baseKey = progressKey(entry.optString("url", ""), entry.optString("providerName", ""), "")
+            val legacyBaseKey = legacyProgressKey(entry.optString("url", ""), entry.optString("providerName", ""), "")
             var best: JSONObject? = progress.optJSONObject(baseKey)
+                ?: (if (legacyBaseKey != baseKey) progress.optJSONObject(legacyBaseKey) else null)
             var bestEp = ""
-            if (baseKey.isNotBlank()) {
-                episodeBest[baseKey]?.let { (cand, candEp) ->
-                    val candPos = cand.optInt("posSec", 0)
-                    val bestPos = best?.optInt("posSec", 0) ?: -1
-                    val candNum = candEp.removePrefix("E").toIntOrNull() ?: 0
-                    val bestNum = bestEp.removePrefix("E").toIntOrNull() ?: 0
-                    if (candPos > bestPos || (candPos == bestPos && candNum > bestNum)) {
+            for (bk in listOf(baseKey, legacyBaseKey).distinct()) {
+                if (bk.isBlank()) continue
+                episodeBest[bk]?.let { (cand, candEp) ->
+                    // (v2.1.29 E-50) Latest updatedAt wins.
+                    val candAt = cand.optLong("updatedAt", 0L)
+                    val bestAt = best?.optLong("updatedAt", 0L) ?: -1L
+                    if (best == null || candAt >= bestAt) {
                         best = cand
                         bestEp = candEp
                     }
@@ -146,11 +161,11 @@ class ZaynLibrary(private val store: EngineStore) {
     ): JSONObject {
         if (url.isBlank()) return JSONObject().put("status", JSONObject.NULL)
         var id = bookmarkId(url, providerName).toString()
+        val legacyId = legacyBookmarkId(url, providerName).toString()
         if (status == "remove") {
-            // (fix-combined) A collision-suffixed row is unreachable by
-            // the plain id — resolve it first so remove actually removes.
-            val target = resolveStoredId(id) ?: id
+            val target = resolveStoredId(id) ?: resolveStoredId(legacyId) ?: id
             store.removeMapEntry(EngineStore.KEY_LIBRARY, target)
+            if (legacyId != target) store.removeMapEntry(EngineStore.KEY_LIBRARY, legacyId)
             return JSONObject().put("status", JSONObject.NULL).put("id", target)
         }
         val clean = status.lowercase()
@@ -167,20 +182,32 @@ class ZaynLibrary(private val store: EngineStore) {
             }
         }
         val now = System.currentTimeMillis()
+        // (v2.1.29 E-10) Migrate a legacy-id row for this content.
+        val legacyRow = if (legacyId != id) store.mapEntry(EngineStore.KEY_LIBRARY, legacyId) else null
         val kept = store.mapEntry(EngineStore.KEY_LIBRARY, id)
+            ?: legacyRow?.takeIf {
+                it.optString("url", "") == url &&
+                    it.optString("providerName", "").equals(providerName, ignoreCase = true)
+            }
+        // (v2.1.29 E-16) Blank caller fields never wipe stored data.
         val entry = JSONObject()
             .put("id", id)
-            .put("title", title)
-            .put("type", type)
-            .put("poster", poster)
-            .put("year", year)
+            .put("title", title.ifBlank { kept?.optString("title", "") ?: "" })
+            .put("type", type.ifBlank { kept?.optString("type", "") ?: "" })
+            .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" })
+            .put("year", year.ifBlank { kept?.optString("year", "") ?: "" })
             .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
             .put("status", clean)
-            .put("providerName", providerName)
+            .put("providerName", providerName.ifBlank { kept?.optString("providerName", "") ?: "" })
             .put("url", url)
             .put("addedAt", kept?.optLong("addedAt", now) ?: now)
             .put("updatedAt", now)
         store.putMapEntry(EngineStore.KEY_LIBRARY, id, entry)
+        if (kept != null && legacyId != id && legacyRow != null &&
+            legacyRow.optString("url", "") == url
+        ) {
+            store.removeMapEntry(EngineStore.KEY_LIBRARY, legacyId)
+        }
         return JSONObject().put("status", clean).put("id", id)
     }
 
@@ -248,10 +275,28 @@ class ZaynLibrary(private val store: EngineStore) {
         return if (ep.isBlank()) base else "$base#ep:$ep"
     }
 
+    fun legacyProgressKey(url: String, providerName: String, ep: String): String {
+        if (url.isBlank()) return ""
+        val base = legacyBookmarkId(url, providerName).toString()
+        return if (ep.isBlank()) base else "$base#ep:$ep"
+    }
+
     fun progressGet(title: String, url: String = "", providerName: String = "", ep: String = ""): JSONObject {
         val key = progressKey(url, providerName, ep)
         if (key.isNotBlank()) {
             var prog = store.mapEntry(EngineStore.KEY_PROGRESS, key)
+            if (prog == null) {
+                // (v2.1.29 E-10) Legacy-id row: adopt + migrate on read.
+                val legacyKey = legacyProgressKey(url, providerName, ep)
+                if (legacyKey.isNotBlank() && legacyKey != key) {
+                    val legacy = store.mapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+                    if (legacy != null) {
+                        store.putMapEntry(EngineStore.KEY_PROGRESS, key, legacy)
+                        store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+                        prog = legacy
+                    }
+                }
+            }
             if (prog == null && title.isNotBlank()) {
                 // One-time legacy migration: a title-keyed entry is
                 // ambiguous, but it is the only saved position this
@@ -296,6 +341,12 @@ class ZaynLibrary(private val store: EngineStore) {
         // safeStartSec), so Resume can never resurrect. The 500-row cap
         // (ZaynDatabase PROGRESS_CAP) still prunes oldest-first.
         if (posSec <= 10) {
+            // (v2.1.29 E-16) Restarting a finished title and pausing
+            // early must not erase its completed/history marker.
+            val existing = store.mapEntry(EngineStore.KEY_PROGRESS, key)
+            if (existing?.optBoolean("completed", false) == true) {
+                return JSONObject().put("saved", true)
+            }
             store.removeMapEntry(EngineStore.KEY_PROGRESS, key)
             return JSONObject().put("saved", true)
         }
@@ -308,7 +359,8 @@ class ZaynLibrary(private val store: EngineStore) {
                 JSONObject()
                     .put("posSec", durSec).put("durSec", durSec)
                     .put("title", title).put("url", url)
-                    .put("providerName", providerName).put("poster", poster).put("ep", ep)
+                    .put("providerName", providerName)
+                    .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" }).put("ep", ep)
                     .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
                     .put("completed", true)
                     .put("addedAt", kept?.optLong("addedAt", now) ?: now)
@@ -326,12 +378,31 @@ class ZaynLibrary(private val store: EngineStore) {
             JSONObject()
                 .put("posSec", posSec).put("durSec", durSec)
                 .put("title", title).put("url", url)
-                .put("providerName", providerName).put("poster", poster).put("ep", ep)
+                .put("providerName", providerName)
+                .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" }).put("ep", ep)
                 .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
                 .put("addedAt", kept?.optLong("addedAt", now) ?: now)
                 .put("updatedAt", now),
         )
+        // (v2.1.29 E-10) Drop the legacy-id twin after migrating.
+        val legacyKey = legacyProgressKey(url, providerName, ep)
+        if (legacyKey.isNotBlank() && legacyKey != key) {
+            store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+        }
         return JSONObject().put("saved", true)
+    }
+
+    /** (v2.1.29) Clear ALL progress/Continue-Watching rows; the library
+     * (bookmarks/history statuses) is untouched. Returns rows cleared. */
+    fun clearAllProgress(): Int {
+        val all = store.readJsonMap(EngineStore.KEY_PROGRESS)
+        var n = 0
+        val keys = all.keys()
+        while (keys.hasNext()) {
+            store.removeMapEntry(EngineStore.KEY_PROGRESS, keys.next())
+            n++
+        }
+        return n
     }
 
     fun progressAll(): JSONObject {
@@ -350,6 +421,10 @@ class ZaynLibrary(private val store: EngineStore) {
         // no stale entry can resurrect the position through the fallback.
         val key = progressKey(url, providerName, ep)
         if (key.isNotBlank()) store.removeMapEntry(EngineStore.KEY_PROGRESS, key)
+        val legacyKey = legacyProgressKey(url, providerName, ep)
+        if (legacyKey.isNotBlank() && legacyKey != key) {
+            store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+        }
         if (title.isNotBlank()) store.removeMapEntry(EngineStore.KEY_PROGRESS, title)
     }
 }
