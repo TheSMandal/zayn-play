@@ -252,9 +252,9 @@ class HomeViewModel(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val e = data.optJSONObject(k) ?: continue
-                    val t = e.optString("t", "")
+                    val t = e.str("t", "")
                     if (t.isBlank()) continue
-                    healed[k] = HealedEntry(t, e.optString("s", ""), e.optString("ty", ""), e.optLong("at", 0))
+                    healed[k] = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0))
                 }
             } catch (e: Exception) {
                 // Healing is best-effort: a failed store read leaves titles blank.
@@ -353,7 +353,7 @@ class HomeViewModel(
             try {
                 val d = callData("appUpdateCheck", JSONObject().put("manual", false))
                 if (d.optBoolean("updateAvailable", false)) {
-                    _uiState.update { it.copy(updateAvailable = true, updateVersion = d.optString("version", "")) }
+                    _uiState.update { it.copy(updateAvailable = true, updateVersion = d.str("version", "")) }
                 }
             } catch (e: Exception) {
                 // No banner is the safe fallback.
@@ -370,12 +370,12 @@ class HomeViewModel(
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
         val resp = engine.call(method, params, nextRequestId(method))
         if (!resp.optBoolean("ok", false)) {
-            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+            throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
         val data = resp.optJSONObject("data") ?: JSONObject()
         // homeFeedSections nests its own error inside `data` (ok(errJson)).
         if (data.has("ok") && !data.optBoolean("ok", true)) {
-            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+            throw EngineError(data.str("code", "engine_error"), data.str("message", "Engine error"))
         }
         return data
     }
@@ -423,17 +423,17 @@ class HomeViewModel(
         val out = mutableListOf<HomeProvider>()
         for (j in 0 until rows.length()) {
             val r = rows.optJSONObject(j) ?: continue
-            val name = r.optString("name", "")
+            val name = r.str("name", "")
             if (name.isBlank()) continue
             out.add(
                 HomeProvider(
-                    key = r.optString("key", "${r.optString("repoId", "")}|$name"),
-                    repoId = r.optString("repoId", ""),
+                    key = r.str("key", "${r.str("repoId", "")}|$name"),
+                    repoId = r.str("repoId", ""),
                     name = name,
-                    parent = r.optString("parent", ""),
-                    mainUrl = r.optString("mainUrl", ""),
-                    lang = r.optString("lang", ""),
-                    healthBad = r.optString("health", "") == "bad",
+                    parent = r.str("parent", ""),
+                    mainUrl = r.str("mainUrl", ""),
+                    lang = r.str("lang", ""),
+                    healthBad = r.str("health", "") == "bad",
                 ),
             )
         }
@@ -473,12 +473,12 @@ class HomeViewModel(
                     val kept = _uiState.value.providers.filter {
                         it.repoId in fetched.allRepoIds && it.repoId !in fetched.succeededRepoIds
                     }
+                    val orderIndex = providerOrder().withIndex().associate { (i, k) -> k to i }
                     val merged = (fetched.providers + kept.filter { k ->
                         fetched.providers.none { it.key == k.key }
                     }).sortedWith(
-                        compareBy<HomeProvider> {
-                            providerOrder().indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx }
-                        }.thenBy { it.name.lowercase() },
+                        compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
+                            .thenBy { it.name.lowercase() },
                     )
                     applyProviders(merged)
                     return@launch
@@ -518,8 +518,8 @@ class HomeViewModel(
             val sem = Semaphore(4)
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
                 val repo = repos.optJSONObject(i) ?: return@mapNotNull null
-                val repoId = repo.optString("id", "")
-                val repoName = repo.optString("name", "")
+                val repoId = repo.str("id", "")
+                val repoName = repo.str("name", "")
                 async {
                     sem.withPermit {
                         try {
@@ -533,11 +533,11 @@ class HomeViewModel(
                                 if (r.optBoolean("autoOff", false)) continue
                                 if (r.optBoolean("noApi", false)) continue
                                 val types = (0 until (r.optJSONArray("types")?.length() ?: 0)).map { k ->
-                                    r.optJSONArray("types")!!.optString(k, "")
+                                    r.optJSONArray("types")!!.str(k, "")
                                 }
                                 // NSFW-only providers stay hidden while NSFW is off (HTML :11000).
                                 if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
-                                val name = r.optString("name", "")
+                                val name = r.str("name", "")
                                 if (name.isBlank()) continue
                                 list.add(
                                     HomeProvider(
@@ -545,9 +545,9 @@ class HomeViewModel(
                                         repoId = repoId,
                                         name = name,
                                         parent = repoName,
-                                        mainUrl = r.optString("mainUrl", ""),
-                                        lang = r.optString("lang", ""),
-                                        healthBad = r.optString("health", "") == "bad",
+                                        mainUrl = r.str("mainUrl", ""),
+                                        lang = r.str("lang", ""),
+                                        healthBad = r.str("health", "") == "bad",
                                     ),
                                 )
                             }
@@ -585,7 +585,7 @@ class HomeViewModel(
                 .thenBy { it.name.lowercase() },
         )
         val allRepoIds = (0 until repos.length()).mapNotNull {
-            repos.optJSONObject(it)?.optString("id", "")?.takeIf { id -> id.isNotBlank() }
+            repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
         }.toSet()
         return FetchedProviders(sorted, succeeded.toSet(), allRepoIds)
     }
@@ -882,7 +882,16 @@ class HomeViewModel(
                                     "homeFeedSection",
                                     JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                                 )
-                                i to parseFeedSections(data, provider)
+                                val secs = parseFeedSections(data, provider)
+                                // (v2.1.29 optimization) Paint on
+                                // completion, not in index order: a
+                                // slow section 0 no longer blocks
+                                // already-arrived sections.
+                                synchronized(byIndex) {
+                                    secs.forEach { byIndex[i] = it }
+                                    publishPartialSections(byIndex, sectionCount, provider)
+                                }
+                                i to secs
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -891,11 +900,7 @@ class HomeViewModel(
                         }
                     }
                 }
-                for (job in jobs) {
-                    val (i, secs) = job.await()
-                    secs.forEach { byIndex[i] = it }
-                    publishPartialSections(byIndex, sectionCount, provider)
-                }
+                for (job in jobs) { job.await() }
             }
         }
         return (0 until sectionCount).mapNotNull { byIndex[it] }
@@ -912,7 +917,7 @@ class HomeViewModel(
         val out = mutableListOf<HomeSection>()
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
-            val name = sec.optString("name", "")
+            val name = sec.str("name", "")
             val itemsArr = sec.optJSONArray("items") ?: continue
             val items = mutableListOf<HomeItem>()
             for (j in 0 until itemsArr.length()) {
@@ -926,17 +931,17 @@ class HomeViewModel(
 
     private fun parseItem(o: JSONObject?, provider: HomeProvider): HomeItem? {
         if (o == null) return null
-        val url = o.optString("url", "")
-        val apiName = o.optString("apiName", provider.name)
-        val id = o.optString("id", "").ifBlank { "$apiName|$url" }
-        val rawType = if (o.isNull("type")) "" else o.optString("type", "")
+        val url = o.str("url", "")
+        val apiName = o.str("apiName", provider.name)
+        val id = o.str("id", "").ifBlank { "$apiName|$url" }
+        val rawType = if (o.isNull("type")) "" else o.str("type", "")
         // (v2.1.23 Fix 11) Fill blank titles from the healed store at parse.
         return applyHealed(HomeItem(
             id = id,
-            title = o.optString("title", ""),
+            title = o.str("title", ""),
             type = mapType(rawType),
-            poster = if (o.isNull("poster")) "" else o.optString("poster", ""),
-            year = if (o.isNull("year")) "" else o.optString("year", ""),
+            poster = if (o.isNull("poster")) "" else o.str("poster", ""),
+            year = if (o.isNull("year")) "" else o.str("year", ""),
             rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
             url = url,
             apiName = apiName,
@@ -1014,9 +1019,16 @@ class HomeViewModel(
                 try { callData("perfFirstPaint", JSONObject()) } catch (e: Exception) { }
             }
         }
-        deriveByw()
-        // (v2.1.23 Fix 11) Enrich any titles still blank after healing.
-        scheduleEnrichment()
+        // (v2.1.29 optimization) BYW + enrichment only on the final
+        // derive: per-partial runs launched/cancelled a library call
+        // and an enrichment pass on every section arrival, and
+        // cancelled enrichments never retried (candidates already
+        // consumed from enrichAttempted).
+        if (!partial) {
+            deriveByw()
+            // (v2.1.23 Fix 11) Enrich any titles still blank after healing.
+            scheduleEnrichment()
+        }
     }
 
     /**
@@ -1051,7 +1063,7 @@ class HomeViewModel(
                                     "details",
                                     JSONObject().put("url", item.url).put("providerName", item.providerName),
                                 )
-                                val title = d.optString("title", "")
+                                val title = d.str("title", "")
                                 if (title.isBlank()) return@async
                                 val healedItem = item.copy(title = title)
                                 saveHealed(healedItem)
@@ -1114,7 +1126,7 @@ class HomeViewModel(
         )
         val groups = linkedMapOf<String, Group>()
         for (p in rows) {
-            val title = p.optString("title", "")
+            val title = p.str("title", "")
             if (title.isBlank()) continue
             val pos = p.optInt("posSec", 0)
             if (pos <= 0) continue
@@ -1123,18 +1135,18 @@ class HomeViewModel(
             if (dur > 0 && pos >= dur - 30) continue
             // (v2.1.29 Bug 29) Group by url+providerName: the same
             // url from two providers is two titles, never one card.
-            val urlPart = p.optString("url", "").ifBlank { title }
-            val base = "$urlPart|${p.optString("providerName", "")}"
+            val urlPart = p.str("url", "").ifBlank { title }
+            val base = "$urlPart|${p.str("providerName", "")}"
             val g = groups.getOrPut(base) {
-                Group(title, p.optString("url", ""), p.optString("providerName", ""), p.optString("poster", ""), 0, 0, "", 0)
+                Group(title, p.str("url", ""), p.str("providerName", ""), p.str("poster", ""), 0, 0, "", 0)
             }
             if (pos > g.posSec) {
                 g.posSec = pos
                 g.durSec = dur
-                g.ep = p.optString("ep", "")
-                if (p.optString("poster", "").isNotBlank()) g.poster = p.optString("poster", "")
+                g.ep = p.str("ep", "")
+                if (p.str("poster", "").isNotBlank()) g.poster = p.str("poster", "")
             } else if (g.poster.isBlank()) {
-                g.poster = p.optString("poster", "")
+                g.poster = p.str("poster", "")
             }
             g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
             if (g.title.isBlank()) g.title = title
@@ -1180,9 +1192,9 @@ class HomeViewModel(
                     if (items != null) {
                         for (i in 0 until items.length()) {
                             val o = items.optJSONObject(i) ?: continue
-                            val prov = o.optString("providerName", "")
-                            val type = o.optString("type", "")
-                            val title = o.optString("title", "")
+                            val prov = o.str("providerName", "")
+                            val type = o.str("type", "")
+                            val title = o.str("title", "")
                             if (prov.isNotBlank() && type.isNotBlank()) {
                                 deriveBywWith(Triple(prov, mapType(type), title))
                                 return@launch
@@ -1214,9 +1226,9 @@ class HomeViewModel(
         if (!_uiState.value.resumeEnabled) return 0
         var best = 0
         for (p in progressRows) {
-            val title = p.optString("title", "")
+            val title = p.str("title", "")
             if (title.isBlank() || title != item.title) continue
-            if (p.optString("providerName", "").isNotBlank() && p.optString("providerName", "") != item.providerName) continue
+            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (pos > 0 && !(dur > 0 && pos >= dur - 30)) best = maxOf(best, pos)
@@ -1245,8 +1257,8 @@ class HomeViewModel(
                 val keys = mutableSetOf<String>()
                 for (i in 0 until items.length()) {
                     val o = items.optJSONObject(i) ?: continue
-                    if (o.optString("status", "") == "plantowatch") {
-                        keys.add("${o.optString("url", "")}|${o.optString("providerName", "")}")
+                    if (o.str("status", "") == "plantowatch") {
+                        keys.add("${o.str("url", "")}|${o.str("providerName", "")}")
                     }
                 }
                 _uiState.update { it.copy(planToWatchKeys = keys) }
