@@ -136,6 +136,17 @@ class ProvidersViewModel(
     // (v2.1.29 Bug 28) Repo-delete arm timeout job.
     private var deleteArmJob: Job? = null
 
+    /** (v2.1.29 account provider state) Fired after a successful
+     * provider toggle so MainActivity can schedule the debounced
+     * account snapshot push — ON/OFF belongs to the login and must
+     * survive logout/login and app kills. */
+    var onProviderToggled: (() -> Unit)? = null
+
+    /** (v2.1.29 multi-API tabs) Fired when a provider load poll
+     * finishes: per-API names are known now, Home tabs must expand
+     * without manual refresh. */
+    var onProviderLoadFinished: (() -> Unit)? = null
+
     fun updateEngine(e: HomeEngine) {
         engine = e
     }
@@ -701,6 +712,8 @@ class ProvidersViewModel(
                 }
                 applyLocalOn(keys, ddOn, ddAutoOff)
                 _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
+                // (v2.1.29) Account remembers this toggle.
+                onProviderToggled?.invoke()
                 loadCatalog()
                 if (nowOn && ddOn) {
                     // (v2.1.28 Fix 1) Poll THIS provider's load state
@@ -769,6 +782,8 @@ class ProvidersViewModel(
                 if (state == "done" || state == "failed" || state == "idle") break
             }
             loadCatalog()
+            // (v2.1.29 multi-API tabs) Home expands collapsed tabs.
+            onProviderLoadFinished?.invoke()
         }
     }
 
