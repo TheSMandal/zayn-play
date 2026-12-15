@@ -264,6 +264,7 @@ fun SmokyBrowseDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(999.dp))
                 // (v2.1.29 C3) Solid #19191D in dark (like Home's dock):
                 // glass over the scrolling poster grid was unreadable.
                 .background(
