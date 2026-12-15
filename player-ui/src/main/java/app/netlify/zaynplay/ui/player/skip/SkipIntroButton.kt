@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -82,13 +82,13 @@ internal fun SkipIntroButton(
                 color = Color.White,
             )
             Icon(
-                imageVector = Icons.Rounded.FastForward,
+                imageVector = Icons.Outlined.FastForward,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(18.dp).padding(start = 4.dp),
             )
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = Icons.Outlined.Close,
                 contentDescription = PlayerStrings.DISMISS,
                 tint = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
