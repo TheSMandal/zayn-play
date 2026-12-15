@@ -31,7 +31,25 @@ class SplashActivity : AppCompatActivity() {
     private val openApp = Runnable {
         if (opened) return@Runnable
         opened = true
+        // (v2.1.29 P9) Fade the splash out over 200 ms instead of
+        // the hard activity cut. The 800 ms timer and tap-skip are
+        // unchanged: a tap calls openAppNow() directly (skip means
+        // skip), only the timer path fades. Programmatic alpha —
+        // a 200 ms window transition would need an anim resource,
+        // and the framework fade is not 200 ms.
+        val root = findViewById<View>(R.id.splash_root)
+        root.animate()
+            .alpha(0f)
+            .setDuration(200)
+            .withEndAction { openAppNow() }
+            .start()
+    }
+
+    private fun openAppNow() {
+        if (isFinishing || isDestroyed) return
         startActivity(Intent(this, MainActivity::class.java))
+        // No window animation on top of the alpha fade above.
+        overridePendingTransition(0, 0)
         finish()
     }
 
@@ -73,7 +91,12 @@ class SplashActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_splash)
         startDotPulse()
-        findViewById<android.view.View>(R.id.splash_root).setOnClickListener { openApp.run() }
+        findViewById<android.view.View>(R.id.splash_root).setOnClickListener {
+            if (opened) return@setOnClickListener
+            opened = true
+            handler.removeCallbacks(openApp)
+            openAppNow()
+        }
         // (v2.1.24 P0-1) The splash is a fixed 3 s wait on every launch
         // and does no warm-up work in that time — the timer is pure tax.
         // 1.5 s still shows the picked splash; MainActivity starts after.
@@ -120,6 +143,7 @@ class SplashActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        findViewById<View>(R.id.splash_root)?.animate()?.cancel()
         dotAnimators.forEach { it.cancel() }
         dotAnimators.clear()
         handler.removeCallbacks(openApp)
