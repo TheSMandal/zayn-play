@@ -5,14 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.Audiotrack
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -62,7 +62,7 @@ import androidx.compose.foundation.shape.CircleShape
 // (v2.1.22) Smoky Noir accent. ZaynPlayerRed keeps its name (it is
 // referenced by the loading indicator + focus ring) but is now the
 // preview's amber accent #fb923c.
-internal val ZaynPlayerRed = Color(0xFFFB923C)
+internal val ZaynPlayerRed = Color(0xFFFFFFFF) // (v2.1.30 B&W) player accent is white
 
 internal data class PlayerTokens(
     val accent: Color,
@@ -81,17 +81,17 @@ internal data class PlayerTokens(
 
 internal val ZaynPlayerTokens = PlayerTokens(
     accent = ZaynPlayerRed,
-    onAccent = Color(0xFF1C0A00),
-    textPrimary = Color(0xFFF5F5F4),
-    textSecondary = Color(0xFFB8B8C4),
-    textMuted = Color(0xFFB8B8C4),
+    onAccent = Color(0xFF000000),
+    textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFFD9D9DE),
+    textMuted = Color(0xFFD9D9DE),
     surfaceElevated = Color.White.copy(alpha = 0.10f),
     surfaceCard = Color.White.copy(alpha = 0.06f),
     surfacePopover = Color.White.copy(alpha = 0.10f),
     borderDefault = Color.White.copy(alpha = 0.14f),
-    danger = Color(0xFFFF8A80),
+    danger = Color(0xFFFFFFFF),
     focusRing = ZaynPlayerRed,
-    background = Color(0xFF0A0A0F),
+    background = Color(0xFF000000),
 )
 
 internal val PlayerRadiusXl = 16.dp
@@ -106,10 +106,10 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = ZaynPlayerRed,
-            onPrimary = Color(0xFF1C0A00),
-            background = Color(0xFF0A0A0F),
+            onPrimary = Color(0xFF000000),
+            background = Color(0xFF000000),
             surface = Color.White.copy(alpha = 0.06f),
-            onSurface = Color(0xFFF5F5F4),
+            onSurface = Color(0xFFFFFFFF),
         ),
         content = content,
     )
@@ -159,7 +159,7 @@ internal fun PlayerBackButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
             contentDescription = contentDescription,
             tint = contentColor,
             modifier = Modifier.size(iconSize),
@@ -171,13 +171,13 @@ internal fun PlayerBackButton(
  *  draws for play/pause/subtitles/audio/source/episodes/aspect. Zayn uses
  *  Material extended icons for the same slots (see PlayerControls.kt). */
 internal object PlayerIcons {
-    val play = androidx.compose.material.icons.Icons.Filled.PlayArrow
-    val pause = androidx.compose.material.icons.Icons.Filled.Pause
-    val subtitles = androidx.compose.material.icons.Icons.Filled.ClosedCaption
-    val audio = androidx.compose.material.icons.Icons.Filled.Audiotrack
-    val source = androidx.compose.material.icons.Icons.Filled.Dns
-    val episodes = androidx.compose.material.icons.Icons.Filled.Movie
-    val aspectRatio = androidx.compose.material.icons.Icons.Filled.AspectRatio
+    val play = androidx.compose.material.icons.Icons.Outlined.PlayArrow
+    val pause = androidx.compose.material.icons.Icons.Outlined.Pause
+    val subtitles = androidx.compose.material.icons.Icons.Outlined.ClosedCaption
+    val audio = androidx.compose.material.icons.Icons.Outlined.Audiotrack
+    val source = androidx.compose.material.icons.Icons.Outlined.Dns
+    val episodes = androidx.compose.material.icons.Icons.Outlined.Movie
+    val aspectRatio = androidx.compose.material.icons.Icons.Outlined.AspectRatio
 }
 
 /**
