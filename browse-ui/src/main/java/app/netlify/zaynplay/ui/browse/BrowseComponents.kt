@@ -461,7 +461,14 @@ fun EpisodeRowView(
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildList {
-                if (ep.description.isNotBlank()) add(ep.description)
+                // (v2.1.29 null-fix) A literal "null" description
+                // (JSON null stringified upstream, or provider data
+                // carrying the word) is absent, never displayed —
+                // owner screenshot 2026-12-16 showed "null" under
+                // every episode title.
+                val desc = ep.description.trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                if (desc != null) add(desc)
                 if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
             }.joinToString(" • ")
             if (sub.isNotBlank()) {
@@ -475,7 +482,9 @@ fun EpisodeRowView(
 fun episodeLabel(ep: EpisodeRow): String {
     val epPart = if (ep.episode != null) "E${ep.episode}" else ""
     val seasonPart = if (ep.season != null) "S${ep.season} " else ""
-    val namePart = ep.name.ifBlank { "" }
+    // (v2.1.29 null-fix) Literal "null" name is absent, not a title.
+    val namePart = ep.name.trim()
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
     val label = (seasonPart + epPart + if (namePart.isNotBlank()) " — $namePart" else "").trim()
     return label.ifBlank { "Episode" }
 }
