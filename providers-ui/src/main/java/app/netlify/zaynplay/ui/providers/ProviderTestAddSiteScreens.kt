@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -84,10 +86,10 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             color = pal.muted, fontSize = 12.sp,
                         )
                     }
-                    val sum = if (ta.running) {
-                        ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
-                    } else {
-                        ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
+                    val sum = when {
+                        ta.running -> ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
+                        ta.cancelled -> ProvidersStrings.testAllCancelled(bn, ta.done, ta.total, ta.pass)
+                        else -> ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
                     }
                     Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -138,14 +140,33 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onClick = { provMenuOpen = true },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text("") }
-                DropdownMenu(expanded = provMenuOpen, onDismissRequest = { provMenuOpen = false }) {
-                    for ((_, name) in providers) {
+                // (v2.1.29 C6) Smoky menu surface + 15sp ink items.
+                DropdownMenu(
+                    expanded = provMenuOpen,
+                    onDismissRequest = { provMenuOpen = false },
+                    containerColor = if (isSystemInDarkTheme()) Color(0xFF19191D) else pal.card,
+                ) {
+                    for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
-                        val label = if (count > 1) "$name ($count)" else name
+                        // (v2.1.29 Bug 15) Duplicate names show their
+                        // repo, and the pick carries repoId+name.
+                        val repoName = state.repos.firstOrNull { it.id == provRepoId }?.name
+                        val label = if (count > 1 && !repoName.isNullOrBlank()) {
+                            "$name ($repoName)"
+                        } else if (count > 1) {
+                            "$name ($count)"
+                        } else {
+                            name
+                        }
                         DropdownMenuItem(
-                            text = { Text(label) },
+                            text = {
+                                Text(
+                                    label, color = pal.text, fontSize = 15.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             onClick = {
-                                vm.setSiteField(prov = name)
+                                vm.setSiteField(prov = name, provRepoId = provRepoId)
                                 provMenuOpen = false
                             },
                         )
@@ -219,10 +240,19 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onClick = { langMenuOpen = true },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text("") }
-                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                DropdownMenu(
+                    expanded = langMenuOpen,
+                    onDismissRequest = { langMenuOpen = false },
+                    containerColor = if (isSystemInDarkTheme()) Color(0xFF19191D) else pal.card,
+                ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
-                            text = { Text(lang) },
+                            text = {
+                                Text(
+                                    lang, color = pal.text, fontSize = 15.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             onClick = {
                                 vm.setSiteField(lang = lang)
                                 langMenuOpen = false
