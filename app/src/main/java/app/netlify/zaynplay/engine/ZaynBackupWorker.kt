@@ -47,7 +47,9 @@ class ZaynBackupWorker(
             Result.success()
         } catch (e: Exception) {
             EngineLogger.log("backup", "auto-backup failed: ${e.message}")
-            Result.retry()
+            // (v2.1.29 E-46) Retry cap: a permanent failure must not
+            // retry forever and block the periodic cadence.
+            if (runAttemptCount >= 3) Result.failure() else Result.retry()
         }
     }
 }
