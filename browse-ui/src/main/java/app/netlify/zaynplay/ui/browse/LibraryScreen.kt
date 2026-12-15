@@ -107,7 +107,7 @@ fun LibraryScreen(
             modifier = Modifier.weight(1f),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = sizes.sidePad, end = sizes.sidePad,
-                top = 8.dp, bottom = 24.dp,
+                top = 8.dp, bottom = 112.dp, // (v2.1.30) clear the floating pill nav
             ),
             horizontalArrangement = Arrangement.spacedBy(11.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -120,7 +120,7 @@ fun LibraryScreen(
                         StatusLine(pal, lib.error)
                         Text(
                             text = BrowseStrings.retry(bn),
-                            color = BrowseAccent,
+                            color = pal.ink,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
