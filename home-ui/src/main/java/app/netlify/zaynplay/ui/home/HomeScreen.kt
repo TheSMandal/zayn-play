@@ -130,66 +130,57 @@ data class HomePalette(
     val seeAll: Color,
     val lineStrong: Color,
     val dotInactive: Color,
+    // (v2.1.30 B&W) Text/icon colour ON the gradient (white pill in
+    // dark -> black; black pill in light -> white).
+    val onGradient: Color,
 )
 
 // (v2.1.22) Dark is now Smoky Noir (see SmokyNoir.kt): glass panels
 // rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
 // is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
 private val DarkPalette = HomePalette(
-    bg = Color.Transparent,
-    panel = Color.White.copy(alpha = 0.06f),
-    panel2 = Color.White.copy(alpha = 0.06f),
-    line = Color.White.copy(alpha = 0.14f),
-    ink = Color(0xFFF5F5F4),
-    ink2 = Color(0xFFB8B8C4),
-    cardBorder = Color.White.copy(alpha = 0.14f),
-    // (v2.1.25 Fix 1) dockBg is SOLID #19191D in dark mode, not the
-    // 6% white glass it was: the glass sat over scrolling posters so
-    // the dock read transparent and Search/Library/Downloads labels
-    // were unreadable. #19191D is the Settings dock's LOOK — 6%
-    // white composited over the mesh base #0a0a0f (R: .06*255+.94*10
-    // ≈ 25, B: .06*255+.94*15 ≈ 29) — made opaque, so the dock keeps
-    // exactly the Settings look over any poster. Size, shape, 1dp
-    // border, padding, active gradient pill, icons, labels unchanged.
-    // dockBg is used ONLY by SmokyHomeDock. Light mode stays solid
-    // white (unchanged); Settings dock untouched.
-    dockBg = Color(0xFF19191D),
-    sheetBg = Color(0xF012121A),
-    gradient1 = Color(0xFFFF2D20),
-    gradient2 = Color(0xFFFF7A18),
-    amber = Color(0xFFFB923C),
-    seeAll = Color(0xFFFB923C),
-    lineStrong = Color.White.copy(alpha = 0.18f),
+    bg = Color(0xFF000000),
+    panel = Color(0xFF161618),
+    panel2 = Color(0xFF222226),
+    line = Color(0xFF2B2B30),
+    ink = Color(0xFFFFFFFF),
+    ink2 = Color(0xFFD9D9DE),
+    cardBorder = Color(0xFF2B2B30),
+    dockBg = Color(0xFF141414),
+    sheetBg = Color(0xF0161618),
+    gradient1 = Color(0xFFFFFFFF),
+    gradient2 = Color(0xFFFFFFFF),
+    amber = Color(0xFFFFFFFF),
+    seeAll = Color(0xFFFFFFFF),
+    lineStrong = Color(0xFF2B2B30),
     dotInactive = Color.White.copy(alpha = 0.35f),
+    onGradient = Color(0xFF000000),
 )
 
 private val LightPalette = HomePalette(
-    bg = Color(0xFFEEF0F3),
-    panel = Color(0xFFFFFFFF),
-    panel2 = Color(0xFFE8EAEF),
-    line = Color(0xFFDDE1E8),
-    ink = Color(0xFF131720),
-    ink2 = Color(0xFF4C5566),
-    cardBorder = Color(0x1428304D),
-    // (v2.1.23) dockBg is solid white in light mode, matching the
-    // Settings light card and the Browse light panel exactly —
-    // dockBg is used ONLY by SmokyHomeDock, so this is a dock-only
-    // change. (Was 0xC8FFFFFF.)
+    bg = Color(0xFFFFFFFF),
+    panel = Color(0xFFF2F2F4),
+    panel2 = Color(0xFFE7E7EA),
+    line = Color(0xFFE3E3E7),
+    ink = Color(0xFF0A0A0B),
+    ink2 = Color(0xFF3D3D44),
+    cardBorder = Color(0xFFE3E3E7),
     dockBg = Color.White,
     sheetBg = Color(0xF2FFFFFF),
-    gradient1 = Color(0xFFE8261C),
-    gradient2 = Color(0xFFFF7A1A),
-    amber = Color(0xFFE8261C),
-    seeAll = Color(0xFFFF5A3C),
-    lineStrong = Color(0xFFDDE1E8),
-    dotInactive = Color(0xFF3A4353),
+    gradient1 = Color(0xFF0A0A0B),
+    gradient2 = Color(0xFF0A0A0B),
+    amber = Color(0xFF000000),
+    seeAll = Color(0xFF000000),
+    lineStrong = Color(0xFFE3E3E7),
+    dotInactive = Color(0xFFBFBFBF),
+    onGradient = Color(0xFFFFFFFF),
 )
 
-private val Accent = Color(0xFFE8261C)
-private val Accent2 = Color(0xFFFF7A1A)
-private val LogoFrom = Color(0xFFFF5147)
-private val LogoTo = Color(0xFFB3000C)
-private val Gold = Color(0xFFFBBF24) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
+private val Accent = Color(0xFFFFFFFF) // (v2.1.30 B&W) white badge/check over posters
+private val Accent2 = Color(0xFFD9D9D9)
+private val LogoFrom = Color(0xFF404040) // (v2.1.30 B&W) provider tile grey
+private val LogoTo = Color(0xFF161618)
+private val Gold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
 
 private fun mmss(totalSec: Int): String {
     // (v2.1.29 Bug 38) Past one hour: h:mm:ss, never "90:00".
@@ -287,20 +278,18 @@ fun HomeScreen(viewModel: HomeViewModel) {
             .background(pal.bg),
     ) {
         if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
-        // (v2.1.30) Dock uniformity (owner, 2026-12-16): Home now uses
-        // the SAME structure as Settings/Browse — content in a
-        // weight(1f) area ABOVE the dock, dock in flow over the mesh
-        // (the "double-layer covering" he saw on Settings). Before,
-        // the LazyColumn filled the whole screen and the dock floated
-        // over scrolling posters with nothing under/behind it.
-        Column(modifier = Modifier.fillMaxSize()) {
+        // (v2.1.30) Reference floating pill nav (owner, 2026-12-16,
+        // supersedes the Column-flow double-layer structure): the
+        // feed fills the WHOLE screen and scrolls behind/under the
+        // floating glass pill to the bottom edge — no black band.
+        // Bottom content padding lets the last rail scroll clear of
+        // the pill.
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .nestedScroll(ptrConnection),
-            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 8.dp),
+            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 112.dp),
         ) {
             if (isTv) {
                 item { TvNav(pal, state, viewModel) }
@@ -420,8 +409,9 @@ fun HomeScreen(viewModel: HomeViewModel) {
         }
 
         if (!isTv) {
-            SmokyHomeDock(pal, viewModel)
-        }
+            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                SmokyHomeDock(pal, viewModel)
+            }
         }
 
         // Pull-to-refresh indicator (JS .ptr-ind: glass ring + "Refreshing…").
@@ -472,19 +462,19 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
     ) {
         Text(
             text = if (version.isBlank()) "New update available" else "New update available — v$version",
-            color = Color.White,
+            color = pal.onGradient,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = "Update",
-            color = Color.White,
+            color = pal.onGradient,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0x33000000))
+                .background(pal.onGradient.copy(alpha = 0.12f))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
@@ -501,18 +491,15 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.30) The app's actual main icon (Logo #1 "Crimson
-            // Play", ic_logo_mark — same artwork as the launcher icon
-            // and the login/splash logo), per owner 2026-12-16. Was a
-            // simplified gradient box with a text "Z". The vector's
-            // tile sits inset 4/64 in its canvas, so scale 64/56 makes
-            // the tile exactly the old 40dp box, same size/position.
+            // (v2.1.30) L6 "Spotlight Stage" logo mark (ic_logo_mark —
+            // same artwork as the launcher icon and login/splash logo),
+            // owner pick 2026-12-16. Mark is wider than tall; Fit
+            // centres it in the same 40dp box, same size/position.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
-                    .size(40.dp)
-                    .graphicsLayer(scaleX = 64f / 56f, scaleY = 64f / 56f),
+                    .size(40.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -523,7 +510,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             )
             Text(
                 text = "PLAY",
-                color = Color(0xFFFF5347),
+                color = pal.ink2,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Black,
             )
@@ -547,7 +534,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(Color(0xFFFF8A3D), Color(0xFFE8261C))))
+            .background(Brush.linearGradient(listOf(Color(0xFF404040), Color(0xFF161618))))
             .clickable { viewModel.openProfile() },
         contentAlignment = Alignment.Center,
     ) {
@@ -579,8 +566,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
             contentDescription = "Zayn Play logo",
             modifier = Modifier
-                .size(38.dp)
-                .graphicsLayer(scaleX = 64f / 56f, scaleY = 64f / 56f),
+                .size(38.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
@@ -589,7 +575,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             val on = route == "home"
             Text(
                 text = label,
-                color = if (on) Color.White else pal.ink2,
+                color = if (on) pal.onGradient else pal.ink2,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -647,12 +633,12 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 var focused by remember { mutableStateOf(false) }
                 // (v2.1.29 P6) Tab colours animate 150 ms on switch.
                 val tabTextColor by animateColorAsState(
-                    targetValue = if (selected) Color.White else pal.ink2,
+                    targetValue = if (selected) pal.onGradient else pal.ink2,
                     animationSpec = tween(150),
                     label = "tabText",
                 )
                 val tabDotColor by animateColorAsState(
-                    targetValue = if (selected) Color.White else Accent,
+                    targetValue = if (selected) pal.onGradient else pal.ink2,
                     animationSpec = tween(150),
                     label = "tabDot",
                 )
@@ -692,7 +678,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     )
                     if (provider.healthBad) {
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(text = "⚠", color = if (selected) Color.White else Gold, fontSize = 12.sp)
+                        Text(text = "⚠", color = if (selected) pal.onGradient else pal.ink2, fontSize = 12.sp)
                     }
                 }
             }
@@ -761,8 +747,8 @@ private fun Hero(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.34f to Color(0x0F06080C),
-                            0.82f to Color(0xE006080C),
+                            0.34f to Color(0x0F000000),
+                            0.82f to Color(0xE0000000),
                         ),
                     ),
             )
@@ -775,7 +761,7 @@ private fun Hero(
                 if (tagH.isNotBlank()) {
                     Text(
                         text = tagH,
-                        color = Color.White,
+                        color = Color.Black,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 1.sp,
@@ -824,7 +810,7 @@ private fun Hero(
                     ) {
                         Text(
                             text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
-                            color = Color.White,
+                            color = pal.onGradient,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -846,7 +832,7 @@ private fun Hero(
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(text = if (added) "✓" else "+", color = if (added) Color.Black else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1141,10 +1127,10 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
             modifier = Modifier
                 .size(64.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0x1FEF5350)), // (v2.1.25 full-app audit) Smoky danger red; was pink #E8365D.
+                .background(pal.panel2),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "!", color = Color(0xFFEF5350), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(text = "!", color = pal.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(text = "No provider selected", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -1163,7 +1149,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
                 .clickable { viewModel.openProviders() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
-            Text(text = "Open Provider", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Open Provider", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         // (v2.1.25 Fix 2) Visible retry for a failed provider load:
         // the old empty state offered only "Open Provider", so a
@@ -1212,7 +1198,7 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            Text(text = "Try Again", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Try Again", color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1234,7 +1220,7 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
-            Text(text = "Try Again", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Try Again", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1398,10 +1384,10 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             Text(text = provider.parent, color = pal.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (provider.healthBad) {
-                            Text(text = "⚠ ", color = Gold, fontSize = 14.sp)
+                            Text(text = "⚠ ", color = pal.ink2, fontSize = 14.sp)
                         }
                         if (selected) {
-                            Text(text = "✓", color = Accent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "✓", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         }
                         // Drag handle affordance (long-press anywhere
                         // on the row starts the drag).
