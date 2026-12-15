@@ -85,6 +85,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.plugins.PluginManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -139,12 +140,33 @@ class MainActivity : AppCompatActivity() {
     // engine work.
     private lateinit var engineStore: EngineStore
     private lateinit var zaynEngine: ZaynEngine
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // (v2.1.28 Fix 3) A background engine job must never take the
+    // whole process down: SupervisorJob alone does NOT swallow a
+    // launch exception — it goes to the uncaught handler and the app
+    // exits by itself. This handler logs instead. (The crash file
+    // still records real fatal crashes on other threads.)
+    private val engineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+            EngineLogger.log("engine", "background job threw ${t.javaClass.simpleName}: ${ZaynLogRedactor.redactText(t.message)}")
+            android.util.Log.e("ZaynPlay", "background engine job threw", t)
+        },
+    )
 
     // (v2.1.27 Fix 5) Launch auto-update popup state: shown at most
-    // once per process launch, and at most once per version (the
-    // version is remembered in the "zayn_updater" prefs on dismiss).
+    // once per process launch. (v2.1.28) It is NOT once-per-version-
+    // ever any more: the old "popup_version" pref meant one dismiss
+    // (or one destroy-dismiss) silenced the popup for that version
+    // forever — the owner's "the update popup isn't coming properly".
+    // A newer release now pops once on every launch until installed
+    // (the updNotify toggle still silences it). If the check lands
+    // while Home is not visible (boot login, restored stack, user
+    // already navigated away) the result is kept pending and shown
+    // when Home next becomes visible (showHome), instead of being
+    // dropped for the whole launch.
+    private var updatePopupCheckStarted = false
     private var updatePopupShownThisLaunch = false
+    private var pendingUpdatePopupVersion: String? = null
+    private var pendingUpdatePopupChangelog: String = ""
     private var updatePopupDialog: AlertDialog? = null
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
@@ -432,7 +454,14 @@ class MainActivity : AppCompatActivity() {
             // canonical id. MUST run before the plugin load below — a
             // folder move after plugins load would strand in-memory
             // paths. Guarded to run once ever; a no-op when done.
-            zaynEngine.migrateRepoIdentity()
+            // (v2.1.28 Fix 3) Guarded: an unguarded throw here escaped
+            // the launch and killed the process at startup, and
+            // markReady/pluginsChanged never fired (Home stuck).
+            try {
+                zaynEngine.migrateRepoIdentity()
+            } catch (t: Throwable) {
+                EngineLogger.log("engine", "migrateRepoIdentity threw ${t.javaClass.simpleName}: ${ZaynLogRedactor.redactText(t.message)}")
+            }
             // (v1.0.14 P5-9) Track whether the initial plugin load threw:
             // before this, markReady() + pluginsChanged{ready:true} fired
             // unconditionally after swallowed exceptions, so the page
@@ -441,9 +470,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
                 PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(this@MainActivity, false)
-            } catch (e: Exception) {
-                pluginLoadError = "${e.javaClass.simpleName}: ${e.message}"
-                EngineLogger.log("engine", "initial plugin load threw ${ZaynLogRedactor.redactText(e.message)}")
+            } catch (t: Throwable) {
+                // (v2.1.28 Fix 3) Throwable: a broken .cs3 throws
+                // Errors (NoClassDefFoundError etc.), not Exceptions —
+                // the old catch let one bad plugin crash every launch.
+                pluginLoadError = "${t.javaClass.simpleName}: ${t.message}"
+                EngineLogger.log("engine", "initial plugin load threw ${ZaynLogRedactor.redactText(t.message)}")
             }
             // (v0.2.1-g) APIHolder.initAll() was never called: apply
             // MainAPI.init() / clone-site overrides to every loaded API.
@@ -451,9 +483,9 @@ class MainActivity : AppCompatActivity() {
             // load path end-to-end.)
             try {
                 com.lagradost.cloudstream3.APIHolder.initAll()
-            } catch (e: Exception) {
-                if (pluginLoadError == null) pluginLoadError = "${e.javaClass.simpleName}: ${e.message}"
-                EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(e.message)}")
+            } catch (t: Throwable) {
+                if (pluginLoadError == null) pluginLoadError = "${t.javaClass.simpleName}: ${t.message}"
+                EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(t.message)}")
             }
             if (pluginLoadError != null) {
                 pushEngineEvent("pluginsChanged", JSONObject().put("ready", false).put("error", pluginLoadError))
@@ -848,8 +880,7 @@ class MainActivity : AppCompatActivity() {
         playerPipManager?.unregister()
         stopSystemVolumeObserver()
         // (v2.1.27 Fix 5) Dismiss the auto-update popup so its window
-        // cannot leak across destroy (its OnDismissListener marks the
-        // version shown — the user already saw it).
+        // cannot leak across destroy.
         updatePopupDialog?.dismiss()
         updatePopupDialog = null
         // Stop the IO scope (in-flight engine calls cancel with it).
@@ -1062,6 +1093,9 @@ class MainActivity : AppCompatActivity() {
         showOnly(composeHomeView)
         readSavedProvider(allowOverride = true)
         homeViewModel?.onReturnedToHome()
+        // (v2.1.28) A launch update popup that landed while Home was
+        // hidden shows now, on this Home entry (once per launch).
+        tryShowPendingUpdatePopup()
     }
 
     /**
@@ -1774,22 +1808,30 @@ class MainActivity : AppCompatActivity() {
      * The popup is a classic AppCompat AlertDialog (NOT Compose — the
      * Compose compiler is deliberately off :app) with a custom view in
      * the Smoky red-orange gradient. It shows ONLY the real release
-     * notes (ZaynUpdater.cleanChangelog); a blank changelog or a failed
-     * check shows nothing — never placeholder text. Once per version,
-     * remembered in the same "zayn_updater" prefs as the notification.
+     * notes (ZaynUpdater.cleanChangelog); a failed check shows
+     * nothing — never placeholder text. (v2.1.28) Once per launch
+     * while a newer release exists (no once-per-version-ever pref —
+     * that silenced the popup after a single dismiss, the owner's
+     * complaint), a blank changelog still pops (title + version +
+     * buttons, no "What's new" section), and a result that lands
+     * while Home is hidden stays pending for the next Home entry
+     * instead of being dropped. The whole check — toggle read and
+     * network — runs on engineScope (IO); nothing here waits on the
+     * UI path, so tab opening is never slowed by it.
      */
     private fun maybeShowUpdatePopup() {
-        if (updatePopupShownThisLaunch) return
-        updatePopupShownThisLaunch = true
-        // (v2.1.27 Fix 6) The "Update notifications" toggle
-        // (Settings → Backup & Restore): off means no auto popup.
-        // The system notification reads the same setting
-        // (ZaynUpdater.notifyUpdateFound). A manual check
-        // (Settings → Update) still works, and the Home banner
-        // still shows. Default ON, so the popup still appears
-        // unless the user turns the toggle off.
-        if (!updateNotificationsEnabled()) return
+        if (updatePopupCheckStarted) return
+        updatePopupCheckStarted = true
         engineScope.launch {
+            // (v2.1.27 Fix 6) The "Update notifications" toggle
+            // (Settings → Backup & Restore): off means no auto popup.
+            // The system notification reads the same setting
+            // (ZaynUpdater.notifyUpdateFound). A manual check
+            // (Settings → Update) still works, and the Home banner
+            // still shows. Default ON, so the popup still appears
+            // unless the user turns the toggle off. (v2.1.28) Read
+            // here on IO, not on the UI thread in onCreate.
+            if (!updateNotificationsEnabled()) return@launch
             val data = runCatching {
                 val reply = zaynEngine.call("appUpdateCheck", JSONObject().put("manual", false), null)
                 if (!reply.optBoolean("ok", false)) null else reply.optJSONObject("data")
@@ -1797,26 +1839,41 @@ class MainActivity : AppCompatActivity() {
             if (!data.optBoolean("updateAvailable", false)) return@launch
             val version = data.optString("version", data.optString("latestVersion", "")).trim()
             if (version.isBlank()) return@launch
-            val prefs = getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
-            if (prefs.getString("popup_version", "") == version) return@launch
             val changelog = ZaynUpdater.cleanChangelog(data.optString("changelog", ""))
-            if (changelog.isBlank()) return@launch
-            runOnUiThread { showUpdatePopup(version, changelog) }
+            runOnUiThread {
+                pendingUpdatePopupVersion = version
+                pendingUpdatePopupChangelog = changelog
+                tryShowPendingUpdatePopup()
+            }
+        }
+    }
+
+    /** (v2.1.28) Show the pending launch popup when Home is visible;
+     * called when the check lands and again from showHome(), so a
+     * check that finished over boot login / another tab still pops
+     * on the next Home entry — once per launch. */
+    private fun tryShowPendingUpdatePopup() {
+        if (updatePopupShownThisLaunch) return
+        val version = pendingUpdatePopupVersion ?: return
+        if (showUpdatePopup(version, pendingUpdatePopupChangelog)) {
+            updatePopupShownThisLaunch = true
+            pendingUpdatePopupVersion = null
+            pendingUpdatePopupChangelog = ""
         }
     }
 
     /** (v2.1.27 Fix 5) The auto popup itself. Shown only on the Home
-     * screen (never over boot login, Settings, or the player); if Home
-     * is not visible when the check lands, nothing is marked shown, so
-     * a later launch still pops it. Dismissing marks the version shown
-     * — the Home banner stays as the persistent reminder. "View update"
-     * opens the Update screen (same destination as Settings → Update),
-     * which owns the download/install flow — the popup itself never
-     * downloads or installs. */
-    private fun showUpdatePopup(version: String, changelog: String) {
-        if (isFinishing || isDestroyed) return
-        if (updatePopupDialog?.isShowing == true) return
-        if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return
+     * screen (never over boot login, Settings, or the player);
+     * (v2.1.28) returns false when it could not show, so the caller
+     * keeps it pending for the next Home entry this launch instead
+     * of dropping it. "View update" opens the Update screen (same
+     * destination as Settings → Update), which owns the
+     * download/install flow — the popup itself never downloads or
+     * installs. */
+    private fun showUpdatePopup(version: String, changelog: String): Boolean {
+        if (isFinishing || isDestroyed) return false
+        if (updatePopupDialog?.isShowing == true) return false
+        if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return false
         // Popup language follows the update notification
         // (ZaynUpdater.notifyUpdateFound): Bengali when the app
         // language is Bengali, English otherwise — never invent a
@@ -1855,6 +1912,11 @@ class MainActivity : AppCompatActivity() {
         content.addView(pill, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dip(12) })
+        // (v2.1.28) A release with blank notes still pops — title,
+        // version pill and buttons only; the "What's new" section is
+        // added below only when there are real notes to show. The old
+        // blank-changelog early return silently killed the popup.
+        if (changelog.isNotBlank()) {
         val whatsNewView = TextView(this).apply {
             text = if (isBn) "নতুন যা আছে" else "What's new"
             setTextColor(textSecondary)
@@ -1882,6 +1944,7 @@ class MainActivity : AppCompatActivity() {
                 scroll.layoutParams = scroll.layoutParams.apply { height = maxNotesHeight }
             }
         }
+        }
         val dialog = AlertDialog.Builder(this)
             .setView(content)
             .setPositiveButton(if (isBn) "আপডেট দেখুন" else "View update") { _, _ ->
@@ -1889,13 +1952,13 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(if (isBn) "পরে" else "Later", null)
             .create()
-        dialog.setOnDismissListener {
-            updatePopupDialog = null
-            getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
-                .edit().putString("popup_version", version).apply()
-        }
+        // (v2.1.28) No dismiss pref: dismissing silences the popup
+        // only for this launch (updatePopupShownThisLaunch); the
+        // next launch pops again while the update is uninstalled.
+        dialog.setOnDismissListener { updatePopupDialog = null }
         updatePopupDialog = dialog
         dialog.show()
+        return true
     }
 
     /** (v2.1.27 Fix 6) Read the `updNotify` setting the way the
@@ -1968,8 +2031,22 @@ class MainActivity : AppCompatActivity() {
      * nothing). */
     private fun downscaleProfilePhoto(uri: android.net.Uri): String? {
         return try {
-            val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return null
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            // (v2.1.28 Fix 3) Bounds first, then a sampled decode: the
+            // old shape read the whole file and decoded the FULL
+            // bitmap (a 50 MP photo = ~200 MB) before scaling — an
+            // OutOfMemoryError there is an Error, escaped the
+            // Exception catch, and crashed the app on photo pick.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+            } ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = contentResolver.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
             val scale = 256f / maxOf(bmp.width, bmp.height).toFloat()
             val w = maxOf(1, (bmp.width * scale).toInt())
             val h = maxOf(1, (bmp.height * scale).toInt())
@@ -1981,7 +2058,7 @@ class MainActivity : AppCompatActivity() {
                 if (dataUrl.length <= 200_000) return dataUrl
             }
             null
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             null
         }
     }
