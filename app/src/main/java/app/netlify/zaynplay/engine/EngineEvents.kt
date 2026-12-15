@@ -6,10 +6,15 @@ package app.netlify.zaynplay.engine
  * no LiveData, no Compose, no lifecycle dependency.
  */
 class EngineEvent<T> {
-    private val listeners = mutableListOf<(T) -> Unit>()
+    // (v2.1.29 E-03) CopyOnWrite: register/unregister vs invoke race-free.
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(T) -> Unit>()
 
     operator fun plusAssign(listener: (T) -> Unit) {
         listeners += listener
+    }
+
+    operator fun minusAssign(listener: (T) -> Unit) {
+        listeners -= listener
     }
 
     operator fun invoke(value: T) {
@@ -28,5 +33,6 @@ object EngineEvents {
     val afterPluginsLoadedEvent = EngineEvent<Boolean>()
 
     /** Last plugin-load failure message, for the bridge to surface. */
+    @Volatile
     var lastError: String? = null
 }
