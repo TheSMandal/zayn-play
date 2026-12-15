@@ -100,6 +100,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * Zayn Play — 100% native UI (Phase 6).
@@ -249,6 +250,13 @@ class MainActivity : AppCompatActivity() {
     private var isPlayerFullscreen = false
     private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
     private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
+
+    /** (v2.1.29 language-leak fix) True only when app language is
+     *  Bengali — toasts must never show Bengali in English mode. */
+    private fun isBengaliUi(): Boolean = try {
+        ZaynPrefsStore.get(this).getWrapper("zayn/settings/appLang")
+            ?.let { JSONObject(it).str("v", "English") } in listOf("Bengali", "বাংলা")
+    } catch (e: Exception) { false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
@@ -844,7 +852,7 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     } else {
                         lastAccountBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
                     }
                     return
                 }
@@ -870,7 +878,7 @@ class MainActivity : AppCompatActivity() {
                         onBackPressedDispatcher.onBackPressed()
                     } else {
                         lastComposeBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
                     }
                     return
                 }
@@ -882,7 +890,7 @@ class MainActivity : AppCompatActivity() {
                     onBackPressedDispatcher.onBackPressed()
                 } else {
                     lastComposeBackPress = now
-                    Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
                 }
             }
         })
@@ -1382,7 +1390,7 @@ class MainActivity : AppCompatActivity() {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
                                 this@MainActivity,
-                                "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে",
+                                if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -1527,11 +1535,11 @@ class MainActivity : AppCompatActivity() {
             out.add(
                 ZaynPlayerLink(
                     index = row.optInt("index", i),
-                    source = row.optString("source", ""),
-                    name = row.optString("name", ""),
-                    url = row.optString("url", ""),
-                    qualityLabel = row.optString("qualityLabel", ""),
-                    type = row.optString("type", ""),
+                    source = row.str("source", ""),
+                    name = row.str("name", ""),
+                    url = row.str("url", ""),
+                    qualityLabel = row.str("qualityLabel", ""),
+                    type = row.str("type", ""),
                 ),
             )
         }
@@ -1539,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playErrorText(reply: JSONObject?): String {
-        return reply?.optString("message", "")?.takeIf { it.isNotBlank() }
+        return reply?.str("message", "")?.takeIf { it.isNotBlank() }
             ?: "Could not start playback"
     }
 
@@ -1689,13 +1697,13 @@ class MainActivity : AppCompatActivity() {
                 if (launched) {
                     Toast.makeText(
                         this@MainActivity,
-                        "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে",
+                        if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}",
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
                     Toast.makeText(
                         this@MainActivity,
-                        reply?.optString("message", "")?.takeIf { it.isNotBlank() }
+                        reply?.str("message", "")?.takeIf { it.isNotBlank() }
                             ?: "Could not open external player",
                         Toast.LENGTH_SHORT,
                     ).show()
@@ -2094,7 +2102,7 @@ class MainActivity : AppCompatActivity() {
                             val data = reply?.optJSONObject("data")
                             if (data?.optBoolean("playing", false) == true) {
                                 val play = CurrentPlay(
-                                    title = data.optString("title", ""),
+                                    title = data.str("title", ""),
                                     url = "",
                                     providerName = "Downloads",
                                     poster = "",
@@ -2107,7 +2115,7 @@ class MainActivity : AppCompatActivity() {
                             } else {
                                 Toast.makeText(
                                     this@MainActivity,
-                                    reply?.optString("message", "")?.takeIf { it.isNotBlank() } ?: "Download not found",
+                                    reply?.str("message", "")?.takeIf { it.isNotBlank() } ?: "Download not found",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -2142,7 +2150,7 @@ class MainActivity : AppCompatActivity() {
                         finish()
                     } else {
                         lastAccountBackPress = now
-                        Toast.makeText(this@MainActivity, "বের হতে আবার Back চাপুন", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -2256,9 +2264,9 @@ class MainActivity : AppCompatActivity() {
                 if (!reply.optBoolean("ok", false)) null else reply.optJSONObject("data")
             }.getOrNull() ?: return@launch
             if (!data.optBoolean("updateAvailable", false)) return@launch
-            val version = data.optString("version", data.optString("latestVersion", "")).trim()
+            val version = data.str("version", data.str("latestVersion", "")).trim()
             if (version.isBlank()) return@launch
-            val changelog = ZaynUpdater.cleanChangelog(data.optString("changelog", ""))
+            val changelog = ZaynUpdater.cleanChangelog(data.str("changelog", ""))
             runOnUiThread {
                 pendingUpdatePopupVersion = version
                 pendingUpdatePopupChangelog = changelog
@@ -2299,7 +2307,7 @@ class MainActivity : AppCompatActivity() {
         // translation for the other 9 languages.
         val isBn = try {
             ZaynPrefsStore.get(this).getWrapper("zayn/settings/appLang")
-                ?.let { JSONObject(it).optString("v", "English") } == "Bengali"
+                ?.let { JSONObject(it).str("v", "English") } == "Bengali"
         } catch (e: Exception) { false }
         val density = resources.displayMetrics.density
         fun dip(v: Int) = (v * density).toInt()
@@ -2613,7 +2621,7 @@ class MainActivity : AppCompatActivity() {
             val remap = engineStore.settingsSnapshot().optJSONObject("repoIdRemap")
             val repoId = key.substringBefore("|")
             if (remap != null && remap.has(repoId)) {
-                remap.optString(repoId) + "|" + key.substringAfter("|", "")
+                remap.str(repoId) + "|" + key.substringAfter("|", "")
             } else {
                 key
             }
@@ -2659,9 +2667,9 @@ class MainActivity : AppCompatActivity() {
                     ?.let { JSONObject(it.toString()) } ?: JSONObject()
                 val k = "$provider|$url"
                 val prev = m.optJSONObject(k) ?: JSONObject()
-                val t = title.ifBlank { prev.optString("t", "") }
-                val s = syn.ifBlank { prev.optString("s", "") }
-                val ty = type.ifBlank { prev.optString("ty", "") }
+                val t = title.ifBlank { prev.str("t", "") }
+                val s = syn.ifBlank { prev.str("s", "") }
+                val ty = type.ifBlank { prev.str("ty", "") }
                 if (t.isBlank() && s.isBlank() && ty.isBlank()) return
                 m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", System.currentTimeMillis()))
                 val keys = m.keys().asSequence().toList()
@@ -2689,7 +2697,7 @@ class MainActivity : AppCompatActivity() {
         // (this runs before EngineStore exists in onCreate).
         val layout = try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/layout")
-            if (raw != null) JSONObject(raw).optString("v", "auto") else "auto"
+            if (raw != null) JSONObject(raw).str("v", "auto") else "auto"
         } catch (e: Exception) {
             "auto"
         }
