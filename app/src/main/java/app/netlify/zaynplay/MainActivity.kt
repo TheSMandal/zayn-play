@@ -620,6 +620,11 @@ class MainActivity : AppCompatActivity() {
             // missing key falls back to the first provider in Home.
             engineStore.setSetting("savedProvider", key)
         }
+        // (v2.1.30 provider reorder) A drag reorder in the Select
+        // Provider sheet schedules the same debounced account
+        // snapshot push as a provider toggle, so his arrangement
+        // survives reinstall + login.
+        hvm.onProviderReordered = { accountViewModel?.scheduleCloudBackup() }
         composeHomeView = findViewById(R.id.compose_home)
         hvm.onNavigate = ::onComposeNavigate
         hvm.updateEngine(zaynEngine)
@@ -2722,7 +2727,7 @@ class MainActivity : AppCompatActivity() {
      * (Phase 6) Healed-titles bridge (was WebView localStorage
      * `zayn-healed-titles` in WebView localStorage). The
      * store is the EngineStore `healedTitles` setting now — same shape
-     * (key `prov|url`, max 500, oldest evicted by `at`), same merge rule
+     * (key `prov|url`, max 2000, oldest evicted by `at`), same merge rule
      * (never a blank heal over a real value). No schema change beyond
      * the new setting key.
      */
@@ -2759,9 +2764,12 @@ class MainActivity : AppCompatActivity() {
                 if (t.isBlank() && s.isBlank() && ty.isBlank()) return
                 m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", System.currentTimeMillis()))
                 val keys = m.keys().asSequence().toList()
-                if (keys.size > 500) {
+                // (v2.1.30) 2000, matching the ViewModels: whole-feed
+                // enrichment heals 100+ cards per provider and 500
+                // evicted heals back to "Untitled" on the next visit.
+                if (keys.size > 2000) {
                     val sorted = keys.sortedBy { m.optJSONObject(it)?.optLong("at", 0L) ?: 0L }
-                    for (i in 0 until keys.size - 500) m.remove(sorted[i])
+                    for (i in 0 until keys.size - 2000) m.remove(sorted[i])
                 }
                 engineStore.setSetting("healedTitles", m)
             } catch (e: Exception) {
