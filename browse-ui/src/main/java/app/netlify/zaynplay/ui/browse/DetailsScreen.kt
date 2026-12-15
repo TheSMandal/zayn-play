@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -107,7 +108,6 @@ fun DetailsScreen(
     val details = state.details ?: return
     val item = details.item
     val provider = viewModel.selectedProvider()
-    val resumeSec = viewModel.resumeSecFor(item, "")
     val isPtw = viewModel.isPlanToWatch(item)
     var synExpanded by remember(details.item.id) { mutableStateOf(false) }
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
@@ -115,7 +115,11 @@ fun DetailsScreen(
     val showEpisodes = item.type == "series" &&
         (hasRealEpisodes(details.episodes, item.title) || details.episodes.isEmpty())
     val visibleEpisodes = viewModel.episodesForSeason(details)
-    val firstEp = visibleEpisodes.firstOrNull()
+    // (v2.1.29 Bug 12) Label = the episode Play actually plays
+    // (resume episode, else visible-season first) + its resume time.
+    val playTarget = viewModel.playTargetEpisode(details)?.first
+    val playEpKey = if (playTarget?.episode != null) "E${playTarget.episode}" else ""
+    val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(pal.bg),
@@ -133,6 +137,7 @@ fun DetailsScreen(
                     url = item.poster,
                     contentDescription = item.title.ifBlank { "Poster" },
                     modifier = Modifier.fillMaxSize(),
+                    targetMaxPx = 1200,
                 )
                 // Fade: bottom 110px -> rgba(10,10,15,.94) (dark) or
                 // the light bg at .94 (light).
@@ -222,6 +227,8 @@ fun DetailsScreen(
                     fontSize = 27.sp,
                     fontWeight = FontWeight.Black,
                     lineHeight = 31.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 12.dp),
                 )
                 // Meta (`.dmeta`): gap 14, margin-top 10, muted 14px;
@@ -261,13 +268,17 @@ fun DetailsScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(9.dp))
-                    Text(text = item.providerName, color = pal.ink2, fontSize = 13.5.sp)
+                    Text(
+                        text = item.providerName, color = pal.ink2, fontSize = 13.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (item.mainUrl.isNotBlank()) {
                         Text(text = "  •  ${item.mainUrl}", color = pal.ink2, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (provider?.healthBad == true) {
-                    Text(text = BrowseStrings.PROVIDER_PROBLEM, color = BrowseAccent, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = BrowseAccent, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 }
                 // Genre chips ABOVE Play (`.dchips`: gap 8, margin-top 14).
                 if (details.genres.isNotEmpty()) {
@@ -276,7 +287,7 @@ fun DetailsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 14.dp),
                     ) {
-                        for (g in details.genres) GenreChip(pal, g)
+                        for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
                     }
                 }
                 // Play (`.dplay`): margin-top 16, full width, padding 15,
@@ -294,10 +305,10 @@ fun DetailsScreen(
                     Text(
                         text = when {
                             resumeSec > 0 -> "Resume • ${formatMmss(resumeSec)}"
-                            item.type == "series" && firstEp != null -> {
+                            item.type == "series" && playTarget != null -> {
                                 val se = listOfNotNull(
-                                    firstEp.season?.let { "S$it" },
-                                    firstEp.episode?.let { "E$it" },
+                                    playTarget.season?.let { "S$it" },
+                                    playTarget.episode?.let { "E$it" },
                                 ).joinToString(" ")
                                 if (se.isNotBlank()) "▶ Play • $se" else "▶ Play"
                             }
@@ -356,11 +367,40 @@ fun DetailsScreen(
                         }
                     }
                 }
+                // (v2.1.29 Bug 21) Fetch failure: honest error + retry,
+                // never a fake "No description".
+                if (details.error != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 16.dp),
+                    ) {
+                        Text(
+                            text = details.error,
+                            color = pal.ink2, fontSize = 14.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = BrowseStrings.retry(viewModel.isBengali()),
+                            color = BrowseAccent, fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { viewModel.retryDetails() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 // Synopsis (`.ddesc`): margin-top 16, #d6d6e2 (dark) /
                 // ink (light), 14px, line-height 1.6 (22.4px).
-                val syn = details.syn.ifBlank { if (details.loading) BrowseStrings.LOADING_DESC else BrowseStrings.NO_DESC }
+                val syn = details.syn.ifBlank {
+                    when {
+                        details.loading -> BrowseStrings.LOADING_DESC
+                        details.error != null -> ""
+                        else -> BrowseStrings.NO_DESC
+                    }
+                }
                 val shownSyn = if (!synExpanded && syn.length > 220) syn.take(220) + "…" else syn
-                Text(
+                if (shownSyn.isNotBlank()) Text(
                     text = shownSyn,
                     color = if (dark) tokens!!.desc else pal.ink,
                     fontSize = 14.sp, lineHeight = 22.4.sp,
@@ -398,10 +438,10 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
-                    items(details.cast, key = { it.name }) { member -> CastFigure(pal, member) }
+                    itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }) { _, member -> CastFigure(pal, member) }
                 }
             }
-        } else if (!details.loading) {
+        } else if (!details.loading && details.error == null) {
             item {
                 Text(
                     text = BrowseStrings.NO_CAST,
@@ -425,7 +465,7 @@ fun DetailsScreen(
                     SeasonPicker(pal, details, viewModel)
                 }
             }
-            if (details.episodes.isEmpty() && !details.loading) {
+            if (details.episodes.isEmpty() && !details.loading && details.error == null) {
                 item {
                     Text(
                         text = BrowseStrings.NO_EPISODES,
@@ -435,7 +475,13 @@ fun DetailsScreen(
                     )
                 }
             } else {
-                items(visibleEpisodes, key = { (it.season?.toString() ?: "x") + "-" + (it.episode?.toString() ?: it.name) + "-" + it.data }) { ep ->
+                itemsIndexed(
+                    visibleEpisodes,
+                    key = { index, ep ->
+                        index.toString() + "-" + (ep.season?.toString() ?: "x") + "-" +
+                            (ep.episode?.toString() ?: ep.name) + "-" + ep.data
+                    },
+                ) { _, ep ->
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -493,10 +539,7 @@ fun DetailsScreen(
             onPlayFromBeginning = null,
             onMarkWatched = {
                 lpItem = null
-                val entry = state.library.entries.firstOrNull {
-                    it.url == rec.url && it.providerName == rec.providerName
-                }
-                if (entry != null) viewModel.markWatched(entry)
+                viewModel.markWatchedItem(rec)
             },
             onLibraryToggle = {
                 lpItem = null
