@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -392,9 +393,12 @@ fun BrowseDock(
     )
 }
 
-/** Genre chip — display-only, never tappable (audit §4.4). */
+/** Genre chip. (v2.1.29 Bug 39) Tappable when [onClick] is given
+ * (Details wires it to a global genre search) — it looked tappable
+ * but did nothing. C5 chip spec: radius 999, pad 15/9, 13.5sp
+ * SemiBold, muted text. */
 @Composable
-fun GenreChip(pal: BrowsePalette, text: String) {
+fun GenreChip(pal: BrowsePalette, text: String, onClick: (() -> Unit)? = null) {
     // (v2.1.22) Preview `.dchip`: padding 8/15px, radius 999px,
     // border rgba(255,255,255,.2), bg rgba(255,255,255,.05),
     // 13.5px weight 600 — in dark mode. Light mode keeps the
@@ -409,12 +413,15 @@ fun GenreChip(pal: BrowsePalette, text: String) {
                 if (dark) Color.White.copy(alpha = 0.20f) else pal.line,
                 RoundedCornerShape(999.dp),
             )
-            .padding(horizontal = 15.dp, vertical = 8.dp),
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
         Text(
-            text = text, color = pal.ink,
-            fontSize = if (dark) 13.5.sp else 12.sp,
-            fontWeight = if (dark) FontWeight.SemiBold else FontWeight.Normal,
+            text = text, color = pal.ink2,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -560,7 +567,14 @@ fun SeasonPicker(
                 .clickable { expanded = true }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        // (v2.1.29 C6) Smoky menu surface + 15sp ink items (was stock
+        // M3 surface/16sp). Light mode keeps the light panel.
+        val darkMenu = isSystemInDarkTheme()
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = if (darkMenu) Color(0xFF19191D) else pal.panel,
+        ) {
             for (opt in options) {
                 val optLabel = when (opt) {
                     "all" -> BrowseStrings.ALL_SEASONS
@@ -572,7 +586,12 @@ fun SeasonPicker(
                     }
                 }
                 DropdownMenuItem(
-                    text = { Text(optLabel) },
+                    text = {
+                        Text(
+                            optLabel, color = pal.ink, fontSize = 15.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     onClick = {
                         viewModel.setDetailsSeason(opt)
                         expanded = false
@@ -682,7 +701,16 @@ fun LongPressMenu(
         var visible by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { visible = true }
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0x8C0A0A0F)),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x8C0A0A0F))
+                // (v2.1.29 Bug 10) Scrim tap dismisses — with
+                // usePlatformDefaultWidth=false there is no "outside"
+                // for the Dialog to catch, so the scrim itself must.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onDismiss() },
             contentAlignment = Alignment.BottomCenter,
         ) {
             AnimatedVisibility(
@@ -695,6 +723,12 @@ fun LongPressMenu(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        // Consume taps on the sheet so they do not
+                        // dismiss via the scrim (rows still click).
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { }
                         .padding(start = 16.dp, end = 16.dp, top = 44.dp, bottom = 22.dp),
                 ) {
                     if (cw != null) {
@@ -969,21 +1003,27 @@ fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: ()
     // gradient #ff2d20 -> #ff7a18 via the palette (was the near-miss
     // #E8261C -> #FF7A1A pair).
     val bg = if (selected) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else null
+    // (v2.1.29 C5) One chip spec app-wide: radius 999, pad 15/9,
+    // 13.5sp SemiBold, inactive muted (was radius 18, pad 14/7, 13sp).
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
+            .widthIn(max = 240.dp)
+            .clip(RoundedCornerShape(999.dp))
             .then(
                 if (bg != null) Modifier.background(bg)
-                else Modifier.background(pal.panel2).border(BorderStroke(1.dp, pal.line), RoundedCornerShape(18.dp)),
+                else Modifier.background(pal.panel2).border(BorderStroke(1.dp, pal.line), RoundedCornerShape(999.dp)),
             )
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else pal.ink,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Color.White else pal.ink2,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
