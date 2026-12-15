@@ -128,6 +128,15 @@ data class SubtitleStyleState(
     val stripSdh: Boolean = false,
     val useForcedSubtitles: Boolean = true,
     val showOnlyPreferredLanguages: Boolean = false,
+    // (v2.1.29) Settings subtitle appearance, seeded by
+    // loadPlayerSettings: subPosV ("top"|"middle"|"bottom"),
+    // subPosH ("left"|"center"|"right"), subStyle
+    // ("outline"|"shadow"|"raised"|"depressed"|"none"). The style
+    // panel has no controls for these three, so resetAppearance
+    // keeps them (Settings stays the source of truth for them).
+    val verticalPosition: String = "bottom",
+    val horizontalPosition: String = "center",
+    val edgeStyle: String = "outline",
 ) {
     companion object {
         val DEFAULT = SubtitleStyleState()
@@ -138,6 +147,9 @@ data class SubtitleStyleState(
         stripSdh = stripSdh,
         useForcedSubtitles = useForcedSubtitles,
         showOnlyPreferredLanguages = showOnlyPreferredLanguages,
+        verticalPosition = verticalPosition,
+        horizontalPosition = horizontalPosition,
+        edgeStyle = edgeStyle,
     )
 }
 
@@ -364,6 +376,10 @@ data class PlayerEpisode(
     val thumbnail: String?,
     val overview: String?,
     val released: String?,
+    // (v2.1.29) Anime dub status ("subbed" | "dubbed" | null) from
+    // the details reply, carried so Next-episode stays within the
+    // same dub instead of jumping to the other dub's list.
+    val dub: String? = null,
 )
 
 /** The stream currently playing, for the Sources panel's "Playing" marker
