@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -101,7 +104,8 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 " API • " + (if (bn) ProvidersStrings.bnNum(onApiTotal) else onApiTotal.toString()) +
                 " " + ProvidersStrings.onCountSuffix(bn)
             val armed = state.confirmDeleteRepoId == repo.id
-            ProvidersCard(pal) {
+            // (v2.1.29 Bug 37) Whole card body opens the repo.
+            ProvidersCard(pal, onClick = { vm.openRepo(repo.id) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val icon = iconUrl96(repo.iconUrl)
                     if (icon != null) {
@@ -220,10 +224,10 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             color = pal.muted, fontSize = 12.sp,
                         )
                     }
-                    val sum = if (ta.running) {
-                        ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
-                    } else {
-                        ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
+                    val sum = when {
+                        ta.running -> ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
+                        ta.cancelled -> ProvidersStrings.testAllCancelled(bn, ta.done, ta.total, ta.pass)
+                        else -> ProvidersStrings.testAllDone(bn, ta.pass, ta.total)
                     }
                     Text(sum, color = pal.text, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -233,8 +237,9 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         val allRows = state.providersByRepo.values.flatten()
         if (allRows.isNotEmpty()) {
             val tot = allRows.size
-            val dl = allRows.count { !it.notLoaded || it.noApi }
-            val off = allRows.count { (!it.notLoaded || it.noApi) && !it.on }
+            // (v2.1.29 Bug 37) Downloaded excludes noApi rows.
+            val dl = allRows.count { !it.notLoaded && !it.noApi }
+            val off = allRows.count { !it.notLoaded && !it.noApi && !it.on }
             val pct = if (tot > 0) dl * 100 / tot else 0
             ProvidersCard(pal) {
                 // (v2.1.26 Fix 3) ProvidersCard is a Box: the four
@@ -281,191 +286,210 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
     val state = vm.uiState.collectAsState().value
     val bn = state.isBengali
     val repo = state.repos.firstOrNull { it.id == repoId }
-    val scroll = rememberScrollState()
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
-        ProvidersHeader(pal, repo?.name ?: ProvidersStrings.titleProviders(bn))
-        if (repo == null) {
-            ProvidersCard(pal) { Text(ProvidersStrings.repoNotFound(bn), color = pal.muted, fontSize = 14.sp) }
-        } else {
-        val rows = state.providersByRepo[repoId] ?: emptyList()
-        val loading = repoId in state.loadingRepoIds
-        if (loading && rows.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = pal.accent)
-            }
-            Text(ProvidersStrings.loadingProviders(bn), color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
-        } else {
-        // Category strip (all + MEDIA_RAW types with counts, HTML:13252-13262).
-        val names = vm.orderedNames(repoId)
-        val catCounts = mutableMapOf<String, Int>()
-        for (row in rows) for (t in row.types) catCounts[t] = (catCounts[t] ?: 0) + 1
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (type in listOf("all") + MEDIA_RAW) {
-                val n = if (type == "all") names.size else (catCounts[type] ?: 0)
-                val on = state.repoTypeFilter == type
-                val label = if (type == "all") ProvidersStrings.all(bn) else type
-                // (v2.1.25 Fix 3 ext) Active chip is the Smoky red-orange
-                // gradient pill (Home ProviderTabs pattern,
-                // HomeScreen.kt:596-615) — a TextButton containerColor
-                // cannot carry a gradient brush. Same strip, same
-                // "label (n)" text, same tap behaviour.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))
-                            else Brush.linearGradient(listOf(pal.card, pal.card)),
-                        )
-                        .border(1.dp, if (on) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
-                        .clickable { vm.setRepoTypeFilter(type) }
-                        .padding(horizontal = 15.dp, vertical = 9.dp),
-                ) {
-                    Text("$label ($n)", fontSize = 13.sp, color = if (on) Color.White else pal.text)
-                }
-            }
+    // (v2.1.29 P3) LazyColumn with keys: a big repo used to compose
+    // hundreds of switch rows in a scrolling Column. Card look and
+    // spacing unchanged (ProvidersCard carries 6dp vertical padding,
+    // so cards sit 12dp apart exactly as before).
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        item(key = "header") {
+            ProvidersHeader(pal, repo?.name ?: ProvidersStrings.titleProviders(bn))
         }
-        // Provider rows, in orderedNames order, filtered by the strip.
-        val shown = names.mapNotNull { name -> rows.firstOrNull { it.name == name } }
-            .filter { row -> state.repoTypeFilter == "all" || state.repoTypeFilter in row.types }
-        for ((index, row) in shown.withIndex()) {
-            val res = state.testResults[row.key]
-            val toggling = row.key in state.togglingKeys
-            val testing = row.key in state.testingKeys
-            ProvidersCard(pal) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Drag handle is ↑/↓ move buttons (see file header note).
+        if (repo == null) {
+            item(key = "notfound") {
+                ProvidersCard(pal) { Text(ProvidersStrings.repoNotFound(bn), color = pal.muted, fontSize = 14.sp) }
+            }
+        } else {
+            val rows = state.providersByRepo[repoId] ?: emptyList()
+            val loading = repoId in state.loadingRepoIds
+            if (loading && rows.isEmpty()) {
+                item(key = "loading") {
                     Column {
-                        TextButton(onClick = { vm.moveProvider(repoId, index, index - 1) }, enabled = index > 0) {
-                            Text("↑", color = pal.muted, fontSize = 14.sp)
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = pal.accent)
                         }
-                        TextButton(onClick = { vm.moveProvider(repoId, index, index + 1) }, enabled = index < shown.size - 1) {
-                            Text("↓", color = pal.muted, fontSize = 14.sp)
-                        }
+                        Text(ProvidersStrings.loadingProviders(bn), color = pal.muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
                     }
-                    val icon = iconUrl96(row.iconUrl)
-                    if (icon != null) {
-                        PosterImage(url = icon, contentDescription = row.name, modifier = Modifier
-                            .width(44.dp).height(44.dp).background(pal.border, RoundedCornerShape(10.dp)))
-                    } else {
-                        ProviderLogoTile(row.name)
-                    }
-                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(row.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                            if (row.autoOff) {
+                }
+            } else {
+                // Category strip (all + MEDIA_RAW types with counts, HTML:13252-13262).
+                val names = vm.orderedNames(repoId)
+                val catCounts = mutableMapOf<String, Int>()
+                for (row in rows) for (t in row.types) catCounts[t] = (catCounts[t] ?: 0) + 1
+                // Provider rows, in orderedNames order, filtered by the strip.
+                val shown = names.mapNotNull { name -> rows.firstOrNull { it.name == name } }
+                    .filter { row -> state.repoTypeFilter == "all" || state.repoTypeFilter in row.types }
+                item(key = "categories") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (type in listOf("all") + MEDIA_RAW) {
+                            val n = if (type == "all") names.size else (catCounts[type] ?: 0)
+                            val on = state.repoTypeFilter == type
+                            val label = if (type == "all") ProvidersStrings.all(bn) else type
+                            // Active chip is the Smoky red-orange gradient
+                            // pill (Home ProviderTabs pattern). (v2.1.29 C5)
+                            // 13.5sp SemiBold, inactive muted, one line.
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))
+                                        else Brush.linearGradient(listOf(pal.card, pal.card)),
+                                    )
+                                    .border(1.dp, if (on) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
+                                    .clickable { vm.setRepoTypeFilter(type) }
+                                    .padding(horizontal = 15.dp, vertical = 9.dp),
+                            ) {
                                 Text(
-                                    ProvidersStrings.autoOff(bn),
-                                    color = Color.White, fontSize = 11.sp,
-                                    modifier = Modifier.padding(start = 6.dp).background(pal.danger, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                    "$label ($n)",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (on) Color.White else pal.muted,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
-                        val meta = row.metaLine()
-                        if (meta.isNotBlank()) Text(meta, color = pal.muted, fontSize = 12.sp)
-                        if (!row.description.isNullOrBlank()) {
-                            Text(row.description, color = pal.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (res != null) {
-                            Text(
-                                testChipsText(res, bn),
-                                color = if (res.passed) pal.success else pal.danger, fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                        // (v2.1.26 Fix 7 UI) Honest load-failure line: the
-                        // engine keeps the row ON after a failed load and
-                        // reports loadState/loadError on the row JSON
-                        // (providerRowJson, ZaynEngine.kt:1812-1813). Shown
-                        // only when a load actually failed; rows without a
-                        // failure render exactly as before. Same 12sp
-                        // sub-line style as the test-result line above,
-                        // in pal.muted; the typed reason suffix (e.g.
-                        // " — provider is down") reuses testReasonText,
-                        // omitted for plain "load_failed"/null where it
-                        // would duplicate the base text.
-                        if (row.loadState == "failed") {
-                            val reason = if (row.loadError == "load_failed" || row.loadError == null) "" else ProvidersStrings.testReasonText(row.loadError)
-                            Text(
-                                "✗ ${ProvidersStrings.loadFailed(bn)}$reason",
-                                color = pal.muted, fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        TextButton(onClick = { vm.testProvider(repoId, row.name) }, enabled = !testing) {
-                            Text(ProvidersStrings.test(bn), color = pal.accentText, fontSize = 13.sp)
-                        }
-                        Switch(
-                            checked = row.on && !row.autoOff,
-                            enabled = !toggling,
-                            onCheckedChange = { vm.toggleProvider(repoId, row.name, it) },
-                            // (v2.1.25 Fix 3 ext) ON state is the Smoky
-                            // active red — see the plugAutoUpd Switch above.
-                            colors = SwitchDefaults.colors(
-                                checkedTrackColor = pal.gradient1,
-                                checkedThumbColor = Color.White,
-                                checkedBorderColor = Color.Transparent,
-                            ),
-                        )
                     }
                 }
-            }
-        }
-        if (shown.isEmpty() && rows.isNotEmpty()) {
-            // (v2.1.27 Fix 6) The filter matched nothing, but the repo
-            // DOES have providers — so this is not noRepos ("no repos
-            // added"), it is an empty category.
-            ProvidersCard(pal) { Text(ProvidersStrings.noProvidersInCategory(bn), color = pal.muted, fontSize = 14.sp) }
-        }
-        // Custom sites for this repo.
-        val sites = state.customSites.filter { it.repoId == repoId }
-        if (sites.isNotEmpty()) {
-            ProvidersCard(pal) {
-                // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — the
-                // per-site Rows must be laid out in a Column, never stacked.
-                Column {
-                    for (site in sites) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-                            ProviderLogoTile(site.name)
+                if (shown.isEmpty() && rows.isNotEmpty()) {
+                    item(key = "empty-category") {
+                        ProvidersCard(pal) { Text(ProvidersStrings.noProvidersInCategory(bn), color = pal.muted, fontSize = 14.sp) }
+                    }
+                }
+                itemsIndexed(shown, key = { _, row -> row.key }) { index, row ->
+                    val res = state.testResults[row.key]
+                    val toggling = row.key in state.togglingKeys
+                    val testing = row.key in state.testingKeys
+                    ProvidersCard(pal) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Drag handle is up/down move buttons (see file
+                            // header). (v2.1.29 Bug 14) Move by NAME to
+                            // the neighbouring visible provider.
+                            Column {
+                                TextButton(
+                                    onClick = { vm.moveProvider(repoId, row.name, shown[index - 1].name) },
+                                    enabled = index > 0,
+                                ) {
+                                    Text("↑", color = pal.muted, fontSize = 14.sp)
+                                }
+                                TextButton(
+                                    onClick = { vm.moveProvider(repoId, row.name, shown[index + 1].name) },
+                                    enabled = index < shown.size - 1,
+                                ) {
+                                    Text("↓", color = pal.muted, fontSize = 14.sp)
+                                }
+                            }
+                            val icon = iconUrl96(row.iconUrl)
+                            if (icon != null) {
+                                PosterImage(url = icon, contentDescription = row.name, modifier = Modifier
+                                    .width(44.dp).height(44.dp).background(pal.border, RoundedCornerShape(10.dp)))
+                            } else {
+                                ProviderLogoTile(row.name)
+                            }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(site.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(site.url, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(row.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    if (row.autoOff) {
+                                        Text(
+                                            ProvidersStrings.autoOff(bn),
+                                            color = Color.White, fontSize = 11.sp,
+                                            modifier = Modifier.padding(start = 6.dp).background(pal.danger, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                val meta = row.metaLine()
+                                if (meta.isNotBlank()) Text(meta, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!row.description.isNullOrBlank()) {
+                                    Text(row.description, color = pal.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (res != null) {
+                                    Text(
+                                        testChipsText(res, bn),
+                                        color = if (res.passed) pal.success else pal.danger, fontSize = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                                if (row.loadState == "failed") {
+                                    val reason = if (row.loadError == "load_failed" || row.loadError == null) "" else ProvidersStrings.testReasonText(row.loadError)
+                                    Text(
+                                        "✗ ${ProvidersStrings.loadFailed(bn)}$reason",
+                                        color = pal.muted, fontSize = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
                             }
-                            TextButton(onClick = { vm.deleteSite(site.name) }) {
-                                Text(ProvidersStrings.removeSite(bn), color = pal.danger, fontSize = 13.sp)
+                            Column(horizontalAlignment = Alignment.End) {
+                                TextButton(onClick = { vm.testProvider(repoId, row.name) }, enabled = !testing) {
+                                    Text(ProvidersStrings.test(bn), color = pal.accentText, fontSize = 13.sp)
+                                }
+                                Switch(
+                                    checked = row.on && !row.autoOff,
+                                    enabled = !toggling,
+                                    onCheckedChange = { vm.toggleProvider(repoId, row.name, it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedTrackColor = pal.gradient1,
+                                        checkedThumbColor = Color.White,
+                                        checkedBorderColor = Color.Transparent,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                // Custom sites for this repo.
+                val sites = state.customSites.filter { it.repoId == repoId }
+                if (sites.isNotEmpty()) {
+                    item(key = "sites") {
+                        ProvidersCard(pal) {
+                            Column {
+                                for (site in sites) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                                        ProviderLogoTile(site.name)
+                                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                            Text(site.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(site.url, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(site.providerName, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        TextButton(onClick = { vm.deleteSite(site) }) {
+                                            Text(ProvidersStrings.removeSite(bn), color = pal.danger, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Bottom buttons: Add site + Delete repo.
+                item(key = "actions") {
+                    ProvidersCard(pal) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { vm.navigateTo(ProvidersDestination.AddSite(repoId)) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                            ) {
+                                Text(ProvidersStrings.addSite(bn), color = Color.White)
+                            }
+                            val armed = state.confirmDeleteRepoId == repoId
+                            Button(
+                                onClick = { vm.deleteRepo(repoId) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = pal.danger),
+                            ) {
+                                Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = Color.White)
                             }
                         }
                     }
                 }
             }
-        }
-        // Bottom buttons: Add site + Delete repo.
-        ProvidersCard(pal) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { vm.navigateTo(ProvidersDestination.AddSite(repoId)) },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
-                ) {
-                    Text(ProvidersStrings.addSite(bn), color = Color.White)
-                }
-                val armed = state.confirmDeleteRepoId == repoId
-                Button(
-                    onClick = { vm.deleteRepo(repoId) },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.danger),
-                ) {
-                    Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = Color.White)
-                }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-        }
         }
     }
 }
