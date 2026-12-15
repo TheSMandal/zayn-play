@@ -33,6 +33,7 @@ internal object PlayerStrings {
     const val SUBTITLES = "Subtitles"
     const val PLAYBACK_ERROR = "Playback error"
     const val GO_BACK = "Go back"
+    const val RETRY = "Retry"
     const val YOURE_WATCHING = "You're watching"
     const val PANEL_SOURCES = "Sources"
     const val PANEL_EPISODES = "Episodes"
@@ -151,6 +152,45 @@ internal object PlayerStrings {
         "Playing via $source in ${seconds}s…"
 
     fun engineSwitchTitle(engineLabel: String): String = "Switch to $engineLabel?"
+
+    /**
+     * (v2.1.29 seek-error) The real reason under the "Playback error"
+     * title, from the engine's error class — never the title repeated.
+     * Bengali when the app language is Bengali; the player is otherwise
+     * English (the other 9 languages have no player tables yet).
+     */
+    fun playbackErrorReason(errorClass: String?, bengali: Boolean): String =
+        if (bengali) {
+            when (errorClass) {
+                "NETWORK", "NETWORK_TIMEOUT", "STALLED" ->
+                    "নেটওয়ার্ক সমস্যার কারণে ভিডিওটি চলতে পারল না। সংযোগ দেখে আবার চেষ্টা করো।"
+                "MANIFEST_AUTH", "LINK_EXPIRED" ->
+                    "এই সার্ভারের লিংকটির মেয়াদ শেষ হয়ে গেছে। আবার চেষ্টা করলে নতুন লিংক আসবে।"
+                "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
+                    "এই সার্ভার থেকে ভিডিওটি পাওয়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
+                "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
+                    "এই ভিডিওর ফরম্যাটটি এই ফোনে চলছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
+                "DRM_ERROR" -> "এই ভিডিওটি DRM-সুরক্ষিত, তাই চালানো যাচ্ছে না।"
+                "MANIFEST_MALFORMED" ->
+                    "এই সার্ভারের স্ট্রিমটি ঠিকমতো পড়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
+                else -> "ভিডিওটি চালানো গেল না। আবার চেষ্টা করে দেখো।"
+            }
+        } else {
+            when (errorClass) {
+                "NETWORK", "NETWORK_TIMEOUT", "STALLED" ->
+                    "The video could not load because of a network problem. Check your connection and retry."
+                "MANIFEST_AUTH", "LINK_EXPIRED" ->
+                    "This server link has expired. Retry to get a fresh link."
+                "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
+                    "This server could not provide the video. Retry to try another server."
+                "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
+                    "This video format cannot play on this phone. Retry to try another server."
+                "DRM_ERROR" -> "This video is DRM-protected and cannot be played."
+                "MANIFEST_MALFORMED" ->
+                    "This server's stream could not be read. Retry to try another server."
+                else -> "The video could not be played. Please retry."
+            }
+        }
 }
 
 /** Subtitle delay label, e.g. "+0.5s" / "-1.5s" (Nuvio SubtitleStylePanel). */
