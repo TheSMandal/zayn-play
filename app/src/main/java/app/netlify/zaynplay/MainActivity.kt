@@ -685,6 +685,16 @@ class MainActivity : AppCompatActivity() {
         avm.onNavigate = ::onComposeAccountNavigate
         avm.updateEngine(zaynEngine)
         avm.formFactor = form
+        // (v2.1.29 account provider state) A landed cloud/file
+        // restore reloads Home providers immediately (the restore
+        // runs after Home painted; without this, restored ON
+        // providers never appeared until Try Again / restart), and
+        // a signed-in cold start with no local ON provider pulls
+        // the account state once.
+        avm.onProvidersRestored = {
+            runOnUiThread { homeViewModel?.onReturnedToHome() }
+        }
+        avm.pullCloudStateOnStart()
         composeAccountView = findViewById(R.id.compose_account)
         val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
             ?.let { AccountDestination.decodeStack(it) }.orEmpty()
@@ -728,6 +738,12 @@ class MainActivity : AppCompatActivity() {
         pvm.onNavigate = ::onComposeProvidersNavigate
         pvm.updateEngine(zaynEngine)
         pvm.formFactor = form
+        // (v2.1.29 account provider state) Every successful toggle
+        // schedules the debounced account snapshot push.
+        pvm.onProviderToggled = { accountViewModel?.scheduleCloudBackup() }
+        pvm.onProviderLoadFinished = {
+            runOnUiThread { homeViewModel?.onReturnedToHome() }
+        }
         composeProvidersView = findViewById(R.id.compose_providers)
         val restoredProvidersStack = savedInstanceState?.getString("composeProvidersStack")
             ?.let { ProvidersDestination.decodeStack(it) }.orEmpty()
