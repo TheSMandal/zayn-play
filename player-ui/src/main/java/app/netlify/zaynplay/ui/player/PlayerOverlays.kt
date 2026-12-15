@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -53,24 +53,24 @@ internal fun GestureFeedbackPill(
     modifier: Modifier = Modifier,
 ) {
     val backgroundColor = if (feedback.isDanger) {
-        Color(0xFF5D1F1F).copy(alpha = 0.88f)
+        Color(0xFF262626).copy(alpha = 0.92f)
     } else {
         Color.Black.copy(alpha = 0.75f)
     }
     val iconBackgroundColor = if (feedback.isDanger) {
-        Color(0xFFFF8A80).copy(alpha = 0.22f)
+        Color(0xFFFFFFFF).copy(alpha = 0.22f)
     } else {
         Color.White.copy(alpha = 0.15f)
     }
     val icon = when (feedback.icon) {
-        GestureFeedbackIcon.Speed -> Icons.Rounded.Speed
-        GestureFeedbackIcon.Brightness -> Icons.Rounded.Brightness6
-        GestureFeedbackIcon.Volume -> Icons.AutoMirrored.Rounded.VolumeUp
-        GestureFeedbackIcon.VolumeMuted -> Icons.AutoMirrored.Rounded.VolumeOff
-        GestureFeedbackIcon.SeekForward -> Icons.Rounded.FastForward
-        GestureFeedbackIcon.SeekBackward -> Icons.Rounded.FastRewind
+        GestureFeedbackIcon.Speed -> Icons.Outlined.Speed
+        GestureFeedbackIcon.Brightness -> Icons.Outlined.Brightness6
+        GestureFeedbackIcon.Volume -> Icons.AutoMirrored.Outlined.VolumeUp
+        GestureFeedbackIcon.VolumeMuted -> Icons.AutoMirrored.Outlined.VolumeOff
+        GestureFeedbackIcon.SeekForward -> Icons.Outlined.FastForward
+        GestureFeedbackIcon.SeekBackward -> Icons.Outlined.FastRewind
     }
-    val iconTint = if (feedback.isDanger) Color(0xFFFFC1C1) else Color.White
+    val iconTint = Color.White
     val messageText = feedback.message.orEmpty()
     val secondaryMessageText = feedback.secondaryMessage
 
@@ -169,7 +169,7 @@ internal fun PauseMetadataOverlay(
                 text = PlayerStrings.YOURE_WATCHING,
                 style = MaterialTheme.typography.bodyLarge,
                 // (v2.1.25 full-app audit) Smoky muted #b8b8c4; was #B8B8B8.
-                color = Color(0xFFB8B8C4),
+                color = Color(0xFFA3A3A3),
             )
             Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 12.dp))
 
@@ -194,7 +194,7 @@ internal fun PauseMetadataOverlay(
                 text = episodeInfo,
                 style = MaterialTheme.typography.bodyLarge,
                 // (v2.1.25 full-app audit) Smoky desc #d6d6e2; was #CCCCCC.
-                color = Color(0xFFD6D6E2),
+                color = Color(0xFFD4D4D4),
                 modifier = Modifier.padding(top = if (compactHeight) 6.dp else 8.dp),
             )
 
@@ -214,7 +214,7 @@ internal fun PauseMetadataOverlay(
                     text = pauseDescription,
                     style = descriptionStyle,
                     // (v2.1.25 full-app audit) Smoky desc #d6d6e2; was #D6D6D6.
-                    color = Color(0xFFD6D6E2),
+                    color = Color(0xFFD4D4D4),
                     softWrap = true,
                     textAlign = TextAlign.Start,
                     maxLines = descriptionMaxLines,
