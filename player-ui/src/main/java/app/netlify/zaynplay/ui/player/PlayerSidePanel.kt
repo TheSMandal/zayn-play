@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -8,8 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -23,15 +26,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
- * (Phase 5B native Player) Side-panel scaffold + shared rows, ported from
+ * (Phase 5B native Player) Panel scaffold + shared rows, ported from
  * Nuvio's PlayerSidePanel.kt. The search field is the shared panel search
  * (Nuvio: SearchFieldWithHint — replaced by a plain Material3 TextField
  * with the same hint behaviour; the panel close "X" is always present).
+ *
+ * (v2.1.29, owner order 2026-12-16) Centered glass card for every
+ * player option panel (audio / quality / subtitles / sources /
+ * episodes / chapters / stream info): anchored CENTER in landscape
+ * and portrait, Smoky Noir glass surface, 20dp corners, hairline
+ * border, soft shadow. Presentation animation lives in
+ * PlayerOverlayScaffold (fade + scale from center).
  */
 @Composable
 internal fun PlayerSidePanel(
@@ -40,20 +51,20 @@ internal fun PlayerSidePanel(
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(vertical = 16.dp)) {
-        val isWide = maxWidth > 500.dp
-        val panelModifier = if (isWide) {
-            Modifier.fillMaxWidth(0.6f).align(Alignment.CenterEnd).padding(end = 16.dp)
-        } else {
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        }
-
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().fillMaxHeight()) {
+        val cardShape = RoundedCornerShape(20.dp)
         Column(
-            modifier = panelModifier
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(16.dp))
-                .background(ZaynPlayerTokens.surfaceElevated)
-                .padding(16.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .widthIn(max = 440.dp)
+                .fillMaxWidth(if (maxWidth > 500.dp) 0.52f else 0.92f)
+                .heightIn(max = maxHeight * 0.88f)
+                .fillMaxHeight(0.88f)
+                .shadow(24.dp, cardShape)
+                .clip(cardShape)
+                .background(Color(0xFF12121A).copy(alpha = 0.94f))
+                .border(1.dp, ZaynPlayerTokens.borderDefault, cardShape)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -89,9 +100,16 @@ internal fun PlayerPanelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) {
+                    ZaynPlayerTokens.accent.copy(alpha = 0.14f)
+                } else {
+                    Color.Transparent
+                },
+            )
             .clickableIncludingFlingStop(onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -100,7 +118,7 @@ internal fun PlayerPanelRow(
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 ),
-                color = Color.White,
+                color = if (selected) ZaynPlayerTokens.accent else Color.White,
             )
             subtitle?.let {
                 Text(
