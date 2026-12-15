@@ -29,6 +29,12 @@ sealed class BrowseNav {
         val resumeSec: Int,
         val episodeData: String? = null,
         val episodeKey: String = "",
+        /** (v2.1.29) Full episode list + index of the played episode,
+         * for the player's episodes panel / next-episode (seam:
+         * MainActivity consumes both). Empty/-1 for movies and for
+         * plays that never opened Details. */
+        val episodes: List<EpisodeRow> = emptyList(),
+        val episodeIndex: Int = -1,
     ) : BrowseNav()
 
     data class PlayCw(val entry: CwEntry) : BrowseNav()
@@ -42,7 +48,7 @@ sealed class BrowseDestination {
     object ProviderSearch : BrowseDestination()
     data class Details(val item: HomeItem) : BrowseDestination()
     data class List(
-        val kind: String, // "trending" | "series" | "movies" | "cw" | numeric section index as string
+        val kind: String, // "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME, never raw index)
         val providerKey: String,
         val sectionIndex: Int = -1,
         val sectionName: String = "",
@@ -157,6 +163,9 @@ data class DetailsData(
     val fingerprint: String,
     /** "all" | season number as string | "other". */
     val seasonSel: String = "all",
+    /** (v2.1.29 Bug 21) Details fetch failure, shown honestly with a
+     * retry — never disguised as "No description/cast/episodes". */
+    val error: String? = null,
 )
 
 /** One library entry (`library` arm reply + attached progress). */
@@ -261,9 +270,10 @@ fun hasRealEpisodes(episodes: List<EpisodeRow>, title: String): Boolean {
 }
 
 fun formatMmss(totalSec: Int): String {
-    val m = totalSec / 60
+    // (v2.1.29 Bug 38) Past one hour: h:mm:ss, never "90:00".
     val s = totalSec % 60
-    return "%d:%02d".format(m, s)
+    if (totalSec >= 3600) return "%d:%02d:%02d".format(totalSec / 3600, totalSec % 3600 / 60, s)
+    return "%d:%02d".format(totalSec / 60, s)
 }
 
 /** "48m left" / "1h 5m left" / "30s left" — the remaining-time pill on the CW long-press card (v2.1.23 Fix 13). */
