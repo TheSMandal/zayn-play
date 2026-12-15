@@ -122,7 +122,7 @@ fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
 )
 
 /** Healed-titles store bridge (Q4 decision (i)): the store lives in the
- * native EngineStore (`healedTitles` setting, key `prov|url`, max 500)
+ * native EngineStore (`healedTitles` setting, key `prov|url`, max 2000)
  * since Phase 6 (was WebView localStorage `zayn-healed-titles`).
  * MainActivity implements this from the settings snapshot. */
 interface HealedTitlesBridge {
