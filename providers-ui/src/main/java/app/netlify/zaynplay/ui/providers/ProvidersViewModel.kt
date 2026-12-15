@@ -1141,6 +1141,10 @@ class ProvidersViewModel(
         while (di < domKeys.size) out.add(domKeys[di++])
         setSetting("providerOrder", out)
         _uiState.update { it.copy(providerOrder = out) }
+        // (v2.1.30 provider reorder) Same debounced account push as
+        // a toggle: an arrangement made here must also survive
+        // reinstall + login, not only a sheet drag.
+        onProviderToggled?.invoke()
     }
 
     fun setRepoTypeFilter(type: String) {
