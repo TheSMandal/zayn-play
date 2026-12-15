@@ -692,7 +692,13 @@ class MainActivity : AppCompatActivity() {
         // a signed-in cold start with no local ON provider pulls
         // the account state once.
         avm.onProvidersRestored = {
-            runOnUiThread { homeViewModel?.onReturnedToHome() }
+            // (v2.1.30 restore consistency) Providers page too: a
+            // restore landing while it is open must repaint ON/OFF
+            // from the merged rows, not the pre-restore catalog.
+            runOnUiThread {
+                homeViewModel?.onReturnedToHome()
+                providersViewModel?.loadCatalog()
+            }
         }
         avm.pullCloudStateOnStart()
         composeAccountView = findViewById(R.id.compose_account)
