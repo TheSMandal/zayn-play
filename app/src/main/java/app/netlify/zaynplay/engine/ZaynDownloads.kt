@@ -88,7 +88,14 @@ class ZaynDownloads(
         private const val ORPHAN_SWEEP_MAX_ENTRIES = 10_000
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // (v2.1.28 Fix 3) Handler: a download job throw must mark the
+    // download failed (its own try/catch), never kill the process.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+                EngineLogger.log("downloads", "download job threw ${t.javaClass.simpleName}: ${t.message}")
+            },
+    )
     private val jobs = ConcurrentHashMap<String, Job>()
 
     /** (v1.0.16 P10-15) In-flight OkHttp calls per download, so a pause /
