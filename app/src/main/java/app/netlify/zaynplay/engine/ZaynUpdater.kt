@@ -322,12 +322,12 @@ class ZaynUpdater(
         for (abi in deviceAbis) {
             for (j in 0 until assets.length()) {
                 val a = assets.optJSONObject(j) ?: continue
-                if (a.optString("name", "").endsWith("-$abi.apk", ignoreCase = true)) return a
+                if (a.str("name", "").endsWith("-$abi.apk", ignoreCase = true)) return a
             }
         }
         for (j in 0 until assets.length()) {
             val a = assets.optJSONObject(j) ?: continue
-            if (a.optString("name", "").endsWith("-universal.apk", ignoreCase = true)) return a
+            if (a.str("name", "").endsWith("-universal.apk", ignoreCase = true)) return a
         }
         return null
     }
@@ -388,7 +388,7 @@ class ZaynUpdater(
                 }
             }
             val result = checkUpdateLocked()
-            if (result.optString("error", "").isBlank()) {
+            if (result.str("error", "").isBlank()) {
                 cachedCheck = JSONObject(result.toString())
                 cachedCheckAtMs = System.currentTimeMillis()
             }
@@ -423,7 +423,7 @@ class ZaynUpdater(
         for (i in 0 until releases.length()) {
             val rel = releases.optJSONObject(i) ?: continue
             if (rel.optBoolean("prerelease", false)) continue
-            val tag = rel.optString("tag_name", "")
+            val tag = rel.str("tag_name", "")
             val m = TAG_REGEX.matchEntire(tag.trim()) ?: continue
             val tuple = Triple(
                 m.groupValues[1].toIntOrNull() ?: 0,
@@ -442,7 +442,7 @@ class ZaynUpdater(
             return JSONObject().put("updateAvailable", false).put("error", "no_usable_asset")
         }
         val remoteName = "${newestTuple.first}.${newestTuple.second}.${newestTuple.third}"
-        val body = newest.optString("body", "")
+        val body = newest.str("body", "")
         val remoteVc = VC_BODY_REGEX.find(body)?.groupValues?.get(1)?.toLongOrNull()
             ?: derivedVersionCode(newestTuple)
         // (v1.0.25 F) apkSha256 is resolved AFTER asset selection
@@ -466,8 +466,8 @@ class ZaynUpdater(
         if (asset == null && assets != null) {
             for (j in 0 until assets.length()) {
                 val a = assets.optJSONObject(j) ?: continue
-                if (a.optString("content_type") == "application/zip" &&
-                    a.optString("name").endsWith(".zip", ignoreCase = true)
+                if (a.str("content_type") == "application/zip" &&
+                    a.str("name").endsWith(".zip", ignoreCase = true)
                 ) {
                     asset = a
                     isZip = true
@@ -477,15 +477,15 @@ class ZaynUpdater(
             if (asset == null) {
                 for (j in 0 until assets.length()) {
                     val a = assets.optJSONObject(j) ?: continue
-                    if (a.optString("content_type") == "application/vnd.android.package-archive" &&
-                        a.optString("name").endsWith(".apk", ignoreCase = true)
+                    if (a.str("content_type") == "application/vnd.android.package-archive" &&
+                        a.str("name").endsWith(".apk", ignoreCase = true)
                     ) {
                         // (v2.1.24 U-M0-D4) Legacy single-APK fallback must
                         // not offer another ABI's split: skip an asset whose
                         // name carries a per-ABI suffix (-<abi>.apk) that is
                         // not this device's ABI. Assets with no ABI suffix
                         // (legacy single APK) and the universal APK still pass.
-                        val token = abiTokenOfAsset(a.optString("name", ""))
+                        val token = abiTokenOfAsset(a.str("name", ""))
                         if (token != null && !Build.SUPPORTED_ABIS.any { it.equals(token, ignoreCase = true) }) continue
                         asset = a
                         isZip = false
@@ -501,8 +501,8 @@ class ZaynUpdater(
                 .put("latestVersionCode", remoteVc)
                 .put("error", "no_usable_asset")
         }
-        val digest = asset.optString("digest", "").removePrefix("sha256:")
-        val chosenAbi = if (!isZip) abiTokenOfAsset(asset.optString("name", "")) else null
+        val digest = asset.str("digest", "").removePrefix("sha256:")
+        val chosenAbi = if (!isZip) abiTokenOfAsset(asset.str("name", "")) else null
         // (v1.0.25 F) APK hash for the CHOSEN file. Per-ABI asset:
         // its `SHA-256 <abi>:` body line, else the asset `digest`
         // (GitHub's own SHA-256 of the uploaded file -- for an APK
@@ -514,9 +514,9 @@ class ZaynUpdater(
         val apkSha256 = when {
             isZip -> APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
             chosenAbi != null -> parsePerAbiSha256(body)[chosenAbi]?.lowercase()
-                ?: asset.optString("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
+                ?: asset.str("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
             else -> APK_SHA_BODY_REGEX.find(body)?.groupValues?.get(1)?.lowercase()
-                ?: asset.optString("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
+                ?: asset.str("digest", "").removePrefix("sha256:").lowercase().takeIf { it.isNotBlank() }
         }
         // (audit W9-U-B) Fail closed: a ZIP release whose body has no
         // `APK SHA-256:` line would otherwise install with NO hash
@@ -542,12 +542,12 @@ class ZaynUpdater(
             out.put("version", remoteName)
             out.put("versionCode", remoteVc)
             out.put("changelog", body)
-            out.put("url", asset.optString("browser_download_url", ""))
+            out.put("url", asset.str("browser_download_url", ""))
             out.put("size", asset.optLong("size", -1))
             if (digest.isNotBlank()) out.put("sha256", digest.lowercase())
             if (apkSha256 != null) out.put("apkSha256", apkSha256)
             out.put("isZip", isZip)
-            out.put("assetName", asset.optString("name", ""))
+            out.put("assetName", asset.str("name", ""))
             notifyUpdateFound(remoteName)
         }
         return out
@@ -593,7 +593,7 @@ class ZaynUpdater(
             // (the app's own forward-fallback rule) -- never invent one.
             val appLangName = try {
                 ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
-                    ?.let { JSONObject(it).optString("v", "English") } ?: "English"
+                    ?.let { JSONObject(it).str("v", "English") } ?: "English"
             } catch (e: Exception) { "English" }
             val isBn = appLangName == "Bengali"
             val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
@@ -635,7 +635,7 @@ class ZaynUpdater(
         return try {
             val raw = ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
             if (raw == langCacheRaw) return langCacheBn
-            val bn = raw?.let { JSONObject(it).optString("v", "English") } == "Bengali"
+            val bn = raw?.let { JSONObject(it).str("v", "English") } == "Bengali"
             langCacheRaw = raw
             langCacheBn = bn
             bn
@@ -868,11 +868,11 @@ class ZaynUpdater(
         if (expSize < 0 || expSha == null || expVc < 0 || expApkSha == null) {
             try {
                 val meta = checkUpdate()
-                if (meta.optString("url", "") == url) {
+                if (meta.str("url", "") == url) {
                     if (expSize < 0) expSize = meta.optLong("size", -1)
-                    if (expSha == null) expSha = meta.optString("sha256", "").ifBlank { null }
+                    if (expSha == null) expSha = meta.str("sha256", "").ifBlank { null }
                     if (expVc < 0) expVc = meta.optLong("versionCode", -1)
-                    if (expApkSha == null) expApkSha = meta.optString("apkSha256", "").ifBlank { null }
+                    if (expApkSha == null) expApkSha = meta.str("apkSha256", "").ifBlank { null }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
