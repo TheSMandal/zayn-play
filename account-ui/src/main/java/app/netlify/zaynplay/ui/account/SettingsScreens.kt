@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 3) Settings hub + sub-pages, Profile, Backup, Restore,
@@ -72,6 +73,18 @@ import org.json.JSONArray
 private val LANGS = listOf(
     "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
     "ગુજરાતી", "اردو", "ಕನ್ನಡ", "ଓଡ଼ିଆ", "മലയാളം",
+)
+
+// (v2.1.29 language-leak fix) Language names DISPLAYED only in the
+// selected UI language (owner rule: only the set language shows).
+// Stored values stay the native names above.
+private val LANGS_EN = listOf(
+    "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
+    "Gujarati", "Urdu", "Kannada", "Odia", "Malayalam",
+)
+private val LANGS_BN = listOf(
+    "ইংরেজি", "বাংলা", "হিন্দি", "মারাঠি", "তেলুগু", "তামিল",
+    "গুজরাটি", "উর্দু", "কন্নড়", "ওড়িয়া", "মালয়ালম",
 )
 
 /**
@@ -133,14 +146,14 @@ private val OPT_PLAY_SPEED = OptionSpec(
     listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"), default = "1",
 )
 private val OPT_RES = OptionSpec("res", "Video quality", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto")
-private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", "প্রথম অডিও ভাষা", LANGS, default = "हिन्दी")
+private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", "প্রথম অডিও ভাষা", LANGS, LANGS_EN, LANGS_BN, default = "हिन्दी")
 private val OPT_AUDIO2 = OptionSpec(
     "audio2", "Second audio language", "দ্বিতীয় অডিও ভাষা", listOf("none") + LANGS,
-    listOf("None") + LANGS, listOf("কোনোটিই নয়") + LANGS, default = "বাংলা",
+    listOf("None") + LANGS_EN, listOf("কোনোটিই নয়") + LANGS_BN, default = "বাংলা",
 )
 private val OPT_AUDIO3 = OptionSpec(
     "audio3", "Third audio language", "তৃতীয় অডিও ভাষা", listOf("none") + LANGS,
-    listOf("None") + LANGS, listOf("কোনোটিই নয়") + LANGS, default = "English",
+    listOf("None") + LANGS_EN, listOf("কোনোটিই নয়") + LANGS_BN, default = "English",
 )
 private val OPT_TIMEOUT = OptionSpec(
     "timeout", "Server wait time", "সার্ভারের জন্য অপেক্ষা",
@@ -162,11 +175,11 @@ private val OPT_TITLE_CHARS = OptionSpec("titleChars", "Title max length", "শ�
 // Subtitles page (rSubs).
 private val OPT_SUB_LANG = OptionSpec(
     "subLang", "Subtitle language", "সাবটাইটেলের ভাষা", listOf("Off") + LANGS,
-    listOf("Off") + LANGS, listOf("বন্ধ") + LANGS, default = "বাংলা",
+    listOf("Off") + LANGS_EN, listOf("বন্ধ") + LANGS_BN, default = "বাংলা",
 )
 private val OPT_SUB_FILTER = OptionSpec(
     "subFilter", "Which subtitle languages", "কোন সাবটাইটেল ভাষা", listOf("All") + LANGS,
-    listOf("All") + LANGS, listOf("সব") + LANGS, default = "All",
+    listOf("All") + LANGS_EN, listOf("সব") + LANGS_BN, default = "All",
 )
 private val OPT_SUB_SIZE = OptionSpec(
     "subSize", "Subtitle size", "সাবটাইটেলের আকার", listOf("small", "medium", "large", "xlarge"),
@@ -327,7 +340,7 @@ private fun OptionRow(pal: AccountPalette, label: String, selected: Boolean, onC
 private fun currentPickValue(vm: AccountViewModel, spec: OptionSpec): String {
     val settings = vm.uiState.value.settings
     return if (settings != null && settings.has(spec.key)) {
-        settings.optString(spec.key, spec.default)
+        settings.str(spec.key, spec.default)
     } else {
         spec.default
     }
@@ -338,7 +351,7 @@ private fun currentMultiValue(vm: AccountViewModel, spec: OptionSpec): List<Stri
     if (settings == null || !settings.has(spec.key)) return spec.defaultMulti
     return try {
         settings.optJSONArray(spec.key)?.let { arr ->
-            (0 until arr.length()).map { arr.optString(it, "") }
+            (0 until arr.length()).map { arr.str(it, "") }
         } ?: spec.defaultMulti
     } catch (e: Exception) {
         spec.defaultMulti
@@ -1058,7 +1071,7 @@ private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "ট্রেন্ডিং সারি" else "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "Continue Watching সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
+            AccountToggleRow(pal, if (bn) "দেখা চালিয়ে যান সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
         }
     }
 }
@@ -1079,7 +1092,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
                 if (index > 0) AccountDivider(pal)
                 val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
                 val selected = english == currentEnglish
-                OptionRow(pal, lang, selected) { vm.setSetting("appLang", english) }
+                OptionRow(pal, if (bn) LANGS_BN.getOrNull(index) ?: lang else english, selected) { vm.setSetting("appLang", english) }
             }
             Spacer(Modifier.height(8.dp))
             Text(
