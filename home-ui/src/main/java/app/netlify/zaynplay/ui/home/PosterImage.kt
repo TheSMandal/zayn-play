@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -14,7 +16,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -58,6 +62,9 @@ object PosterLoader {
     private const val MAX_MEM_BYTES = 32L * 1024L * 1024L
     private const val MAX_POSTER_BYTES = 5L * 1024L * 1024L
     private const val MAX_DIMENSION_PX = 1200
+    /** (v2.1.29 P5) Card decode target: a 112dp card is ~336px @3x;
+     * decoding 1200px for it held ~12x the bytes in the LRU. */
+    const val CARD_MAX_PX = 512
 
     @Volatile
     private var client: OkHttpClient? = null
@@ -129,35 +136,39 @@ object PosterLoader {
      * poster paints on the FIRST frame (scroll-back, tab return)
      * instead of flashing the grey placeholder through an async
      * round-trip every time the card re-enters composition. */
-    fun peek(url: String): ImageBitmap? =
-        if (url.isBlank()) null else synchronized(memCache) { memCache[url]?.image }
+    private fun cacheKey(url: String, maxPx: Int): String = "$url@$maxPx"
+
+    fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? =
+        if (url.isBlank()) null
+        else synchronized(memCache) { memCache[cacheKey(url, maxPx)]?.image }
 
     /** Returns the bitmap for [url], or null on any failure.
      * D8: [CancellationException] is rethrown (a cancelled load must not swallow cancellation).
      * D14: concurrent loads of the same URL share one fetch. */
-    suspend fun load(context: Context, url: String): ImageBitmap? {
+    suspend fun load(context: Context, url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
         if (url.isBlank()) return null
         ensureTrimHook(context.applicationContext)
-        synchronized(memCache) { memCache[url]?.image }?.let { return it }
+        val key = cacheKey(url, maxPx)
+        synchronized(memCache) { memCache[key]?.image }?.let { return it }
         val deferred: Deferred<ImageBitmap?>
         synchronized(inFlight) {
-            val existing = inFlight[url]
+            val existing = inFlight[key]
             if (existing != null) {
                 deferred = existing
             } else {
-                deferred = fetchScope.async { doFetch(context.applicationContext, url) }
-                inFlight[url] = deferred
+                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx) }
+                inFlight[key] = deferred
             }
         }
         return try {
             deferred.await()
         } finally {
-            synchronized(inFlight) { if (inFlight[url] === deferred) inFlight.remove(url) }
+            synchronized(inFlight) { if (inFlight[key] === deferred) inFlight.remove(key) }
         }
     }
 
     /** One fetch: disk cache → 5 MB bound → downsampled decode → memory cache. */
-    private suspend fun doFetch(appContext: Context, url: String): ImageBitmap? {
+    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int): ImageBitmap? {
         return try {
             withContext(Dispatchers.IO) {
                 val request = Request.Builder().url(url).build()
@@ -175,8 +186,8 @@ object PosterLoader {
                         }
                         buf.toByteArray()
                     }
-                    val image = decodeDownsampled(bytes) ?: return@withContext null
-                    memPut(url, image)
+                    val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
+                    memPut(cacheKey(url, maxPx), image)
                     image
                 }
             }
@@ -189,15 +200,17 @@ object PosterLoader {
         }
     }
 
-    /** D9: two-pass decode — downsample so the long edge is at most 1200 px. */
-    private fun decodeDownsampled(bytes: ByteArray): ImageBitmap? {
+    /** D9 + (v2.1.29 P5): two-pass decode — downsample so the long
+     * edge is at most [maxPx] (512 cards / 1200 hero+details). */
+    private fun decodeDownsampled(bytes: ByteArray, maxPx: Int): ImageBitmap? {
+        val cap = maxPx.coerceIn(64, MAX_DIMENSION_PX)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) return null
         var sample = 1
-        while (maxOf(w, h) / sample > MAX_DIMENSION_PX) sample *= 2
+        while (maxOf(w, h) / sample > cap) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         return bitmap.asImageBitmap()
@@ -239,8 +252,11 @@ object PosterLoader {
 
 /**
  * Loads [url] and draws it with [contentScale]; while loading (or on
- * failure / blank URL) draws a flat [Color(0xFF1D2029)] placeholder box
- * so rails never show a broken image.
+ * failure / blank URL) draws the solid #19191D placeholder (v2.1.29
+ * P5/C11 — was the off-token #1D2029) so rails never show a broken
+ * image. First load crossfades 150 ms; a memory-cache peek paints
+ * instantly with no fade (v2.1.28 behaviour kept). [targetMaxPx] is
+ * the decode cap: 512 for cards, 1200 for hero/details.
  */
 @Composable
 fun PosterImage(
@@ -248,6 +264,7 @@ fun PosterImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    targetMaxPx: Int = PosterLoader.CARD_MAX_PX,
     // (v2.1.23 Fix 8) Optional failure report: invoked once when the
     // final load attempt (after the one retry) returns null, so a
     // caller can fall back (e.g. CastFigure's initials tile).
@@ -255,7 +272,7 @@ fun PosterImage(
     onError: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var bitmap by remember(url) { mutableStateOf(PosterLoader.peek(url)) }
+    var bitmap by remember(url, targetMaxPx) { mutableStateOf(PosterLoader.peek(url, targetMaxPx)) }
     // D10: one retry after ~3 s (transient network/CDN hiccup).
     var retryTick by remember(url) { mutableStateOf(0) }
     LaunchedEffect(url, retryTick) {
@@ -263,7 +280,7 @@ fun PosterImage(
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
-            val loaded = PosterLoader.load(context, url)
+            val loaded = PosterLoader.load(context, url, targetMaxPx)
             if (loaded == null && retryTick == 0) {
                 delay(3000)
                 retryTick = 1
@@ -277,14 +294,19 @@ fun PosterImage(
         }
     }
     val current = bitmap
-    if (current != null) {
-        Image(
-            bitmap = current,
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale,
-        )
-    } else {
-        Box(modifier = modifier.background(Color(0xFF1D2029)))
+    val imageAlpha by animateFloatAsState(
+        targetValue = if (current != null) 1f else 0f,
+        animationSpec = tween(150),
+        label = "posterFade",
+    )
+    Box(modifier = modifier.background(Color(0xFF19191D))) {
+        if (current != null) {
+            Image(
+                bitmap = current,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize().alpha(imageAlpha),
+                contentScale = contentScale,
+            )
+        }
     }
 }
