@@ -1,6 +1,11 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -28,10 +33,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -136,32 +148,53 @@ internal fun PlayerControlActions(
     // sides. 48dp buttons whenever they fit (landscape phone, typical
     // 8 actions = 384dp); shrinks toward 36dp only on narrow widths
     // with many actions (11 max). No scrolling.
+    // (v2.1.30 owner pick, preview #4 "Gradient Active Pop") Circular
+    // glass buttons, no dock: inactive = white 9% fill + white 12%
+    // border; active = red→orange gradient (#ff2d20→#ff7a18) with
+    // orange glow; the last-tapped button also pops to 1.14× scale.
+    // Persistent on-states available here (speed ≠ 1.0, resize ≠ Fit)
+    // wear the gradient while on; sheet-opening actions have no
+    // persistent state, so for them the gradient+pop is last-tapped
+    // focus feedback. rememberSaveable so the focus survives the
+    // controls hiding/showing.
+    var lastTappedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val onStateIds = buildSet {
+        if (playbackSnapshot.playbackSpeed != 1f) add("speed")
+        if (resizeMode != PlayerResizeMode.Fit) add("resize")
+    }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerTimelineContentInset),
         ) {
             val timeReserve = 124.dp
+            val buttonGap = 8.dp
             val availableForRow = (maxWidth - timeReserve * 2).coerceAtLeast(0.dp)
             val buttonSize = if (actions.isEmpty()) {
                 48.dp
             } else {
-                (availableForRow / actions.size).coerceIn(36.dp, 48.dp)
+                ((availableForRow - buttonGap * (actions.size - 1)) / actions.size)
+                    .coerceIn(36.dp, 48.dp)
             }
             Row(
                 modifier = Modifier.align(Alignment.Center),
+                horizontalArrangement = Arrangement.spacedBy(buttonGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 actions.forEach { action ->
                     PlayerAction(
                         description = action.description,
                         onClick = {
+                            lastTappedId = action.id
                             onInteraction()
                             action.onClick()
                         },
                         icon = action.icon,
                         painter = action.painter,
-                        iconSize = action.iconSize * (buttonSize / 48.dp),
+                        iconSize = buttonSize * 0.55f,
                         buttonSize = buttonSize,
+                        glassCircle = true,
+                        gradientActive = action.id == lastTappedId || action.id in onStateIds,
+                        popped = action.id == lastTappedId,
                     )
                 }
             }
@@ -196,15 +229,67 @@ private fun PlayerAction(
     iconSize: Dp = 24.dp,
     buttonSize: Dp = 48.dp,
     tint: Color = Color.White,
+    // Preview #4 styling, options row only; toolbar buttons keep the
+    // plain look. glassCircle = circular glass button; gradientActive
+    // = gradient fill + glow; popped = 1.14× scale (last-tapped).
+    glassCircle: Boolean = false,
+    gradientActive: Boolean = false,
+    popped: Boolean = false,
 ) {
     // Box + clickable, not IconButton: M3 IconButton enforces a 48dp
     // minimum interactive size in layout, which would defeat the
     // adaptive buttonSize above. Same look (circular ripple, centered
     // icon) at any size.
+    val activeAnim by animateFloatAsState(
+        targetValue = if (gradientActive) 1f else 0f,
+        animationSpec = tween(200),
+        label = "playerActionActive",
+    )
+    val popAnim by animateFloatAsState(
+        targetValue = if (popped) 1f else 0f,
+        animationSpec = tween(200),
+        label = "playerActionPop",
+    )
+    // Pop is a graphicsLayer scale: layout (centering, gaps, time
+    // clearance) never shifts; the 8dp gap absorbs the ≤3.4dp visual
+    // overflow on each side.
     Box(
         modifier = Modifier
             .size(buttonSize)
-            .clip(CircleShape)
+            .graphicsLayer {
+                val scale = 1f + 0.14f * popAnim
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(
+                if (glassCircle) {
+                    Modifier
+                        .shadow(
+                            elevation = (10f * activeAnim).dp,
+                            shape = CircleShape,
+                            ambientColor = Color(0xFFFF5014).copy(alpha = 0.55f * activeAnim),
+                            spotColor = Color(0xFFFF5014).copy(alpha = 0.55f * activeAnim),
+                        )
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.09f * (1f - activeAnim)), CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFFFF2D20).copy(alpha = activeAnim),
+                                    Color(0xFFFF7A18).copy(alpha = activeAnim),
+                                ),
+                            ),
+                            CircleShape,
+                        )
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.12f * (1f - activeAnim)),
+                            CircleShape,
+                        )
+                } else {
+                    Modifier.clip(CircleShape)
+                },
+            )
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -237,16 +322,16 @@ internal fun playerControlActions(
         onNextEpisodeClick?.let {
             PlayerControlAction(
                 PlayerStrings.NEXT_EPISODE, it,
-                icon = Icons.Rounded.SkipNext, iconSize = 40.dp,
+                icon = Icons.Rounded.SkipNext, iconSize = 40.dp, id = "next",
             )
         },
         PlayerControlAction(
             PlayerStrings.SUBTITLES, onSubtitleClick,
-            icon = PlayerIcons.subtitles,
+            icon = PlayerIcons.subtitles, id = "subtitles",
         ),
         PlayerControlAction(
             PlayerStrings.AUDIO, onAudioClick,
-            icon = PlayerIcons.audio,
+            icon = PlayerIcons.audio, id = "audio",
         ),
         // (v2.1.29 quality) Always visible, right after Audio — the
         // owner could not find any resolution option before (the old
@@ -254,50 +339,50 @@ internal fun playerControlActions(
         // sites). Lists Auto + the stream's real renditions.
         PlayerControlAction(
             PlayerStrings.INFO_QUALITY, onQualityClick,
-            icon = Icons.Rounded.HighQuality,
+            icon = Icons.Rounded.HighQuality, id = "quality",
         ),
         onChaptersClick?.let {
             PlayerControlAction(
                 PlayerStrings.CHAPTERS, it,
-                icon = Icons.AutoMirrored.Rounded.Toc,
+                icon = Icons.AutoMirrored.Rounded.Toc, id = "chapters",
             )
         },
         onSourcesClick?.let {
             PlayerControlAction(
                 PlayerStrings.SOURCES, it,
-                icon = PlayerIcons.source,
+                icon = PlayerIcons.source, id = "sources",
             )
         },
         onEpisodesClick?.let {
             PlayerControlAction(
                 PlayerStrings.EPISODES, it,
-                icon = PlayerIcons.episodes,
+                icon = PlayerIcons.episodes, id = "episodes",
             )
         },
         PlayerControlAction(
             "${PlayerStrings.SPEED} ${formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed)}",
-            onSpeedClick, icon = Icons.Rounded.Speed,
+            onSpeedClick, icon = Icons.Rounded.Speed, id = "speed",
         ),
         PlayerControlAction(
             resizeMode.label, onResizeModeClick,
-            icon = PlayerIcons.aspectRatio,
+            icon = PlayerIcons.aspectRatio, id = "resize",
         ),
         onOpenInExternalPlayer?.let {
             PlayerControlAction(
                 PlayerStrings.OPEN_EXTERNAL_PLAYER, it,
-                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                icon = Icons.AutoMirrored.Rounded.OpenInNew, id = "external",
             )
         },
         onStreamInfoClick?.let {
             PlayerControlAction(
                 PlayerStrings.STREAM_INFO, it,
-                icon = Icons.Rounded.Info,
+                icon = Icons.Rounded.Info, id = "info",
             )
         },
         onSubmitIntroClick?.let {
             PlayerControlAction(
                 PlayerStrings.SUBMIT_INTRO, it,
-                icon = Icons.Rounded.Flag,
+                icon = Icons.Rounded.Flag, id = "submitIntro",
             )
         },
     )
@@ -308,4 +393,7 @@ internal data class PlayerControlAction(
     val icon: ImageVector? = null,
     val painter: Painter? = null,
     val iconSize: Dp = 24.dp,
+    // Stable identity for preview-#4 active/pop state (descriptions
+    // change with speed/resize values, so they cannot key it).
+    val id: String = "",
 )
