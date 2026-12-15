@@ -1,6 +1,13 @@
 package app.netlify.zaynplay.ui.account
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -10,9 +17,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 
 /**
  * (Phase 3 native Account & Settings) Plain (NOT @Composable) entry
@@ -58,18 +70,34 @@ fun AccountScreen(viewModel: AccountViewModel) {
         }
     }
 
+    // (v2.1.29 P1) Screen transition: fade 180ms + 12dp slide,
+    // direction from the back-stack size delta (push vs pop).
+    var prevStackSize by remember { mutableStateOf(state.backStack.size) }
+    val forward = state.backStack.size >= prevStackSize
+    LaunchedEffect(state.backStack.size) { prevStackSize = state.backStack.size }
+    val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
     Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
         Box(modifier = Modifier.weight(1f)) {
-            when (dest) {
-                is AccountDestination.Login -> LoginScreen(pal, viewModel, onBack)
-                is AccountDestination.Otp -> OtpScreen(pal, viewModel, onBack)
-                is AccountDestination.Profile -> ProfileScreen(pal, viewModel, onBack)
-                is AccountDestination.SettingsHub -> SettingsHubScreen(pal, viewModel, onBack)
-                is AccountDestination.SettingsPage -> SettingsPageScreen(pal, viewModel, dest.page, onBack)
-                is AccountDestination.Backup -> BackupScreen(pal, viewModel, onBack)
-                is AccountDestination.Restore -> RestoreScreen(pal, viewModel, onBack)
-                is AccountDestination.Downloads -> DownloadsScreen(pal, viewModel, onBack)
-                is AccountDestination.Updater -> UpdaterScreen(pal, viewModel, onBack)
+            AnimatedContent(
+                targetState = dest,
+                transitionSpec = {
+                    val dir = if (forward) 1 else -1
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { dir * slidePx }) togetherWith
+                        (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { -dir * slidePx })
+                },
+                label = "accountDest",
+            ) { target ->
+                when (target) {
+                    is AccountDestination.Login -> LoginScreen(pal, viewModel, onBack)
+                    is AccountDestination.Otp -> OtpScreen(pal, viewModel, onBack)
+                    is AccountDestination.Profile -> ProfileScreen(pal, viewModel, onBack)
+                    is AccountDestination.SettingsHub -> SettingsHubScreen(pal, viewModel, onBack)
+                    is AccountDestination.SettingsPage -> SettingsPageScreen(pal, viewModel, target.page, onBack)
+                    is AccountDestination.Backup -> BackupScreen(pal, viewModel, onBack)
+                    is AccountDestination.Restore -> RestoreScreen(pal, viewModel, onBack)
+                    is AccountDestination.Downloads -> DownloadsScreen(pal, viewModel, onBack)
+                    is AccountDestination.Updater -> UpdaterScreen(pal, viewModel, onBack)
+                }
             }
         }
     }
