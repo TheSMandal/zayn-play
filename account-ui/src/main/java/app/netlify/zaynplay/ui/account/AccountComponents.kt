@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -27,7 +30,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,26 +111,67 @@ fun contentWidthModifier(formFactor: String): Modifier =
 @Composable
 fun AccountHeader(pal: AccountPalette, title: String) {
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp)
+            .defaultMinSize(minHeight = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
             color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f).padding(start = 4.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
+/** (v2.1.29 S1) 1dp divider between rows inside a settings card,
+ * inset to the row title start (card padding 16 + row padding 8). */
 @Composable
-fun AccountCard(pal: AccountPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun AccountDivider(pal: AccountPalette) {
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(pal.card, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-    ) { content() }
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp)
+            .height(1.dp)
+            .background(pal.border),
+    )
+}
+
+/** (v2.1.29 item 4) Live installed version from PackageManager —
+ * never a hardcoded literal (hub footer / About / Login footers). */
+fun liveVersionName(context: android.content.Context): String = try {
+    val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.PackageInfoFlags.of(0),
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+    }
+    info.versionName ?: "?"
+} catch (e: Exception) {
+    "?"
+}
+
+fun liveVersionCode(context: android.content.Context): Long = try {
+    val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.PackageInfoFlags.of(0),
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0)
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        info.longVersionCode
+    } else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toLong()
+    }
+} catch (e: Exception) {
+    0L
 }
 
 /** (v2.1.27 Fix 2) Optical-centring nudge for option-row titles —
@@ -163,28 +209,35 @@ fun AccountRow(
     // OptionRow in SettingsScreens.kt. NOTE: like `highlight`, this
     // MUST stay before `trailing` (same trailing-lambda rule).
     opticalCenterTitle: Boolean = false,
+    subtitleMaxLines: Int = 1,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(
                 if (highlight) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
                 RoundedCornerShape(10.dp),
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 10.dp, horizontal = if (highlight) 8.dp else 0.dp),
+            .padding(vertical = 10.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                title, color = pal.text, fontSize = 16.sp,
-                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+                title, color = pal.text, fontSize = 15.sp,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, color = pal.muted, fontSize = 13.sp)
+                Text(
+                    subtitle, color = pal.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         if (trailing != null) {
@@ -210,9 +263,12 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
-                checkedTrackColor = pal.accent,
+                checkedTrackColor = Color(0xFFFF2D20),
                 checkedThumbColor = Color.White,
                 checkedBorderColor = Color.Transparent,
+                uncheckedTrackColor = Color.White.copy(alpha = 0.06f),
+                uncheckedThumbColor = pal.muted,
+                uncheckedBorderColor = pal.border,
             ),
         )
     }
@@ -232,64 +288,45 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
     Button(
         onClick = onClick,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = Color.White),
-        modifier = Modifier.fillMaxWidth().height(48.dp),
-        shape = RoundedCornerShape(12.dp),
-    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-}
-
-@Composable
-fun AccountSecondaryButton(pal: AccountPalette, text: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
-        shape = RoundedCornerShape(12.dp),
-    ) { Text(text, color = pal.accentText, fontSize = 15.sp) }
-}
-
-@Composable
-fun AccountDangerButton(pal: AccountPalette, text: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
-        shape = RoundedCornerShape(12.dp),
-    ) { Text(text, color = pal.danger, fontSize = 15.sp) }
-}
-
-/** Bottom dock on Account roots (Settings hub / Downloads / Login),
- * mirroring the Browse dock shape: Home / Settings / Downloads. */
-@Composable
-fun AccountDock(
-    pal: AccountPalette,
-    active: String,
-    onHome: () -> Unit,
-    onSettings: () -> Unit,
-    onDownloads: () -> Unit,
-    onLogin: () -> Unit,
-    signedIn: Boolean,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(pal.card)
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE8261C), contentColor = Color.White),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
-        DockItem(pal, "Home", active == "home", onHome)
-        DockItem(pal, "Settings", active == "settings", onSettings)
-        DockItem(pal, "Downloads", active == "downloads", onDownloads)
-        DockItem(pal, if (signedIn) "Profile" else "Sign in", active == "profile" || active == "login", if (signedIn) onLogin else onLogin)
+        Text(
+            text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
-private fun DockItem(pal: AccountPalette, label: String, active: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
+fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        border = BorderStroke(1.dp, pal.border),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) {
         Text(
-            label,
-            color = if (active) pal.accentText else pal.muted,
-            fontSize = 14.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            text, color = pal.accentText, fontSize = 15.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        border = BorderStroke(1.dp, pal.border),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Text(
+            text, color = pal.danger, fontSize = 15.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }
