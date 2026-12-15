@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- (v2.1.29 E-08) Cloud backup + device transfer: exclude the
+     encrypted account store and legacy plaintext preferences. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="zayn_accounts_enc.xml" />
+        <exclude domain="sharedpref" path="rebuild_preference.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="zayn_accounts_enc.xml" />
+        <exclude domain="sharedpref" path="rebuild_preference.xml" />
+    </device-transfer>
+</data-extraction-rules>
