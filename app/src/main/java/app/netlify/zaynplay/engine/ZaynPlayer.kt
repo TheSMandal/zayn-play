@@ -112,6 +112,20 @@ class ZaynPlayer(
     // player was built with (play() rebuild trigger, item 1).
     @Volatile private var pendingCache: SimpleCache? = null
     @Volatile private var pendingCacheSizeBytes: Long? = null
+    // (v2.1.29 E-52) Guards every pendingCache transition
+    // (warmCache on the bridge IO thread, the executor completion,
+    // ensurePlayer/releaseNow on the main thread) so a size-mismatch
+    // replacement or a release can never race an attach. cacheReleased
+    // is set only by the terminal release() (activity destroy): a
+    // warm-up that finishes after it releases its cache instead of
+    // storing it, and warmCache becomes a no-op.
+    private val cacheLock = Any()
+    @Volatile private var cacheReleased = false
+    // Bumped by releaseNow (under cacheLock): a warm-up that was
+    // building across a release/clear-cache discards its cache on
+    // completion instead of storing one whose directory may have
+    // just been deleted under it.
+    private var cacheGeneration = 0
     private val cacheBuilding = AtomicBoolean(false)
     private val cacheExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "zayn-exo-cache").apply { isDaemon = true }
@@ -670,23 +684,65 @@ class ZaynPlayer(
      * until then the play uses the direct-upstream fallback.
      */
     fun warmCache(cacheSizeBytes: Long) {
-        if (cache != null || pendingCache != null) return
+        if (cacheReleased || cache != null) return
+        // (v2.1.29 E-52) A warmed cache built for a different
+        // bufDisk size is released and replaced — before, the
+        // size-mismatched pendingCache stayed forever, warmCache
+        // no-opped on it, and the disk cache never attached again.
+        synchronized(cacheLock) {
+            val pending = pendingCache
+            if (pending != null) {
+                if (pendingCacheSizeBytes == cacheSizeBytes) return
+                pendingCache = null
+                pendingCacheSizeBytes = null
+                try {
+                    pending.release()
+                } catch (e: Exception) {
+                }
+            }
+        }
         if (!cacheBuilding.compareAndSet(false, true)) return
         val size = cacheSizeBytes
-        cacheExecutor.execute {
-            try {
-                val c = SimpleCache(
-                    File(context.cacheDir, "exoplayer"),
-                    LeastRecentlyUsedCacheEvictor(size),
-                    androidx.media3.database.StandaloneDatabaseProvider(context),
-                )
-                pendingCache = c
-                pendingCacheSizeBytes = size
-            } catch (e: Exception) {
-                EngineLogger.log("player", "cache warm-up failed, direct source")
-            } finally {
-                cacheBuilding.set(false)
+        val generation = synchronized(cacheLock) { cacheGeneration }
+        try {
+            cacheExecutor.execute {
+                try {
+                    val c = SimpleCache(
+                        File(context.cacheDir, "exoplayer"),
+                        LeastRecentlyUsedCacheEvictor(size),
+                        androidx.media3.database.StandaloneDatabaseProvider(context),
+                    )
+                    // (v2.1.29 E-52) Released (or superseded by a
+                    // newer warm) while building: do not store —
+                    // a stored cache after releaseNow would leak
+                    // its file locks past clear-cache/activity end.
+                    var stored = false
+                    synchronized(cacheLock) {
+                        if (!cacheReleased && pendingCache == null &&
+                            generation == cacheGeneration
+                        ) {
+                            pendingCache = c
+                            pendingCacheSizeBytes = size
+                            stored = true
+                        }
+                    }
+                    if (!stored) {
+                        try {
+                            c.release()
+                        } catch (e: Exception) {
+                        }
+                    }
+                } catch (e: Exception) {
+                    EngineLogger.log("player", "cache warm-up failed, direct source")
+                } finally {
+                    cacheBuilding.set(false)
+                }
             }
+        } catch (e: Exception) {
+            // (v2.1.29 E-52) Executor already shut down (terminal
+            // release raced this warm): never throw into play.
+            cacheBuilding.set(false)
+            EngineLogger.log("player", "cache warm-up skipped, direct source")
         }
     }
 
@@ -700,10 +756,15 @@ class ZaynPlayer(
         // Not ready yet (first play) or built for a different size:
         // play direct this time (the pre-existing direct-upstream
         // fallback) and warm it off-main for the next play.
-        val warmed = pendingCache?.takeIf { pendingCacheSizeBytes == cacheSizeBytes }
+        val warmed = synchronized(cacheLock) {
+            val pending = pendingCache?.takeIf { pendingCacheSizeBytes == cacheSizeBytes }
+            if (pending != null) {
+                pendingCache = null
+                pendingCacheSizeBytes = null
+            }
+            pending
+        }
         if (warmed != null) {
-            pendingCache = null
-            pendingCacheSizeBytes = null
             cache = warmed
         }
         val cacheFactory: DefaultDataSource.Factory = if (cache != null) {
@@ -1815,7 +1876,16 @@ class ZaynPlayer(
     }
 
     fun release() {
-        mainHandler.post { releaseNow() }
+        // (v2.1.29 E-52) Terminal release (activity destroy only —
+        // clearCache/bufDisk rebuilds use releaseNow and must keep
+        // the executor for the next warm): mark released first so
+        // an in-flight warm-up discards its cache, then release on
+        // the main thread and shut the executor down.
+        cacheReleased = true
+        mainHandler.post {
+            releaseNow()
+            cacheExecutor.shutdown()
+        }
     }
 
     private fun releaseNow() {
@@ -1841,6 +1911,20 @@ class ZaynPlayer(
         } catch (e: Exception) {
         }
         cache = null
+        // (v2.1.29 E-52) The warmed-but-unattached cache is released
+        // here too — before, it leaked past clear-cache (which then
+        // deleted the exoplayer dir under the still-open cache) and
+        // past activity destroy. The next play re-warms off-main.
+        synchronized(cacheLock) {
+            cacheGeneration++
+            val pending = pendingCache
+            pendingCache = null
+            pendingCacheSizeBytes = null
+            try {
+                pending?.release()
+            } catch (e: Exception) {
+            }
+        }
         // (v1.0.29) Last-chance clear: after player.release() the
         // listener may not fire, so release the screen-on flag here.
         onPlayingChanged(false)
