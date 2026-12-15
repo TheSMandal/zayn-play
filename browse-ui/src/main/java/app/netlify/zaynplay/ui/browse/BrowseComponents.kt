@@ -97,45 +97,46 @@ data class BrowsePalette(
     val lineStrong: Color,
     // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
     // dark (Smoky), the existing red-orange in light.
-    val gradient1: Color = Color(0xFFFF2D20),
-    val gradient2: Color = Color(0xFFFF7A18),
+    val gradient1: Color = Color(0xFFFFFFFF),
+    val gradient2: Color = Color(0xFFD9D9D9),
+    // (v2.1.30 B&W) Text/icon colour ON the gradient.
+    val onGradient: Color = Color(0xFF000000),
 )
 
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color.Transparent,
-    panel = Color.White.copy(alpha = 0.06f),
-    panel2 = Color.White.copy(alpha = 0.06f),
-    line = Color.White.copy(alpha = 0.14f),
-    ink = Color(0xFFF5F5F4),
-    ink2 = Color(0xFFB8B8C4),
-    cardBorder = Color.White.copy(alpha = 0.14f),
-    lineStrong = Color.White.copy(alpha = 0.18f),
-    gradient1 = Color(0xFFFF2D20),
-    gradient2 = Color(0xFFFF7A18),
+    bg = Color(0xFF000000),
+    panel = Color(0xFF161618),
+    panel2 = Color(0xFF222226),
+    line = Color(0xFF2B2B30),
+    ink = Color(0xFFFFFFFF),
+    ink2 = Color(0xFFD9D9DE),
+    cardBorder = Color(0xFF2B2B30),
+    lineStrong = Color(0xFF2B2B30),
+    gradient1 = Color(0xFFFFFFFF),
+    gradient2 = Color(0xFFFFFFFF),
+    onGradient = Color(0xFF000000),
 )
 
 val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFEEF0F3),
-    panel = Color(0xFFFFFFFF),
-    panel2 = Color(0xFFE8EAEF),
-    line = Color(0xFFDDE1E8),
-    ink = Color(0xFF131720),
-    ink2 = Color(0xFF4C5566),
-    cardBorder = Color(0x1428304D),
-    lineStrong = Color(0xFFDDE1E8),
-    // (v2.1.25 full-app audit) Explicit light gradient (Home light
-    // reds): the field defaults were the dark Smoky pair, so a light
-    // FilterChip would have rendered #ff2d20 -> #ff7a18.
-    gradient1 = Color(0xFFE8261C),
-    gradient2 = Color(0xFFFF7A1A),
+    bg = Color(0xFFFFFFFF),
+    panel = Color(0xFFF2F2F4),
+    panel2 = Color(0xFFE7E7EA),
+    line = Color(0xFFE3E3E7),
+    ink = Color(0xFF0A0A0B),
+    ink2 = Color(0xFF3D3D44),
+    cardBorder = Color(0xFFE3E3E7),
+    lineStrong = Color(0xFFE3E3E7),
+    gradient1 = Color(0xFF0A0A0B),
+    gradient2 = Color(0xFF0A0A0B),
+    onGradient = Color(0xFFFFFFFF),
 )
 
-val BrowseAccent = Color(0xFFE8261C)
-val BrowseAccent2 = Color(0xFFFF7A1A)
-val BrowseGold = Color(0xFFFBBF24) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
+val BrowseAccent = Color(0xFFFFFFFF) // (v2.1.30 B&W) legacy accent; call sites use pal.ink
+val pal.ink2 = Color(0xFFD9D9D9)
+val BrowseGold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
 
 data class BrowseSizes(val sidePad: Dp, val cardW: Dp, val posterH: Dp, val columns: Int)
 
@@ -151,26 +152,9 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * `provider-logo-under-poster-sample.html`: the four preview providers
  * keep their exact preview colours; any other provider gets a
  * deterministic colour from the same palette (hash of its name). */
-private val PROVIDER_TILE_COLORS = listOf(
-    Color(0xFFE8261C), // red — Castle TV
-    Color(0xFF2563EB), // blue — CNC Verse
-    Color(0xFFF97316), // orange — HDhub4u
-    Color(0xFF16A34A), // green — VegaMovies
-    Color(0xFF9333EA), // purple
-    Color(0xFFDB2777), // pink
-    Color(0xFF0891B2), // teal
-    Color(0xFFD97706), // amber
-)
+private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color {
-    when (name.trim().lowercase()) {
-        "castle tv" -> return Color(0xFFE8261C)
-        "cnc verse" -> return Color(0xFF2563EB)
-        "hdhub4u" -> return Color(0xFFF97316)
-        "vegamovies" -> return Color(0xFF16A34A)
-    }
-    return PROVIDER_TILE_COLORS[(name.hashCode() and 0x7fffffff) % PROVIDER_TILE_COLORS.size]
-}
+fun providerTileColor(name: String): Color = Color(0xFF262626) // (v2.1.30 B&W) dark grey tile, white initial, both modes
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -303,7 +287,7 @@ fun BrowseGrid(
         state = gridState,
         contentPadding = PaddingValues(
             start = sizes.sidePad, end = sizes.sidePad,
-            top = 8.dp, bottom = 96.dp,
+            top = 8.dp, bottom = 112.dp, // (v2.1.30) clear the floating pill nav
         ),
         horizontalArrangement = Arrangement.spacedBy(11.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -475,7 +459,7 @@ fun EpisodeRowView(
                 Text(text = sub, color = pal.ink2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        Text(text = "▶", color = BrowseAccent, fontSize = 16.sp)
+        Text(text = "▶", color = pal.ink, fontSize = 16.sp)
     }
 }
 
@@ -582,7 +566,7 @@ fun SeasonPicker(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = if (darkMenu) Color(0xFF19191D) else pal.panel,
+            containerColor = if (darkMenu) Color(0xFF1A1A1A) else pal.panel,
         ) {
             for (opt in options) {
                 val optLabel = when (opt) {
@@ -628,7 +612,7 @@ fun ListFooter(
             Text(text = state.error, color = pal.ink2, fontSize = 13.sp)
             Spacer(modifier = Modifier.height(8.dp))
             TextButton(onClick = onLoadMore) {
-                Text(text = "Retry", color = BrowseAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Retry", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
             return
         }
@@ -643,7 +627,7 @@ fun ListFooter(
         TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
             Text(
                 text = if (state.loadingMore) BrowseStrings.LOADING else BrowseStrings.LOAD_MORE,
-                color = BrowseAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
             )
         }
     }
@@ -712,7 +696,7 @@ fun LongPressMenu(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0x8C0A0A0F))
+                .background(Color(0x8C000000))
                 // (v2.1.29 Bug 10) Scrim tap dismisses — with
                 // usePlatformDefaultWidth=false there is no "outside"
                 // for the Dialog to catch, so the scrim itself must.
@@ -744,7 +728,7 @@ fun LongPressMenu(
                         CwMenuCard(item, cw)
                         Text(
                             text = item.title,
-                            color = Color(0xFFF5F5F4),
+                            color = Color(0xFFFFFFFF),
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center,
@@ -755,7 +739,7 @@ fun LongPressMenu(
                         if (cw.ep.isNotBlank()) {
                             Text(
                                 text = cw.ep,
-                                color = Color(0xFFB8B8C4),
+                                color = Color(0xFFA3A3A3),
                                 fontSize = 13.5.sp,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -779,7 +763,7 @@ fun LongPressMenu(
                             )
                             Text(
                                 text = item.title,
-                                color = Color(0xFFF5F5F4),
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center,
@@ -790,7 +774,7 @@ fun LongPressMenu(
                             if (item.year.isNotBlank()) {
                                 Text(
                                     text = item.year,
-                                    color = Color(0xFFB8B8C4),
+                                    color = Color(0xFFA3A3A3),
                                     fontSize = 14.sp,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -812,7 +796,7 @@ fun LongPressMenu(
                             // text is fixed light, so the surface is
                             // fixed dark too (light pal.panel was
                             // white under light text).
-                            .background(Color(0xF012121A))
+                            .background(Color(0xF0161618))
                             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)),
                     ) {
                         if (cw != null) {
@@ -921,7 +905,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                         // the GREEN #22C55E fill was a non-Smoky accent.
                         // Track stays White .28 — it sits over poster
                         // art and needs the contrast.
-                        .background(Brush.horizontalGradient(listOf(Color(0xFFFF2D20), Color(0xFFFF7A18)))),
+                        .background(Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)))),
                 )
             }
         }
@@ -938,7 +922,7 @@ private fun MenuSheetDivider() {
 private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean, onClick: () -> Unit) {
     // (v2.1.25 full-app audit) Danger is the Smoky danger red
     // #EF5350, was #F87171.
-    val color = if (danger) Color(0xFFEF5350) else Color(0xFFF5F5F4)
+    val color = Color(0xFFFFFFFF) // (v2.1.30 B&W) menu sheet is dark in both modes
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -991,7 +975,7 @@ private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.d
             pathData = PathParser().parsePathString(pathData).toNodes(),
             pathFillType = PathFillType.NonZero,
             stroke = if (filled) null else SolidColor(color),
-            strokeLineWidth = 2f,
+            strokeLineWidth = 1.8f,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
             fill = if (filled) SolidColor(color) else null,
@@ -1032,7 +1016,7 @@ fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: ()
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else pal.ink2,
+            color = if (selected) pal.onGradient else pal.ink2,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
