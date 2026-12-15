@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 3 native Account & Settings) One ViewModel with per-screen
@@ -214,11 +215,11 @@ class AccountViewModel(
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
         val resp = engine.call(method, params, nextRequestId(method))
         if (!resp.optBoolean("ok", false)) {
-            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+            throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
         val data = resp.optJSONObject("data") ?: JSONObject()
         if (data.has("ok") && !data.optBoolean("ok", true)) {
-            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+            throw EngineError(data.str("code", "engine_error"), data.str("message", "Engine error"))
         }
         return data
     }
@@ -228,7 +229,7 @@ class AccountViewModel(
     private suspend fun callRaw(method: String, params: JSONObject): JSONObject {
         val resp = engine.call(method, params, nextRequestId(method))
         if (!resp.optBoolean("ok", false)) {
-            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+            throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
         return resp.optJSONObject("data") ?: JSONObject()
     }
@@ -364,7 +365,7 @@ class AccountViewModel(
     // ---- settings snapshot ----
 
     fun settingString(key: String, def: String = ""): String =
-        _uiState.value.settings?.optString(key, def) ?: def
+        _uiState.value.settings?.str(key, def) ?: def
 
     fun settingBool(key: String, def: Boolean = false): Boolean =
         _uiState.value.settings?.optBoolean(key, def) ?: def
@@ -458,7 +459,7 @@ class AccountViewModel(
             _uiState.update {
                 it.copy(
                     signedIn = data.optBoolean("signedIn", false),
-                    signedInEmail = data.optString("email", ""),
+                    signedInEmail = data.str("email", ""),
                 )
             }
         } catch (e: CancellationException) {
@@ -532,8 +533,8 @@ class AccountViewModel(
                 } else {
                     val msg = AccountStrings.authReqError(
                         status,
-                        json?.optString("error", "") ?: "",
-                        json?.optString("message", "") ?: "",
+                        json?.str("error", "") ?: "",
+                        json?.str("message", "") ?: "",
                         isBengali(),
                     )
                     // Verify is disabled on failed (audit §3.1) — the user must request again.
@@ -596,7 +597,7 @@ class AccountViewModel(
                 } else {
                     val json = data.optJSONObject("json")
                     _uiState.update {
-                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.optString("error", "") ?: "", json?.optString("message", "") ?: "", isBengali())))
+                        it.copy(otp = it.otp.copy(sending = false, failed = true, error = AccountStrings.authReqError(status, json?.str("error", "") ?: "", json?.str("message", "") ?: "", isBengali())))
                     }
                 }
             } catch (e: CancellationException) {
@@ -677,8 +678,8 @@ class AccountViewModel(
                 } else {
                     val msg = AccountStrings.authReqError(
                         status,
-                        json?.optString("error", "") ?: "",
-                        json?.optString("message", "") ?: "",
+                        json?.str("error", "") ?: "",
+                        json?.str("message", "") ?: "",
                         isBengali(),
                     )
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, error = msg)) }
@@ -698,13 +699,13 @@ class AccountViewModel(
      * no cloud photo is ever applied. */
     private suspend fun applyUser(user: JSONObject?, otp: OtpUiState) {
         if (user == null) return
-        val email = user.optString("email", "")
-        val name = user.optString("name", "")
+        val email = user.str("email", "")
+        val name = user.str("name", "")
         if (email.isNotBlank()) writeSetting("cloudEmail", email)
         if (name.isNotBlank()) writeSetting("cloudName", name)
-        if (user.has("mobile_number")) writeSetting("cloudMobile", user.optString("mobile_number", ""))
-        if (user.has("sex")) writeSetting("cloudSex", user.optString("sex", ""))
-        if (user.has("birth_date")) writeSetting("cloudBirthDate", user.optString("birth_date", ""))
+        if (user.has("mobile_number")) writeSetting("cloudMobile", user.str("mobile_number", ""))
+        if (user.has("sex")) writeSetting("cloudSex", user.str("sex", ""))
+        if (user.has("birth_date")) writeSetting("cloudBirthDate", user.str("birth_date", ""))
         if (name.isNotBlank()) {
             val stored = settingString("profileName", "")
             if (stored.isBlank() || stored == "Zayn") writeSetting("profileName", name)
@@ -790,15 +791,15 @@ class AccountViewModel(
         _uiState.update {
             it.copy(
                 profile = it.profile.copy(
-                    name = snap.optString("cloudName", it.profile.name),
-                    email = snap.optString("cloudEmail", it.profile.email),
-                    mobile = snap.optString("cloudMobile", it.profile.mobile),
-                    dobIso = snap.optString("cloudBirthDate", it.profile.dobIso),
-                    sex = snap.optString("cloudSex", it.profile.sex),
-                    profileName = snap.optString("profileName", it.profile.profileName),
-                    photo = snap.optString("profilePhoto", it.profile.photo),
-                    photoSource = snap.optString("profilePhotoSource", it.profile.photoSource),
-                    lastBackup = snap.optString("cloudLastBackup", it.profile.lastBackup),
+                    name = snap.str("cloudName", it.profile.name),
+                    email = snap.str("cloudEmail", it.profile.email),
+                    mobile = snap.str("cloudMobile", it.profile.mobile),
+                    dobIso = snap.str("cloudBirthDate", it.profile.dobIso),
+                    sex = snap.str("cloudSex", it.profile.sex),
+                    profileName = snap.str("profileName", it.profile.profileName),
+                    photo = snap.str("profilePhoto", it.profile.photo),
+                    photoSource = snap.str("profilePhotoSource", it.profile.photoSource),
+                    lastBackup = snap.str("cloudLastBackup", it.profile.lastBackup),
                 ),
             )
         }
@@ -887,8 +888,8 @@ class AccountViewModel(
                 writeSetting("profilePhotoSource", "manual")
                 val data = callData("settingsGet", JSONObject())
                 val snap = data.optJSONObject("settings") ?: JSONObject()
-                val backName = snap.optString("profileName", "")
-                val backPhoto = snap.optString("profilePhoto", "")
+                val backName = snap.str("profileName", "")
+                val backPhoto = snap.str("profilePhoto", "")
                 if (backName != name || backPhoto != photoValue) {
                     // Rollback on mismatch.
                     writeSetting("profileName", prevName)
@@ -945,7 +946,7 @@ class AccountViewModel(
         if (restoreFailedInSession) return false
         return try {
             val export = callData("backupExport", JSONObject())
-            val json = export.optString("json", "")
+            val json = export.str("json", "")
             if (json.toByteArray(Charsets.UTF_8).size > MAX_SNAPSHOT_BYTES) {
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Backup too large")) }
                 return false
@@ -966,7 +967,7 @@ class AccountViewModel(
                 sessionExpired()
                 false
             } else {
-                val msg = data.optJSONObject("json")?.optString("message", "") ?: ""
+                val msg = data.optJSONObject("json")?.str("message", "") ?: ""
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = msg.ifBlank { "Sync failed" })) }
                 false
             }
@@ -991,8 +992,8 @@ class AccountViewModel(
                     it.copy(
                         backup = it.backup.copy(
                             busy = false,
-                            lastFile = data.optString("fileName", ""),
-                            lastPath = data.optString("path", ""),
+                            lastFile = data.str("fileName", ""),
+                            lastPath = data.str("path", ""),
                             lastBytes = data.optLong("bytes", -1),
                         ),
                     )
@@ -1201,7 +1202,7 @@ class AccountViewModel(
                 val orphans = try {
                     val sweep = callData("orphanSweep", JSONObject())
                     val arr = sweep.optJSONArray("orphanFiles") ?: JSONArray()
-                    (0 until arr.length()).map { arr.optString(it, "") }.filter { it.isNotBlank() }
+                    (0 until arr.length()).map { arr.str(it, "") }.filter { it.isNotBlank() }
                 } catch (e: Exception) {
                     emptyList()
                 }
@@ -1211,7 +1212,7 @@ class AccountViewModel(
                             totalBytes = storage.optLong("totalBytes", -1),
                             freeBytes = storage.optLong("freeBytes", -1),
                             usedBytes = storage.optLong("usedBytes", -1),
-                            path = storage.optString("path", ""),
+                            path = storage.str("path", ""),
                             orphans = orphans,
                         ),
                     )
@@ -1266,21 +1267,21 @@ class AccountViewModel(
             val o = arr.optJSONObject(i) ?: continue
             out.add(
                 DownloadRow(
-                    id = o.optString("id", ""),
-                    title = o.optString("title", ""),
-                    type = o.optString("type", "movie"),
-                    providerName = o.optString("providerName", ""),
-                    status = o.optString("status", ""),
+                    id = o.str("id", ""),
+                    title = o.str("title", ""),
+                    type = o.str("type", "movie"),
+                    providerName = o.str("providerName", ""),
+                    status = o.str("status", ""),
                     progressPct = o.optInt("progressPct", o.optInt("pct", 0)),
                     downloadedBytes = o.optLong("downloadedBytes", 0L),
                     totalBytes = o.optLong("totalBytes", -1L),
                     sizeMB = o.optDouble("sizeMB", 0.0),
-                    path = o.optString("path", ""),
-                    error = o.optString("error", ""),
+                    path = o.str("path", ""),
+                    error = o.str("error", ""),
                     fileMissing = o.optBoolean("fileMissing", false),
-                    mediaId = o.optString("mediaId", ""),
-                    url = o.optString("url", ""),
-                    poster = o.optString("poster", ""),
+                    mediaId = o.str("mediaId", ""),
+                    url = o.str("url", ""),
+                    poster = o.str("poster", ""),
                 ),
             )
         }
@@ -1419,24 +1420,24 @@ class AccountViewModel(
             _uiState.update { it.copy(update = it.update.copy(checking = true, error = null, statusText = null)) }
             try {
                 val data = callData("appUpdateCheck", JSONObject().put("manual", manual))
-                val error = data.optString("error", "")
+                val error = data.str("error", "")
                 if (error.isNotBlank()) {
                     _uiState.update { it.copy(update = it.update.copy(checking = false, error = AccountStrings.updateCheckError(error, _uiState.value.isBengali))) }
                     return@launch
                 }
                 val available = data.optBoolean("updateAvailable", false)
                 val record = UpdateRecord(
-                    version = data.optString("version", data.optString("latestVersion", "")),
+                    version = data.str("version", data.str("latestVersion", "")),
                     versionCode = data.optLong("versionCode", data.optLong("latestVersionCode", 0)),
-                    latestVersion = data.optString("latestVersion", ""),
+                    latestVersion = data.str("latestVersion", ""),
                     latestVersionCode = data.optLong("latestVersionCode", 0),
-                    url = data.optString("url", ""),
+                    url = data.str("url", ""),
                     size = data.optLong("size", -1),
-                    sha256 = data.optString("sha256", ""),
-                    apkSha256 = data.optString("apkSha256", ""),
+                    sha256 = data.str("sha256", ""),
+                    apkSha256 = data.str("apkSha256", ""),
                     isZip = data.optBoolean("isZip", false),
-                    assetName = data.optString("assetName", ""),
-                    changelog = data.optString("changelog", ""),
+                    assetName = data.str("assetName", ""),
+                    changelog = data.str("changelog", ""),
                     updateAvailable = available,
                 )
                 // Banner gate (isStoredAppUpdateNewer, HTML:11324-11329):
@@ -1498,7 +1499,7 @@ class AccountViewModel(
      * fields through. */
     fun downloadUpdate() {
         val record = _uiState.value.update.record ?: run {
-            toast("আগে আপডেট দেখুন — Settings → আপডেট")
+            toast(if (isBengali()) "আগে আপডেট দেখুন — Settings → আপডেট" else "Check for updates first — Settings → Update")
             return
         }
         if (_uiState.value.update.downloading) return
@@ -1512,21 +1513,21 @@ class AccountViewModel(
                     .put("apkSha256", record.apkSha256).put("versionCode", record.versionCode)
                 val data = callData("appUpdateDownload", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, statusText = "Zayn Play v${record.version} ডাউনলোড হয়েছে — এখন ইনস্টল করবেন?")) }
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, statusText = if (isBengali()) "Zayn Play v${record.version} ডাউনলোড হয়েছে — এখন ইনস্টল করবেন?" else "Zayn Play v${record.version} downloaded — install now?")) }
                 } else {
-                    val err = data.optString("error", "download_failed")
+                    val err = data.str("error", "download_failed")
                     val msg = when {
-                        err == "download_empty" -> "ডাউনলোড অসম্পূর্ণ হয়েছে — আবার চেষ্টা করুন"
-                        err == "install_permission" -> "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন"
-                        err.startsWith("verification_failed:") -> "আপডেট যাচাই হয়নি ($err) — ফাইলটি মুছে ফেলা হয়েছে, আবার চেষ্টা করুন"
-                        else -> "ডাউনলোড হয়নি — আবার চেষ্টা করুন"
+                        err == "download_empty" -> if (isBengali()) "ডাউনলোড অসম্পূর্ণ হয়েছে — আবার চেষ্টা করুন" else "Download incomplete — please try again"
+                        err == "install_permission" -> if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again"
+                        err.startsWith("verification_failed:") -> if (isBengali()) "আপডেট যাচাই হয়নি ($err) — ফাইলটি মুছে ফেলা হয়েছে, আবার চেষ্টা করুন" else "Update verification failed ($err) — file deleted, please try again"
+                        else -> if (isBengali()) "ডাউনলোড হয়নি — আবার চেষ্টা করুন" else "Download failed — please try again"
                     }
                     _uiState.update { it.copy(update = it.update.copy(downloading = false, error = msg)) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(downloading = false, error = "ডাউনলোড হয়নি — আবার চেষ্টা করুন")) }
+                _uiState.update { it.copy(update = it.update.copy(downloading = false, error = if (isBengali()) "ডাউনলোড হয়নি — আবার চেষ্টা করুন" else "Download failed — please try again")) }
             }
         }
     }
@@ -1546,30 +1547,30 @@ class AccountViewModel(
                     .put("versionCode", record?.versionCode ?: -1)
                 val data = callData("appUpdateInstall", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = "ইনস্টল হচ্ছে…")) }
+                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
                 } else {
-                    val err = data.optString("error", "")
+                    val err = data.str("error", "")
                     when {
                         err == "no_apk" || err == "stale_apk" -> {
                             _uiState.update { it.copy(update = it.update.copy(installing = false)) }
                             downloadUpdate()
                         }
                         err.startsWith("verification_failed:") -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = "ডাউনলোড করা ফাইলটি যাচাই হয়নি ($err) — আবার ডাউনলোড হচ্ছে")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ডাউনলোড করা ফাইলটি যাচাই হয়নি ($err) — আবার ডাউনলোড হচ্ছে" else "Downloaded file failed verification ($err) — downloading again")) }
                             downloadUpdate()
                         }
                         err == "install_permission" -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again")) }
                         }
                         else -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(installing = false, error = "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন")) }
+                _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
             }
         }
     }
@@ -1636,11 +1637,11 @@ class AccountViewModel(
                 // ok:false, which callData would throw on).
                 val crash = try {
                     val reply = callRaw("crashReport", JSONObject())
-                    if (reply.optBoolean("ok", false)) reply.optString("text", "") else ""
+                    if (reply.optBoolean("ok", false)) reply.str("text", "") else ""
                 } catch (e: Exception) {
                     ""
                 }
-                val log = data.optString("log", "")
+                val log = data.str("log", "")
                 _uiState.update {
                     it.copy(
                         logcatText = if (crash.isNotBlank()) {
