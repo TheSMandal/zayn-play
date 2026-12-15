@@ -39,9 +39,10 @@ import app.netlify.zaynplay.ui.player.localizedEpisodeTitle
  * (Phase 5B native Player) Next-episode card, ported from Nuvio's
  * skip/NextEpisodeCard.kt. The thumbnail used Coil AsyncImage in Nuvio;
  * :player-ui fetches no images, so the card shows the episode code +
- * title only (same layout, same sizes). The card appears only when the
- * runtime has next-episode info — Zayn has no episode feed yet, so it
- * does not appear in the native player until one is wired.
+ * title only (same layout, same sizes). (v2.1.29) The card appears
+ * in the last 30 s when the runtime has next-episode info (fed by
+ * MainActivity from the details episode list); manual tap only —
+ * the countdown params stay null/false, no autoplay.
  */
 @Composable
 internal fun NextEpisodeCard(
