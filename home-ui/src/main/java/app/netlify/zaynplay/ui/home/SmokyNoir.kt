@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -197,23 +196,27 @@ fun SmokyHomeIcon(kind: SmokyHomeIconKind, color: Color, size: Dp = 21.dp, modif
  * other pages. The active gradient uses the literal #ff2d20 ->
  * #ff7a18 (Settings passes these literals in BOTH modes; Home's
  * LightPalette pair #e8261c -> #ff7a1a is kept for the tabs / Watch
- * Now and is NOT used by the dock). The dock stays a fixed overlay
- * at the bottom (the LazyColumn keeps its 100dp bottom clearance) —
- * hence the BoxScope receiver + `align(BottomCenter)`: that is
- * positioning, not a measurement; the Box's own measurements are
- * the Settings ones (fillMaxWidth + 22/22/14/16 padding).
+ * Now and is NOT used by the dock).
+ * (v2.1.30) Dock uniformity (owner, 2026-12-16): no longer a
+ * floating overlay over the scrolling feed. HomeScreen now places
+ * this dock in Column flow below the weight(1f) LazyColumn, over
+ * the mesh — exactly the Settings/Browse structure, so the
+ * double-layer covering (mesh area + pill) is present on Home too
+ * and the bar looks the same on every screen. Measurements are the
+ * Settings ones (fillMaxWidth + 22/22/14/16 padding, clip + solid
+ * bg + 1dp border).
  * Every item navigates via HomeViewModel.openDock. */
 @Composable
-fun BoxScope.SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
+fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .align(Alignment.BottomCenter)
             .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 16.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(999.dp))
                 .background(pal.dockBg, RoundedCornerShape(999.dp))
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 8.dp),
