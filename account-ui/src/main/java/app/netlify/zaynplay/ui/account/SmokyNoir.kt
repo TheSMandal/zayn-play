@@ -377,9 +377,10 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
             }
         }
     }
-    if (bitmap != null) {
+    val bmp = bitmap
+    if (bmp != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = bmp.asImageBitmap(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier.size(84.dp).clip(CircleShape),
