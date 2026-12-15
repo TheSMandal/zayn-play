@@ -181,6 +181,9 @@ data class TestAllState(
     val done: Int = 0,
     val total: Int = 0,
     val pass: Int = 0,
+    /** (v2.1.29 Bug 25) True when the run was cancelled part-way —
+     * the summary must say so, never "done pass/total". */
+    val cancelled: Boolean = false,
 )
 
 /** Media types for the repo-detail category strip (MEDIA_RAW, HTML:10617). */
