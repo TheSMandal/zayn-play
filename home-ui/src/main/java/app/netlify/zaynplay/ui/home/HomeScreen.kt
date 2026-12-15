@@ -1,5 +1,12 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,9 +45,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,6 +64,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,9 +173,10 @@ private val LogoTo = Color(0xFFB3000C)
 private val Gold = Color(0xFFFBBF24) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
 
 private fun mmss(totalSec: Int): String {
-    val m = totalSec / 60
+    // (v2.1.29 Bug 38) Past one hour: h:mm:ss, never "90:00".
     val s = totalSec % 60
-    return "%d:%02d".format(m, s)
+    if (totalSec >= 3600) return "%d:%02d:%02d".format(totalSec / 3600, totalSec % 3600 / 60, s)
+    return "%d:%02d".format(totalSec / 60, s)
 }
 
 private class FormSizes(
@@ -198,27 +209,34 @@ fun HomeScreen(viewModel: HomeViewModel) {
     val ptrTriggeredState = remember { mutableStateOf(false) }
     val heroFocusRequester = remember { FocusRequester() }
 
-    // Hero auto-rotation: 5 s, while Home is composed (JS: gated on Home
-    // visible + prefers-reduced-motion; reduced-motion gate not ported).
+    // Hero auto-rotation: 5 s. (v2.1.29 Bug 23) Gated on Home
+    // actually being shown: all module hosts stay composed, so the
+    // old loop advanced the hero behind Settings/player. LocalView
+    // isShown is false while another module covers Home.
     val heroCount = state.heroItems.size
+    val homeView = LocalView.current
     LaunchedEffect(heroCount, state.selectedKey) {
         while (heroCount > 1) {
             delay(5000)
-            viewModel.heroNext()
+            if (homeView.isShown) viewModel.heroNext()
         }
     }
     // TV: initial focus on the hero Play action once the feed arrives.
     val feedReady = heroCount > 0
     LaunchedEffect(feedReady, isTv) {
-        if (isTv && feedReady) heroFocusRequester.requestFocus()
+        if (isTv && feedReady && homeView.isShown) heroFocusRequester.requestFocus()
     }
 
+    // (v2.1.29 Bug 23) The connection is remembered once; reading
+    // state.refreshing inside it captured the FIRST composition's
+    // value forever, so PTR could re-trigger during a refresh.
+    val refreshingState = rememberUpdatedState(state.refreshing)
     val ptrConnection = remember(listState, triggerPx, maxPullPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                if (available.y > 0 && atTop && !state.refreshing) {
+                if (available.y > 0 && atTop && !refreshingState.value) {
                     pullPxState.value = (pullPxState.value + available.y).coerceIn(0f, maxPullPx)
                     if (pullPxState.value >= triggerPx && !ptrTriggeredState.value) {
                         ptrTriggeredState.value = true
@@ -324,8 +342,14 @@ fun HomeScreen(viewModel: HomeViewModel) {
                         }
                     }
                     if (state.dynamicSections.isNotEmpty()) {
-                        itemsIndexed(state.dynamicSections) { index, section ->
-                            RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll(index.toString()) })
+                        // (v2.1.29 P7 + Bug 11) Stable key name+index;
+                        // See All carries the section NAME, never the
+                        // filtered-list index.
+                        itemsIndexed(
+                            state.dynamicSections,
+                            key = { index, section -> "${section.name}|$index" },
+                        ) { _, section ->
+                            RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll("section|" + section.name) })
                             ContentRail(pal, sizes, section.items, state, viewModel, isTv)
                         }
                     } else {
@@ -414,7 +438,7 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
             .padding(start = 14.dp, end = 14.dp, top = 10.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
-            .clickable { viewModel.openSettings() }
+            .clickable { viewModel.openUpdater() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -493,7 +517,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
             .size(40.dp)
             .clip(CircleShape)
             .background(Brush.linearGradient(listOf(Color(0xFFFF8A3D), Color(0xFFE8261C))))
-            .clickable { viewModel.openSettings() },
+            .clickable { viewModel.openProfile() },
         contentAlignment = Alignment.Center,
     ) {
         val bmp = avatarBitmap
@@ -591,6 +615,17 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
             items(state.providers, key = { it.key }) { provider ->
                 val selected = provider.key == state.selectedKey
                 var focused by remember { mutableStateOf(false) }
+                // (v2.1.29 P6) Tab colours animate 150 ms on switch.
+                val tabTextColor by animateColorAsState(
+                    targetValue = if (selected) Color.White else pal.ink2,
+                    animationSpec = tween(150),
+                    label = "tabText",
+                )
+                val tabDotColor by animateColorAsState(
+                    targetValue = if (selected) Color.White else Accent,
+                    animationSpec = tween(150),
+                    label = "tabDot",
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -613,12 +648,12 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (selected) Color.White else Accent),
+                            .background(tabDotColor),
                     )
                     Spacer(modifier = Modifier.width(7.dp))
                     Text(
                         text = provider.name,
-                        color = if (selected) Color.White else pal.ink2,
+                        color = tabTextColor,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -659,18 +694,22 @@ private fun Hero(
     isTv: Boolean,
     focusRequester: FocusRequester,
 ) {
-    val hero = state.heroItems.getOrNull(state.heroIndex) ?: return
+    // (v2.1.29 Bug 23) Clamp defensively as well as in the VM derive.
+    val heroIndex = state.heroIndex.coerceIn(0, maxOf(0, state.heroItems.size - 1))
+    val hero = state.heroItems.getOrNull(heroIndex) ?: return
     val provider = state.providers.firstOrNull { it.key == state.selectedKey }
-    val tag = if (state.heroIndex == 0) (provider?.parent ?: provider?.name ?: "").uppercase() else hero.type.uppercase()
-    val resumeSec = viewModel.resumeSecFor(hero)
+    val tag = if (heroIndex == 0) (provider?.parent ?: provider?.name ?: "").uppercase() else hero.type.uppercase()
     var dragTotal by remember(hero.id) { mutableStateOf(0f) }
     Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)) {
+        // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
+        Crossfade(targetState = hero, animationSpec = tween(300), label = "hero") { h ->
+            val resumeSecH = viewModel.resumeSecFor(h)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sizes.heroH)
                 .clip(RoundedCornerShape(20.dp))
-                .pointerInput(hero.id) {
+                .pointerInput(h.id) {
                     detectHorizontalDragGestures(
                         onDragStart = { dragTotal = 0f },
                         onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
@@ -682,9 +721,10 @@ private fun Hero(
                 },
         ) {
             PosterImage(
-                url = hero.poster,
-                contentDescription = hero.title.ifBlank { "Hero image" },
+                url = h.poster,
+                contentDescription = h.title.ifBlank { "Hero image" },
                 modifier = Modifier.fillMaxSize(),
+                targetMaxPx = 1200,
             )
             Box(
                 modifier = Modifier
@@ -701,9 +741,10 @@ private fun Hero(
                     .align(Alignment.BottomStart)
                     .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
             ) {
-                if (tag.isNotBlank()) {
+                val tagH = if (heroIndex == 0) tag else h.type.uppercase()
+                if (tagH.isNotBlank()) {
                     Text(
-                        text = tag,
+                        text = tagH,
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -719,7 +760,7 @@ private fun Hero(
                 // The hero HEIGHT stays 238dp (the preview's 165px clips
                 // its own content stack — see REPORT.md).
                 Text(
-                    text = hero.title.ifBlank { "Untitled" },
+                    text = h.title.ifBlank { "Untitled" },
                     color = Color.White,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
@@ -729,9 +770,9 @@ private fun Hero(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 val meta = buildList {
-                    if (hero.year.isNotBlank()) add(hero.year)
-                    if (hero.rating != null) add("★ %.1f".format(hero.rating))
-                    add(hero.type.replaceFirstChar { it.uppercase() })
+                    if (h.year.isNotBlank()) add(h.year)
+                    if (h.rating != null) add("★ %.1f".format(h.rating))
+                    add(h.type.replaceFirstChar { it.uppercase() })
                 }.joinToString("  •  ")
                 Text(text = meta, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
                 Spacer(modifier = Modifier.height(10.dp))
@@ -748,18 +789,18 @@ private fun Hero(
                             .onFocusChanged { playFocused = it.isFocused }
                             .focusRequester(focusRequester)
                             .focusable(enabled = isTv)
-                            .clickable { viewModel.playHero(hero) },
+                            .clickable { viewModel.playHero(h) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (resumeSec > 0) "▶ Resume • ${mmss(resumeSec)}" else "▶ Watch Now",
+                            text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    val added = viewModel.isPlanToWatch(hero)
+                    val added = viewModel.isPlanToWatch(h)
                     var ghostFocused by remember { mutableStateOf(false) }
                     // (v2.1.22) Preview round + button: 46px circle,
                     // rgba(255,255,255,.16), 1.5px rgba(255,255,255,.55), 22px.
@@ -772,7 +813,7 @@ private fun Hero(
                             .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { ghostFocused = it.isFocused }
                             .focusable(enabled = isTv)
-                            .clickable { viewModel.togglePlanToWatch(hero) },
+                            .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(text = if (added) "✓" else "+", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -780,13 +821,14 @@ private fun Hero(
                 }
             }
         }
+        }
         // Hero dots.
         Row(
             modifier = Modifier.padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             state.heroItems.forEachIndexed { index, _ ->
-                val active = index == state.heroIndex
+                val active = index == heroIndex
                 // (v2.1.22) Preview dots: 7px, active 22px pill radius 99
                 // amber #fb923c (dark) / red (light), margin 12/0/4.
                 Box(
@@ -991,6 +1033,19 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
     }
 }
 
+// (v2.1.29 C7) Skeleton shimmer: alpha pulse .45 -> 1, 1.2 s.
+@Composable
+private fun skeletonAlpha(): Float {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
+        label = "skeletonAlpha",
+    )
+    return alpha
+}
+
 @Composable
 private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
     Box(
@@ -998,6 +1053,7 @@ private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
             .fillMaxWidth()
             .padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)
             .height(sizes.heroH)
+            .alpha(skeletonAlpha())
             .clip(RoundedCornerShape(20.dp))
             .background(pal.panel2),
     )
@@ -1005,11 +1061,13 @@ private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
 
 @Composable
 private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
+    val shimmer = skeletonAlpha()
     Column(modifier = Modifier.padding(top = 16.dp)) {
         Text(
             text = title,
             color = pal.ink2,
-            fontSize = 17.sp,
+            // (v2.1.29 C7) 18sp like the real RailHead (was 17, titles jumped).
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = sizes.sidePad + 2.dp, bottom = 10.dp),
         )
@@ -1022,6 +1080,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                     Box(
                         modifier = Modifier
                             .size(width = sizes.cardW, height = sizes.posterH)
+                            .alpha(shimmer)
                             .clip(RoundedCornerShape(13.dp))
                             .background(pal.panel2),
                     )
@@ -1030,6 +1089,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
                             .height(12.dp)
+                            .alpha(shimmer)
                             .clip(RoundedCornerShape(6.dp))
                             .background(pal.panel2),
                     )
@@ -1070,7 +1130,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
-                .clickable { viewModel.openSettings() }
+                .clickable { viewModel.openProviders() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
             Text(text = "Open Provider", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
