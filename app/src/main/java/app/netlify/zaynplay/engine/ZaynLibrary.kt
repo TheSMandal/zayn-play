@@ -104,8 +104,8 @@ class ZaynLibrary(private val store: EngineStore) {
             // (v1.0.16 P11-08) No bare-title fallback read: the V1.0.14
             // resume leak was removed from progressGet, and library() must
             // not reintroduce it through its own lookup.
-            val baseKey = progressKey(entry.optString("url", ""), entry.optString("providerName", ""), "")
-            val legacyBaseKey = legacyProgressKey(entry.optString("url", ""), entry.optString("providerName", ""), "")
+            val baseKey = progressKey(entry.str("url", ""), entry.str("providerName", ""), "")
+            val legacyBaseKey = legacyProgressKey(entry.str("url", ""), entry.str("providerName", ""), "")
             var best: JSONObject? = progress.optJSONObject(baseKey)
                 ?: (if (legacyBaseKey != baseKey) progress.optJSONObject(legacyBaseKey) else null)
             var bestEp = ""
@@ -175,7 +175,7 @@ class ZaynLibrary(private val store: EngineStore) {
         // it — keep both under a suffixed id and log the collision.
         val existing = store.mapEntry(EngineStore.KEY_LIBRARY, id)
         if (existing != null) {
-            val existingTitle = existing.optString("title", "")
+            val existingTitle = existing.str("title", "")
             if (existingTitle.isNotBlank() && title.isNotBlank() && existingTitle != title) {
                 EngineLogger.log("library", "bookmarkId collision id=$id existing='$existingTitle' new='$title' — keeping both")
                 id = "$id-${(title.hashCode() and 0x7FFFFFFF)}"
@@ -186,25 +186,25 @@ class ZaynLibrary(private val store: EngineStore) {
         val legacyRow = if (legacyId != id) store.mapEntry(EngineStore.KEY_LIBRARY, legacyId) else null
         val kept = store.mapEntry(EngineStore.KEY_LIBRARY, id)
             ?: legacyRow?.takeIf {
-                it.optString("url", "") == url &&
-                    it.optString("providerName", "").equals(providerName, ignoreCase = true)
+                it.str("url", "") == url &&
+                    it.str("providerName", "").equals(providerName, ignoreCase = true)
             }
         // (v2.1.29 E-16) Blank caller fields never wipe stored data.
         val entry = JSONObject()
             .put("id", id)
-            .put("title", title.ifBlank { kept?.optString("title", "") ?: "" })
-            .put("type", type.ifBlank { kept?.optString("type", "") ?: "" })
-            .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" })
-            .put("year", year.ifBlank { kept?.optString("year", "") ?: "" })
-            .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
+            .put("title", title.ifBlank { kept?.str("title", "") ?: "" })
+            .put("type", type.ifBlank { kept?.str("type", "") ?: "" })
+            .put("poster", poster.ifBlank { kept?.str("poster", "") ?: "" })
+            .put("year", year.ifBlank { kept?.str("year", "") ?: "" })
+            .put("syn", syn.ifBlank { kept?.str("syn", "") ?: "" })
             .put("status", clean)
-            .put("providerName", providerName.ifBlank { kept?.optString("providerName", "") ?: "" })
+            .put("providerName", providerName.ifBlank { kept?.str("providerName", "") ?: "" })
             .put("url", url)
             .put("addedAt", kept?.optLong("addedAt", now) ?: now)
             .put("updatedAt", now)
         store.putMapEntry(EngineStore.KEY_LIBRARY, id, entry)
         if (kept != null && legacyId != id && legacyRow != null &&
-            legacyRow.optString("url", "") == url
+            legacyRow.str("url", "") == url
         ) {
             store.removeMapEntry(EngineStore.KEY_LIBRARY, legacyId)
         }
@@ -360,8 +360,8 @@ class ZaynLibrary(private val store: EngineStore) {
                     .put("posSec", durSec).put("durSec", durSec)
                     .put("title", title).put("url", url)
                     .put("providerName", providerName)
-                    .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" }).put("ep", ep)
-                    .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
+                    .put("poster", poster.ifBlank { kept?.str("poster", "") ?: "" }).put("ep", ep)
+                    .put("syn", syn.ifBlank { kept?.str("syn", "") ?: "" })
                     .put("completed", true)
                     .put("addedAt", kept?.optLong("addedAt", now) ?: now)
                     .put("updatedAt", now),
@@ -379,8 +379,8 @@ class ZaynLibrary(private val store: EngineStore) {
                 .put("posSec", posSec).put("durSec", durSec)
                 .put("title", title).put("url", url)
                 .put("providerName", providerName)
-                .put("poster", poster.ifBlank { kept?.optString("poster", "") ?: "" }).put("ep", ep)
-                .put("syn", syn.ifBlank { kept?.optString("syn", "") ?: "" })
+                .put("poster", poster.ifBlank { kept?.str("poster", "") ?: "" }).put("ep", ep)
+                .put("syn", syn.ifBlank { kept?.str("syn", "") ?: "" })
                 .put("addedAt", kept?.optLong("addedAt", now) ?: now)
                 .put("updatedAt", now),
         )
