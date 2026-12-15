@@ -1,9 +1,12 @@
 package app.netlify.zaynplay.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -25,6 +28,13 @@ import androidx.compose.ui.graphics.Color
  * routes Back centrally — MainActivity's onBackPressedDispatcher calls
  * PlayerViewModel.popBack(), which dismisses the topmost panel/modal
  * (same order, one place, no per-overlay handler to drift out of sync).
+ *
+ * (v2.1.29, owner order 2026-12-16) Panels present from the CENTER:
+ * fade + slight scale-up from center on open, fade + scale-down on
+ * close — smooth both ways, no abrupt pop-in, no left/right slide.
+ * The scrim is a uniform dim (the old left-dark gradient made panels
+ * feel left-anchored). Cheap transforms only — no full-screen blur,
+ * so low-end phones stay smooth.
  */
 @Composable
 internal fun PlayerOverlayScaffold(
@@ -37,8 +47,14 @@ internal fun PlayerOverlayScaffold(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(250)),
-        exit = fadeOut(tween(200)),
+        enter = fadeIn(tween(220)) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = tween(240, easing = EaseOutCubic),
+        ),
+        exit = fadeOut(tween(160)) + scaleOut(
+            targetScale = 0.95f,
+            animationSpec = tween(180, easing = EaseOutCubic),
+        ),
         modifier = modifier,
     ) {
         val interactionSource = remember { MutableInteractionSource() }
@@ -56,19 +72,14 @@ internal fun PlayerOverlayScaffold(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
-                        val horizontalGradient = Brush.horizontalGradient(
-                            listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent),
-                        )
                         val verticalGradient = Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.6f),
-                                0.3f to Color.Black.copy(alpha = 0.4f),
-                                0.6f to Color.Black.copy(alpha = 0.2f),
-                                1f to Color.Transparent,
+                                0f to Color.Black.copy(alpha = 0.45f),
+                                0.5f to Color.Black.copy(alpha = 0.30f),
+                                1f to Color.Black.copy(alpha = 0.45f),
                             ),
                         )
                         onDrawBehind {
-                            drawRect(horizontalGradient)
                             if (overlayTint.alpha > 0f) drawRect(overlayTint)
                             drawRect(verticalGradient)
                         }
