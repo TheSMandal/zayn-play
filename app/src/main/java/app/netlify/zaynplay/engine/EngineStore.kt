@@ -267,7 +267,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         private fun isStringList(value: Any?, allowed: Set<String>): Boolean {
             if (value !is JSONArray) return false
             for (i in 0 until value.length()) {
-                if (value.optString(i, "") !in allowed) return false
+                if (value.str(i, "") !in allowed) return false
             }
             return true
         }
@@ -365,7 +365,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "subDelayMs" to { v -> v is Number && v.toInt() in -60000..60000 },
             "searchHistory" to { v ->
                 v is JSONArray && v.length() <= 50 &&
-                    (0 until v.length()).all { v.opt(it) is String && v.optString(it).length <= 200 }
+                    (0 until v.length()).all { v.opt(it) is String && v.str(it).length <= 200 }
             },
             "subBg" to { v -> isBool(v) },
             "subBold" to { v -> isBool(v) },
@@ -457,7 +457,7 @@ class EngineStore(private val context: Context) : HomeSettings {
     override fun getSettingStringList(key: String, def: List<String>): List<String> {
         val v = storedOrDefault(key, def)
         return when (v) {
-            is JSONArray -> (0 until v.length()).map { v.optString(it) }
+            is JSONArray -> (0 until v.length()).map { v.str(it) }
             is List<*> -> v.filterIsInstance<String>()
             else -> def
         }
@@ -570,6 +570,7 @@ class EngineStore(private val context: Context) : HomeSettings {
     private fun upsertProviderField(
         repoId: String,
         providerName: String,
+        stampUpdatedAt: Boolean = true,
         mutate: (ProviderRow) -> ProviderRow,
     ) {
         synchronized(mapLock) {
@@ -579,7 +580,19 @@ class EngineStore(private val context: Context) : HomeSettings {
             // instead of creating a second row under the new key.
             val cur = providerRow(repoId, providerName)
                 ?: ProviderRow(key, false, false, null, "", System.currentTimeMillis())
-            room.upsertProvider(mutate(cur).copy(updatedAt = System.currentTimeMillis()))
+            // (v2.1.29 regression sweep) updatedAt is the ON/OFF
+            // decision timestamp (E-11 newerApiOn). Health writes
+            // must NOT bump it: a health stamp on a stale on=true
+            // API row could delete a pending plugin OFF row and
+            // resurrect an explicit OFF to ON.
+            val row = mutate(cur)
+            room.upsertProvider(
+                if (stampUpdatedAt) {
+                    row.copy(updatedAt = System.currentTimeMillis())
+                } else {
+                    row
+                },
+            )
         }
     }
 
@@ -665,7 +678,7 @@ class EngineStore(private val context: Context) : HomeSettings {
 
     fun providerApiNames(repoId: String, internalName: String): List<String> {
         val arr = apiNamesObject().optJSONArray("$repoId|$internalName") ?: return emptyList()
-        return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        return (0 until arr.length()).map { arr.str(it) }.filter { it.isNotBlank() }
     }
 
     /** (v2.1.29 E-06) Whole remembered-names map for backup export. */
@@ -683,9 +696,9 @@ class EngineStore(private val context: Context) : HomeSettings {
                 val inc = incoming.optJSONArray(k) ?: continue
                 val names = LinkedHashSet<String>()
                 obj.optJSONArray(k)?.let { cur ->
-                    for (i in 0 until cur.length()) cur.optString(i).takeIf { it.isNotBlank() }?.let { names += it }
+                    for (i in 0 until cur.length()) cur.str(i).takeIf { it.isNotBlank() }?.let { names += it }
                 }
-                for (i in 0 until inc.length()) inc.optString(i).takeIf { it.isNotBlank() }?.let { names += it }
+                for (i in 0 until inc.length()) inc.str(i).takeIf { it.isNotBlank() }?.let { names += it }
                 if (names.isNotEmpty()) {
                     obj.put(k, JSONArray(names.toList()))
                     merged++
@@ -718,7 +731,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                 JSONObject()
             }
             val current = obj.optJSONArray(key)?.let { arr ->
-                (0 until arr.length()).map { arr.optString(it) }
+                (0 until arr.length()).map { arr.str(it) }
             } ?: emptyList()
             if (current.toSet() == apiNames.toSet()) return
             obj.put(key, JSONArray(apiNames))
@@ -731,7 +744,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         providerRow(repoId, providerName)?.health
 
     fun setProviderHealth(repoId: String, providerName: String, health: String) {
-        upsertProviderField(repoId, providerName) { it.copy(health = health) }
+        upsertProviderField(repoId, providerName, stampUpdatedAt = false) { it.copy(health = health) }
     }
 
     /**
@@ -781,7 +794,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             cur.put("repoId", repoId)
             cur.put("providerName", providerName)
             cur.put("updatedAtMs", System.currentTimeMillis())
-            upsertProviderField(repoId, providerName) { it.copy(healthDetail = cur.toString()) }
+            upsertProviderField(repoId, providerName, stampUpdatedAt = false) { it.copy(healthDetail = cur.toString()) }
         }
     }
 
@@ -913,7 +926,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                 for (arr in listOf(out.optJSONArray(newKey), obj.optJSONArray(k))) {
                     if (arr == null) continue
                     for (i in 0 until arr.length()) {
-                        val n = arr.optString(i)
+                        val n = arr.str(i)
                         if (n.isNotBlank() && seen.add(n)) merged.put(n)
                     }
                 }
@@ -973,7 +986,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                             KEY_PROV_ON -> row.copy(on = map.optBoolean(row.key, false))
                             KEY_PROV_AUTO_OFF -> row.copy(autoOff = map.optBoolean(row.key, false))
                             KEY_PROV_HEALTH -> row.copy(
-                                health = if (map.has(row.key)) map.optString(row.key, null) else null,
+                                health = if (map.has(row.key)) map.str(row.key, null) else null,
                             )
                             else -> row.copy(
                                 healthDetail = map.optJSONObject(row.key)?.toString() ?: "",
@@ -989,7 +1002,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                             val row = when (key) {
                                 KEY_PROV_ON -> ProviderRow(k, map.optBoolean(k, false), false, null, "", System.currentTimeMillis())
                                 KEY_PROV_AUTO_OFF -> ProviderRow(k, false, map.optBoolean(k, false), null, "", System.currentTimeMillis())
-                                KEY_PROV_HEALTH -> ProviderRow(k, false, false, map.optString(k, null), "", System.currentTimeMillis())
+                                KEY_PROV_HEALTH -> ProviderRow(k, false, false, map.str(k, null), "", System.currentTimeMillis())
                                 else -> ProviderRow(k, false, false, null, map.optJSONObject(k)?.toString() ?: "", System.currentTimeMillis())
                             }
                             room.upsertProvider(row)
@@ -1031,7 +1044,7 @@ class EngineStore(private val context: Context) : HomeSettings {
                     val next = when (key) {
                         KEY_PROV_ON -> row.copy(on = entry.optBoolean(entryId, entry.optBoolean("v", false)))
                         KEY_PROV_AUTO_OFF -> row.copy(autoOff = entry.optBoolean(entryId, false))
-                        KEY_PROV_HEALTH -> row.copy(health = entry.optString(entryId, null))
+                        KEY_PROV_HEALTH -> row.copy(health = entry.str(entryId, null))
                         else -> row.copy(healthDetail = entry.toString())
                     }
                     room.upsertProvider(next.copy(updatedAt = System.currentTimeMillis()))
