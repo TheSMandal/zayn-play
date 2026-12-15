@@ -186,45 +186,60 @@ internal object PlayerIcons {
  * anything else falls back to the upper-cased code (never blank).
  */
 internal fun languageLabelForCode(code: String?): String {
-    val normalized = code?.trim()?.lowercase()?.substringBefore('-') ?: return PlayerStrings.UNKNOWN
+    // (v2.1.29 null-fix) JSON null used to arrive here as the literal
+    // string "null" (framework org.json optString) and render as
+    // "NULL"; blank/"und" likewise mean unknown, never a language.
+    val normalized = code?.trim()?.lowercase()
+        ?.substringBefore('-')?.substringBefore('_')
+        ?.takeIf { it.isNotBlank() && it != "null" && it != "und" }
+        ?: return PlayerStrings.UNKNOWN
     return when (normalized) {
-        "en" -> "English"
-        "hi" -> "Hindi"
-        "bn" -> "Bengali"
-        "es" -> "Spanish"
-        "fr" -> "French"
-        "de" -> "German"
-        "it" -> "Italian"
-        "pt" -> "Portuguese"
-        "ru" -> "Russian"
-        "ja" -> "Japanese"
-        "ko" -> "Korean"
-        "zh" -> "Chinese"
-        "ar" -> "Arabic"
-        "ta" -> "Tamil"
-        "te" -> "Telugu"
-        "ml" -> "Malayalam"
-        "mr" -> "Marathi"
-        "pa" -> "Punjabi"
-        "gu" -> "Gujarati"
-        "ur" -> "Urdu"
-        "nl" -> "Dutch"
-        "sv" -> "Swedish"
-        "da" -> "Danish"
-        "fi" -> "Finnish"
-        "no", "nb" -> "Norwegian"
-        "pl" -> "Polish"
-        "tr" -> "Turkish"
-        "th" -> "Thai"
-        "vi" -> "Vietnamese"
-        "id" -> "Indonesian"
-        "ms" -> "Malay"
-        "uk" -> "Ukrainian"
-        "cs" -> "Czech"
-        "el" -> "Greek"
-        "he" -> "Hebrew"
-        "fa" -> "Persian"
-        else -> normalized.uppercase()
+        "en", "eng" -> "English"
+        "hi", "hin" -> "Hindi"
+        "bn", "ben" -> "Bengali"
+        "es", "spa" -> "Spanish"
+        "fr", "fra", "fre" -> "French"
+        "de", "deu", "ger" -> "German"
+        "it", "ita" -> "Italian"
+        "pt", "por" -> "Portuguese"
+        "ru", "rus" -> "Russian"
+        "ja", "jpn" -> "Japanese"
+        "ko", "kor" -> "Korean"
+        "zh", "zho", "chi" -> "Chinese"
+        "ar", "ara" -> "Arabic"
+        "ta", "tam" -> "Tamil"
+        "te", "tel" -> "Telugu"
+        "ml", "mal" -> "Malayalam"
+        "mr", "mar" -> "Marathi"
+        "pa", "pan" -> "Punjabi"
+        "gu", "guj" -> "Gujarati"
+        "ur", "urd" -> "Urdu"
+        "kn", "kan" -> "Kannada"
+        "or", "ori" -> "Odia"
+        "as", "asm" -> "Assamese"
+        "nl", "nld", "dut" -> "Dutch"
+        "sv", "swe" -> "Swedish"
+        "da", "dan" -> "Danish"
+        "fi", "fin" -> "Finnish"
+        "no", "nb", "nor", "nob" -> "Norwegian"
+        "pl", "pol" -> "Polish"
+        "tr", "tur" -> "Turkish"
+        "th", "tha" -> "Thai"
+        "vi", "vie" -> "Vietnamese"
+        "id", "ind" -> "Indonesian"
+        "ms", "msa", "may" -> "Malay"
+        "uk", "ukr" -> "Ukrainian"
+        "cs", "ces", "cze" -> "Czech"
+        "el", "ell", "gre" -> "Greek"
+        "he", "heb" -> "Hebrew"
+        "fa", "fas", "per" -> "Persian"
+        // Some providers send the full language name as the "code"
+        // ("Hindi", "English") — that IS the real name, show it.
+        else -> if (normalized.length > 3 && normalized.all { it.isLetter() || it == ' ' }) {
+            normalized.replaceFirstChar { it.uppercaseChar() }
+        } else {
+            normalized.uppercase()
+        }
     }
 }
 
@@ -232,7 +247,7 @@ internal fun languageLabelForCode(code: String?): String {
  *  "und"/blank -> null. */
 internal fun normalizeLanguageCode(code: String?): String? {
     val normalized = code?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
-    return if (normalized == "und") null else normalized
+    return if (normalized == "und" || normalized == "null") null else normalized
 }
 
 /** Nuvio's localizedEpisodeTitle: returns the episode title as-is in Zayn
