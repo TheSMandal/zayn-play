@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -243,6 +244,12 @@ class HomeViewModel(
     /** Fired on every provider change so MainActivity can persist the saved provider. */
     var onProviderSelected: ((String) -> Unit)? = null
 
+    /** (v2.1.30 provider reorder) Fired after a drag reorder in the
+     * Select Provider sheet persists, so MainActivity can schedule
+     * the debounced account snapshot push (same wiring as a
+     * provider toggle). */
+    var onProviderReordered: (() -> Unit)? = null
+
     /** In-memory feed cache: provider key → parsed sections + fetch time.
      * (v2.1.24 B7/R-21) ConcurrentHashMap: feed/enrich jobs on Dispatchers.IO
      * read and write this from several threads. Capped at 32 entries (one
@@ -253,7 +260,7 @@ class HomeViewModel(
     // ---- healed titles (v2.1.23 Fix 11) ----
     // Port of the old WebView home's title healing (HTML :12050-12160):
     // blank provider titles are filled from the healed-titles store
-    // (key prov|url, max 500) and, when still blank, enriched per-card
+    // (key prov|url, max 2000) and, when still blank, enriched per-card
     // via a cheap details call. The store is the SAME one BrowseViewModel
     // uses (EngineStore `healedTitles`); see MIGRATION-PLAN.md §10 — it
     // was deliberately NOT ported in Phase 1, which is why every card
@@ -264,19 +271,63 @@ class HomeViewModel(
     // (v2.1.24 B7) ConcurrentHashMap: written by the healed-store load and
     // by enrichment, read by applyHealed during derivation — all on IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
+    @Volatile
     private var healedLoaded = false
-    private var enrichJob: Job? = null
-    /** Item ids already enrichment-attempted in this feed (no re-hammer). */
-    // (v2.1.24 B7) Synchronized set: cleared by loadFeed while the
-    // enrichment job adds to it, both on Dispatchers.IO.
-    private val enrichAttempted = Collections.synchronizedSet(mutableSetOf<String>())
+    private val healedLoadLock = Any()
+
+    /**
+     * (v2.1.30) Blank-title enrichment queue (see TitleEnrichment.kt).
+     * The old pass capped at 32 cards AFTER marking every blank as
+     * attempted, so blanks past the cap on a multi-section feed were
+     * consumed without ever enriching — Home sat full of "Untitled"
+     * (owner report 2026-12-16). The queue takes every blank, dedupes,
+     * retries failures with backoff, and is never cancelled by a
+     * derive/provider switch. fetchTitle consults the healed store
+     * first (covers the store-load race at cold start), then makes
+     * the one cheap `details` call per card.
+     */
+    private val titleEnricher = TitleEnricher(
+        scope = viewModelScope,
+        fetchTitle = { item ->
+            val fromStore = applyHealed(item).title
+            if (fromStore.isNotBlank()) {
+                fromStore
+            } else {
+                val d = callData(
+                    "details",
+                    JSONObject().put("url", item.url).put("providerName", item.providerName),
+                )
+                d.str("title", "")
+            }
+        },
+        onHealed = { healedItem ->
+            saveHealed(healedItem)
+            // Same item may surface under its apiName elsewhere
+            // (search/recommendations): persist that key too so the
+            // heal hits on every surface.
+            if (healedItem.apiName.isNotBlank() && healedItem.apiName != healedItem.providerName) {
+                saveHealed(healedItem.copy(providerName = healedItem.apiName))
+            }
+            applyTitleToState(healedItem)
+        },
+    )
 
     private fun loadHealedIfNeeded() {
         if (healedLoaded || healedRead == null) return
-        healedLoaded = true
+        synchronized(healedLoadLock) {
+            if (healedLoaded) return
+            healedLoaded = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val data = healedRead?.invoke() ?: return@launch
+                val data = healedRead?.invoke()
+                if (data == null) {
+                    // (v2.1.30) A failed/empty read must not disable
+                    // healing for the whole session: allow a retry on
+                    // the next applyHealed.
+                    healedLoaded = false
+                    return@launch
+                }
                 val keys = data.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
@@ -285,9 +336,33 @@ class HomeViewModel(
                     if (t.isBlank()) continue
                     healed[k] = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0))
                 }
+                // (v2.1.30) The store may land after the first feed
+                // paint (cold-start race): re-heal what is on screen
+                // from the store and queue whatever is still blank.
+                healStateFromStore()
+                scheduleEnrichment()
+            } catch (e: CancellationException) {
+                healedLoaded = false
+                throw e
             } catch (e: Exception) {
-                // Healing is best-effort: a failed store read leaves titles blank.
+                // Healing is best-effort; a failed read retries later.
+                healedLoaded = false
             }
+        }
+    }
+
+    /** Re-apply store titles to every painted list (no network). */
+    private fun healStateFromStore() {
+        _uiState.update { s ->
+            fun healList(list: List<HomeItem>) = list.map(::applyHealed)
+            s.copy(
+                heroItems = healList(s.heroItems),
+                trending = healList(s.trending),
+                series = healList(s.series),
+                movies = healList(s.movies),
+                dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
+                byw = healList(s.byw),
+            )
         }
     }
 
@@ -295,18 +370,31 @@ class HomeViewModel(
     private fun applyHealed(item: HomeItem): HomeItem {
         loadHealedIfNeeded()
         if (item.title.isNotBlank()) return item
-        val h = healed["${item.providerName}|${item.url}"] ?: return item
+        // (v2.1.30) The same item can be healed under its provider
+        // (tab) name or its apiName depending on the surface that
+        // enriched it — check both keys.
+        val h = healed["${item.providerName}|${item.url}"]
+            ?: if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
+                healed["${item.apiName}|${item.url}"]
+            } else {
+                null
+            }
+            ?: return item
         return item.copy(title = h.title, type = if (h.type.isNotBlank()) h.type else item.type)
     }
 
-    /** Save a healed title (never a blank over a real one; max 500, oldest evicted). */
+    /** Save a healed title (never a blank over a real one; max 2000, oldest evicted). */
     private fun saveHealed(item: HomeItem, syn: String = "") {
         if (item.title.isBlank() || item.url.isBlank()) return
         val key = "${item.providerName}|${item.url}"
         val existing = healed[key]
         if (existing != null && existing.title == item.title) return
         healed[key] = HealedEntry(item.title, syn, item.type, System.currentTimeMillis())
-        while (healed.size > 500) {
+        // (v2.1.30) 500 evicted healed titles too eagerly once whole
+        // feeds enrich (one provider can heal 100+ cards): evicted
+        // titles came back as "Untitled" on the next visit. 2000
+        // small entries stay cheap in the settings store.
+        while (healed.size > 2000) {
             val oldest = healed.minByOrNull { it.value.at }?.key ?: break
             healed.remove(oldest)
         }
@@ -863,6 +951,9 @@ class HomeViewModel(
     fun refreshFeed() {
         val key = _uiState.value.selectedKey ?: return
         feedMem.remove(key)
+        // (v2.1.30) A user refresh also retries resting blank titles
+        // at once instead of waiting out the enrichment rest window.
+        titleEnricher.clearAttempts()
         _uiState.update { it.copy(refreshing = true) }
         loadFeed(key, force = true)
     }
@@ -874,9 +965,6 @@ class HomeViewModel(
 
     private fun loadFeed(key: String, force: Boolean, background: Boolean = false) {
         feedJob?.cancel()
-        // (v2.1.23 Fix 11) A new feed may re-attempt cards that failed
-        // enrichment on the previous load.
-        enrichAttempted.clear()
         feedJob = viewModelScope.launch(Dispatchers.IO) {
             val provider = _uiState.value.providers.firstOrNull { it.key == key } ?: run {
                 // (v2.1.27 Fix 1) The old silent return left a tap on a
@@ -1180,71 +1268,42 @@ class HomeViewModel(
                 try { callData("perfFirstPaint", JSONObject()) } catch (e: Exception) { }
             }
         }
-        // (v2.1.29 optimization) BYW + enrichment only on the final
-        // derive: per-partial runs launched/cancelled a library call
-        // and an enrichment pass on every section arrival, and
-        // cancelled enrichments never retried (candidates already
-        // consumed from enrichAttempted).
+        // (v2.1.29 optimization) BYW only on the final derive:
+        // per-partial runs launched/cancelled a library call on every
+        // section arrival.
         if (!partial) {
             deriveByw()
-            // (v2.1.23 Fix 11) Enrich any titles still blank after healing.
-            scheduleEnrichment()
         }
+        // (v2.1.30) Enrichment queues on EVERY derive, partials
+        // included: the queue dedupes by id and is never cancelled,
+        // so titles start filling as sections paint and no blank is
+        // ever consumed without being attempted (the old final-only
+        // 32-card pass left most of a multi-section feed "Untitled").
+        scheduleEnrichment()
     }
 
     /**
-     * (v2.1.23 Fix 11) Per-card enrichment, ported from the old WebView
-     * home (HTML :12120-12160, visible-only lazy enrichment): one cheap
-     * `details` call per blank card (engine bounds it at 25 s; `load()`
-     * never calls resolveApiUrl, so the 25-mirror probe is NOT paid),
-     * max 32 cards per pass, concurrency 8. Coalesced: each derive
-     * cancels the previous pass and starts a fresh one, so a later
-     * partial publish re-collects from the newest state. A healed card
-     * updates every list that shows it; the title is saved to the store
-     * for the next visit. A card that fails (or still has no title) is
-     * skipped for the rest of this feed — never hammered, never faked.
+     * (v2.1.30) Queue EVERY blank title on screen for enrichment, in
+     * paint-priority order (hero, rails, sections, BYW). The queue
+     * (TitleEnrichment.kt) dedupes, bounds concurrency, retries
+     * failures, and persists heals — replacing the old 32-card pass
+     * that consumed all blanks and enriched only the first 32.
      */
     private fun scheduleEnrichment() {
-        enrichJob?.cancel()
-        enrichJob = viewModelScope.launch(Dispatchers.IO) {
-            val state = _uiState.value
-            val candidates = (state.heroItems + state.trending + state.series + state.movies +
-                state.dynamicSections.flatMap { it.items })
-                .distinctBy { it.id }
-                .filter { it.title.isBlank() && it.url.isNotBlank() && enrichAttempted.add(it.id) }
-                .take(32)
-            if (candidates.isEmpty()) return@launch
-            val sem = Semaphore(8)
-            coroutineScope {
-                candidates.map { item ->
-                    async {
-                        sem.withPermit {
-                            try {
-                                val d = callData(
-                                    "details",
-                                    JSONObject().put("url", item.url).put("providerName", item.providerName),
-                                )
-                                val title = d.str("title", "")
-                                if (title.isBlank()) return@async
-                                val healedItem = item.copy(title = title)
-                                saveHealed(healedItem)
-                                applyTitleToState(healedItem)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // One bad card never blocks the rest.
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
-            }
-        }
+        val state = _uiState.value
+        titleEnricher.enqueue(
+            state.heroItems + state.trending + state.series + state.movies +
+                state.dynamicSections.flatMap { it.items } + state.byw,
+        )
     }
 
-    /** Replace one item's title in every list that shows it. */
+    /** Fill one item's title in every list that shows it (title only —
+     * a stale candidate copy must never overwrite fresher fields). */
     private fun applyTitleToState(item: HomeItem) {
         _uiState.update { s ->
-            fun healList(list: List<HomeItem>) = list.map { if (it.id == item.id) item else it }
+            fun healList(list: List<HomeItem>) = list.map {
+                if (it.id == item.id && it.title.isBlank()) it.copy(title = item.title) else it
+            }
             s.copy(
                 heroItems = healList(s.heroItems),
                 trending = healList(s.trending),
@@ -1383,6 +1442,9 @@ class HomeViewModel(
         val byw = flat.filter { it.providerName == signal.first && it.type == signal.second && it.title !in watched }
             .take(10)
         _uiState.update { it.copy(byw = byw) }
+        // (v2.1.30) BYW can land after the derive that queued
+        // enrichment (async library signal): queue its blanks too.
+        titleEnricher.enqueue(byw)
     }
 
     /** Resume position for a hero item from the progress rows (title + provider match). */
@@ -1499,6 +1561,54 @@ class HomeViewModel(
 
     fun setPickerVisible(visible: Boolean) {
         _uiState.update { it.copy(showPicker = visible) }
+    }
+
+    /**
+     * (v2.1.30 provider reorder) The owner dragged providers into
+     * his own order in the Select Provider sheet. [visibleKeys] is
+     * the sheet's new sequence (the ON providers he sees, per-API
+     * rows included). The persisted `providerOrder` is the full
+     * key list (OFF / other-repo keys included), so the visible
+     * keys take the visible slots of the existing order — hidden
+     * keys keep their relative places, exactly the Providers
+     * moveProvider merge — and any visible key not yet in the
+     * stored order appends in sheet sequence. Home tabs + sheet
+     * repaint in the new order at once (optimistic), the write
+     * goes through the settingsSet arm (which stamps
+     * providerOrderAt), and the account push is scheduled like a
+     * toggle. Selected provider and feed are untouched.
+     */
+    fun reorderProviders(visibleKeys: List<String>) {
+        val current = _uiState.value.providers
+        if (visibleKeys.size != current.size ||
+            visibleKeys.toSet() != current.map { it.key }.toSet() ||
+            visibleKeys == current.map { it.key }
+        ) return
+        val byKey = current.associateBy { it.key }
+        _uiState.update { it.copy(providers = visibleKeys.mapNotNull { k -> byKey[k] }) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val visible = visibleKeys.toSet()
+                val out = mutableListOf<String>()
+                var vi = 0
+                for (k in providerOrder()) {
+                    if (k in visible) out.add(visibleKeys[vi++]) else out.add(k)
+                }
+                while (vi < visibleKeys.size) out.add(visibleKeys[vi++])
+                callData(
+                    "settingsSet",
+                    JSONObject()
+                        .put("key", "providerOrder")
+                        .put("value", JSONArray(out)),
+                )
+                onProviderReordered?.invoke()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The optimistic order stands for this session; the
+                // next provider load re-reads the stored order.
+            }
+        }
     }
 
     /** (v2.1.28 Fix 3) Display settings + avatar were read once at
