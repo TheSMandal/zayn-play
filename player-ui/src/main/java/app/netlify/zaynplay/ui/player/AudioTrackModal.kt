@@ -28,7 +28,7 @@ internal fun AudioTrackModal(
             items(tracks, key = { it.id }) { track ->
                 PlayerPanelRow(
                     title = track.label,
-                    subtitle = track.language?.let { languageLabelForCode(it) },
+                    subtitle = track.detail,
                     selected = track.index == selectedIndex,
                     onClick = { onSelect(track.index) },
                 )
