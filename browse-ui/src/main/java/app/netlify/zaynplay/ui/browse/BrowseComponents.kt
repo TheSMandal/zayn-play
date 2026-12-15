@@ -135,7 +135,6 @@ val BrowseLightPalette = BrowsePalette(
 )
 
 val BrowseAccent = Color(0xFFFFFFFF) // (v2.1.30 B&W) legacy accent; call sites use pal.ink
-val pal.ink2 = Color(0xFFD9D9D9)
 val BrowseGold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
 
 data class BrowseSizes(val sidePad: Dp, val cardW: Dp, val posterH: Dp, val columns: Int)
