@@ -15,15 +15,16 @@ import androidx.compose.ui.unit.dp
 
 /**
  * (Phase 5B native Player) Episodes panel, ported from Nuvio's
- * PlayerEpisodesPanel.kt. Until the episode-list feed exists, the panel
- * is never opened (the Episodes action only appears when the list is
- * non-empty — see ZaynPlayerScreen.kt), so this is the row layout for
- * when the feed lands.
+ * PlayerEpisodesPanel.kt. (v2.1.29) Fed by MainActivity from the
+ * details episode list; the Episodes action only appears when the
+ * list is non-empty (see ZaynPlayerScreen.kt). The current row is
+ * matched by id (list index), never by episode number — S1E1 and
+ * S2E1, or sub/dub rows, share numbers.
  */
 @Composable
 internal fun PlayerEpisodesPanel(
     episodes: List<PlayerEpisode>,
-    currentEpisodeNumber: Int?,
+    currentEpisodeId: String?,
     onSelect: (PlayerEpisode) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -42,7 +43,7 @@ internal fun PlayerEpisodesPanel(
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(episodes, key = { _, episode -> episode.id }) { _, episode ->
-                val isCurrent = currentEpisodeNumber != null && episode.episode == currentEpisodeNumber
+                val isCurrent = currentEpisodeId != null && episode.id == currentEpisodeId
                 Column {
                     PlayerPanelRow(
                         title = PlayerStrings.episodeTitleFormat(
