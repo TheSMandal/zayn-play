@@ -356,7 +356,10 @@ internal fun ZaynPlayerScreen(
                     onPlayNextEpisode = { runtime.playNextEpisode() },
                     onDismissNextEpisode = { runtime.dismissNextEpisode() },
                     errorMessage = runtime.errorMessage,
-                    onDismissError = { runtime.errorMessage = null },
+                    // (v2.1.29 seek-error) Go back leaves the player;
+                    // Retry re-attempts at the same position.
+                    onDismissError = onBack,
+                    onRetryError = { runtime.retryPlayback() },
                 )
 
                 // ---- Subtitle cue (Compose renders what the page's #sub-overlay
