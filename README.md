@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.27-E8261C.svg" alt="Version 2.1.27" />
+  <img src="https://img.shields.io/badge/version-2.1.28-E8261C.svg" alt="Version 2.1.28" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -26,14 +26,14 @@
 
 ---
 
-## What's new in v2.1.27
+## What's new in v2.1.28
 
-- **Providers load on tap** — switching a provider tab now loads its feed for real, and if a provider fails you get an honest error with a Try Again button instead of silence.
-- **Language rows aligned** — every language option's text and circle are optically centred.
-- **Settings open as pages** — option lists in Settings now open as full pages, like the Language page, instead of popups.
-- **Global search fixed** — the Search tab now searches all installed providers at once, with a deeper fan-out fix.
-- **Direct update check** — Settings → Update goes straight to the update screen, and a new version shows a small auto popup with the real changelog.
-- **Full-app audit** — every screen and control checked: dead settings wired up, wrong texts fixed, nothing fake left in.
+- **Providers stay ON** — the ON switch flips instantly and sticks; providers no longer turn off by themselves, and an ON provider always appears as a Home tab.
+- **No more "Provider not found"** — an ON provider loads every time, even before its plugin is downloaded or loaded; provider names stay correct and stable.
+- **Every tab opens instantly** — Home, Search, Library, Downloads, Providers and Details paint known content immediately and refresh in the background; no blank waits.
+- **Update download you can see** — download progress shows in the notification and on the Update screen, and an Install now button appears when the download finishes. The update popup shows reliably, once per launch, while a newer version is uninstalled.
+- **Force-stop fixes** — a broken provider plugin can no longer crash the whole app; background jobs, boot plugin loading and image decoding are crash-guarded. The last crash report (if any) is readable and copyable in Settings → App log.
+- **Settings that apply immediately** — display options now take effect without restarting the app, plus a new Reset settings option in Settings → General.
 
 ## About
 
@@ -73,10 +73,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.27`).
-3. Download the APK file (for example `ZaynPlay-2.1.27-universal.apk`).
+2. Open the latest release (for example `v2.1.28`).
+3. Download the APK file (for example `ZaynPlay-2.1.28-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.27` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.28` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
