@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 5B native Player) The Zayn player runtime: UI state + actions for
@@ -141,8 +142,11 @@ internal class ZaynPlayerRuntime(
     // ---- Tracks / subtitles ----
     var audioTracks by mutableStateOf<List<AudioTrack>>(emptyList())
     var subtitleTracks by mutableStateOf<List<SubtitleTrack>>(emptyList())
+    var videoTracks by mutableStateOf<List<VideoTrack>>(emptyList())
     var selectedAudioIndex by mutableStateOf(-1)
     var selectedSubtitleIndex by mutableStateOf(-1)
+    /** -1 = Auto (adaptive); otherwise the pinned VideoTrack index. */
+    var selectedVideoIndex by mutableStateOf(-1)
     var addonSubtitles by mutableStateOf<List<AddonSubtitle>>(emptyList())
     var selectedAddonSubtitleId by mutableStateOf<String?>(null)
     var useCustomSubtitles by mutableStateOf(false)
@@ -155,13 +159,15 @@ internal class ZaynPlayerRuntime(
     // ---- Panels / modals ----
     var showAudioModal by mutableStateOf(false)
     var showSubtitleModal by mutableStateOf(false)
+    var showQualityModal by mutableStateOf(false)
     var showSourcesPanel by mutableStateOf(false)
     var showEpisodesPanel by mutableStateOf(false)
     var showChaptersPanel by mutableStateOf(false)
     var showStreamInfo by mutableStateOf(false)
     val isPanelOpen: Boolean
-        get() = showAudioModal || showSubtitleModal || showSourcesPanel ||
-            showEpisodesPanel || showChaptersPanel || showStreamInfo
+        get() = showAudioModal || showSubtitleModal || showQualityModal ||
+            showSourcesPanel || showEpisodesPanel || showChaptersPanel ||
+            showStreamInfo
 
     // ---- Chapters / skip / episodes / sources ----
     // (v2.1.29) Episodes/next are fed by MainActivity; chapters and
@@ -251,7 +257,7 @@ internal class ZaynPlayerRuntime(
      *  same way a playerState event is applied. */
     private fun applyControlReply(reply: JSONObject) {
         if (!reply.optBoolean("ok", false)) {
-            if (reply.optString("code") == "playback_error") {
+            if (reply.str("code") == "playback_error") {
                 errorMessage = PlayerStrings.PLAYBACK_ERROR
             }
             return
@@ -286,9 +292,9 @@ internal class ZaynPlayerRuntime(
             videoWidth = videoW,
             videoHeight = videoH,
         )
-        qualityLabel = json.optString("qualityLabel", "")
-        sourceLabel = json.optString("source", "")
-        audioLang = json.optString("audio", "").takeIf { it.isNotBlank() }
+        qualityLabel = json.str("qualityLabel", "")
+        sourceLabel = json.str("source", "")
+        audioLang = json.str("audio", "").takeIf { it.isNotBlank() }
         if (playing) isEnded = false
         // (v2.1.29) Next-episode card: manual tap only (no autoplay
         // countdown), shown in the last 30 s when a next episode
@@ -306,7 +312,7 @@ internal class ZaynPlayerRuntime(
                 isEnded = true
                 controlsVisible = !playerControlsLocked
             }
-            "subtitleCues" -> onSubtitleCue(data.optString("text", ""))
+            "subtitleCues" -> onSubtitleCue(data.str("text", ""))
         }
     }
 
@@ -433,6 +439,7 @@ internal class ZaynPlayerRuntime(
         renderedGestureFeedback = null
         showAudioModal = false
         showSubtitleModal = false
+        showQualityModal = false
         showSourcesPanel = false
         showEpisodesPanel = false
         showChaptersPanel = false
@@ -682,18 +689,38 @@ internal class ZaynPlayerRuntime(
             val data = reply.optJSONObject("data") ?: reply
             val audio = data.optJSONArray("audio")
             val subs = data.optJSONArray("subtitles")
-            if (audio == null && subs == null) return@launch
+            val video = data.optJSONArray("video")
+            if (audio == null && subs == null && video == null) return@launch
+            // (v2.1.29 null-fix) Real track names only: manifest label
+            // and language are JSON null for most HLS renditions, and
+            // bare optString turned that into a literal "null" row
+            // title (owner report 2026-12-16). Title = the real
+            // language name when known, else the manifest label, else
+            // an honest numbered fallback — never "null".
+            fun realText(raw: String): String? =
+                raw.trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            fun langNameOf(lang: String?): String? =
+                lang?.let { languageLabelForCode(it) }
+                    ?.takeIf { it != PlayerStrings.UNKNOWN }
             val newAudio = mutableListOf<AudioTrack>()
             if (audio != null) {
                 for (i in 0 until audio.length()) {
                     val e = audio.optJSONObject(i) ?: continue
+                    val lang = realText(e.str("lang", ""))
+                    val langName = langNameOf(lang)
+                    val manifestLabel = realText(e.str("label", ""))
+                    val codec = realText(e.str("codec", ""))
                     newAudio += AudioTrack(
                         index = i,
-                        id = e.optString("id", ""),
-                        label = e.optString("label", "").takeIf { it.isNotBlank() }
-                            ?: languageLabelForCode(e.optString("lang", "")),
-                        language = e.optString("lang", "").takeIf { it.isNotBlank() },
+                        id = e.str("id", ""),
+                        label = langName ?: manifestLabel
+                            ?: "${PlayerStrings.AUDIO} ${i + 1}",
+                        language = lang,
                         isSelected = e.optBoolean("selected", false),
+                        detail = listOfNotNull(
+                            manifestLabel?.takeIf { it != langName },
+                            codec,
+                        ).joinToString(" • ").takeIf { it.isNotBlank() },
                     )
                 }
             }
@@ -701,22 +728,80 @@ internal class ZaynPlayerRuntime(
             if (subs != null) {
                 for (i in 0 until subs.length()) {
                     val e = subs.optJSONObject(i) ?: continue
+                    val lang = realText(e.str("lang", ""))
                     newSubs += SubtitleTrack(
                         index = i,
-                        id = e.optString("id", ""),
-                        label = e.optString("label", "").takeIf { it.isNotBlank() }
-                            ?: languageLabelForCode(e.optString("lang", "")),
-                        language = e.optString("lang", "").takeIf { it.isNotBlank() },
+                        id = e.str("id", ""),
+                        label = langNameOf(lang) ?: realText(e.str("label", ""))
+                            ?: "${PlayerStrings.SUBTITLES} ${i + 1}",
+                        language = lang,
                         isSelected = e.optBoolean("selected", false),
                     )
                 }
             }
+            // (v2.1.29 quality) Real renditions only, highest first,
+            // one row per height (best bitrate wins a tie) — the
+            // Quality panel lists exactly what the stream carries.
+            val newVideo = mutableListOf<VideoTrack>()
+            if (video != null) {
+                val rows = mutableListOf<VideoTrack>()
+                for (i in 0 until video.length()) {
+                    val e = video.optJSONObject(i) ?: continue
+                    val height = e.optInt("height", 0)
+                    val width = e.optInt("width", 0)
+                    val bitrate = e.optInt("bitrate", 0)
+                    if (height <= 0) continue
+                    val detail = listOfNotNull(
+                        if (width > 0) "${width}×$height" else null,
+                        if (bitrate > 0) {
+                            String.format(java.util.Locale.US, "%.1f Mbps", bitrate / 1_000_000.0)
+                        } else {
+                            null
+                        },
+                    ).joinToString(" • ").takeIf { it.isNotBlank() }
+                    rows += VideoTrack(
+                        index = i,
+                        id = e.str("id", ""),
+                        label = "${height}p",
+                        detail = detail,
+                        height = height,
+                        isSelected = e.optBoolean("selected", false),
+                    )
+                }
+                rows.groupBy { it.height }
+                    .map { (_, same) ->
+                        same.firstOrNull { it.isSelected } ?: same.first()
+                    }
+                    .sortedByDescending { it.height }
+                    .forEachIndexed { idx, track ->
+                        newVideo += track.copy(index = idx)
+                    }
+            }
             audioTracks = newAudio
             subtitleTracks = newSubs
+            if (video != null) videoTracks = newVideo
             newAudio.firstOrNull { it.isSelected }?.let { selectedAudioIndex = it.index }
             if (!useCustomSubtitles) {
                 newSubs.firstOrNull { it.isSelected }?.let { selectedSubtitleIndex = it.index }
             }
+        }
+    }
+
+    /** (v2.1.29 quality) -1 = Auto; otherwise pin that rendition.
+     *  Applied in the engine via TrackSelectionParameters override. */
+    fun selectQualityTrack(index: Int) {
+        if (index < 0) {
+            selectedVideoIndex = -1
+            engineCallParams("setQuality") { put("trackId", "") }
+        } else {
+            val track = videoTracks.firstOrNull { it.index == index } ?: return
+            selectedVideoIndex = index
+            qualityLabel = track.label
+            engineCallParams("setQuality") { put("trackId", track.id) }
+        }
+        scope.launch {
+            delay(200)
+            showQualityModal = false
         }
     }
 
@@ -785,15 +870,15 @@ internal class ZaynPlayerRuntime(
             if (rows != null) {
                 for (i in 0 until rows.length()) {
                     val row = rows.optJSONObject(i) ?: continue
-                    val id = row.optString("id", "")
-                    val url = row.optString("url", "")
+                    val id = row.str("id", "")
+                    val url = row.str("url", "")
                     if (id.isBlank() && url.isBlank()) continue
                     found += AddonSubtitle(
                         id = id,
                         url = url,
-                        language = row.optString("lang", "en"),
-                        display = row.optString("name", "").takeIf { it.isNotBlank() }
-                            ?: languageLabelForCode(row.optString("lang", "en")),
+                        language = row.str("lang", "en"),
+                        display = row.str("name", "").takeIf { it.isNotBlank() }
+                            ?: languageLabelForCode(row.str("lang", "en")),
                         addonName = "Addic7ed",
                     )
                 }
@@ -810,8 +895,8 @@ internal class ZaynPlayerRuntime(
             val reply = runCatching {
                 engine.call("subtitlesLoad", JSONObject().put("id", addon.id))
             }.getOrNull() ?: return@launch
-            val text = reply.optJSONObject("data")?.optString("text", "")
-                ?: reply.optString("text", "")
+            val text = reply.optJSONObject("data")?.str("text", "")
+                ?: reply.str("text", "")
             if (text.isBlank()) return@launch
             selectedAddonSubtitleId = addon.url
             selectedSubtitleIndex = -1
@@ -1004,6 +1089,7 @@ internal class ZaynPlayerRuntime(
             showStreamInfo -> { showStreamInfo = false; true }
             showSubtitleModal -> { showSubtitleModal = false; true }
             showAudioModal -> { showAudioModal = false; true }
+            showQualityModal -> { showQualityModal = false; true }
             showSourcesPanel -> { showSourcesPanel = false; true }
             showEpisodesPanel -> { showEpisodesPanel = false; true }
             showChaptersPanel -> { showChaptersPanel = false; true }
@@ -1054,7 +1140,7 @@ internal class ZaynPlayerRuntime(
             holdToSpeedEnabled = settings.optBoolean("gHold2x", true)
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
-            applySavedAspectRatio(settings.optString("aspectRatio", "fill"))
+            applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
             // default "1"): applied once per play mount, even when
             // it is 1 — the engine keeps lastRate in-process, so a
@@ -1062,7 +1148,7 @@ internal class ZaynPlayerRuntime(
             // whose default is 1x. setPlaybackSpeed applies to the
             // next media too (lastRate), so racing the resolve is
             // safe.
-            val playSpeed = settings.optString("playSpeed", "1").toDoubleOrNull() ?: 1.0
+            val playSpeed = settings.str("playSpeed", "1").toDoubleOrNull() ?: 1.0
             engineCall("rate", playSpeed)
             // (v2.1.29) Persisted subtitle delay, restored per play.
             subtitleDelayMs = settings.optInt("subDelayMs", 0)
@@ -1072,8 +1158,8 @@ internal class ZaynPlayerRuntime(
             // renderer ran on SubtitleStyleState.DEFAULT). Panel
             // changes persist back via updateSubtitleStyle.
             subtitleStyle = subtitleStyle.copy(
-                textColor = colorForSubColor(settings.optString("subColor", "সাদা")),
-                fontSizeSp = when (settings.optString("subSize", "medium")) {
+                textColor = colorForSubColor(settings.str("subColor", "সাদা")),
+                fontSizeSp = when (settings.str("subSize", "medium")) {
                     "small" -> 14
                     "large" -> 24
                     "xlarge" -> 30
@@ -1085,9 +1171,9 @@ internal class ZaynPlayerRuntime(
                     Color.Transparent
                 },
                 bold = settings.optBoolean("subBold", false),
-                verticalPosition = settings.optString("subPosV", "bottom"),
-                horizontalPosition = settings.optString("subPosH", "center"),
-                edgeStyle = settings.optString("subStyle", "outline"),
+                verticalPosition = settings.str("subPosV", "bottom"),
+                horizontalPosition = settings.str("subPosH", "center"),
+                edgeStyle = settings.str("subStyle", "outline"),
             )
         }
     }
