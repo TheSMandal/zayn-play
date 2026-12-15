@@ -697,10 +697,10 @@ class BrowseViewModel(
         val rawType = if (o.isNull("type")) "" else o.str("type", "")
         val item = HomeItem(
             id = id,
-            title = o.str("title", ""),
+            title = cleanNull(o.str("title", "")),
             type = mapBrowseType(rawType),
             poster = if (o.isNull("poster")) "" else o.str("poster", ""),
-            year = if (o.isNull("year")) "" else o.str("year", ""),
+            year = if (o.isNull("year")) "" else cleanNull(o.str("year", "")),
             rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
             url = url,
             apiName = apiName,
@@ -1480,15 +1480,22 @@ class BrowseViewModel(
         cast.size.toString(), episodes.size.toString(), recs.size.toString(), loading.toString(),
     ).joinToString("|")
 
+    /** (v2.1.30) Literal "null" string in provider data is absent,
+     * never displayed (owner Details screenshot: "null" under every
+     * episode title). JSON null is already handled by str(); this
+     * covers the word itself arriving as a string value. */
+    private fun cleanNull(v: String): String =
+        if (v.trim().equals("null", ignoreCase = true)) "" else v
+
     private fun parseDetails(base: HomeItem, d: JSONObject): DetailsData {
         val provider = _uiState.value.providers.firstOrNull { it.name == base.providerName }
             ?: HomeProvider(base.providerName, "", base.providerName, "", base.mainUrl, "", false)
         var item = base
-        val plot = d.str("plot", "")
+        val plot = cleanNull(d.str("plot", ""))
         val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
-        val year = if (d.isNull("year")) base.year else d.str("year", base.year)
+        val year = if (d.isNull("year")) base.year else cleanNull(d.str("year", base.year))
         var title = base.title
-        if (title.isBlank() && d.str("title", "").isNotBlank()) title = d.str("title", "")
+        if (title.isBlank() && cleanNull(d.str("title", "")).isNotBlank()) title = cleanNull(d.str("title", ""))
         item = item.copy(title = title, rating = rating, year = year)
         val episodes = mutableListOf<EpisodeRow>()
         val epArr = d.optJSONArray("episodes")
@@ -1498,12 +1505,12 @@ class BrowseViewModel(
                 episodes.add(
                     EpisodeRow(
                         data = e.str("data", ""),
-                        name = e.str("name", ""),
+                        name = cleanNull(e.str("name", "")),
                         season = if (e.isNull("season")) null else e.optInt("season"),
                         episode = if (e.isNull("episode")) null else e.optInt("episode"),
                         posterUrl = e.str("posterUrl", ""),
                         score = if (e.isNull("score")) null else e.optDouble("score").takeIf { !it.isNaN() },
-                        description = e.str("description", ""),
+                        description = cleanNull(e.str("description", "")),
                         dub = e.str("dub", "").ifBlank { null },
                     ),
                 )
@@ -1514,7 +1521,7 @@ class BrowseViewModel(
         if (snArr != null) {
             for (i in 0 until snArr.length()) {
                 val s = snArr.optJSONObject(i) ?: continue
-                seasonNames[s.optInt("season", 0)] = s.str("name", "")
+                seasonNames[s.optInt("season", 0)] = cleanNull(s.str("name", ""))
             }
         }
         // Type correction (v2.1.12): truth = the details episode list.
@@ -1530,7 +1537,7 @@ class BrowseViewModel(
         if (castArr != null) {
             for (i in 0 until castArr.length()) {
                 val c = castArr.optJSONObject(i) ?: continue
-                val name = c.str("name", "")
+                val name = cleanNull(c.str("name", ""))
                 if (name.isBlank()) continue
                 // (v2.1.23 Fix 8) JSON null is NOT the fallback for
                 // optString on Android: the framework org.json returns
@@ -1561,7 +1568,7 @@ class BrowseViewModel(
         val tagArr = d.optJSONArray("tags")
         if (tagArr != null) {
             for (i in 0 until tagArr.length()) {
-                val g = tagArr.str(i, "").trim()
+                val g = cleanNull(tagArr.str(i, "")).trim()
                 if (g.isNotBlank() && genres.none { it.equals(g, ignoreCase = true) }) genres.add(g)
             }
         }
@@ -2238,7 +2245,7 @@ class BrowseViewModel(
                     id = o.str("id", "").ifBlank {
                         "${o.str("url", "")}|${o.str("providerName", "")}"
                     },
-                    title = o.str("title", ""),
+                    title = cleanNull(o.str("title", "")),
                     type = o.str("type", "movie"),
                     poster = o.str("poster", ""),
                     year = o.str("year", ""),
