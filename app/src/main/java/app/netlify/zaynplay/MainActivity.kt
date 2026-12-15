@@ -787,6 +787,7 @@ class MainActivity : AppCompatActivity() {
         // lastPlayParams.
         plvm.onEpisodeSelected = { episode -> onPlayerEpisodeSelected(episode) }
         plvm.onOpenExternalPlayer = { openCurrentPlayExternal() }
+        plvm.onRetryPlayback = { retryCurrentPlay() }
         playerPipManager = ZaynPictureInPictureManager(
             activity = this,
             scope = plvm.viewModelScope,
@@ -1595,6 +1596,69 @@ class MainActivity : AppCompatActivity() {
             if (d == null || !d.optBoolean("ok", false)) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /**
+     * (v2.1.29 seek-error) Error-overlay Retry: re-play the current
+     * title at the current position with FRESH links (auto mode —
+     * fastest server; any manual linkIndex is dropped, that server
+     * just failed). A download has no stream params: the engine's
+     * same-source retry control re-prepares it in place.
+     */
+    private fun retryCurrentPlay() {
+        val base = lastPlayParams
+        if (base == null) {
+            engineScope.launch {
+                val d = runCatching {
+                    zaynEngine.call(
+                        "playerControl",
+                        JSONObject().put("action", "retry"),
+                        null,
+                    )
+                }.getOrNull()
+                if (d == null || !d.optBoolean("ok", false)) {
+                    withContext(Dispatchers.Main) {
+                        playerViewModel?.showPlaybackError(d?.str("detail", ""))
+                    }
+                }
+            }
+            return
+        }
+        starterJob?.cancel()
+        val token = ++starterToken
+        starterJob = engineScope.launch {
+            val params = JSONObject(base.toString())
+            val pos = if (::zaynPlayer.isInitialized) {
+                zaynPlayer.stateSnapshot().optInt("posSec", 0)
+            } else {
+                0
+            }
+            if (pos > 0) params.put("startAtSec", pos)
+            params.remove("linkIndex")
+            val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
+            if (token != starterToken) {
+                if (d?.optBoolean("ok", false) == true) {
+                    runCatching {
+                        zaynEngine.call(
+                            "playerControl",
+                            JSONObject().put("action", "stop"),
+                            null,
+                        )
+                    }
+                }
+                return@launch
+            }
+            if (d == null || !d.optBoolean("ok", false)) {
+                withContext(Dispatchers.Main) {
+                    playerViewModel?.showPlaybackError(null)
+                    Toast.makeText(
+                        this@MainActivity,
+                        playErrorText(d),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
             }
         }
