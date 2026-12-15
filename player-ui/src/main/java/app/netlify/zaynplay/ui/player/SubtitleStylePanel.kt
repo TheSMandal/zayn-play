@@ -34,8 +34,9 @@ import kotlin.math.roundToInt
  * only, applied to the Compose cue renderer; Zayn's engine has no
  * subtitle-delay API) + appearance (font size, text-colour swatches,
  * background swatches, bold) + reset. The AutoSync section is NOT
- * ported (no auto-sync engine in Zayn). Style/delay are held in the
- * runtime; nothing is persisted (no new Zayn setting).
+ * ported (no auto-sync engine in Zayn). (v2.1.29) Style/delay are
+ * held in the runtime and persisted to the Settings subtitle keys
+ * (subColor/subSize/subBg/subBold/subDelayMs) by the runtime.
  */
 @Composable
 internal fun SubtitleStylePanel(
