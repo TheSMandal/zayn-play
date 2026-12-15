@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,10 +45,10 @@ fun ListScreen(
     val gridState = rememberLazyGridState()
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
 
-    // Cancel an in-flight page load when leaving the screen (HTML go()).
-    DisposableEffect(Unit) {
-        onDispose { viewModel.cancelListLoad() }
-    }
+    // (v2.1.29 P1) No cancel-on-dispose: with AnimatedContent the
+    // exiting List disposes ~180 ms later and could cancel a NEW
+    // list load started by a fast Back. Token+identity guards in
+    // the ViewModel already discard late list replies.
 
     Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
         BrowseHeader(pal = pal, title = list?.title ?: "", onBack = onBack)
@@ -89,7 +88,7 @@ fun ListScreen(
                     }
                     if (list.items.isEmpty() && !list.loading) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            StatusLine(pal, BrowseStrings.LIST_NONE)
+                            StatusLine(pal, BrowseStrings.listNone(viewModel.isBengali()))
                         }
                     }
                     if (list.error != null || list.exhausted || (list.kind != "series" && list.kind != "movies" && list.kind != "cw")) {
@@ -129,10 +128,7 @@ fun ListScreen(
             } else null,
             onMarkWatched = {
                 lpItem = null
-                val entry = state.library.entries.firstOrNull {
-                    it.url == item.url && it.providerName == item.providerName
-                }
-                if (entry != null) viewModel.markWatched(entry)
+                viewModel.markWatchedItem(item)
             },
             onLibraryToggle = {
                 lpItem = null
