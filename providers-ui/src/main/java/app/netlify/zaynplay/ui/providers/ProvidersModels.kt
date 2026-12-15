@@ -2,6 +2,7 @@ package app.netlify.zaynplay.ui.providers
 
 import org.json.JSONArray
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 4 native Providers) Models + navigation types.
@@ -60,11 +61,11 @@ sealed class ProvidersDestination {
     }
 
     companion object {
-        fun decode(o: JSONObject): ProvidersDestination? = when (o.optString("t", "")) {
+        fun decode(o: JSONObject): ProvidersDestination? = when (o.str("t", "")) {
             "list" -> List
-            "repo" -> RepoDetail(o.optString("repoId", ""))
+            "repo" -> RepoDetail(o.str("repoId", ""))
             "testall" -> TestAll
-            "addsite" -> AddSite(o.optString("repoId", ""))
+            "addsite" -> AddSite(o.str("repoId", ""))
             else -> null
         }
 
