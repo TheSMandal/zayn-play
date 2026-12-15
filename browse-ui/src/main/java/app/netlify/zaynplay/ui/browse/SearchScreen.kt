@@ -97,7 +97,7 @@ fun SearchScreen(
             onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
             singleLine = true,
             textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-            cursorBrush = SolidColor(BrowseAccent),
+            cursorBrush = SolidColor(pal.ink),
             decorationBox = { innerTextField ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp)
@@ -148,7 +148,7 @@ fun SearchScreen(
             if (provider != null) {
                 Text(
                     text = BrowseStrings.crossToProvider(provider.name, bn),
-                    color = BrowseAccent,
+                    color = pal.ink,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
@@ -160,7 +160,7 @@ fun SearchScreen(
             // Cross-link back to Global Search.
             Text(
                 text = BrowseStrings.crossToGlobal(bn),
-                color = BrowseAccent,
+                color = pal.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -223,7 +223,7 @@ fun SearchScreen(
                                 )
                                 Text(
                                     text = BrowseStrings.clear(bn),
-                                    color = BrowseAccent,
+                                    color = pal.ink,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
