@@ -490,7 +490,9 @@ class AccountViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
-                if (key == "layout" && value is String) onNavigate(AccountNav.ReloadApp)
+                // (v2.1.30 B&W) Theme + layout picks recreate the
+                // activity so every module re-reads the mode at once.
+                if ((key == "layout" || key == "theme") && value is String) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
