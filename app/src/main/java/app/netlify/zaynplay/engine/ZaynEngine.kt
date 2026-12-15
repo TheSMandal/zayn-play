@@ -4195,6 +4195,15 @@ class ZaynEngine(
         val value = params.opt("value")
         return when (val code = store.setSetting(key, value)) {
             null -> {
+                // (v2.1.30 provider reorder) An explicit reorder
+                // (Select Provider drag, Providers ↑↓ — both write
+                // through this arm) stamps its decision time, so the
+                // account snapshot can tell a newer arrangement from
+                // a stale one on pull. backupImport writes via
+                // store.setSetting directly and never restamps.
+                if (key == "providerOrder") {
+                    store.setSetting("providerOrderAt", System.currentTimeMillis())
+                }
                 if (key == "jsdelivrProxy" || key == "dns") {
                     EngineApp.syncFlagsFromStore()
                     // (v1.0.19 BUG 1) The DNS mode is baked into baseClient
@@ -6827,10 +6836,24 @@ class ZaynEngine(
         var settingsSkippedInvalid = 0
         if (settingsObj != null) {
             val invalidSet = (0 until invalidKeys.length()).map { invalidKeys.str(it) }.toSet()
+            // (v2.1.30 provider reorder) providerOrder merges by
+            // explicit-reorder time (providerOrderAt), like provOnAt
+            // for ON/OFF: the latest arrangement wins and a stale
+            // pull never scrambles a newer local one. A fresh device
+            // (no local order) takes the account order fully — even
+            // from a pre-v2.1.30 snapshot with no timestamp. An old
+            // snapshot pulled over an existing local arrangement
+            // (timestamp 0 both sides) keeps the local order.
+            val localOrder = store.getSettingStringList("providerOrder", emptyList())
+            val localOrderAt = store.getSettingLong("providerOrderAt", 0L)
+            val incomingOrderAt = (settingsObj.opt("providerOrderAt") as? Number)?.toLong() ?: 0L
+            val keepLocalOrder = settingsObj.has("providerOrder") &&
+                localOrder.isNotEmpty() && incomingOrderAt <= localOrderAt
             val keys = settingsObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
+                if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
