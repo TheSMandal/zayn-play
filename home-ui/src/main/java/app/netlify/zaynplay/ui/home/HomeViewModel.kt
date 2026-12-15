@@ -101,9 +101,9 @@ sealed class HomeNav {
     data class PlayCw(val entry: CwEntry) : HomeNav()
     /** (v2.1.23 Fix 13) Long-press on a Continue Watching card → the CW menu (MainActivity opens the CW list + shows it). */
     data class CwMenu(val entry: CwEntry) : HomeNav()
-    /** kind: "trending" | "series" | "movies" | "cw" | numeric dynamic index as string. */
+    /** kind: "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME). */
     data class SeeAll(val kind: String) : HomeNav()
-    data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home"
+    data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home" | "providers" | "updater" | "profile" (v2.1.29)
 }
 
 data class HomeUiState(
@@ -438,8 +438,9 @@ class HomeViewModel(
             )
         }
         // Same order as fetchProviders: stored providerOrder, then A–Z.
+        // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
-        return out.sortedWith(
+        return out.distinctBy { it.key }.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
                 .thenBy { it.name.lowercase() },
         )
@@ -577,8 +578,9 @@ class HomeViewModel(
             throw EngineError("providers_unavailable", "Could not reach any repository")
         }
         // Order: stored providerOrder first, then A-Z by name (sortedProvKeys).
+        // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
-        val sorted = out.sortedWith(
+        val sorted = out.distinctBy { it.key }.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
                 .thenBy { it.name.lowercase() },
         )
@@ -600,7 +602,9 @@ class HomeViewModel(
         return norm(a) == norm(b)
     }
 
-    private fun applyProviders(providers: List<HomeProvider>) {
+    private fun applyProviders(providersIn: List<HomeProvider>) {
+        // (v2.1.29 Bug 1) De-dupe by key at the apply choke point.
+        val providers = providersIn.distinctBy { it.key }
         val current = _uiState.value
         // (v2.1.28 Fix 1) A selected tab that renamed itself (plugin
         // name expanded to API names after load) must follow the
@@ -634,6 +638,19 @@ class HomeViewModel(
             // into state above, so the same-tab guard in selectProvider
             // would see selectedKey == key and drop the new provider's feed.
             selectProvider(selected, userInitiated = false, force = true)
+        }
+        // (v2.1.29 Bug 31) Rename/fallback selection must persist:
+        // selectProvider's onProviderSelected check compares against
+        // the already-updated selectedKey and never fired here, so
+        // savedProvider kept the old plugin-name key forever and
+        // Browse provider-search used a different provider than Home.
+        if (selected != null &&
+            (selected != current.selectedKey ||
+                (savedProviderKey != null && savedProviderKey != selected &&
+                    providers.none { it.key == savedProviderKey }))
+        ) {
+            savedProviderKey = selected
+            onProviderSelected?.invoke(selected)
         }
     }
 
@@ -901,7 +918,8 @@ class HomeViewModel(
             for (j in 0 until itemsArr.length()) {
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
-            out.add(HomeSection(name, items))
+            // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
+            out.add(HomeSection(name, items.distinctBy { it.id }))
         }
         return out
     }
@@ -953,7 +971,7 @@ class HomeViewModel(
         val flat = sections.flatMap { it.items }
         // Trending: first section whose name matches, else first 5 feed items ("Featured").
         val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
-        val trendingItems = trendSec?.items ?: flat.take(5)
+        val trendingItems = (trendSec?.items ?: flat.take(5)).distinctBy { it.id }
         val trendingLabel = trendSec?.name ?: "Featured"
         val hero = (trendSec?.items?.firstOrNull() ?: flat.firstOrNull())
         val heroItems = if (hero == null) emptyList()
@@ -967,8 +985,8 @@ class HomeViewModel(
         // reappears on its own.)
         val dynamic = named.filter { it.items.isNotEmpty() && !(it.name.contains("erotic", ignoreCase = true) && !nsfw) }
         val showFixed = dynamic.isEmpty()
-        val series = if (showFixed) flat.filter { it.type == "series" } else emptyList()
-        val movies = if (showFixed) flat.filter { it.type == "movie" } else emptyList()
+        val series = if (showFixed) flat.filter { it.type == "series" }.distinctBy { it.id } else emptyList()
+        val movies = if (showFixed) flat.filter { it.type == "movie" }.distinctBy { it.id } else emptyList()
         _uiState.update {
             it.copy(
                 dynamicSections = dynamic,
@@ -977,8 +995,14 @@ class HomeViewModel(
                 series = series,
                 movies = movies,
                 heroItems = heroItems,
-                // D3: partial (progressive) paints keep the user's hero position.
-                heroIndex = if (partial) it.heroIndex else 0,
+                // D3: partial (progressive) paints keep the user's hero
+                // position. (v2.1.29 Bug 23) Clamp it: a shorter new
+                // hero list left the index out of range (blank hero).
+                heroIndex = if (partial) {
+                    it.heroIndex.coerceIn(0, maxOf(0, heroItems.size - 1))
+                } else {
+                    0
+                },
                 feedLoading = if (partial) it.feedLoading else false,
                 feedError = null,
             )
@@ -1097,8 +1121,10 @@ class HomeViewModel(
             if (p.optBoolean("completed", false)) continue
             val dur = p.optInt("durSec", 0)
             if (dur > 0 && pos >= dur - 30) continue
-            // The progress map key is not in the row; group by url (the content identity).
-            val base = p.optString("url", title)
+            // (v2.1.29 Bug 29) Group by url+providerName: the same
+            // url from two providers is two titles, never one card.
+            val urlPart = p.optString("url", "").ifBlank { title }
+            val base = "$urlPart|${p.optString("providerName", "")}"
             val g = groups.getOrPut(base) {
                 Group(title, p.optString("url", ""), p.optString("providerName", ""), p.optString("poster", ""), 0, 0, "", 0)
             }
@@ -1113,19 +1139,19 @@ class HomeViewModel(
             g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
             if (g.title.isBlank()) g.title = title
         }
-        return groups.values
-            .sortedByDescending { it.updatedAt }
-            .map {
+        return groups.entries
+            .sortedByDescending { it.value.updatedAt }
+            .map { (base, g) ->
                 CwEntry(
-                    base = it.url.ifBlank { it.title },
-                    title = it.title,
-                    url = it.url,
-                    providerName = it.providerName,
-                    poster = it.poster,
-                    posSec = it.posSec,
-                    durSec = it.durSec,
-                    ep = it.ep,
-                    updatedAt = it.updatedAt,
+                    base = base,
+                    title = g.title,
+                    url = g.url,
+                    providerName = g.providerName,
+                    poster = g.poster,
+                    posSec = g.posSec,
+                    durSec = g.durSec,
+                    ep = g.ep,
+                    updatedAt = g.updatedAt,
                 )
             }
     }
@@ -1287,6 +1313,11 @@ class HomeViewModel(
     fun showCwMenu(entry: CwEntry) = onNavigate(HomeNav.CwMenu(entry))
     fun openSearch() = onNavigate(HomeNav.Go("psearch"))
     fun openSettings() = onNavigate(HomeNav.Go("settings"))
+    // (v2.1.29 Bug 34 seams) Labelled entry points go to their real
+    // destinations (MainActivity handles these routes).
+    fun openProviders() = onNavigate(HomeNav.Go("providers"))
+    fun openUpdater() = onNavigate(HomeNav.Go("updater"))
+    fun openProfile() = onNavigate(HomeNav.Go("profile"))
     fun openDock(route: String) = onNavigate(HomeNav.Go(route))
     fun openSeeAll(kind: String) = onNavigate(HomeNav.SeeAll(kind))
 
