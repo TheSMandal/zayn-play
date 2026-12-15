@@ -121,7 +121,9 @@ class ZaynSubtitles {
             }
             finalUrl.contains("/show/") -> {
                 // TV series episode list — direct subtitle rows.
-                val showId = finalUrl.substringAfterLast("/")
+                // (v2.1.29 E-51) showId must be digits only.
+                val showId = finalUrl.substringAfterLast("/").substringBefore("?").substringBefore("#")
+                if (showId.isBlank() || !showId.all { it.isDigit() }) return out
                 val doc = app.get(
                     "$HOST/ajax_loadShow.php?show=$showId&season=0&langs=|$langNum|&hd=0&hi=0",
                     referer = "$HOST/",
@@ -178,9 +180,14 @@ class ZaynSubtitles {
     /** Load subtitle file text from an Addic7ed download link. */
     suspend fun loadAddic7ed(url: String): String? {
         if (url.isBlank()) return null
+        // (v2.1.29 E-47) Host allowlist: only Addic7ed itself.
+        val host = try { java.net.URI(url).host?.lowercase() } catch (e: Exception) { null }
+        if (host != "www.addic7ed.com" && host != "addic7ed.com") return null
         val resp = app.get(url = url, headers = mapOf("referer" to "$HOST/"))
         if (!resp.isSuccessful) return null
         val text = resp.text
+        // (v2.1.29 E-47) Bounded subtitle body.
+        if (text.length > 2_000_000) return null
         if (text.isBlank() || text.length < 10) return null
         // A download page (HTML) instead of a subtitle file is not a file.
         if (text.trimStart().startsWith("<!DOCTYPE", ignoreCase = true) ||
