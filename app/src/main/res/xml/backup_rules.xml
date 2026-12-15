@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- (v2.1.29 E-08) Auto Backup: never back up the encrypted account
+     store or the legacy plaintext preferences (tokens). -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="zayn_accounts_enc.xml" />
+    <exclude domain="sharedpref" path="rebuild_preference.xml" />
+</full-backup-content>
