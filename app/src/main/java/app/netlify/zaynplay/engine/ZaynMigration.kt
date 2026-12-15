@@ -289,7 +289,29 @@ object ZaynMigration {
         val downloadsOk = mapMatches(room.readJsonMap(EngineStore.KEY_DOWNLOADS), expectedDownloads)
         val providersOk = room.providerCount() >= provKeys.size &&
             provKeys.all { k -> room.providerRow(k) != null }
-        val hashMatch = libraryOk && progressOk && downloadsOk && providersOk
+        // (v2.1.29 E-08) Verify ALL legs: settings values, last-link,
+        // and accounts actually present in the secure store.
+        val expectedLastLink = expectedEntries(EngineStore.KEY_LAST_LINK)
+        val lastLinkOk = mapMatches(room.readJsonMap(EngineStore.KEY_LAST_LINK), expectedLastLink)
+        var settingsOk = true
+        for ((k, v) in all) {
+            if (!k.startsWith("zayn/settings/") || v !is String) continue
+            val key = k.removePrefix("zayn/settings/")
+            if (key !in EngineStore.SETTING_DEFAULTS) continue
+            if (prefs.getWrapper(k) == null) { settingsOk = false; break }
+        }
+        var accountsOk = true
+        val accIt = accountsMap.keys()
+        while (accIt.hasNext()) {
+            val p = accIt.next()
+            if (accountsMap.optJSONObject(p) == null) continue
+            if (!secure.available || secure.accountEntry(p) == null) {
+                accountsOk = false
+                break
+            }
+        }
+        val hashMatch = libraryOk && progressOk && downloadsOk && providersOk &&
+            lastLinkOk && settingsOk && accountsOk
         if (!hashMatch) {
             EngineLogger.log(
                 "store",
@@ -298,8 +320,14 @@ object ZaynMigration {
             )
             return Report(false, settingsCopied, settingsSkipped, libraryN, progressN, downloadsN, provKeys.size, lastLinkN, accountsN, false, "hash/count mismatch")
         }
-        // Verified: only now mark migrated. Old keys stay in place as
-        // the one-version backup (coordinator decision 3).
+        // Verified: only now mark migrated. (v2.1.29 E-08) Legacy
+        // account tokens are deleted from plaintext ONLY after this
+        // verified migration; other legacy keys stay as backup.
+        try {
+            legacy.edit().remove(EngineStore.KEY_ACCOUNTS).apply()
+        } catch (e: Exception) {
+            EngineLogger.log("store", "legacy account key delete failed: ${e.javaClass.simpleName}")
+        }
         prefs.setWrapper(KEY_MIGRATED_V1018, JSONObject().put("v", true).toString())
         EngineLogger.log(
             "store",
