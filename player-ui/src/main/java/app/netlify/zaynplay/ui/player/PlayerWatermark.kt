@@ -70,7 +70,7 @@ internal fun PlayerWatermark(
         // stays on the fill layer only, so it is not drawn twice.
         val watermarkText = buildAnnotatedString {
             withStyle(SpanStyle(color = Color.White.copy(alpha = 0.95f))) { append("ZAYN ") }
-            withStyle(SpanStyle(color = ZaynPlayerRed.copy(alpha = 0.95f))) { append("PLAY") }
+            withStyle(SpanStyle(color = Color(0xFFBFBFBF).copy(alpha = 0.95f))) { append("PLAY") } // (v2.1.30 B&W)
         }
         val letterSpacing = (fontSize.value * 0.1f).sp
         Text(
