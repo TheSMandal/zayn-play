@@ -48,11 +48,11 @@ class ZaynCloud(
     /** The cloud session, from the encrypted store: {signedIn, email}. */
     fun status(): JSONObject {
         val entry = store.accountEntry(PROVIDER)
-        val token = entry?.optString("token", "") ?: ""
+        val token = entry?.str("token", "") ?: ""
         return if (token.isBlank()) {
             JSONObject().put("signedIn", false).put("email", "")
         } else {
-            JSONObject().put("signedIn", true).put("email", entry?.optString("email", "") ?: "")
+            JSONObject().put("signedIn", true).put("email", entry?.str("email", "") ?: "")
         }
     }
 
@@ -70,7 +70,7 @@ class ZaynCloud(
      * JS (zpCloudSessionExpired) is unchanged.
      */
     suspend fun validateSession(): Boolean {
-        val token = store.accountEntry(PROVIDER)?.optString("token", "") ?: ""
+        val token = store.accountEntry(PROVIDER)?.str("token", "") ?: ""
         if (token.isBlank()) return false
         // (v2.1.29 E-35) Blocking HTTP never on the caller's thread.
         val reply = withContext(Dispatchers.IO) {
@@ -107,15 +107,15 @@ class ZaynCloud(
      * an err() (cloud_unreachable).
      */
     fun http(params: JSONObject): JSONObject {
-        val path = params.optString("path", "")
-        val method = params.optString("method", "GET").uppercase()
-        val body = params.optString("body", "")
+        val path = params.str("path", "")
+        val method = params.str("method", "GET").uppercase()
+        val body = params.str("body", "")
         val auth = params.optBoolean("auth", false)
         if (!isAllowedPath(path)) return err("cloud_bad_path", "Not a Zayn Play cloud path")
         if (method != "GET" && method != "POST" && method != "PATCH") {
             return err("cloud_bad_method", "Not a Zayn Play cloud method")
         }
-        val token = if (auth) store.accountEntry(PROVIDER)?.optString("token", "") ?: "" else ""
+        val token = if (auth) store.accountEntry(PROVIDER)?.str("token", "") ?: "" else ""
         if (auth && token.isBlank()) return err("cloud_signed_out", "Not signed in to Zayn Play")
         return try {
             val reqBuilder = Request.Builder().url(BASE_URL + path)
@@ -168,16 +168,16 @@ class ZaynCloud(
      * null when there is no token to capture (not a verify success).
      */
     private fun captureToken(parsed: JSONObject): JSONObject? {
-        val token = parsed.optString("token", "")
+        val token = parsed.str("token", "")
         if (token.isBlank()) return null
         val user = parsed.optJSONObject("user")
         val entry = JSONObject()
             .put("token", token)
-            .put("email", user?.optString("email", "") ?: "")
-            .put("userId", user?.optString("id", "") ?: "")
+            .put("email", user?.str("email", "") ?: "")
+            .put("userId", user?.str("id", "") ?: "")
         store.putAccount(PROVIDER, entry)
         val back = store.accountEntry(PROVIDER)
-        if (back?.optString("token", "") != token) {
+        if (back?.str("token", "") != token) {
             store.removeAccount(PROVIDER)
             // (v2.1.29 E-35) The OTP is already consumed server-side:
             // say so honestly instead of "try again" with a dead code.
