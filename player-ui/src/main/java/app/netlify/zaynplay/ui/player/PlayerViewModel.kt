@@ -60,6 +60,15 @@ class PlayerViewModel(
         )
     }
 
+    /** (v2.1.29) Episode feed from MainActivity: the details
+     *  episode rows mapped to PlayerEpisode there (:player-ui has
+     *  no :browse-ui dependency, so EpisodeRow cannot cross), plus
+     *  the index now playing (-1 / empty list for a movie or
+     *  download — clears any previous series' panel + Next). */
+    fun setEpisodes(episodes: List<PlayerEpisode>, currentIndex: Int) {
+        runtime.setEpisodes(episodes, currentIndex)
+    }
+
     /** (Phase 6) Server feed from MainActivity's native player
      *  starter: the server list for the current play (auto mode) or
      *  on demand (manual mode / Sources tap). */
@@ -90,6 +99,16 @@ class PlayerViewModel(
     var onSourcesRequested: (() -> Unit)?
         get() = runtime.onSourcesRequested
         set(value) { runtime.onSourcesRequested = value }
+
+    /** (v2.1.29) MainActivity wires these: episode tap / Next →
+     *  save progress + re-play that episode; open-in-external →
+     *  externalPlay with the real last play params + toast. */
+    var onEpisodeSelected: ((PlayerEpisode) -> Unit)?
+        get() = runtime.onEpisodeSelected
+        set(value) { runtime.onEpisodeSelected = value }
+    var onOpenExternalPlayer: (() -> Unit)?
+        get() = runtime.onOpenExternalPlayer
+        set(value) { runtime.onOpenExternalPlayer = value }
 
     val hasSources: Boolean get() = runtime.sourceLinks.isNotEmpty()
     val isInPip: Boolean get() = runtime.isInPip
