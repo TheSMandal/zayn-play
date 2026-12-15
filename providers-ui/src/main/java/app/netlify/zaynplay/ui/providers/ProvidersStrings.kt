@@ -69,6 +69,11 @@ object ProvidersStrings {
     } else {
         "Testing done — $pass/$total passed"
     }
+    fun testAllCancelled(bn: Boolean, done: Int, total: Int, pass: Int) = if (bn) {
+        "পরীক্ষা বাতিল — ${bnNum(done)}/${bnNum(total)} পরীক্ষা হয়েছে, ${bnNum(pass)} পাস"
+    } else {
+        "Testing cancelled — $done/$total tested, $pass passed"
+    }
     fun test(bn: Boolean) = tr("পরীক্ষা", "Test", bn)
     fun testLoadedPluginOnly(bn: Boolean, name: String) =
         if (bn) "✓ $name — লোড হয়েছে, সব রিপো যোগ করে" else "✓ $name — loaded, adds repos"
