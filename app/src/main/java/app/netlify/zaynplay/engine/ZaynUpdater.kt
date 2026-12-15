@@ -18,6 +18,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -84,7 +86,9 @@ class ZaynUpdater(
         const val GITHUB_REPO = "zayn-play"
         const val EXPECTED_PACKAGE = "app.netlify.zaynplay"
         private val TAG_REGEX = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""")
-        private val VC_BODY_REGEX = Regex("""versionCode:\s*(\d+)""")
+        // (v2.1.29 E-23) Anchored to its own metadata line: prose
+        // mentioning versionCode can no longer hijack the parse.
+        private val VC_BODY_REGEX = Regex("""(?m)^\s*versionCode:\s*(\d+)\s*$""")
         private val APK_SHA_BODY_REGEX = Regex("""APK SHA-256:\s*([0-9a-fA-F]{64})""")
         // (v1.0.25 F) Per-ABI SHA-256 lines in the release body,
         // e.g. `SHA-256 arm64-v8a: <sha>`. The universal APK
@@ -188,14 +192,21 @@ class ZaynUpdater(
     private data class ApkInfo(
         val packageName: String,
         val versionCode: Long,
-        val certSha256: String?,
+        // (v2.1.29 E-23) Full signer set, not signers[0].
+        val certSha256s: Set<String>,
     )
 
-    private fun certSha256Of(signingInfo: SigningInfo?): String? {
-        if (signingInfo == null) return null
-        val signers = signingInfo.apkContentsSigners ?: return null
-        if (signers.isEmpty()) return null
-        return sha256Hex(signers[0].toByteArray())
+    private fun certSha256sOf(signingInfo: SigningInfo?): Set<String> {
+        if (signingInfo == null) return emptySet()
+        val out = LinkedHashSet<String>()
+        signingInfo.apkContentsSigners?.forEach { out += sha256Hex(it.toByteArray()) }
+        try {
+            if (signingInfo.hasPastSigningCertificates()) {
+                signingInfo.signingCertificateHistory?.forEach { out += sha256Hex(it.toByteArray()) }
+            }
+        } catch (e: Exception) {
+        }
+        return out
     }
 
     /** Read package name + versionCode + signing-cert fingerprint of a
@@ -213,14 +224,14 @@ class ZaynUpdater(
                     @Suppress("DEPRECATION")
                     pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
                 } ?: return null
-                ApkInfo(info.packageName ?: "", info.longVersionCode, certSha256Of(info.signingInfo))
+                ApkInfo(info.packageName ?: "", info.longVersionCode, certSha256sOf(info.signingInfo))
             } else {
                 @Suppress("DEPRECATION")
                 val info = pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNATURES) ?: return null
                 val sigs = info.signatures
-                val cert = if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else null
+                val certs = sigs?.map { sha256Hex(it.toByteArray()) }?.toSet() ?: emptySet()
                 @Suppress("DEPRECATION")
-                ApkInfo(info.packageName ?: "", info.versionCode.toLong(), cert)
+                ApkInfo(info.packageName ?: "", info.versionCode.toLong(), certs)
             }
         } catch (e: Exception) {
             null
@@ -230,7 +241,7 @@ class ZaynUpdater(
     /** SHA-256 of the INSTALLED app's own signing cert. The extracted
      * APK's cert must equal this — same cert means Android accepts the
      * update-install; a repack (different cert) is rejected. */
-    private fun ownCertSha256(): String? {
+    private fun ownCertSha256s(): Set<String> {
         val pm = context.packageManager
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -243,15 +254,15 @@ class ZaynUpdater(
                     @Suppress("DEPRECATION")
                     pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
                 }
-                certSha256Of(info.signingInfo)
+                certSha256sOf(info.signingInfo)
             } else {
                 @Suppress("DEPRECATION")
                 val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
                 val sigs = info.signatures
-                if (sigs != null && sigs.isNotEmpty()) sha256Hex(sigs[0].toByteArray()) else null
+                sigs?.map { sha256Hex(it.toByteArray()) }?.toSet() ?: emptySet()
             }
         } catch (e: Exception) {
-            null
+            emptySet()
         }
     }
 
@@ -284,10 +295,12 @@ class ZaynUpdater(
         val (installedCode, _) = installedVersion()
         if (requireNewer && info.versionCode <= installedCode) return "verification_failed:version"
         if (!requireNewer && info.versionCode < installedCode) return "verification_failed:version"
-        val cert = info.certSha256 ?: return "verification_failed:cert"
-        val own = ownCertSha256()
-        EngineLogger.log("updater", "apk cert=$cert own=$own")
-        if (own == null || cert != own) return "verification_failed:cert"
+        if (info.certSha256s.isEmpty()) return "verification_failed:cert"
+        val own = ownCertSha256s()
+        // (v2.1.29 E-23) Any shared signer (rotation-aware) passes.
+        if (own.isEmpty() || info.certSha256s.intersect(own).isEmpty()) {
+            return "verification_failed:cert"
+        }
         return null
     }
 
@@ -613,10 +626,19 @@ class ZaynUpdater(
     /** (v2.1.28) Bengali-or-English for updater notifications — the
      *  same rule as notifyUpdateFound (Bengali is the only translated
      *  text that exists; every other language falls back to English). */
+    // (v2.1.29 E-55) Cached lang parse + channel creation.
+    @Volatile private var langCacheRaw: String? = null
+    @Volatile private var langCacheBn: Boolean = false
+    @Volatile private var channelEnsured: Boolean = false
+
     private fun appLangIsBn(): Boolean {
         return try {
-            ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
-                ?.let { JSONObject(it).optString("v", "English") } == "Bengali"
+            val raw = ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
+            if (raw == langCacheRaw) return langCacheBn
+            val bn = raw?.let { JSONObject(it).optString("v", "English") } == "Bengali"
+            langCacheRaw = raw
+            langCacheBn = bn
+            bn
         } catch (e: Exception) {
             false
         }
@@ -624,7 +646,8 @@ class ZaynUpdater(
 
     private fun updateNotificationManager(): NotificationManager {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (!channelEnsured && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            channelEnsured = true
             val channel = NotificationChannel(
                 UPDATE_CHANNEL_ID,
                 "Zayn Play updates",
@@ -750,7 +773,6 @@ class ZaynUpdater(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             setDataAndType(uri, "application/vnd.android.package-archive")
-            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
         }
         context.startActivity(intent)
         return JSONObject().put("started", true)
@@ -812,7 +834,21 @@ class ZaynUpdater(
      * looked up by URL. A verification failure deletes the file and
      * returns a named error — the installer never fires on bad bytes.
      */
+    // (v2.1.29 E-22) One update download at a time.
+    private val downloadMutex = Mutex()
+
     suspend fun downloadUpdate(
+        url: String,
+        autoInstall: Boolean = true,
+        expectedSize: Long = -1,
+        expectedSha256: String? = null,
+        expectedVersionCode: Long = -1,
+        expectedApkSha256: String? = null,
+    ): JSONObject = downloadMutex.withLock {
+        downloadUpdateLocked(url, autoInstall, expectedSize, expectedSha256, expectedVersionCode, expectedApkSha256)
+    }
+
+    private suspend fun downloadUpdateLocked(
         url: String,
         autoInstall: Boolean = true,
         expectedSize: Long = -1,
@@ -838,11 +874,13 @@ class ZaynUpdater(
                     if (expVc < 0) expVc = meta.optLong("versionCode", -1)
                     if (expApkSha == null) expApkSha = meta.optString("apkSha256", "").ifBlank { null }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Lookup is best-effort; the JS-supplied record is primary.
             }
         }
-        val isZip = url.endsWith(".zip", ignoreCase = true)
+        val isZip = url.substringBefore("?").substringBefore("#").endsWith(".zip", ignoreCase = true)
         // (audit W9-U-B) Fail closed at the download leg too: a ZIP URL
         // with no expected APK hash (no `APK SHA-256:` line in the
         // release body) must never reach verifyApk with a null hash —
@@ -868,7 +906,20 @@ class ZaynUpdater(
             )
             if (reuseErr == null) {
                 EngineLogger.log("updater", "cached APK verified for v$expVc — reusing, no re-download")
-                return JSONObject().put("started", true).put("downloaded", true).put("reused", true)
+                // (v2.1.29 E-22) Reuse honours autoInstall + notification
+                // exactly like a fresh download.
+                if (!autoInstall) {
+                    notifyDownloadDone()
+                    return JSONObject().put("started", true).put("downloaded", true).put("reused", true)
+                }
+                cancelDownloadNotification()
+                return try {
+                    fireInstaller(apkFile).put("downloaded", true).put("reused", true)
+                } catch (e: Exception) {
+                    notifyDownloadDone()
+                    JSONObject().put("started", false).put("downloaded", true)
+                        .put("reused", true).put("error", "install_failed")
+                }
             }
         }
         // (v1.0.14 P4 rank 8) The target files are declared outside the
@@ -885,6 +936,7 @@ class ZaynUpdater(
             // only after the first 500 ms chunk report.
             notifyDownloadProgress(0, expSize)
             val resp = app.get(url)
+            try {
             val body = resp.body
             if (!resp.isSuccessful || body == null) {
                 cancelDownloadNotification()
@@ -898,6 +950,8 @@ class ZaynUpdater(
                 body.byteStream().use { input ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
+                        // (v2.1.29 E-22) Cancellation stops the copy.
+                        currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
@@ -989,6 +1043,10 @@ class ZaynUpdater(
                 EngineLogger.log("updater", "install intent failed after download")
                 notifyDownloadDone()
                 JSONObject().put("started", false).put("downloaded", true).put("error", "install_failed")
+            }
+            } finally {
+                // (v2.1.29 E-22) Close the HTTP body on every path.
+                try { resp.okhttpResponse.close() } catch (e: Exception) { }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // (v1.0.14 P4 rank 8) A cancelled download must stay cancelled
