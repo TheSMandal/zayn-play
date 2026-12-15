@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.28-E8261C.svg" alt="Version 2.1.28" />
+  <img src="https://img.shields.io/badge/version-2.1.29-E8261C.svg" alt="Version 2.1.29" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -26,14 +26,14 @@
 
 ---
 
-## What's new in v2.1.28
+## What's new in v2.1.29
 
-- **Providers stay ON** — the ON switch flips instantly and sticks; providers no longer turn off by themselves, and an ON provider always appears as a Home tab.
-- **No more "Provider not found"** — an ON provider loads every time, even before its plugin is downloaded or loaded; provider names stay correct and stable.
-- **Every tab opens instantly** — Home, Search, Library, Downloads, Providers and Details paint known content immediately and refresh in the background; no blank waits.
-- **Update download you can see** — download progress shows in the notification and on the Update screen, and an Install now button appears when the download finishes. The update popup shows reliably, once per launch, while a newer version is uninstalled.
-- **Force-stop fixes** — a broken provider plugin can no longer crash the whole app; background jobs, boot plugin loading and image decoding are crash-guarded. The last crash report (if any) is readable and copyable in Settings → App log.
-- **Settings that apply immediately** — display options now take effect without restarting the app, plus a new Reset settings option in Settings → General.
+- **Episodes and Next episode in the player** — open the episode list while watching, jump to any episode, or tap Next episode when it appears near the end. Real season/episode info, resume kept per episode.
+- **Every setting checked, every setting works** — all 125 settings and options were traced end to end. Subtitle size/colour/style/position now really apply (and the player subtitle panel stays in sync), link reuse and Preferred Media do what they say, the external-player choice (VLC / MX Player / JustPlayer) actually launches, cache sizes display, Settings search finds inner options, and Reset settings no longer wipes your profile or account.
+- **Settings pages match the app** — inner Settings pages now use the same cards, rows, spacing and typography as the rest of Zayn Play; your email displays cleanly on the hub and Profile.
+- **Smoother everywhere** — screen transitions, shimmer loading, poster crossfades, faster lists, and profile photos that no longer stall the screen.
+- **New: recent searches, clear watch history, default playback speed, remembered subtitle delay, delete-all-completed downloads** — plus custom sites are now included in backup and cloud sync.
+- **Deep stability pass** — over 100 proven bugs fixed across downloads (they now keep running in the background with a proper foreground service), backup/restore, provider ON/OFF, login/session handling, search attribution, and crash/data-loss guards throughout the engine.
 
 ## About
 
@@ -73,10 +73,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.28`).
-3. Download the APK file (for example `ZaynPlay-2.1.28-universal.apk`).
+2. Open the latest release (for example `v2.1.29`).
+3. Download the APK file (for example `ZaynPlay-2.1.29-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.28` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.29` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
@@ -111,7 +111,7 @@ The update downloads the new APK and opens it to install. Updates come from this
 
 ## Languages
 
-The whole app — menus, settings, player — is available in 11 languages:
+The app language can be set to any of 11 languages. English and Bengali are fully translated today; the other nine currently show the English interface while their translations are completed.
 
 |  |  |  |
 |---|---|---|
@@ -120,7 +120,7 @@ The whole app — menus, settings, player — is available in 11 languages:
 | Gujarati | Urdu | Kannada |
 | Odia | Malayalam | |
 
-Change it in **Settings → General → App language**. Provider languages and subtitle languages are set separately.
+Change it in **Settings → Language**. Provider languages and subtitle languages are set separately.
 
 ## Built on CloudStream
 
