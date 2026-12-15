@@ -1,6 +1,8 @@
 package app.netlify.zaynplay.engine
 
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,7 +72,10 @@ class ZaynCloud(
     suspend fun validateSession(): Boolean {
         val token = store.accountEntry(PROVIDER)?.optString("token", "") ?: ""
         if (token.isBlank()) return false
-        val reply = http(JSONObject().put("path", "/me").put("method", "GET").put("auth", true))
+        // (v2.1.29 E-35) Blocking HTTP never on the caller's thread.
+        val reply = withContext(Dispatchers.IO) {
+            http(JSONObject().put("path", "/me").put("method", "GET").put("auth", true))
+        }
         if (reply.optBoolean("ok", false)) {
             val status = reply.optJSONObject("data")?.optInt("status", -1) ?: -1
             if (status == 200) return true
@@ -124,7 +129,19 @@ class ZaynCloud(
             }
             http.newCall(reqBuilder.build()).execute().use { resp ->
                 val status = resp.code
-                val raw = resp.body?.string() ?: ""
+                // (v2.1.29 E-35) Bounded body (2 MB).
+                val raw = resp.body?.let { b ->
+                    val src = b.source()
+                    val buf = okio.Buffer()
+                    var total = 0L
+                    while (true) {
+                        val n = src.read(buf, 64 * 1024)
+                        if (n == -1L) break
+                        total += n
+                        if (total > 2L * 1024 * 1024) break
+                    }
+                    buf.readUtf8()
+                } ?: ""
                 val out = JSONObject().put("status", status).put("text", raw)
                 val parsed = try {
                     JSONObject(raw)
@@ -162,7 +179,9 @@ class ZaynCloud(
         val back = store.accountEntry(PROVIDER)
         if (back?.optString("token", "") != token) {
             store.removeAccount(PROVIDER)
-            return err("cloud_store_failed", "Could not save the sign-in — try again")
+            // (v2.1.29 E-35) The OTP is already consumed server-side:
+            // say so honestly instead of "try again" with a dead code.
+            return err("cloud_store_failed", "Sign-in code was accepted but could not be saved on this phone — request a NEW code and try again")
         }
         parsed.remove("token")
         val out = JSONObject().put("status", 200).put("text", parsed.toString()).put("json", parsed)
