@@ -77,6 +77,9 @@ data class HomeProvider(
     val mainUrl: String,
     val lang: String,
     val healthBad: Boolean,
+    /** Plugin display name when this row is a plugin (collapsed
+     * multi-API row: name == pluginName until its APIs are known). */
+    val pluginName: String = "",
 )
 
 @Immutable
@@ -202,6 +205,14 @@ class HomeViewModel(
     private val callCounter = AtomicLong(0)
     private var feedJob: Job? = null
     private var providerJob: Job? = null
+    // (v2.1.29 multi-API tabs) Collapsed-tab watch: while a tab is
+    // still a plugin name (its APIs not known/loaded yet), re-read
+    // local providers every 5 s (bounded) so the tab row expands to
+    // per-API tabs by itself when the load lands — no manual
+    // refresh, no restart. Local reads only, no network hammering.
+    private var collapsedWatchJob: Job? = null
+    private var collapsedWatchTries = 0
+    private var collapsedWatchKeys: Set<String> = emptySet()
     /** D7: single-flight BYW library job. */
     private var bywLibraryJob: Job? = null
     private var userSelectedProvider = false
@@ -439,6 +450,7 @@ class HomeViewModel(
                     mainUrl = r.str("mainUrl", ""),
                     lang = r.str("lang", ""),
                     healthBad = r.str("health", "") == "bad",
+                    pluginName = r.str("pluginName", ""),
                 ),
             )
         }
@@ -553,6 +565,7 @@ class HomeViewModel(
                                         mainUrl = r.str("mainUrl", ""),
                                         lang = r.str("lang", ""),
                                         healthBad = r.str("health", "") == "bad",
+                                        pluginName = r.str("pluginName", ""),
                                     ),
                                 )
                             }
@@ -656,6 +669,45 @@ class HomeViewModel(
         ) {
             savedProviderKey = selected
             onProviderSelected?.invoke(selected)
+        }
+        watchCollapsedTabs(providers)
+    }
+
+    /** (v2.1.29 multi-API tabs) See collapsedWatchJob. A collapsed
+     * tab is name == pluginName with no per-API siblings painted
+     * for that plugin yet. Stops as soon as tabs expand (or after
+     * ~2 min, the load job's own budget). */
+    private fun watchCollapsedTabs(providers: List<HomeProvider>) {
+        val collapsedKeys = providers.filter { p ->
+            p.pluginName.isNotBlank() && p.name == p.pluginName &&
+                providers.none { it.pluginName == p.pluginName && it.name != p.name }
+        }.map { it.key }.toSet()
+        if (collapsedKeys.isEmpty()) {
+            collapsedWatchTries = 0
+            collapsedWatchKeys = emptySet()
+            collapsedWatchJob?.cancel()
+            collapsedWatchJob = null
+            return
+        }
+        // A genuinely new collapsed tab gets a fresh watch budget;
+        // the same unexpandable tab (single-API plugin whose API
+        // shares the plugin name) is not re-polled forever.
+        if (collapsedKeys != collapsedWatchKeys) {
+            collapsedWatchKeys = collapsedKeys
+            collapsedWatchTries = 0
+        }
+        if (collapsedWatchJob?.isActive == true) return
+        collapsedWatchJob = viewModelScope.launch(Dispatchers.IO) {
+            while (collapsedWatchTries < 24) {
+                delay(5_000L)
+                collapsedWatchTries++
+                loadProvidersLocal()
+                // applyProviders re-enters watchCollapsedTabs; if
+                // tabs expanded it cancels this job. Also refresh
+                // the manifest list occasionally so a first-ever
+                // load's per-API rows land even without a snapshot.
+                if (collapsedWatchTries % 4 == 0) loadProviders(force = true)
+            }
         }
     }
 
