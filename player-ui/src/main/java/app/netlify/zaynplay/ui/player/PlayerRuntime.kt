@@ -555,9 +555,9 @@ internal class ZaynPlayerRuntime(
                 PlayerStrings.seekFeedbackBackward((abs(deltaMs) / 1000f).roundToInt().toLong())
             },
             secondaryMessageColor = if (direction == PlayerSeekDirection.Forward) {
-                androidx.compose.ui.graphics.Color(0xFF6EE7A8)
+                androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             } else {
-                androidx.compose.ui.graphics.Color(0xFFFF9A76)
+                androidx.compose.ui.graphics.Color(0xFFA3A3A3)
             },
         )
     }
