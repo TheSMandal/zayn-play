@@ -50,7 +50,7 @@ object EngineApp {
         try {
             org.schabi.newpipe.extractor.NewPipe.init(ZaynNewPipeDownloader())
         } catch (t: Throwable) {
-            android.util.Log.e("ZaynEngine", "NewPipe.init failed", t)
+            EngineLogger.log("engine", "NewPipe.init failed: ${t.javaClass.simpleName}")
         }
     }
 
@@ -141,7 +141,7 @@ object EngineApp {
  * behaviour). PluginManager imports it from this package.
  */
 fun sanitizeFilename(name: String, removeSpaces: Boolean = false): String {
-    val reservedChars = "|\\?*\"<>+[]/'"
+    val reservedChars = "|\\?*\"<>+[]/'#%"
     var tempName = name
     for (c in reservedChars) {
         tempName = tempName.replace(c, ' ')
