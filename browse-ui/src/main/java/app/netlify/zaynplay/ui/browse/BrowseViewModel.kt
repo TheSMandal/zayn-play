@@ -191,9 +191,14 @@ class BrowseViewModel(
     // callers must not both fetch progressAll.
     private val progressMutex = Mutex()
 
-    /** Details cache by item id (re-open re-renders from cache; re-fetch only on refresh). */
+    /** Details cache by item id (re-open re-renders from cache).
+     * (v2.1.28 Fix 3) Timestamped + capped: the old cache was
+     * unbounded and never refreshed, so new episodes never appeared
+     * until an app restart. Stale (>10 min) entries paint instantly
+     * and refresh in the background. */
     // (v2.1.24 B7) ConcurrentHashMap: read and written from IO jobs.
     private val detailsCache = ConcurrentHashMap<String, DetailsData>()
+    private val detailsCacheAt = ConcurrentHashMap<String, Long>()
 
     private var savedProviderKey: String? = null
 
@@ -225,7 +230,39 @@ class BrowseViewModel(
                 titleMaxChars = titleMax,
             )
         }
-        loadProviders()
+        loadProvidersLocal()
+        // (v2.1.28 Fix 3) Network provider refresh defers to first
+        // Search entry (onDestinationEntered): at cold start it
+        // duplicated Home's manifest fetches and competed with the
+        // first feed. Local ON state above is authoritative for
+        // tabs/attribution until then.
+    }
+
+    /** (v2.1.28 Fix 3) Display settings were read once at init, so a
+     * Settings change (poster year/rating, title length, resume,
+     * titles under posters) did nothing until an app restart.
+     * Re-read on every destination entry — synchronous cache reads,
+     * no network, instant. */
+    private fun refreshDisplaySettings() {
+        val posterUi = try {
+            store.getSettingStringList("posterUI", listOf("রেটিং", "সাল"))
+        } catch (e: Exception) {
+            listOf("রেটিং", "সাল")
+        }
+        val titleMax = try {
+            store.getSettingString("titleChars", "50").toIntOrNull() ?: 50
+        } catch (e: Exception) {
+            50
+        }
+        _uiState.update {
+            it.copy(
+                resumeEnabled = readBoolSetting("resume", true),
+                bottomTitles = readBoolSetting("bottomTitles", true),
+                posterShowYear = posterUi.contains("সাল"),
+                posterShowRating = posterUi.contains("রেটিং"),
+                titleMaxChars = titleMax,
+            )
+        }
     }
 
     private fun readBoolSetting(key: String, def: Boolean): Boolean =
@@ -271,14 +308,79 @@ class BrowseViewModel(
 
     // ---- providers (same fetch as HomeViewModel) ----
 
+    /** (v2.1.28 Fix 3) Local-first providers (providersLocal arm —
+     * disk snapshot + live Room ON state, no network), the same
+     * pattern Home got in Fix 1/2. Browse previously waited on a
+     * manifest fetch per repo at init and NEVER refreshed after:
+     * a provider turned ON after launch never appeared for
+     * provider-scoped search, and a slow manifest left Search /
+     * Library with an empty provider list. Local paints instantly;
+     * the network loadProviders() refresh follows. Also re-run on
+     * Search/Library entry so toggles reflect immediately. */
+    fun loadProvidersLocal() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
+                val rows = data.optJSONArray("providers") ?: return@launch
+                val out = mutableListOf<HomeProvider>()
+                for (j in 0 until rows.length()) {
+                    val r = rows.optJSONObject(j) ?: continue
+                    val name = r.optString("name", "")
+                    if (name.isBlank()) continue
+                    out.add(
+                        HomeProvider(
+                            key = r.optString("key", "${r.optString("repoId", "")}|$name"),
+                            repoId = r.optString("repoId", ""),
+                            name = name,
+                            parent = r.optString("parent", ""),
+                            mainUrl = r.optString("mainUrl", ""),
+                            lang = r.optString("lang", ""),
+                            healthBad = r.optString("health", "") == "bad",
+                        ),
+                    )
+                }
+                val order = providerOrder()
+                applyProviders(
+                    out.sortedWith(
+                        compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+                            .thenBy { it.name.lowercase() },
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No local list: the network load is the fallback.
+            }
+        }
+    }
+
     fun loadProviders() {
         providerJob?.cancel()
         providerJob = viewModelScope.launch(Dispatchers.IO) {
             var attempt = 0
             while (true) {
                 try {
-                    val providers = fetchProviders()
-                    applyProviders(providers)
+                    val (providers, succeededRepoIds, allRepoIds) = fetchProviders()
+                    // (v2.1.28 Fix 3) Partial failure must not delete
+                    // providers (same bug Home Fix 1 fixed): a repo
+                    // whose manifest fetch failed keeps its previous
+                    // (local) providers until a fetch for THAT repo
+                    // answers. A repo that answered — even with zero
+                    // ON providers — is authoritative.
+                    val kept = _uiState.value.providers.filter {
+                        it.repoId in allRepoIds && it.repoId !in succeededRepoIds
+                    }
+                    val merged = (providers + kept.filter { k ->
+                        providers.none { it.key == k.key }
+                    }).sortedWith(
+                        compareBy<HomeProvider> {
+                            providerOrder().indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx }
+                        }.thenBy { it.name.lowercase() },
+                    )
+                    // Only merge when something is known: an empty
+                    // fetch over an empty state stays empty (retry
+                    // loop handles total failure via fetchProviders).
+                    applyProviders(if (merged.isEmpty()) providers else merged)
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
@@ -294,11 +396,13 @@ class BrowseViewModel(
         }
     }
 
-    private suspend fun fetchProviders(): List<HomeProvider> {
+    private suspend fun fetchProviders(): Triple<List<HomeProvider>, Set<String>, Set<String>> {
         val reposData = callData("repos", JSONObject())
-        val repos = reposData.optJSONArray("repos") ?: return emptyList()
+        val repos = reposData.optJSONArray("repos")
+            ?: return Triple(emptyList(), emptySet(), emptySet())
         val nsfw = nsfwOn()
         val out = mutableListOf<HomeProvider>()
+        val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
             val sem = Semaphore(4)
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
@@ -309,6 +413,7 @@ class BrowseViewModel(
                     sem.withPermit {
                         try {
                             val data = callData("repoProviders", JSONObject().put("repoId", repoId))
+                            succeeded.add(repoId)
                             val rows = data.optJSONArray("providers") ?: return@withPermit emptyList<HomeProvider>()
                             val list = mutableListOf<HomeProvider>()
                             for (j in 0 until rows.length()) {
@@ -345,11 +450,21 @@ class BrowseViewModel(
             }
             for (job in jobs) out.addAll(job.await())
         }
+        // Total failure reaches the retry loop (same as Home): every
+        // repo failed + at least one repo exists = throw, never a
+        // silent empty list.
+        if (repos.length() > 0 && succeeded.isEmpty()) {
+            throw EngineError("providers_unavailable", "Could not reach any repository")
+        }
         val order = providerOrder()
-        return out.sortedWith(
+        val sorted = out.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
                 .thenBy { it.name.lowercase() },
         )
+        val allRepoIds = (0 until repos.length()).mapNotNull {
+            repos.optJSONObject(it)?.optString("id", "")?.takeIf { id -> id.isNotBlank() }
+        }.toSet()
+        return Triple(sorted, succeeded.toSet(), allRepoIds)
     }
 
     private fun applyProviders(providers: List<HomeProvider>) {
@@ -385,10 +500,37 @@ class BrowseViewModel(
 
     // ---- feed (same algorithm as HomeViewModel) ----
 
-    /** Loads the provider feed (cached 5 min); returns parsed sections. */
-    private suspend fun ensureFeed(provider: HomeProvider): List<HomeSection> {
+    /** Loads the provider feed; returns parsed sections.
+     * (v2.1.28 Fix 3) Stale-while-revalidate, same as Home (Fix 1):
+     * a known feed paints INSTANTLY at any age and refreshes in the
+     * background ([onRefreshed] repaints the caller when fresh
+     * sections land; a failed refresh keeps the stale feed silently).
+     * The old fresh-only cache held List/Search on a skeleton until
+     * the network answered whenever the cache was over 5 minutes. */
+    private suspend fun ensureFeed(
+        provider: HomeProvider,
+        onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+    ): List<HomeSection> {
         val cached = feedMem[provider.key]
-        if (cached != null && System.currentTimeMillis() - cached.at < FEED_FRESH_MS) return cached.sections
+        if (cached != null) {
+            if (System.currentTimeMillis() - cached.at >= FEED_FRESH_MS) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        val fresh = fetchAndCacheFeed(provider)
+                        if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Silent over cache: the stale feed stays.
+                    }
+                }
+            }
+            return cached.sections
+        }
+        return fetchAndCacheFeed(provider)
+    }
+
+    private suspend fun fetchAndCacheFeed(provider: HomeProvider): List<HomeSection> {
         // (v2.1.24 B3) Whole-feed cap, same as Home: the fetch below can
         // otherwise stack per-section 150 s caps for many minutes.
         val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
@@ -634,9 +776,10 @@ class BrowseViewModel(
     }
 
     private fun onDestinationEntered(dest: BrowseDestination) {
+        refreshDisplaySettings()
         when (dest) {
-            is BrowseDestination.Search -> ensureLocalTitles()
-            is BrowseDestination.ProviderSearch -> ensureLocalTitles()
+            is BrowseDestination.Search -> { loadProvidersLocal(); loadProviders(); ensureLocalTitles() }
+            is BrowseDestination.ProviderSearch -> { loadProvidersLocal(); loadProviders(); ensureLocalTitles() }
             is BrowseDestination.Details -> openDetailsData(dest.item)
             is BrowseDestination.List -> openListData(dest)
             is BrowseDestination.Library -> loadLibrary()
@@ -932,6 +1075,28 @@ class BrowseViewModel(
         val cached = detailsCache[item.id]
         if (cached != null) {
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
+            val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
+            if (age < 10 * 60_000L || item.url.isBlank()) return
+            // Stale: refresh behind the instant paint (fall through
+            // to the fetch below without blanking the screen).
+            detailsJob?.cancel()
+            detailsJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val data = callData(
+                        "details",
+                        JSONObject().put("url", item.url).put("providerName", item.providerName),
+                    )
+                    if (_uiState.value.details?.item?.id != item.id) return@launch
+                    val parsed = parseDetails(applyHealed(item), data)
+                    detailsCache[item.id] = parsed
+                    detailsCacheAt[item.id] = System.currentTimeMillis()
+                    _uiState.update { it.copy(details = parsed, detailsLoading = false) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Keep the cached details on screen.
+                }
+            }
             return
         }
         // Instant paint from the feed item; enrich in the background.
@@ -967,6 +1132,12 @@ class BrowseViewModel(
                 val prev = detailsCache[healedItem.id]
                 if (prev != null && prev.fingerprint == parsed.fingerprint) return@launch
                 detailsCache[healedItem.id] = parsed
+                detailsCacheAt[healedItem.id] = System.currentTimeMillis()
+                while (detailsCache.size > 64) {
+                    val oldest = detailsCacheAt.entries.minByOrNull { it.value }?.key ?: break
+                    detailsCache.remove(oldest)
+                    detailsCacheAt.remove(oldest)
+                }
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 // Mirror warming, fire-and-forget, never blocks details (HTML :4720).
                 launch {
@@ -1296,6 +1467,23 @@ class BrowseViewModel(
 
     // ---- list (Movies/Series fixed + whole/section paging) ----
 
+    /** (v2.1.28 Fix 3) One derivation for the first paint and the
+     * stale-feed background repaint, so they can never disagree. */
+    private fun listItemsFor(dest: BrowseDestination.List, sections: List<HomeSection>): List<HomeItem> =
+        when (dest.kind) {
+            "series", "movies" -> sections.flatMap { it.items }
+                .filter { it.type == if (dest.kind == "series") "series" else "movie" }
+            "trending" -> {
+                val named = sections.filter { it.name.isNotBlank() }
+                val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
+                trendSec?.items ?: sections.flatMap { it.items }
+            }
+            else -> {
+                val idx = dest.kind.toIntOrNull() ?: dest.sectionIndex
+                if (idx >= 0 && idx < sections.size) sections[idx].items else emptyList()
+            }
+        }
+
     private fun openListData(dest: BrowseDestination.List) {
         listJob?.cancel()
         listJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1316,37 +1504,44 @@ class BrowseViewModel(
                     return@launch
                 }
                 val items: List<HomeItem>
-                val isFixed: Boolean
-                when (dest.kind) {
-                    "series", "movies" -> {
-                        val sections = ensureFeed(provider)
-                        val flat = sections.flatMap { it.items }
-                        items = flat.filter { it.type == if (dest.kind == "series") "series" else "movie" }
-                        isFixed = true
+                if (dest.kind == "cw") {
+                    // (v2.1.28 Fix 3) CW must reflect the latest watch
+                    // progress (progressLoaded gate kept the first
+                    // load for the whole process).
+                    progressLoaded = false
+                    loadProgressRows()
+                    items = buildCwItems()
+                } else {
+                    // (v2.1.28 Fix 3) Stale feed paints instantly;
+                    // when the background refresh lands, repaint this
+                    // same list (only while it is still the open one
+                    // and no paging has appended to it).
+                    val sections = ensureFeed(provider) { fresh ->
+                        val cur = _uiState.value.list
+                        if (cur != null && cur.kind == dest.kind &&
+                            cur.providerKey == dest.providerKey && cur.page == 1 && !cur.loadingMore
+                        ) {
+                            val freshItems = listItemsFor(dest, fresh)
+                            _uiState.update {
+                                it.copy(
+                                    list = it.list?.copy(
+                                        items = freshItems,
+                                        exhausted = dest.kind == "series" || dest.kind == "movies" || freshItems.isEmpty(),
+                                    ),
+                                )
+                            }
+                            listSeen.clear()
+                            listSeen.addAll(freshItems.map { it.id })
+                        }
                     }
-                    "cw" -> {
-                        loadProgressRows()
-                        items = buildCwItems()
-                        isFixed = true
-                    }
-                    "trending" -> {
-                        val sections = ensureFeed(provider)
-                        val named = sections.filter { it.name.isNotBlank() }
-                        val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
-                        items = trendSec?.items ?: sections.flatMap { it.items }
-                        isFixed = false
-                    }
-                    else -> {
-                        // Numeric dynamic section index.
-                        val idx = dest.kind.toIntOrNull() ?: dest.sectionIndex
-                        val sections = ensureFeed(provider)
+                    val idx = dest.kind.toIntOrNull() ?: dest.sectionIndex
+                    if (dest.kind != "series" && dest.kind != "movies" && dest.kind != "trending") {
                         val secName = if (idx >= 0 && idx < sections.size) sections[idx].name else ""
                         if (secName.isNotBlank()) {
                             _uiState.update { it.copy(list = it.list?.copy(title = secName)) }
                         }
-                        items = if (idx >= 0 && idx < sections.size) sections[idx].items else emptyList()
-                        isFixed = false
                     }
+                    items = listItemsFor(dest, sections)
                 }
                 val seen = items.map { it.id }.toSet()
                 val kindIsFixed = dest.kind == "series" || dest.kind == "movies" || dest.kind == "cw"
@@ -1492,10 +1687,22 @@ class BrowseViewModel(
     fun loadLibrary() {
         libraryJob?.cancel()
         libraryJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(library = it.library.copy(loading = true, error = null)) }
+            // (v2.1.28 Fix 3) Known library paints instantly: the
+            // loading state only shows when nothing is known yet.
+            // Progress is re-read every entry — the progressLoaded
+            // gate froze history/CW at the first load all process.
+            _uiState.update {
+                it.copy(
+                    library = it.library.copy(
+                        loading = it.library.entries.isEmpty() && it.library.history.isEmpty(),
+                        error = null,
+                    ),
+                )
+            }
             try {
                 val data = callData("library", JSONObject())
                 val entries = parseLibrary(data)
+                progressLoaded = false
                 loadProgressRows()
                 val history = buildHistory()
                 _uiState.update {
@@ -1674,6 +1881,8 @@ class BrowseViewModel(
                 }
                 progressRows = emptyList()
                 progressLoaded = false
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
             }
             val item = HomeItem(
