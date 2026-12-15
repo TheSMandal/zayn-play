@@ -31,6 +31,7 @@ import org.json.JSONObject
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 2 native Browse) One ViewModel with per-screen state slices,
@@ -308,11 +309,11 @@ class BrowseViewModel(
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
         val resp = engine.call(method, params, nextRequestId(method))
         if (!resp.optBoolean("ok", false)) {
-            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+            throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
         val data = resp.optJSONObject("data") ?: JSONObject()
         if (data.has("ok") && !data.optBoolean("ok", true)) {
-            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+            throw EngineError(data.str("code", "engine_error"), data.str("message", "Engine error"))
         }
         return data
     }
@@ -338,17 +339,17 @@ class BrowseViewModel(
                 val out = mutableListOf<HomeProvider>()
                 for (j in 0 until rows.length()) {
                     val r = rows.optJSONObject(j) ?: continue
-                    val name = r.optString("name", "")
+                    val name = r.str("name", "")
                     if (name.isBlank()) continue
                     out.add(
                         HomeProvider(
-                            key = r.optString("key", "${r.optString("repoId", "")}|$name"),
-                            repoId = r.optString("repoId", ""),
+                            key = r.str("key", "${r.str("repoId", "")}|$name"),
+                            repoId = r.str("repoId", ""),
                             name = name,
-                            parent = r.optString("parent", ""),
-                            mainUrl = r.optString("mainUrl", ""),
-                            lang = r.optString("lang", ""),
-                            healthBad = r.optString("health", "") == "bad",
+                            parent = r.str("parent", ""),
+                            mainUrl = r.str("mainUrl", ""),
+                            lang = r.str("lang", ""),
+                            healthBad = r.str("health", "") == "bad",
                         ),
                     )
                 }
@@ -383,12 +384,12 @@ class BrowseViewModel(
                     val kept = _uiState.value.providers.filter {
                         it.repoId in allRepoIds && it.repoId !in succeededRepoIds
                     }
+                    val orderIndex = providerOrder().withIndex().associate { (i, k) -> k to i }
                     val merged = (providers + kept.filter { k ->
                         providers.none { it.key == k.key }
                     }).sortedWith(
-                        compareBy<HomeProvider> {
-                            providerOrder().indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx }
-                        }.thenBy { it.name.lowercase() },
+                        compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
+                            .thenBy { it.name.lowercase() },
                     )
                     // Only merge when something is known: an empty
                     // fetch over an empty state stays empty (retry
@@ -420,8 +421,8 @@ class BrowseViewModel(
             val sem = Semaphore(4)
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
                 val repo = repos.optJSONObject(i) ?: return@mapNotNull null
-                val repoId = repo.optString("id", "")
-                val repoName = repo.optString("name", "")
+                val repoId = repo.str("id", "")
+                val repoName = repo.str("name", "")
                 async {
                     sem.withPermit {
                         try {
@@ -435,10 +436,10 @@ class BrowseViewModel(
                                 if (r.optBoolean("autoOff", false)) continue
                                 if (r.optBoolean("noApi", false)) continue
                                 val types = (0 until (r.optJSONArray("types")?.length() ?: 0)).map { k ->
-                                    r.optJSONArray("types")!!.optString(k, "")
+                                    r.optJSONArray("types")!!.str(k, "")
                                 }
                                 if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
-                                val name = r.optString("name", "")
+                                val name = r.str("name", "")
                                 if (name.isBlank()) continue
                                 list.add(
                                     HomeProvider(
@@ -446,9 +447,9 @@ class BrowseViewModel(
                                         repoId = repoId,
                                         name = name,
                                         parent = repoName,
-                                        mainUrl = r.optString("mainUrl", ""),
-                                        lang = r.optString("lang", ""),
-                                        healthBad = r.optString("health", "") == "bad",
+                                        mainUrl = r.str("mainUrl", ""),
+                                        lang = r.str("lang", ""),
+                                        healthBad = r.str("health", "") == "bad",
                                     ),
                                 )
                             }
@@ -475,7 +476,7 @@ class BrowseViewModel(
                 .thenBy { it.name.lowercase() },
         )
         val allRepoIds = (0 until repos.length()).mapNotNull {
-            repos.optJSONObject(it)?.optString("id", "")?.takeIf { id -> id.isNotBlank() }
+            repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
         }.toSet()
         return Triple(sorted, succeeded.toSet(), allRepoIds)
     }
@@ -637,7 +638,7 @@ class BrowseViewModel(
         val out = mutableListOf<HomeSection>()
         for (i in 0 until arr.length()) {
             val sec = arr.optJSONObject(i) ?: continue
-            val name = sec.optString("name", "")
+            val name = sec.str("name", "")
             val itemsArr = sec.optJSONArray("items") ?: continue
             val items = mutableListOf<HomeItem>()
             for (j in 0 until itemsArr.length()) {
@@ -652,16 +653,16 @@ class BrowseViewModel(
 
     fun parseItem(o: JSONObject?, provider: HomeProvider): HomeItem? {
         if (o == null) return null
-        val url = o.optString("url", "")
-        val apiName = o.optString("apiName", provider.name)
-        val id = o.optString("id", "").ifBlank { "$apiName|$url" }
-        val rawType = if (o.isNull("type")) "" else o.optString("type", "")
+        val url = o.str("url", "")
+        val apiName = o.str("apiName", provider.name)
+        val id = o.str("id", "").ifBlank { "$apiName|$url" }
+        val rawType = if (o.isNull("type")) "" else o.str("type", "")
         val item = HomeItem(
             id = id,
-            title = o.optString("title", ""),
+            title = o.str("title", ""),
             type = mapBrowseType(rawType),
-            poster = if (o.isNull("poster")) "" else o.optString("poster", ""),
-            year = if (o.isNull("year")) "" else o.optString("year", ""),
+            poster = if (o.isNull("poster")) "" else o.str("poster", ""),
+            year = if (o.isNull("year")) "" else o.str("year", ""),
             rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
             url = url,
             apiName = apiName,
@@ -685,9 +686,9 @@ class BrowseViewModel(
                     val k = keys.next()
                     val v = all.optJSONObject(k) ?: continue
                     healed[k] = HealedEntry(
-                        v.optString("t", ""),
-                        v.optString("s", ""),
-                        v.optString("ty", ""),
+                        v.str("t", ""),
+                        v.str("s", ""),
+                        v.str("ty", ""),
                         v.optLong("at", 0),
                     )
                 }
@@ -1042,7 +1043,7 @@ class BrowseViewModel(
                         selectedProviderFor(o, provider)
                     } else {
                         _uiState.value.providers.firstOrNull {
-                            it.name == o.optString("apiName", "")
+                            it.name == o.str("apiName", "")
                         } ?: providerFromSearchResult(o)
                     }
                     val item = parseItem(o, prov ?: continue) ?: continue
@@ -1077,7 +1078,7 @@ class BrowseViewModel(
             if (failArr != null) {
                 for (i in 0 until failArr.length()) {
                     val o = failArr.optJSONObject(i) ?: continue
-                    failures.add(o.optString("provider", "") to o.optString("reason", ""))
+                    failures.add(o.str("provider", "") to o.str("reason", ""))
                 }
             }
             val status = searchStatusText(data, partial, failures)
@@ -1112,7 +1113,7 @@ class BrowseViewModel(
     }
 
     private fun selectedProviderFor(o: JSONObject, fallback: HomeProvider?): HomeProvider? {
-        val apiName = o.optString("apiName", "")
+        val apiName = o.str("apiName", "")
         return _uiState.value.providers.firstOrNull { it.name == apiName } ?: fallback
     }
 
@@ -1132,7 +1133,7 @@ class BrowseViewModel(
      * the selected-tab attribution in selectedProviderFor.
      */
     private fun providerFromSearchResult(o: JSONObject): HomeProvider? {
-        val apiName = o.optString("apiName", "").ifBlank { o.optString("providerName", "") }
+        val apiName = o.str("apiName", "").ifBlank { o.str("providerName", "") }
         if (apiName.isBlank()) return null
         return HomeProvider(apiName, "", apiName, "", "", "", false)
     }
@@ -1144,7 +1145,7 @@ class BrowseViewModel(
         if (perArr != null) {
             for (i in 0 until perArr.length()) {
                 val o = perArr.optJSONObject(i) ?: continue
-                if (o.optString("status", "") == "not_attempted") notAttempted.add(o.optString("provider", ""))
+                if (o.str("status", "") == "not_attempted") notAttempted.add(o.str("provider", ""))
             }
         }
         val parts = mutableListOf<String>()
@@ -1356,11 +1357,11 @@ class BrowseViewModel(
         val provider = _uiState.value.providers.firstOrNull { it.name == base.providerName }
             ?: HomeProvider(base.providerName, "", base.providerName, "", base.mainUrl, "", false)
         var item = base
-        val plot = d.optString("plot", "")
+        val plot = d.str("plot", "")
         val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
-        val year = if (d.isNull("year")) base.year else d.optString("year", base.year)
+        val year = if (d.isNull("year")) base.year else d.str("year", base.year)
         var title = base.title
-        if (title.isBlank() && d.optString("title", "").isNotBlank()) title = d.optString("title", "")
+        if (title.isBlank() && d.str("title", "").isNotBlank()) title = d.str("title", "")
         item = item.copy(title = title, rating = rating, year = year)
         val episodes = mutableListOf<EpisodeRow>()
         val epArr = d.optJSONArray("episodes")
@@ -1369,14 +1370,14 @@ class BrowseViewModel(
                 val e = epArr.optJSONObject(i) ?: continue
                 episodes.add(
                     EpisodeRow(
-                        data = e.optString("data", ""),
-                        name = e.optString("name", ""),
+                        data = e.str("data", ""),
+                        name = e.str("name", ""),
                         season = if (e.isNull("season")) null else e.optInt("season"),
                         episode = if (e.isNull("episode")) null else e.optInt("episode"),
-                        posterUrl = e.optString("posterUrl", ""),
+                        posterUrl = e.str("posterUrl", ""),
                         score = if (e.isNull("score")) null else e.optDouble("score").takeIf { !it.isNaN() },
-                        description = e.optString("description", ""),
-                        dub = e.optString("dub", "").ifBlank { null },
+                        description = e.str("description", ""),
+                        dub = e.str("dub", "").ifBlank { null },
                     ),
                 )
             }
@@ -1386,7 +1387,7 @@ class BrowseViewModel(
         if (snArr != null) {
             for (i in 0 until snArr.length()) {
                 val s = snArr.optJSONObject(i) ?: continue
-                seasonNames[s.optInt("season", 0)] = s.optString("name", "")
+                seasonNames[s.optInt("season", 0)] = s.str("name", "")
             }
         }
         // Type correction (v2.1.12): truth = the details episode list.
@@ -1402,7 +1403,7 @@ class BrowseViewModel(
         if (castArr != null) {
             for (i in 0 until castArr.length()) {
                 val c = castArr.optJSONObject(i) ?: continue
-                val name = c.optString("name", "")
+                val name = c.str("name", "")
                 if (name.isBlank()) continue
                 // (v2.1.23 Fix 8) JSON null is NOT the fallback for
                 // optString on Android: the framework org.json returns
@@ -1413,8 +1414,8 @@ class BrowseViewModel(
                 cast.add(
                     CastMember(
                         name,
-                        if (c.isNull("image")) "" else c.optString("image", ""),
-                        if (c.isNull("role")) "" else c.optString("role", ""),
+                        if (c.isNull("image")) "" else c.str("image", ""),
+                        if (c.isNull("role")) "" else c.str("role", ""),
                     ),
                 )
             }
@@ -1433,12 +1434,12 @@ class BrowseViewModel(
         val tagArr = d.optJSONArray("tags")
         if (tagArr != null) {
             for (i in 0 until tagArr.length()) {
-                val g = tagArr.optString(i, "").trim()
+                val g = tagArr.str(i, "").trim()
                 if (g.isNotBlank() && genres.none { it.equals(g, ignoreCase = true) }) genres.add(g)
             }
         }
-        val trailer = if (d.isNull("trailer")) null else d.optString("trailer", "").ifBlank { null }
-        val data = d.optString("data", "")
+        val trailer = if (d.isNull("trailer")) null else d.str("trailer", "").ifBlank { null }
+        val data = d.str("data", "")
         // Persist the heal + type correction (native healed-titles store).
         saveHealed(item, plot, correctedType)
         if (correctedType != base.type || title != base.title) {
@@ -1526,15 +1527,15 @@ class BrowseViewModel(
         var resumeEpNum: Int? = null
         var resumeAt = -1L
         for (p in progressRows) {
-            if (p.optString("url", "").isNotBlank() && item.url.isNotBlank() &&
-                p.optString("url", "") != item.url
+            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() &&
+                p.str("url", "") != item.url
             ) continue
             // Blank-url rows only match by exact title + provider.
-            if (item.url.isBlank() && p.optString("title", "") != item.title) continue
-            if (p.optString("providerName", "").isNotBlank() &&
-                p.optString("providerName", "") != item.providerName
+            if (item.url.isBlank() && p.str("title", "") != item.title) continue
+            if (p.str("providerName", "").isNotBlank() &&
+                p.str("providerName", "") != item.providerName
             ) continue
-            val ep = p.optString("ep", "")
+            val ep = p.str("ep", "")
             val num = ep.removePrefix("E").toIntOrNull() ?: continue
             if (!ep.startsWith("E")) continue
             val pos = p.optInt("posSec", 0)
@@ -1683,7 +1684,7 @@ class BrowseViewModel(
                             .put("type", item.type).put("poster", item.poster)
                             .put("year", item.year).put("syn", _uiState.value.details?.syn ?: ""),
                     )
-                    if (data.optString("status", "").isBlank()) {
+                    if (data.str("status", "").isBlank()) {
                         showToast(BrowseStrings.libraryAddFailed(isBengali()))
                         return@launch
                     }
@@ -2077,22 +2078,22 @@ class BrowseViewModel(
                 LibraryEntry(
                     // (v2.1.29 Bug 1) Fallback id url|provider: two
                     // rows missing id used to share key "" and crash.
-                    id = o.optString("id", "").ifBlank {
-                        "${o.optString("url", "")}|${o.optString("providerName", "")}"
+                    id = o.str("id", "").ifBlank {
+                        "${o.str("url", "")}|${o.str("providerName", "")}"
                     },
-                    title = o.optString("title", ""),
-                    type = o.optString("type", "movie"),
-                    poster = o.optString("poster", ""),
-                    year = o.optString("year", ""),
-                    syn = o.optString("syn", ""),
-                    status = o.optString("status", ""),
-                    providerName = o.optString("providerName", ""),
-                    url = o.optString("url", ""),
+                    title = o.str("title", ""),
+                    type = o.str("type", "movie"),
+                    poster = o.str("poster", ""),
+                    year = o.str("year", ""),
+                    syn = o.str("syn", ""),
+                    status = o.str("status", ""),
+                    providerName = o.str("providerName", ""),
+                    url = o.str("url", ""),
                     addedAt = o.optLong("addedAt", 0),
                     updatedAt = o.optLong("updatedAt", 0),
                     progressSec = o.optInt("progressSec", 0),
                     durationSec = o.optInt("durationSec", 0),
-                    progressEp = o.optString("progressEp", ""),
+                    progressEp = o.str("progressEp", ""),
                 ),
             )
         }
@@ -2143,7 +2144,7 @@ class BrowseViewModel(
                         .put("status", "plantowatch").put("title", item.title)
                         .put("type", item.type).put("poster", item.poster).put("year", item.year),
                 )
-                if (data.optString("status", "").isBlank()) {
+                if (data.str("status", "").isBlank()) {
                     showToast(BrowseStrings.libraryAddFailed(isBengali()))
                     return@launch
                 }
@@ -2174,13 +2175,13 @@ class BrowseViewModel(
                             "progressSet",
                             JSONObject().put("title", entry.title).put("posSec", dur).put("durSec", dur)
                                 .put("url", entry.url).put("providerName", entry.providerName)
-                                .put("ep", row.optString("ep", "")),
+                                .put("ep", row.str("ep", "")),
                         )
                     } else {
                         callData(
                             "clearProgress",
                             JSONObject().put("title", entry.title).put("url", entry.url)
-                                .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                                .put("providerName", entry.providerName).put("ep", row.str("ep", "")),
                         )
                     }
                 }
@@ -2214,7 +2215,7 @@ class BrowseViewModel(
                         .put("year", item.year)
                         .put("syn", _uiState.value.details?.takeIf { it.item.id == item.id }?.syn ?: ""),
                 )
-                if (data.optString("status", "").isBlank()) {
+                if (data.str("status", "").isBlank()) {
                     showToast("Could not mark as watched")
                     return@launch
                 }
@@ -2229,13 +2230,13 @@ class BrowseViewModel(
                             "progressSet",
                             JSONObject().put("title", item.title).put("posSec", dur).put("durSec", dur)
                                 .put("url", item.url).put("providerName", item.providerName)
-                                .put("ep", row.optString("ep", "")),
+                                .put("ep", row.str("ep", "")),
                         )
                     } else {
                         callData(
                             "clearProgress",
                             JSONObject().put("title", item.title).put("url", item.url)
-                                .put("providerName", item.providerName).put("ep", row.optString("ep", "")),
+                                .put("providerName", item.providerName).put("ep", row.str("ep", "")),
                         )
                     }
                 }
@@ -2265,7 +2266,7 @@ class BrowseViewModel(
                     callData(
                         "clearProgress",
                         JSONObject().put("title", entry.title).put("url", entry.url)
-                            .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                            .put("providerName", entry.providerName).put("ep", row.str("ep", "")),
                     )
                 }
                 // Also clear the bare base key (no ep) if no row carried it.
@@ -2295,7 +2296,7 @@ class BrowseViewModel(
                         callData(
                             "clearProgress",
                             JSONObject().put("title", entry.title).put("url", entry.url)
-                                .put("providerName", entry.providerName).put("ep", row.optString("ep", "")),
+                                .put("providerName", entry.providerName).put("ep", row.str("ep", "")),
                         )
                     }
                 }
@@ -2356,8 +2357,8 @@ class BrowseViewModel(
             emptyList()
         } else {
             progressRows.filter {
-                it.optString("url", "") == url &&
-                    it.optString("providerName", "") == providerName
+                it.str("url", "") == url &&
+                    it.str("providerName", "") == providerName
             }
         }
 
@@ -2367,10 +2368,10 @@ class BrowseViewModel(
         if (!_uiState.value.resumeEnabled) return 0
         var best = 0
         for (p in progressRows) {
-            if (p.optString("title", "") != item.title) continue
-            if (p.optString("url", "").isNotBlank() && item.url.isNotBlank() && p.optString("url", "") != item.url) continue
-            if (p.optString("providerName", "").isNotBlank() && p.optString("providerName", "") != item.providerName) continue
-            if (epKey.isNotBlank() && p.optString("ep", "") != epKey) continue
+            if (p.str("title", "") != item.title) continue
+            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
+            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
+            if (epKey.isNotBlank() && p.str("ep", "") != epKey) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (pos <= 10) continue
@@ -2388,7 +2389,7 @@ class BrowseViewModel(
         )
         val groups = linkedMapOf<String, Group>()
         for (p in rows) {
-            val title = p.optString("title", "")
+            val title = p.str("title", "")
             if (title.isBlank()) continue
             val pos = p.optInt("posSec", 0)
             if (pos <= 0) continue
@@ -2400,18 +2401,18 @@ class BrowseViewModel(
             val dur = p.optInt("durSec", 0)
             // (v2.1.29 Bug 29) Group by url+providerName: the same
             // url from two providers is two titles, never one card.
-            val urlPart = p.optString("url", "").ifBlank { title }
-            val base = "$urlPart|${p.optString("providerName", "")}"
+            val urlPart = p.str("url", "").ifBlank { title }
+            val base = "$urlPart|${p.str("providerName", "")}"
             val g = groups.getOrPut(base) {
-                Group(title, p.optString("url", ""), p.optString("providerName", ""), p.optString("poster", ""), 0, 0, "", 0)
+                Group(title, p.str("url", ""), p.str("providerName", ""), p.str("poster", ""), 0, 0, "", 0)
             }
             if (pos > g.posSec) {
                 g.posSec = pos
                 g.durSec = dur
-                g.ep = p.optString("ep", "")
-                if (p.optString("poster", "").isNotBlank()) g.poster = p.optString("poster", "")
+                g.ep = p.str("ep", "")
+                if (p.str("poster", "").isNotBlank()) g.poster = p.str("poster", "")
             } else if (g.poster.isBlank()) {
-                g.poster = p.optString("poster", "")
+                g.poster = p.str("poster", "")
             }
             g.updatedAt = maxOf(g.updatedAt, p.optLong("updatedAt", 0))
             if (g.title.isBlank()) g.title = title
