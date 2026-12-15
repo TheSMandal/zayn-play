@@ -64,7 +64,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
                 ) {
-                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = Color.White)
+                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = pal.onAccent)
                 }
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
@@ -76,7 +76,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
                     Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.accent, androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
                     for ((_, row) in testAllJobs(state)) {
@@ -144,7 +144,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = provMenuOpen,
                     onDismissRequest = { provMenuOpen = false },
-                    containerColor = if (isSystemInDarkTheme()) Color(0xFF19191D) else pal.card,
+                    containerColor = if (isSystemInDarkTheme()) Color(0xFF1A1A1A) else pal.card,
                 ) {
                     for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
@@ -243,7 +243,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = langMenuOpen,
                     onDismissRequest = { langMenuOpen = false },
-                    containerColor = if (isSystemInDarkTheme()) Color(0xFF19191D) else pal.card,
+                    containerColor = if (isSystemInDarkTheme()) Color(0xFF1A1A1A) else pal.card,
                 ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
@@ -271,7 +271,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
             ) {
-                Text(ProvidersStrings.addSite(bn), color = Color.White)
+                Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
             }
             } // Column (v2.1.26 Fix 3 audit)
         }
