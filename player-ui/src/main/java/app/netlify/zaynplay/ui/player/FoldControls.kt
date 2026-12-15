@@ -32,15 +32,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -187,7 +187,7 @@ internal fun FoldControls(
             horizontalArrangement = Arrangement.spacedBy(TileGap),
         ) {
             IconTile(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.ArrowBack,
                 description = PlayerStrings.CLOSE_PLAYER,
                 onClick = onBack,
             )
@@ -200,7 +200,7 @@ internal fun FoldControls(
                 modifier = Modifier.weight(1f),
             )
             IconTile(
-                icon = Icons.Rounded.Lock,
+                icon = Icons.Outlined.Lock,
                 description = PlayerStrings.LOCK_CONTROLS,
                 onClick = onLockToggle,
             )
@@ -212,7 +212,7 @@ internal fun FoldControls(
         ) {
             if (gestureController != null) {
                 LevelTile(
-                    icon = { Icons.Rounded.LightMode },
+                    icon = { Icons.Outlined.LightMode },
                     description = PlayerStrings.BRIGHTNESS,
                     read = gestureController::currentBrightness,
                     write = gestureController::setBrightness,
@@ -221,7 +221,7 @@ internal fun FoldControls(
             }
             Tile(onClick = interact(onSeekBack), modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Icon(
-                    imageVector = Icons.Rounded.Replay10,
+                    imageVector = Icons.Outlined.Replay10,
                     contentDescription = PlayerStrings.SEEK_BACK_10,
                     tint = Color.White,
                     modifier = Modifier.size(PlayerIconXl),
@@ -245,7 +245,7 @@ internal fun FoldControls(
             }
             Tile(onClick = interact(onSeekForward), modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Icon(
-                    imageVector = Icons.Rounded.Forward10,
+                    imageVector = Icons.Outlined.Forward10,
                     contentDescription = PlayerStrings.SEEK_FORWARD_10,
                     tint = Color.White,
                     modifier = Modifier.size(PlayerIconXl),
@@ -253,7 +253,7 @@ internal fun FoldControls(
             }
             if (gestureController != null) {
                 LevelTile(
-                    icon = { level -> if (level <= 0.001f) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp },
+                    icon = { level -> if (level <= 0.001f) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp },
                     description = PlayerStrings.VOLUME,
                     read = { gestureController.currentVolume()?.fraction },
                     write = { gestureController.setVolume(it)?.fraction },
@@ -364,7 +364,7 @@ private fun NowPlayingTile(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
+                        imageVector = Icons.Outlined.SkipNext,
                         contentDescription = PlayerStrings.NEXT_EPISODE,
                         tint = Color.White,
                         modifier = Modifier.size(PlayerIconLg),
@@ -424,7 +424,7 @@ internal fun FoldLockedControls(
                 modifier = Modifier.padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.LockOpen, null, tint = Color.White, modifier = Modifier.size(PlayerIconLg))
+                Icon(Icons.Outlined.LockOpen, null, tint = Color.White, modifier = Modifier.size(PlayerIconLg))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = label,
