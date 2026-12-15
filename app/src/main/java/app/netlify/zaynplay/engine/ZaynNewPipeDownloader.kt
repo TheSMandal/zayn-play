@@ -43,15 +43,29 @@ class ZaynNewPipeDownloader : Downloader() {
         if (!hasUserAgent) builder.addHeader("User-Agent", USER_AGENT)
         val contentType = request.headers()["Content-Type"]?.firstOrNull()
             ?: request.headers()["content-type"]?.firstOrNull()
+        // (v2.1.29 E-51) GET/HEAD must not carry a body (OkHttp throws).
         val body = when {
-            data != null -> data.toRequestBody(contentType?.toMediaTypeOrNull())
+            data != null && method != "GET" && method != "HEAD" ->
+                data.toRequestBody(contentType?.toMediaTypeOrNull())
             method == "POST" || method == "PUT" || method == "PATCH" ->
                 ByteArray(0).toRequestBody(null)
             else -> null
         }
         builder.method(method, body)
         client.newCall(builder.build()).execute().use { res ->
-            val responseBody = res.body?.string() ?: ""
+            // (v2.1.29 E-51) Bounded read (10 MB): never whole-body OOM.
+            val responseBody = res.body?.let { b ->
+                val src = b.source()
+                val buf = okio.Buffer()
+                var total = 0L
+                while (true) {
+                    val n = src.read(buf, 64 * 1024)
+                    if (n == -1L) break
+                    total += n
+                    if (total > 10L * 1024 * 1024) break
+                }
+                buf.readUtf8()
+            } ?: ""
             return Response(
                 res.code,
                 res.message,
