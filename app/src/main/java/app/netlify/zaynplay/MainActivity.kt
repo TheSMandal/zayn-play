@@ -2135,7 +2135,7 @@ class MainActivity : AppCompatActivity() {
     private fun currentBackgroundColor(): Int {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        return if (night) Color.parseColor("#0A0A0F") else Color.parseColor("#F2F3F7")
+        return if (night) Color.parseColor("#000000") else Color.parseColor("#FFFFFF") // (v2.1.30 B&W)
     }
 
     /**
