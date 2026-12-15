@@ -46,17 +46,19 @@ object BrowseStrings {
     fun libraryAdded(bn: Boolean) = if (bn) "Plan to Watch-এ যোগ হয়েছে ✓" else "Added to Plan to Watch ✓"
     fun libraryRemoved(bn: Boolean) = if (bn) "Library থেকে সরানো হয়েছে" else "Removed from Library"
     fun libraryAddFailed(bn: Boolean) = if (bn) "Library-তে যোগ করা যায়নি" else "Could not add to Library"
-    const val PROVIDER_PROBLEM = "⚠ এই প্রোভাইডারে সমস্যা আছে"
+    fun providerProblem(bn: Boolean) = if (bn) "⚠ এই প্রোভাইডারে সমস্যা আছে" else "⚠ This provider has a problem"
 
     const val LOAD_MORE = "Load More"
-    const val LIST_NONE = "এই ক্যাটাগরিতে কিছু পাওয়া যায়নি।"
+    fun listNone(bn: Boolean) = if (bn) "এই ক্যাটাগরিতে কিছু পাওয়া যায়নি।" else "Nothing found in this category."
     const val CONTINUE_WATCHING = "Continue Watching"
     const val SERIES = "Series"
     const val MOVIES = "Movies"
     const val FEATURED = "Featured"
 
     fun libraryTitle(bn: Boolean) = if (bn) "লাইব্রেরি" else "Library"
-    fun libraryNote(bn: Boolean) = if (bn) "বুকমার্ক করা সিনেমা/সিরিজ — স্ট্যাটাস অনুযায়ী সাজানো। MAL / AniList সিঙ্ক থাকলে এখানেই আপডেট হয়।" else "Bookmarked movies/series — sorted by status. If MAL / AniList sync is on, updates appear here."
+    // (v2.1.29) No MAL/AniList sync exists in the app — the old
+    // subtitle promised one. Honest text only.
+    fun libraryNote(bn: Boolean) = if (bn) "বুকমার্ক করা সিনেমা/সিরিজ — স্ট্যাটাস অনুযায়ী সাজানো।" else "Bookmarked movies/series — sorted by status."
     fun libEmpty(bn: Boolean) = if (bn) "এই স্ট্যাটাসে কিছু নেই।" else "Nothing with this status yet."
     /** Filter chip labels, keyed by the LIB_FILTERS keys ("watching" / "plantowatch" / "completed"). */
     fun libFilterLabel(key: String, bn: Boolean) = when (key) {
@@ -67,6 +69,13 @@ object BrowseStrings {
     }
     /** Library progress line ("Watched • E<n>"): the Bengali wording is NOT in BN_FULL — standard Bengali for "watched". */
     fun watchedLabel(bn: Boolean) = if (bn) "দেখা হয়েছে" else "Watched"
+    fun markedWatched(bn: Boolean) = if (bn) "দেখা হয়েছে বলে চিহ্নিত ✓" else "Marked as watched ✓"
+    fun loading(bn: Boolean) = if (bn) "লোড হচ্ছে…" else "Loading…"
+    fun retry(bn: Boolean) = if (bn) "আবার চেষ্টা করুন" else "Try again"
+    fun noProviderSelected(bn: Boolean) = if (bn) "কোনো প্রোভাইডার বাছা হয়নি — আগে একটি প্রোভাইডার চালু করুন।" else "No provider selected — turn a provider on first."
+    fun detailsLoadFailed(bn: Boolean) = if (bn) "বিস্তারিত লোড করা যায়নি — আবার চেষ্টা করুন।" else "Could not load details — try again."
+    fun recentSearches(bn: Boolean) = if (bn) "সাম্প্রতিক সার্চ" else "Recent searches"
+    fun clear(bn: Boolean) = if (bn) "মুছে ফেলুন" else "Clear"
     const val WATCH_HISTORY = "Watch History"
     const val HIST_EMPTY = "এখনো কিছু দেখা হয়নি।"
 
