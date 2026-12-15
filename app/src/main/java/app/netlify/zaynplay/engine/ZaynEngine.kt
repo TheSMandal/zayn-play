@@ -2870,7 +2870,7 @@ class ZaynEngine(
             storedPluginData(repo, p.internalName)?.let {
                 PluginManager.plugins.containsKey(it.filePath)
             } == true
-        fun restoreLoadedState() {
+        suspend fun restoreLoadedState() {
             if (wasLoadedBefore) return
             val anyOn = store.isProviderOn(repoId, providerName) ||
                 store.isProviderOn(repoId, p.name) ||
