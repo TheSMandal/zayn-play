@@ -249,6 +249,8 @@ fun BoxScope.SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                         color = if (on) Color.White else pal.ink2,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
