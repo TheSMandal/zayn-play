@@ -182,6 +182,15 @@ class BrowseViewModel(
     // written by the healed-store load — both on Dispatchers.IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
 
+    // (v2.1.30) Blank-title enrichment attempts, item id -> attempt time.
+    // Some providers (e.g. CNC Verse/Disney recommendations) return
+    // SearchResponses with a blank name but a real poster/url; Home has
+    // enriched those per-card since v2.1.23 Fix 11, Browse never did —
+    // More Like This / search / list cards sat on "Untitled" forever
+    // unless the title was already in the healed store. Retry is
+    // allowed after 5 min so a transient failure cannot stick.
+    private val enrichAttempted = ConcurrentHashMap<String, Long>()
+
     /** In-memory title store (JS TITLES equivalent), fed by feeds + search results. */
     // (v2.1.24 B7) Synchronized map: insertion order matters (oldest
     // evicted first), so it stays a LinkedHashMap behind a synchronized
@@ -739,6 +748,111 @@ class BrowseViewModel(
         }
     }
 
+    /**
+     * (v2.1.30) Per-card blank-title enrichment, mirroring Home's
+     * scheduleEnrichment (v2.1.23 Fix 11): one cheap `details` call per
+     * blank card, max 32 per pass, concurrency 8. The real title is
+     * saved to the healed store and applied to every Browse surface
+     * showing the item. A card whose provider genuinely supplies no
+     * name stays blank ("Untitled" is then honest) — never invented.
+     */
+    private fun scheduleTitleEnrichment(candidates: List<HomeItem>) {
+        val now = System.currentTimeMillis()
+        val todo = candidates.distinctBy { it.id }
+            .filter { it.title.isBlank() && it.url.isNotBlank() && it.providerName.isNotBlank() }
+            .filter { item ->
+                val prev = enrichAttempted[item.id]
+                if (prev != null && now - prev < 5 * 60_000L) {
+                    false
+                } else {
+                    enrichAttempted[item.id] = now
+                    true
+                }
+            }
+            .take(32)
+        if (todo.isEmpty()) return
+        if (enrichAttempted.size > 2000) enrichAttempted.clear()
+        viewModelScope.launch(Dispatchers.IO) {
+            val sem = Semaphore(8)
+            coroutineScope {
+                todo.map { item ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                val d = callData(
+                                    "details",
+                                    JSONObject().put("url", item.url).put("providerName", item.providerName),
+                                )
+                                val title = d.str("title", "")
+                                if (title.isBlank()) return@async
+                                val healedItem = item.copy(title = title)
+                                saveHealed(healedItem)
+                                applyTitleToState(healedItem)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // One bad card never blocks the rest.
+                            }
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+        }
+    }
+
+    /** Replace one item's title on every Browse surface that shows it. */
+    private fun applyTitleToState(item: HomeItem) {
+        synchronized(titles) {
+            val cur = titles[item.id]
+            if (cur != null && cur.title.isBlank()) titles[item.id] = cur.copy(title = item.title)
+        }
+        for ((k, v) in detailsCache) {
+            if (v.item.id == item.id && v.item.title.isBlank()) {
+                detailsCache[k] = v.copy(item = v.item.copy(title = item.title))
+            } else if (v.recommendations.any { it.id == item.id && it.title.isBlank() }) {
+                detailsCache[k] = v.copy(
+                    recommendations = v.recommendations.map {
+                        if (it.id == item.id) it.copy(title = item.title) else it
+                    },
+                )
+            }
+        }
+        _uiState.update { s ->
+            fun healList(list: List<HomeItem>) =
+                list.map { if (it.id == item.id && it.title.isBlank()) it.copy(title = item.title) else it }
+            val det = s.details
+            s.copy(
+                search = s.search.copy(results = healList(s.search.results)),
+                psearch = s.psearch.copy(results = healList(s.psearch.results)),
+                list = s.list?.let { it.copy(items = healList(it.items)) },
+                details = det?.copy(
+                    item = if (det.item.id == item.id && det.item.title.isBlank()) {
+                        det.item.copy(title = item.title)
+                    } else {
+                        det.item
+                    },
+                    recommendations = healList(det.recommendations),
+                ),
+                library = s.library.copy(
+                    entries = s.library.entries.map {
+                        if (it.title.isBlank() && it.url == item.url && it.providerName == item.providerName) {
+                            it.copy(title = item.title)
+                        } else {
+                            it
+                        }
+                    },
+                    history = s.library.history.map {
+                        if (it.title.isBlank() && it.url == item.url && it.providerName == item.providerName) {
+                            it.copy(title = item.title)
+                        } else {
+                            it
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
     // ---- title store ----
 
     private fun registerItems(items: List<HomeItem>) {
@@ -1099,6 +1213,8 @@ class BrowseViewModel(
                     )
                 }
             }
+            // (v2.1.30) Blank-title search cards enrich to real names.
+            scheduleTitleEnrichment(merged)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1445,6 +1561,9 @@ class BrowseViewModel(
         if (correctedType != base.type || title != base.title) {
             titles[item.id] = item
         }
+        // (v2.1.30) More Like This cards with blank provider titles get
+        // their real names enriched (Home's Fix 11, now in Browse too).
+        scheduleTitleEnrichment(dedupedRecs)
         val fp = fingerprintFor(item, plot, cast, episodes, dedupedRecs, trailer, false)
         return DetailsData(
             item = item, syn = plot, cast = cast, episodes = episodes,
@@ -1823,6 +1942,7 @@ class BrowseViewModel(
                             }
                             listSeen.clear()
                             listSeen.addAll(freshItems.map { it.id })
+                            scheduleTitleEnrichment(freshItems)
                         }
                     }
                     if (!stillCurrent()) return@launch
@@ -1862,6 +1982,7 @@ class BrowseViewModel(
                 // Keep the seen set for the zero-new probe: store via a field, not state.
                 listSeen.clear()
                 listSeen.addAll(seen)
+                scheduleTitleEnrichment(items)
             } catch (e: TimeoutCancellationException) {
                 // (v2.1.24 B3) The 60 s whole-feed cap fired: route it to the
                 // error path like Home does, instead of leaving the list
@@ -1978,6 +2099,7 @@ class BrowseViewModel(
                     return@launch
                 }
                 listSeen.addAll(newIds)
+                scheduleTitleEnrichment(pageItems)
                 val hasNext = data.optBoolean("hasNext", false)
                 _uiState.update {
                     val now = it.list
@@ -2054,13 +2176,37 @@ class BrowseViewModel(
             }
             try {
                 val data = callData("library", JSONObject())
-                val entries = parseLibrary(data)
+                // (v2.1.30) Stored rows saved while the provider title
+                // was blank heal from the store, then enrich if still
+                // blank — Library/History never sit on "Untitled".
+                val entries = parseLibrary(data).map { e ->
+                    if (e.title.isBlank()) {
+                        val h = healed["${e.providerName}|${e.url}"]
+                        if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                    } else {
+                        e
+                    }
+                }
                 progressLoaded = false
                 loadProgressRows()
-                val history = buildHistory()
+                val history = buildHistory().map { e ->
+                    if (e.title.isBlank()) {
+                        val h = healed["${e.providerName}|${e.url}"]
+                        if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                    } else {
+                        e
+                    }
+                }
                 _uiState.update {
                     it.copy(library = it.library.copy(entries = entries, history = history, loading = false))
                 }
+                scheduleTitleEnrichment(
+                    (entries.filter { it.title.isBlank() }.map {
+                        HomeItem(it.id, "", it.type, it.poster, it.year, null, it.url, it.providerName, it.providerName, "")
+                    } + history.filter { it.title.isBlank() }.map {
+                        HomeItem(it.base, "", "movie", it.poster, "", null, it.url, it.providerName, it.providerName, "")
+                    }),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
