@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,7 +62,7 @@ internal fun PlayerSidePanel(
                 .fillMaxHeight(0.88f)
                 .shadow(24.dp, cardShape)
                 .clip(cardShape)
-                .background(Color(0xFF12121A).copy(alpha = 0.94f))
+                .background(Color(0xFF161618).copy(alpha = 0.94f))
                 .border(1.dp, ZaynPlayerTokens.borderDefault, cardShape)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
@@ -73,7 +73,7 @@ internal fun PlayerSidePanel(
                 header()
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, PlayerStrings.CLOSE, tint = Color.White)
+                    Icon(Icons.Outlined.Close, PlayerStrings.CLOSE, tint = Color.White)
                 }
             }
             content()
@@ -130,7 +130,7 @@ internal fun PlayerPanelRow(
         }
         if (selected) {
             Icon(
-                imageVector = Icons.Default.Done,
+                imageVector = Icons.Outlined.Done,
                 contentDescription = null,
                 tint = ZaynPlayerTokens.accent,
                 modifier = Modifier.size(20.dp),
