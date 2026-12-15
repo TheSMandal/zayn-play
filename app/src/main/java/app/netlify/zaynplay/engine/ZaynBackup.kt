@@ -41,10 +41,38 @@ object ZaynBackup {
     const val FORMAT = "zaynplay-backup-0.3.0"
     /** (v1.0.28 item 6) Auto-backup retention: keep the latest 4. */
     const val KEEP_LATEST_BACKUPS = 4
+    const val FILE_PREFIX = "zaynplay-backup-"
+    // (v2.1.29 E-61) Kept for compat; real files are timestamped.
     const val FILE_NAME = "zaynplay-backup-0.3.0.json"
 
+    fun backupFileName(): String =
+        FILE_PREFIX + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+            .format(java.util.Date()) + ".json"
+
     fun exportJson(context: Context, store: EngineStore): JSONObject {
-        val settings = store.settingsSnapshot()
+        // (v2.1.29 E-07) No cloud identity / profile photo in a
+        // shareable file; heavy keys excluded from the snapshot.
+        val settings = store.settingsSnapshot(includeHeavy = false)
+        for (k in listOf(
+            "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+            "cloudBirthDate", "cloudLastBackup", "profilePhoto",
+        )) settings.remove(k)
+        // (v2.1.29 E-07) Download rows: strip signed URL + headers
+        // (cookies/referer) — they are credentials, not backup data.
+        val downloads = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
+        val dlKeys = downloads.keys()
+        while (dlKeys.hasNext()) {
+            val row = downloads.optJSONObject(dlKeys.next()) ?: continue
+            row.remove("headers")
+            row.remove("url")
+            row.remove("referer")
+        }
+        // (v2.1.29 E-07) Health detail: lastError can carry signed URLs.
+        val healthDetail = store.readJsonMap("zayn/provHealthDetail")
+        val hdKeys = healthDetail.keys()
+        while (hdKeys.hasNext()) {
+            healthDetail.optJSONObject(hdKeys.next())?.remove("lastError")
+        }
         val repos = JSONArray()
         for (repo in com.lagradost.cloudstream3.plugins.RepositoryManager.getRepositories()) {
             repos.put(JSONObject().put("name", repo.name).put("url", repo.url))
@@ -58,10 +86,14 @@ object ZaynBackup {
             .put("provOn", store.readJsonMap("zayn/provOn"))
             .put("provAutoOff", store.readJsonMap("zayn/provAutoOff"))
             .put("provHealth", store.readJsonMap("zayn/provHealth"))
-            .put("provHealthDetail", store.readJsonMap("zayn/provHealthDetail"))
+            .put("provHealthDetail", healthDetail)
             .put("library", store.readJsonMap(EngineStore.KEY_LIBRARY))
             .put("progress", store.readJsonMap(EngineStore.KEY_PROGRESS))
-            .put("downloads", store.readJsonMap(EngineStore.KEY_DOWNLOADS))
+            .put("downloads", downloads)
+            // (v2.1.29 E-06) Custom sites + remembered API names were
+            // silently lost on restore.
+            .put("customSites", store.customSitesMap())
+            .put("providerApiNames", store.providerApiNamesMap())
             .put("savedAt", System.currentTimeMillis())
         // NOTE: account tokens are deliberately NOT exported — a backup
         // file can be shared, and tokens are secrets.
@@ -77,6 +109,10 @@ object ZaynBackup {
             "/Documents/Zayn Play" -> File(
                 context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
                 "Zayn Play",
+            )
+            "/Zayn Play/Backup" -> File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                "Zayn Play/Backup",
             )
             else -> File(context.getExternalFilesDir(null), "Backup")
         }
@@ -98,6 +134,13 @@ object ZaynBackup {
             MediaStore.Files.getContentUri("external"),
             "Documents/Zayn Play/",
             "Documents/Zayn Play",
+        )
+        // (v2.1.29) Distinct folders: the default lands where its label
+        // says, not merged into the Download option's folder.
+        "/Zayn Play/Backup" -> SharedTarget(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            "Download/Zayn Play/Backup/",
+            "Downloads/Zayn Play/Backup",
         )
         else -> SharedTarget(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
