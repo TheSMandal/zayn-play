@@ -85,7 +85,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent)) {
-                        Text(ProvidersStrings.retry(bn), color = Color.White)
+                        Text(ProvidersStrings.retry(bn), color = pal.onAccent)
                     }
                 }
             }
@@ -145,7 +145,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     // track); unchecked colours stay the M3 defaults.
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = pal.gradient1,
-                        checkedThumbColor = Color.White,
+                        checkedThumbColor = pal.onAccent,
                         checkedBorderColor = Color.Transparent,
                     ),
                 )
@@ -179,7 +179,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     enabled = !state.addRepoBusy && state.addRepoInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
                 ) {
-                    Text(ProvidersStrings.add(bn), color = Color.White)
+                    Text(ProvidersStrings.add(bn), color = pal.onAccent)
                 }
             }
         }
@@ -207,14 +207,14 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
                 ) {
-                    Text(ProvidersStrings.testAll(bn), color = Color.White)
+                    Text(ProvidersStrings.testAll(bn), color = pal.onAccent)
                 }
                 val ta = state.testAll
                 if (ta.total > 0) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
                     Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, RoundedCornerShape(99.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(Color(0xFFE8261C), RoundedCornerShape(99.dp)))
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.accent, RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
                     for ((_, row) in testAllJobs(state)) {
@@ -349,7 +349,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                     "$label ($n)",
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (on) Color.White else pal.muted,
+                                    color = if (on) pal.onAccent else pal.muted,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -398,7 +398,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                     if (row.autoOff) {
                                         Text(
                                             ProvidersStrings.autoOff(bn),
-                                            color = Color.White, fontSize = 11.sp,
+                                            color = pal.onAccent, fontSize = 11.sp,
                                             modifier = Modifier.padding(start = 6.dp).background(pal.danger, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
@@ -436,7 +436,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                     onCheckedChange = { vm.toggleProvider(repoId, row.name, it) },
                                     colors = SwitchDefaults.colors(
                                         checkedTrackColor = pal.gradient1,
-                                        checkedThumbColor = Color.White,
+                                        checkedThumbColor = pal.onAccent,
                                         checkedBorderColor = Color.Transparent,
                                     ),
                                 )
@@ -476,7 +476,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
                             ) {
-                                Text(ProvidersStrings.addSite(bn), color = Color.White)
+                                Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
                             }
                             val armed = state.confirmDeleteRepoId == repoId
                             Button(
@@ -484,7 +484,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = pal.danger),
                             ) {
-                                Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = Color.White)
+                                Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = pal.onAccent)
                             }
                         }
                     }
