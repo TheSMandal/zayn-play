@@ -70,7 +70,12 @@ object PosterLoader {
     private var memBytes = 0L // guarded by memCache's monitor
 
     /** D14: in-flight fetches, so N identical URLs share one network call. */
-    private val fetchScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    // (v2.1.28 Fix 3) Handler: a poster fetch Error (OOM in decode)
+    // must never kill the process.
+    private val fetchScope = CoroutineScope(
+        Dispatchers.IO + SupervisorJob() +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> },
+    )
     private val inFlight = mutableMapOf<String, Deferred<ImageBitmap?>>()
 
     @Volatile
@@ -119,6 +124,13 @@ object PosterLoader {
                 .also { client = it }
         }
     }
+
+    /** (v2.1.28 Fix 3) Synchronous memory-cache peek so a known
+     * poster paints on the FIRST frame (scroll-back, tab return)
+     * instead of flashing the grey placeholder through an async
+     * round-trip every time the card re-enters composition. */
+    fun peek(url: String): ImageBitmap? =
+        if (url.isBlank()) null else synchronized(memCache) { memCache[url]?.image }
 
     /** Returns the bitmap for [url], or null on any failure.
      * D8: [CancellationException] is rethrown (a cancelled load must not swallow cancellation).
@@ -170,7 +182,9 @@ object PosterLoader {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            // (v2.1.28 Fix 3) Includes decode OOM (an Error): a poster
+            // must never crash the app — placeholder instead.
             null
         }
     }
@@ -206,7 +220,7 @@ object PosterLoader {
             while (maxOf(w, h) / sample > 256) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             null
         }
     }
@@ -241,11 +255,13 @@ fun PosterImage(
     onError: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(PosterLoader.peek(url)) }
     // D10: one retry after ~3 s (transient network/CDN hiccup).
     var retryTick by remember(url) { mutableStateOf(0) }
     LaunchedEffect(url, retryTick) {
-        bitmap = null
+        // (v2.1.28 Fix 3) No bitmap=null reset: a cached poster stays
+        // painted while the (re)load runs — no placeholder flicker.
+        if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
             val loaded = PosterLoader.load(context, url)
             if (loaded == null && retryTick == 0) {
