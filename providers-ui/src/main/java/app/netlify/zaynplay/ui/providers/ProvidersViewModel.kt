@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 4 native Providers) One ViewModel with per-screen state slices,
@@ -61,7 +62,7 @@ data class ProvidersUiState(
     val backStack: List<ProvidersDestination> = emptyList(),
     val settings: JSONObject? = null,
     val settingsLoaded: Boolean = false,
-    val isBengali: Boolean = true,
+    val isBengali: Boolean = false,
     val catalogLoading: Boolean = false,
     val catalogError: String? = null,
     val repos: List<RepoItem> = emptyList(),
@@ -157,11 +158,11 @@ class ProvidersViewModel(
     private suspend fun callData(method: String, params: JSONObject): JSONObject {
         val resp = engine.call(method, params, nextRequestId(method))
         if (!resp.optBoolean("ok", false)) {
-            throw EngineError(resp.optString("code", "engine_error"), resp.optString("message", "Engine error"))
+            throw EngineError(resp.str("code", "engine_error"), resp.str("message", "Engine error"))
         }
         val data = resp.optJSONObject("data") ?: JSONObject()
         if (data.has("ok") && !data.optBoolean("ok", true)) {
-            throw EngineError(data.optString("code", "engine_error"), data.optString("message", "Engine error"))
+            throw EngineError(data.str("code", "engine_error"), data.str("message", "Engine error"))
         }
         return data
     }
@@ -231,6 +232,10 @@ class ProvidersViewModel(
     }
 
     private fun onDestinationEntered(dest: ProvidersDestination) {
+        // (v2.1.29 language-leak fix) Re-read settings on every
+        // entry: language switched in Settings must apply here
+        // immediately, not stay stale-Bengali until restart.
+        loadSettings()
         when (dest) {
             is ProvidersDestination.List -> loadCatalog()
             is ProvidersDestination.RepoDetail -> {
@@ -245,7 +250,7 @@ class ProvidersViewModel(
     // ---- settings snapshot ----
 
     fun settingString(key: String, def: String = ""): String =
-        _uiState.value.settings?.optString(key, def) ?: def
+        _uiState.value.settings?.str(key, def) ?: def
 
     fun settingBool(key: String, def: Boolean = false): Boolean =
         _uiState.value.settings?.optBoolean(key, def) ?: def
@@ -257,13 +262,13 @@ class ProvidersViewModel(
                 val data = callData("settingsGet", JSONObject())
                 val snap = data.optJSONObject("settings") ?: JSONObject()
                 val order = snap.optJSONArray("providerOrder")?.let { arr ->
-                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                    (0 until arr.length()).mapNotNull { arr.str(it).takeIf { s -> s.isNotBlank() } }
                 } ?: emptyList()
                 _uiState.update {
                     it.copy(
                         settings = snap,
                         settingsLoaded = true,
-                        isBengali = snap.optString("appLang", "Bengali") == "Bengali",
+                        isBengali = snap.str("appLang", "English") in listOf("Bengali", "বাংলা"),
                         plugAutoUpd = snap.optBoolean("plugAutoUpd", true),
                         providerOrder = order,
                     )
@@ -377,12 +382,12 @@ class ProvidersViewModel(
                 val repos = (0 until reposArr.length()).mapNotNull { i ->
                     val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
                     RepoItem(
-                        id = r.optString("id", ""),
-                        catalogueId = if (r.isNull("catalogueId")) null else r.optString("catalogueId"),
-                        name = r.optString("name", ""),
-                        url = r.optString("url", ""),
-                        iconUrl = if (r.isNull("iconUrl")) null else r.optString("iconUrl"),
-                        description = if (r.isNull("description")) null else r.optString("description"),
+                        id = r.str("id", ""),
+                        catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
+                        name = r.str("name", ""),
+                        url = r.str("url", ""),
+                        iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
+                        description = if (r.isNull("description")) null else r.str("description"),
                         providerCount = r.optInt("providerCount", 0),
                         providersOn = r.optInt("providersOn", 0),
                     )
@@ -433,12 +438,12 @@ class ProvidersViewModel(
             val repos = (0 until reposArr.length()).mapNotNull { i ->
                 val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
                 RepoItem(
-                    id = r.optString("id", ""),
-                    catalogueId = if (r.isNull("catalogueId")) null else r.optString("catalogueId"),
-                    name = r.optString("name", ""),
-                    url = r.optString("url", ""),
-                    iconUrl = if (r.isNull("iconUrl")) null else r.optString("iconUrl"),
-                    description = if (r.isNull("description")) null else r.optString("description"),
+                    id = r.str("id", ""),
+                    catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
+                    name = r.str("name", ""),
+                    url = r.str("url", ""),
+                    iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
+                    description = if (r.isNull("description")) null else r.str("description"),
                     providerCount = r.optInt("providerCount", 0),
                     providersOn = r.optInt("providersOn", 0),
                 )
@@ -503,29 +508,29 @@ class ProvidersViewModel(
             val p = arr.optJSONObject(i) ?: return@mapNotNull null
             ProviderRow(
                 repoId = repoId,
-                name = p.optString("name", ""),
-                internalName = p.optString("internalName", ""),
-                pluginName = p.optString("pluginName", ""),
-                lang = if (p.isNull("lang")) null else p.optString("lang"),
-                version = if (p.isNull("version")) null else p.optString("version"),
+                name = p.str("name", ""),
+                internalName = p.str("internalName", ""),
+                pluginName = p.str("pluginName", ""),
+                lang = if (p.isNull("lang")) null else p.str("lang"),
+                version = if (p.isNull("version")) null else p.str("version"),
                 status = p.optInt("status", 0),
                 on = p.optBoolean("on", false),
                 autoOff = p.optBoolean("autoOff", false),
-                health = if (p.isNull("health")) null else p.optString("health"),
+                health = if (p.isNull("health")) null else p.str("health"),
                 healthDetail = if (p.isNull("healthDetail")) null else p.optJSONObject("healthDetail"),
                 hasSettings = p.optBoolean("hasSettings", false),
-                mainUrl = if (p.isNull("mainUrl")) null else p.optString("mainUrl"),
-                types = p.optJSONArray("types")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it) } } ?: emptyList(),
-                iconUrl = if (p.isNull("iconUrl")) null else p.optString("iconUrl"),
-                description = if (p.isNull("description")) null else p.optString("description"),
-                authors = p.optJSONArray("authors")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it) } } ?: emptyList(),
+                mainUrl = if (p.isNull("mainUrl")) null else p.str("mainUrl"),
+                types = p.optJSONArray("types")?.let { a -> (0 until a.length()).mapNotNull { a.str(it) } } ?: emptyList(),
+                iconUrl = if (p.isNull("iconUrl")) null else p.str("iconUrl"),
+                description = if (p.isNull("description")) null else p.str("description"),
+                authors = p.optJSONArray("authors")?.let { a -> (0 until a.length()).mapNotNull { a.str(it) } } ?: emptyList(),
                 fileSize = if (p.isNull("fileSize")) null else p.optLong("fileSize"),
                 notLoaded = p.optBoolean("notLoaded", false),
                 noApi = p.optBoolean("noApi", false),
                 // (v2.1.26 Fix 7 UI) Engine row JSON now carries the last
                 // load state (providerRowJson, ZaynEngine.kt:1812-1813).
-                loadState = p.optString("loadState", "idle"),
-                loadError = if (p.isNull("loadError")) null else p.optString("loadError"),
+                loadState = p.str("loadState", "idle"),
+                loadError = if (p.isNull("loadError")) null else p.str("loadError"),
             )
         }.filter { it.name.isNotBlank() }
             // (v2.1.29 Bug 1) Duplicate row keys crash Lazy keys.
@@ -750,8 +755,8 @@ class ProvidersViewModel(
                 } catch (e: Exception) {
                     return@launch
                 }
-                val state = data.optString("state", "idle")
-                val error = if (data.isNull("error")) null else data.optString("error")
+                val state = data.str("state", "idle")
+                val error = if (data.isNull("error")) null else data.str("error")
                 _uiState.update { st ->
                     st.copy(
                         providersByRepo = st.providersByRepo.mapValues { (_, rows) ->
@@ -789,8 +794,8 @@ class ProvidersViewModel(
             load = data.optBoolean("load", false),
             content = data.optBoolean("content", false),
             video = data.optBoolean("video", false),
-            error = if (data.isNull("error")) null else data.optString("error"),
-            detail = if (data.isNull("detail")) null else data.optString("detail"),
+            error = if (data.isNull("error")) null else data.str("error"),
+            detail = if (data.isNull("detail")) null else data.str("detail"),
             down = data.optBoolean("down", false),
         )
     }
@@ -958,9 +963,9 @@ class ProvidersViewModel(
                             CustomSite(
                                 repoId = parts[0],
                                 providerName = parts[1],
-                                name = s.optString("name", ""),
-                                url = s.optString("url", ""),
-                                lang = s.optString("lang", "English"),
+                                name = s.str("name", ""),
+                                url = s.str("url", ""),
+                                lang = s.str("lang", "English"),
                             ),
                         )
                     }
@@ -1075,7 +1080,7 @@ class ProvidersViewModel(
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
-                        if (o.optString("name") == site.name && o.optString("url") == site.url) {
+                        if (o.str("name") == site.name && o.str("url") == site.url) {
                             arr.remove(i)
                             done = true
                             break
