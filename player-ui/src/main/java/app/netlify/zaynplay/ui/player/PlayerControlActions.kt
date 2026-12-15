@@ -18,7 +18,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Toc
-import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Info
@@ -115,7 +115,7 @@ internal fun PlayerControlActions(
     onNextEpisodeClick: (() -> Unit)?,
     onSpeedClick: () -> Unit,
     onResizeModeClick: () -> Unit,
-    onVideoSettingsClick: (() -> Unit)?,
+    onQualityClick: () -> Unit,
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
@@ -132,7 +132,7 @@ internal fun PlayerControlActions(
         onNextEpisodeClick = onNextEpisodeClick,
         onSpeedClick = onSpeedClick,
         onResizeModeClick = onResizeModeClick,
-        onVideoSettingsClick = onVideoSettingsClick,
+        onQualityClick = onQualityClick,
         onOpenInExternalPlayer = onOpenInExternalPlayer,
         onStreamInfoClick = onStreamInfoClick,
         onSubmitIntroClick = onSubmitIntroClick,
@@ -229,7 +229,7 @@ internal fun playerControlActions(
     onNextEpisodeClick: (() -> Unit)?,
     onSpeedClick: () -> Unit,
     onResizeModeClick: () -> Unit,
-    onVideoSettingsClick: (() -> Unit)?,
+    onQualityClick: () -> Unit,
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
@@ -248,6 +248,14 @@ internal fun playerControlActions(
         PlayerControlAction(
             PlayerStrings.AUDIO, onAudioClick,
             icon = PlayerIcons.audio,
+        ),
+        // (v2.1.29 quality) Always visible, right after Audio — the
+        // owner could not find any resolution option before (the old
+        // video-settings action was hard-wired null at both call
+        // sites). Lists Auto + the stream's real renditions.
+        PlayerControlAction(
+            PlayerStrings.INFO_QUALITY, onQualityClick,
+            icon = Icons.Rounded.HighQuality,
         ),
         onChaptersClick?.let {
             PlayerControlAction(
@@ -285,12 +293,6 @@ internal fun playerControlActions(
             PlayerControlAction(
                 PlayerStrings.STREAM_INFO, it,
                 icon = Icons.Rounded.Info,
-            )
-        },
-        onVideoSettingsClick?.let {
-            PlayerControlAction(
-                PlayerStrings.VIDEO_SETTINGS, it,
-                icon = Icons.Rounded.Build,
             )
         },
         onSubmitIntroClick?.let {
