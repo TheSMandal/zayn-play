@@ -205,6 +205,19 @@ class HomeViewModel(
     private val callCounter = AtomicLong(0)
     private var feedJob: Job? = null
     private var providerJob: Job? = null
+    // (v2.1.29 Home flicker) Provider loads race: local + network
+    // pairs launch together (return Home, restore, provider_not_found,
+    // collapsed-tab watch) with no ordering, so a stale result could
+    // land after a newer one and overwrite it — tabs present ->
+    // "No provider selected" -> tabs again within seconds (owner
+    // video 2026-12-16, 2.1.28). Every load takes a sequence number;
+    // applyProviders drops results older than the last applied one,
+    // and an empty result never deletes known tabs on first sight
+    // (see applyProviders).
+    private val providerLoadSeq = AtomicLong(0)
+    private val providerAppliedSeq = AtomicLong(0)
+    private val providerApplyLock = Any()
+    private var emptyConfirmPending = false
     // (v2.1.29 multi-API tabs) Collapsed-tab watch: while a tab is
     // still a plugin name (its APIs not known/loaded yet), re-read
     // local providers every 5 s (bounded) so the tab row expands to
@@ -412,6 +425,7 @@ class HomeViewModel(
      * network path is the only source, as before.
      */
     private fun loadProvidersLocal() {
+        val seq = providerLoadSeq.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
@@ -424,7 +438,7 @@ class HomeViewModel(
                 // when that fetch fails). An empty local list is
                 // authoritative too (ON pairs drive it; degraded rows
                 // cover ON providers with no snapshot).
-                applyProviders(providers)
+                applyProviders(providers, seq)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -470,6 +484,7 @@ class HomeViewModel(
     }
 
     fun loadProviders(force: Boolean = false) {
+        val seq = providerLoadSeq.incrementAndGet()
         providerJob?.cancel()
         // (v2.1.28 Fix 3) Known tabs stay painted: loading only
         // when no provider list is known yet (returning Home used
@@ -497,14 +512,18 @@ class HomeViewModel(
                         compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
                             .thenBy { it.name.lowercase() },
                     )
-                    applyProviders(merged)
+                    applyProviders(merged, seq)
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     attempt++
                     if (attempt > PROVIDER_LOAD_RETRIES) {
-                        _uiState.update { it.copy(providersLoading = false, emptyNoProvider = it.providers.isEmpty()) }
+                        // (v2.1.29 Home flicker) A stale load must not
+                        // touch loading/empty state a newer load owns.
+                        if (seq >= providerAppliedSeq.get()) {
+                            _uiState.update { it.copy(providersLoading = false, emptyNoProvider = it.providers.isEmpty()) }
+                        }
                         return@launch
                     }
                     delay(PROVIDER_LOAD_RETRY_DELAY_MS)
@@ -620,10 +639,38 @@ class HomeViewModel(
         return norm(a) == norm(b)
     }
 
-    private fun applyProviders(providersIn: List<HomeProvider>) {
+    private fun applyProviders(providersIn: List<HomeProvider>, seq: Long) {
+        synchronized(providerApplyLock) {
+        // (v2.1.29 Home flicker) A load that started before the last
+        // applied one is stale (pre-restore / pre-toggle / pre-expansion
+        // state): dropping it stops tabs -> empty -> tabs flipping when
+        // the local+network pair lands out of order.
+        if (seq < providerAppliedSeq.get()) return
         // (v2.1.29 Bug 1) De-dupe by key at the apply choke point.
         val providers = providersIn.distinctBy { it.key }
         val current = _uiState.value
+        // (v2.1.29 Home flicker) An empty result must not delete known
+        // tabs on first sight: the local and network reads can
+        // legitimately disagree for one cycle (manifest row gone /
+        // autoOff / noApi filtering on one path only), and applying
+        // that empty flipped Home between the tab row + feed error and
+        // "No provider selected" seconds apart (owner video). Keep the
+        // known tabs and confirm with one fresh local read (live ON
+        // state); only a second consecutive empty — the user really
+        // turned everything OFF / removed the repo — applies empty.
+        if (providers.isEmpty() && current.providers.isNotEmpty()) {
+            providerAppliedSeq.set(seq)
+            if (!emptyConfirmPending) {
+                emptyConfirmPending = true
+                _uiState.update { it.copy(providersLoading = false, emptyNoProvider = false) }
+                loadProvidersLocal()
+                return
+            }
+            emptyConfirmPending = false
+        } else if (providers.isNotEmpty()) {
+            emptyConfirmPending = false
+        }
+        providerAppliedSeq.set(seq)
         // (v2.1.28 Fix 1) A selected tab that renamed itself (plugin
         // name expanded to API names after load) must follow the
         // rename, not fall back to the first provider — that jump
@@ -671,6 +718,7 @@ class HomeViewModel(
             onProviderSelected?.invoke(selected)
         }
         watchCollapsedTabs(providers)
+        }
     }
 
     /** (v2.1.29 multi-API tabs) See collapsedWatchJob. A collapsed
