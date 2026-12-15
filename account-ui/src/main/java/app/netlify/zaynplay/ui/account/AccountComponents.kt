@@ -64,30 +64,35 @@ data class AccountPalette(
     val danger: Color,
     val green: Color,
     val border: Color,
+    // (v2.1.30 B&W) Text/icon colour ON the accent (white pill in
+    // dark -> black; black pill in light -> white).
+    val onAccent: Color = Color(0xFF000000),
 )
 
 val AccountLightPalette = AccountPalette(
-    bg = Color(0xFFF2F3F7),
-    card = Color.White,
-    text = Color(0xFF111111),
-    muted = Color(0xFF666666),
-    accent = Color(0xFF22B05A),
-    accentText = Color(0xFF0A7A3A),
-    danger = Color(0xFFD32F2F),
-    green = Color(0xFF22B05A),
-    border = Color(0xFFE0E0E0),
+    bg = Color(0xFFFFFFFF),
+    card = Color(0xFFF2F2F4),
+    text = Color(0xFF0A0A0B),
+    muted = Color(0xFF3D3D44),
+    accent = Color(0xFF000000),
+    accentText = Color(0xFF000000),
+    danger = Color(0xFF000000),
+    green = Color(0xFF000000),
+    border = Color(0xFFE3E3E7),
+    onAccent = Color(0xFFFFFFFF),
 )
 
 val AccountDarkPalette = AccountPalette(
-    bg = Color.Transparent,
-    card = Color.White.copy(alpha = 0.06f),
-    text = Color(0xFFF5F5F4),
-    muted = Color(0xFFB8B8C4),
-    accent = Color(0xFFFB923C),
-    accentText = Color(0xFFFB923C),
-    danger = Color(0xFFEF5350),
-    green = Color(0xFF4ADE80),
+    bg = Color(0xFF000000),
+    card = Color(0xFF161618),
+    text = Color(0xFFFFFFFF),
+    muted = Color(0xFFD9D9DE),
+    accent = Color(0xFFFFFFFF),
+    accentText = Color(0xFFFFFFFF),
+    danger = Color(0xFFFFFFFF),
+    green = Color(0xFFFFFFFF),
     border = Color.White.copy(alpha = 0.14f),
+    onAccent = Color(0xFF000000),
 )
 
 @Composable
@@ -263,10 +268,10 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
-                checkedTrackColor = Color(0xFFFF2D20),
-                checkedThumbColor = Color.White,
+                checkedTrackColor = pal.accent,
+                checkedThumbColor = pal.onAccent,
                 checkedBorderColor = Color.Transparent,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.06f),
+                uncheckedTrackColor = pal.card,
                 uncheckedThumbColor = pal.muted,
                 uncheckedBorderColor = pal.border,
             ),
@@ -288,7 +293,7 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
     Button(
         onClick = onClick,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE8261C), contentColor = Color.White),
+        colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
