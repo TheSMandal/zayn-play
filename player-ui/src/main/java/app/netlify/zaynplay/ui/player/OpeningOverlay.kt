@@ -129,9 +129,9 @@ internal fun OpeningOverlay(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xFF0A0A0F).copy(alpha = 0.25f),
-                            0.55f to Color(0xFF0A0A0F).copy(alpha = 0.55f),
-                            1.0f to Color(0xFF0A0A0F).copy(alpha = 0.78f),
+                            0.0f to Color(0xFF000000).copy(alpha = 0.25f),
+                            0.55f to Color(0xFF000000).copy(alpha = 0.55f),
+                            1.0f to Color(0xFF000000).copy(alpha = 0.78f),
                         ),
                     ),
             )
