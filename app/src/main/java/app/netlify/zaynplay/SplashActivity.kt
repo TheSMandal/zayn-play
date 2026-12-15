@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity
 import app.netlify.zaynplay.engine.ZaynCrashHandler
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * Splash #13 "Bokeh Nights" (native). Shows on cold start, then opens the
@@ -72,7 +73,7 @@ class SplashActivity : AppCompatActivity() {
         // (default) keeps the old detection.
         val layout = try {
             val raw = ZaynPrefsStore.get(this).getWrapper("zayn/settings/layout")
-            if (raw != null) JSONObject(raw).optString("v", "auto") else "auto"
+            if (raw != null) JSONObject(raw).str("v", "auto") else "auto"
         } catch (e: Exception) {
             "auto"
         }
