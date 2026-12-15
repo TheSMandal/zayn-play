@@ -331,7 +331,7 @@ class AccountViewModel(
                 // No stored record on entry (D3): the record is
                 // in-memory from this session's checks only.
                 val u = _uiState.value.update
-                if (!u.checking && !u.downloading && !u.installing) checkUpdate(manual = true)
+                if (!u.checking && !u.downloading && !u.installing) checkUpdate(manual = false)
             }
             is AccountDestination.Backup, is AccountDestination.Restore -> loadSettings()
             else -> Unit
@@ -384,6 +384,17 @@ class AccountViewModel(
      * backupFreq/backupFolder re-schedule natively — Compose only
      * writes the key (audit §14.4). */
     fun setSetting(key: String, value: Any?) {
+        // (v2.1.28 Fix 3) Optimistic paint in the same tick: the
+        // switch/row used to wait for the IO round-trip + disk write
+        // before flipping, so toggles felt stuck and could flip back
+        // under a fast second tap. Honest revert (reload) on failure.
+        val previous = _uiState.value.settings
+        _uiState.update { state ->
+            val snap = JSONObject(state.settings?.toString() ?: "{}")
+            if (value == null) snap.remove(key) else snap.put(key, value)
+            val bn = if (key == "appLang") value == "Bengali" || value == "বাংলা" else state.isBengali
+            state.copy(settings = snap, isBengali = bn)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val params = JSONObject().put("key", key)
@@ -398,18 +409,11 @@ class AccountViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
-                _uiState.update { state ->
-                    val snap = JSONObject(state.settings?.toString() ?: "{}")
-                    if (value == null) snap.remove(key) else snap.put(key, value)
-                    // (v2.1.24) A language change in Settings takes effect
-                    // on the auth screens without a reload.
-                    val bn = if (key == "appLang") value == "Bengali" || value == "বাংলা" else state.isBengali
-                    state.copy(settings = snap, isBengali = bn)
-                }
                 if (key == "layout" && value is String) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _uiState.update { it.copy(settings = previous) }
                 toast("Could not save setting")
             }
         }
@@ -1113,10 +1117,25 @@ class AccountViewModel(
     fun loadDownloads() {
         downloadsJob?.cancel()
         downloadsJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(downloads = it.downloads.copy(loading = true, error = null)) }
+            // (v2.1.28 Fix 3) Known downloads paint instantly; the
+            // list itself paints as soon as it lands — storage info
+            // and the orphan file-walk (up to 10k entries) used to
+            // gate first paint sequentially behind it.
+            _uiState.update {
+                it.copy(
+                    downloads = it.downloads.copy(
+                        loading = it.downloads.items.isEmpty(),
+                        error = null,
+                    ),
+                )
+            }
             try {
                 val data = callData("downloads", JSONObject())
                 val items = parseDownloads(data.optJSONArray("items") ?: JSONArray())
+                val active = items.count { it.status == "downloading" || it.status == "queued" }
+                _uiState.update {
+                    it.copy(downloads = it.downloads.copy(items = items, loading = false, activeCount = active))
+                }
                 val storage = try {
                     callData("storageInfo", JSONObject())
                 } catch (e: Exception) {
@@ -1129,16 +1148,14 @@ class AccountViewModel(
                 } catch (e: Exception) {
                     emptyList()
                 }
-                val active = items.count { it.status == "downloading" || it.status == "queued" }
                 _uiState.update {
                     it.copy(
-                        downloads = DownloadsUiState(
-                            items = items, loading = false,
+                        downloads = it.downloads.copy(
                             totalBytes = storage.optLong("totalBytes", -1),
                             freeBytes = storage.optLong("freeBytes", -1),
                             usedBytes = storage.optLong("usedBytes", -1),
                             path = storage.optString("path", ""),
-                            orphans = orphans, activeCount = active,
+                            orphans = orphans,
                         ),
                     )
                 }
@@ -1337,6 +1354,12 @@ class AccountViewModel(
                 _uiState.update {
                     it.copy(
                         update = it.update.copy(
+                            // (v2.1.28 Fix 3) A downloaded APK for an
+                            // OLDER record must not offer "Install now"
+                            // against a newer release (it verified as
+                            // stale_apk and silently re-downloaded).
+                            downloaded = it.update.downloaded &&
+                                it.update.record?.versionCode == record.versionCode,
                             checking = false,
                             record = if (available && newer) record else record.copy(updateAvailable = false),
                             statusText = if (available && newer) "নতুন ভার্সন এসেছে — v${record.version}"
@@ -1464,11 +1487,50 @@ class AccountViewModel(
         }
     }
 
+    /** (v2.1.28 Fix 3) Settings reset: the engine `settingsReset`
+     * arm existed with no control anywhere — a bad setting (layout,
+     * DNS, buffer) had no in-app recovery. Two-tap confirm lives in
+     * the General page row; this runs the real reset + reload. */
+    fun resetSettings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData("settingsReset", JSONObject())
+                loadSettingsAwait()
+                toast("Settings reset to defaults")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Could not reset settings")
+            }
+        }
+    }
+
     fun loadLogcat(lines: Int = 200) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("logcat", JSONObject().put("lines", lines))
-                _uiState.update { it.copy(logcatText = data.optString("log", "")) }
+                // (v2.1.28 Fix 3) The crash handler writes
+                // latest-crash.txt and the engine has a crashReport
+                // arm, but NO screen ever read it — a force-stop left
+                // no in-app evidence. Show it at the top of the Log
+                // page (callRaw: the no-report reply carries
+                // ok:false, which callData would throw on).
+                val crash = try {
+                    val reply = callRaw("crashReport", JSONObject())
+                    if (reply.optBoolean("ok", false)) reply.optString("text", "") else ""
+                } catch (e: Exception) {
+                    ""
+                }
+                val log = data.optString("log", "")
+                _uiState.update {
+                    it.copy(
+                        logcatText = if (crash.isNotBlank()) {
+                            "=== Last crash report ===\n$crash\n\n=== App log ===\n$log"
+                        } else {
+                            log
+                        },
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
