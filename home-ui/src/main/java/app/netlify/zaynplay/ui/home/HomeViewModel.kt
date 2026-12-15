@@ -400,8 +400,14 @@ class HomeViewModel(
             try {
                 val data = callData("providersLocal", JSONObject().put("nsfw", nsfwOn()))
                 val providers = parseLocalProviders(data)
-                if (providers.isEmpty()) return@launch
-                if (_uiState.value.providers.isNotEmpty()) return@launch
+                // (v2.1.28 Fix 1) Local ON state is live Room state,
+                // fresher than any in-flight manifest fetch: apply it
+                // even when tabs already show (a provider just turned
+                // ON/OFF in Providers must appear/disappear on return
+                // instantly, not after a network fetch — or never,
+                // when that fetch fails). An empty local list is
+                // authoritative too (ON pairs drive it; degraded rows
+                // cover ON providers with no snapshot).
                 applyProviders(providers)
             } catch (e: CancellationException) {
                 throw e
@@ -441,18 +447,39 @@ class HomeViewModel(
 
     /** (v2.1.25 Fix 2) Empty-state retry: re-run the network provider load. */
     fun retryProviders() {
+        loadProvidersLocal()
         loadProviders(force = true)
     }
 
     fun loadProviders(force: Boolean = false) {
         providerJob?.cancel()
-        _uiState.update { it.copy(providersLoading = true) }
+        // (v2.1.28 Fix 3) Known tabs stay painted: loading only
+        // when no provider list is known yet (returning Home used
+        // to flash the loading state over known tabs).
+        _uiState.update { it.copy(providersLoading = it.providers.isEmpty()) }
         providerJob = viewModelScope.launch(Dispatchers.IO) {
             var attempt = 0
             while (true) {
                 try {
-                    val providers = fetchProviders()
-                    applyProviders(providers)
+                    val fetched = fetchProviders()
+                    // (v2.1.28 Fix 1) Partial failure must not delete
+                    // tabs: a repo whose manifest fetch failed keeps
+                    // its previous (local/network) tabs until a fetch
+                    // for THAT repo answers. The old shape replaced
+                    // the whole list, so one repo timing out made its
+                    // ON providers vanish from Home ("does not come
+                    // to my home page" / "turns off by itself").
+                    val kept = _uiState.value.providers.filter {
+                        it.repoId in fetched.allRepoIds && it.repoId !in fetched.succeededRepoIds
+                    }
+                    val merged = (fetched.providers + kept.filter { k ->
+                        fetched.providers.none { it.key == k.key }
+                    }).sortedWith(
+                        compareBy<HomeProvider> {
+                            providerOrder().indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx }
+                        }.thenBy { it.name.lowercase() },
+                    )
+                    applyProviders(merged)
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
@@ -469,9 +496,16 @@ class HomeViewModel(
     }
 
     /** `repos` + one `repoProviders` per repo (max 4 in flight, repo order). */
-    private suspend fun fetchProviders(): List<HomeProvider> {
+    private data class FetchedProviders(
+        val providers: List<HomeProvider>,
+        val succeededRepoIds: Set<String>,
+        val allRepoIds: Set<String>,
+    )
+
+    private suspend fun fetchProviders(): FetchedProviders {
         val reposData = callData("repos", JSONObject())
-        val repos = reposData.optJSONArray("repos") ?: return emptyList()
+        val repos = reposData.optJSONArray("repos")
+            ?: return FetchedProviders(emptyList(), emptySet(), emptySet())
         val nsfw = nsfwOn()
         val out = mutableListOf<HomeProvider>()
         // (v2.1.25 Fix 2) Repos whose manifest fetch answered (even
@@ -544,18 +578,48 @@ class HomeViewModel(
         }
         // Order: stored providerOrder first, then A-Z by name (sortedProvKeys).
         val order = providerOrder()
-        return out.sortedWith(
+        val sorted = out.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
                 .thenBy { it.name.lowercase() },
         )
+        val allRepoIds = (0 until repos.length()).mapNotNull {
+            repos.optJSONObject(it)?.optString("id", "")?.takeIf { id -> id.isNotBlank() }
+        }.toSet()
+        return FetchedProviders(sorted, succeeded.toSet(), allRepoIds)
+    }
+
+    /** Name equivalence for a renamed tab (plugin name -> API name,
+     * e.g. MLSBDProvider -> Mlsbd): normalised, trailing "Provider"
+     * stripped — same rule the engine matcher uses. */
+    private fun providerNameEquivalent(a: String, b: String): Boolean {
+        fun norm(x: String): String {
+            var t = x.lowercase().replace(Regex("[\\s+\\-.]"), "")
+            if (t.endsWith("provider")) t = t.dropLast("provider".length)
+            return t
+        }
+        return norm(a) == norm(b)
     }
 
     private fun applyProviders(providers: List<HomeProvider>) {
         val current = _uiState.value
+        // (v2.1.28 Fix 1) A selected tab that renamed itself (plugin
+        // name expanded to API names after load) must follow the
+        // rename, not fall back to the first provider — that jump
+        // read as "the provider changed / turned off by itself".
+        fun renamedKey(oldKey: String?): String? {
+            if (oldKey == null) return null
+            val repoId = oldKey.substringBefore("|", "")
+            val name = oldKey.substringAfter("|", "")
+            if (repoId.isBlank() || name.isBlank()) return null
+            return providers.firstOrNull {
+                it.repoId == repoId && providerNameEquivalent(it.name, name)
+            }?.key
+        }
         val selected = when {
             savedProviderKey != null && providers.any { it.key == savedProviderKey } -> savedProviderKey
             current.selectedKey != null && providers.any { it.key == current.selectedKey } -> current.selectedKey
-            else -> providers.firstOrNull()?.key
+            else -> renamedKey(current.selectedKey) ?: renamedKey(savedProviderKey)
+                ?: providers.firstOrNull()?.key
         }
         _uiState.update {
             it.copy(
@@ -631,8 +695,15 @@ class HomeViewModel(
         }
         if (state.selectedKey != key) onProviderSelected?.invoke(key)
         val cached = feedMem[key]
-        if (cached != null && System.currentTimeMillis() - cached.at < FEED_FRESH_MS) {
+        if (cached != null) {
+            // (v2.1.28 Fix 1) Cache-first tab switch: a known feed
+            // paints instantly at ANY age; a stale one refreshes in
+            // the background instead of holding the previous
+            // provider's feed (or a skeleton) until the network
+            // answers. Fresh (<5 min) skips the refresh, as before.
             deriveFromSections(cached.sections, key)
+            if (System.currentTimeMillis() - cached.at < FEED_FRESH_MS) return
+            loadFeed(key, force = false, background = true)
             return
         }
         loadFeed(key, force = false)
@@ -650,7 +721,7 @@ class HomeViewModel(
         loadFeed(key, force = true)
     }
 
-    private fun loadFeed(key: String, force: Boolean) {
+    private fun loadFeed(key: String, force: Boolean, background: Boolean = false) {
         feedJob?.cancel()
         // (v2.1.23 Fix 11) A new feed may re-attempt cards that failed
         // enrichment on the previous load.
@@ -705,7 +776,9 @@ class HomeViewModel(
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        feedError = message,
+                        // Background refresh over a cached feed fails
+                        // silently: the cached feed stays, no banner.
+                        feedError = if (background) it.feedError else message,
                     )
                 }
             } catch (e: CancellationException) {
@@ -717,8 +790,16 @@ class HomeViewModel(
                     it.copy(
                         feedLoading = false,
                         refreshing = false,
-                        feedError = message,
+                        feedError = if (background) it.feedError else message,
                     )
+                }
+                // (v2.1.28 Fix 1) A plugin-name tab expands to per-API
+                // rows inside the engine on this failure; refresh the
+                // tab list (local first) so the real tabs appear
+                // instead of the same tab failing on every tap.
+                if (code == "provider_not_found") {
+                    loadProvidersLocal()
+                    loadProviders(force = true)
                 }
             }
         }
@@ -1213,8 +1294,45 @@ class HomeViewModel(
         _uiState.update { it.copy(showPicker = visible) }
     }
 
+    /** (v2.1.28 Fix 3) Display settings + avatar were read once at
+     * init: changing Trending/CW row, poster year/rating, title
+     * length, resume, or the profile name/photo in Settings did
+     * nothing on Home until an app restart. Re-read on return —
+     * synchronous cache reads, instant, no network. */
+    private fun refreshDisplaySettings() {
+        val posterUi = try {
+            store.getSettingStringList("posterUI", listOf("রেটিং", "সাল"))
+        } catch (e: Exception) {
+            listOf("রেটিং", "সাল")
+        }
+        val titleMax = try {
+            store.getSettingString("titleChars", "50").toIntOrNull() ?: 50
+        } catch (e: Exception) {
+            50
+        }
+        val photo = try { store.getSettingString("profilePhoto", "") } catch (e: Exception) { "" }
+        val pname = try { store.getSettingString("profileName", "Zayn") } catch (e: Exception) { "Zayn" }
+        _uiState.update {
+            it.copy(
+                resumeEnabled = readBoolSetting("resume", true),
+                rowTrend = readBoolSetting("rowTrend", true),
+                rowCw = readBoolSetting("rowCW", true),
+                bottomTitles = readBoolSetting("bottomTitles", true),
+                posterShowYear = posterUi.contains("সাল"),
+                posterShowRating = posterUi.contains("রেটিং"),
+                titleMaxChars = titleMax,
+                avatarPhoto = photo.ifBlank { null },
+                avatarLetter = pname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
+            )
+        }
+    }
+
     /** Called when returning to Home — refresh providers (first-sight flips) + progress. */
     fun onReturnedToHome() {
+        refreshDisplaySettings()
+        // (v2.1.28 Fix 1) Instant tabs from live local ON state
+        // first; the manifest refresh follows in the background.
+        loadProvidersLocal()
         loadProviders(force = true)
         loadProgress()
     }
