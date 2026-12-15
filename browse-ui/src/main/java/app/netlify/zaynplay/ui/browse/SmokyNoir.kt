@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,16 +12,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -93,34 +97,34 @@ data class SmokyBrowseTokens(
 
 /** The preview's exact dark Smoky tokens. Call only in dark mode. */
 fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
-    meshBase = Color(0xFF0A0A0F),
-    blobEmber = Color(0xFF7C2D12),
-    blobDeep = Color(0xFF451A03),
-    blobDark = Color(0xFF1C0A00),
-    ink = Color(0xFFF5F5F4),
-    muted = Color(0xFFB8B8C4),
-    desc = Color(0xFFD6D6E2),
-    glassCard = Color.White.copy(alpha = 0.06f),
-    line = Color.White.copy(alpha = 0.14f),
+    meshBase = Color(0xFF000000),
+    blobEmber = Color(0xFF000000),
+    blobDeep = Color(0xFF000000),
+    blobDark = Color(0xFF000000),
+    ink = Color(0xFFFFFFFF),
+    muted = Color(0xFFD9D9DE),
+    desc = Color(0xFFD9D9DE),
+    glassCard = Color(0xFF161618),
+    line = Color(0xFF2B2B30),
     lineStrong = Color.White.copy(alpha = 0.16f),
     line20 = Color.White.copy(alpha = 0.20f),
-    amber = Color(0xFFFB923C),
-    amber2 = Color(0xFFF59E0B),
-    redOrange1 = Color(0xFFFF2D20),
-    redOrange2 = Color(0xFFFF7A18),
-    badgeRed2 = Color(0xFFFF3B30),
-    solidRed = Color(0xFFE8261C),
-    star = Color(0xFFFBBF24),
-    providerBlue = Color(0xFF0EA5E9),
+    amber = Color(0xFFFFFFFF),
+    amber2 = Color(0xFFFFFFFF),
+    redOrange1 = Color(0xFFFFFFFF),
+    redOrange2 = Color(0xFFFFFFFF),
+    badgeRed2 = Color(0xFFFFFFFF),
+    solidRed = Color(0xFFFFFFFF),
+    star = Color(0xFFFFFFFF),
+    providerBlue = Color(0xFF262626),
 )
 
 /** The Smoky colours as a BrowsePalette (dark mode only). bg is
  * Transparent: the mesh is drawn behind the screen. */
 fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
     BrowsePalette(
-        bg = Color.Transparent,
+        bg = Color(0xFF000000),
         panel = tokens.glassCard,
-        panel2 = tokens.glassCard,
+        panel2 = Color(0xFF222226),
         line = tokens.line,
         ink = tokens.ink,
         ink2 = tokens.muted,
@@ -128,7 +132,10 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         // (v2.1.23 Fix 7) Home's dark value (White .18), NOT
         // tokens.lineStrong (.16) — the pill must match Home's
         // SearchButton border exactly.
-        lineStrong = Color.White.copy(alpha = 0.18f),
+        lineStrong = Color(0xFF2B2B30),
+        gradient1 = tokens.redOrange1,
+        gradient2 = tokens.redOrange2,
+        onGradient = Color(0xFF000000),
     )
 
 /** Gradient mesh background: base #0a0a0f + the three preview radial
@@ -220,7 +227,7 @@ fun SmokyBrowseIcon(kind: SmokyBrowseIconKind, color: Color, size: Dp = 21.dp, m
             pathData = PathParser().parsePathString(kind.pathData()).toNodes(),
             pathFillType = PathFillType.NonZero,
             stroke = SolidColor(color),
-            strokeLineWidth = 2f,
+            strokeLineWidth = 1.8f,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
         ).build()
@@ -233,16 +240,18 @@ fun SmokyBrowseIcon(kind: SmokyBrowseIconKind, color: Color, size: Dp = 21.dp, m
     )
 }
 
-/** Bottom dock as the preview's floating pill (`.nav` + `.n-float`):
- * radius 999px, glass card bg, 1px line border, margins 14px top /
- * 22px sides / 16px bottom, padding 8px/6px; items are a 21px Feather
- * icon over an 11px label (gap 3px); the active item is a white-text
- * pill on the #ff2d20 -> #ff7a18 gradient (padding 8px/16px). The
- * CSS box-shadow is NOT drawn (see file header). Every item
- * navigates — a non-working button never ships. `current` is
+/** (v2.1.30) Bottom navigation — owner's reference design,
+ * same-to-same on every screen: a FLOATING rounded-full pill with
+ * 16dp side margins, floating 10dp above the navigation-bar inset,
+ * dark translucent glass bg rgba(20,20,24,.78) so content scrolls
+ * full screen behind/under it to the bottom edge (no black band),
+ * 1dp white-14% border, soft shadow. Items: white 22dp Feather
+ * icon over an 11sp white label, equal slots; the ACTIVE item sits
+ * in a lighter grey pill rgba(255,255,255,.16) (animated), white
+ * icon+label — no orange gradient any more. Identical values in
+ * Home (`SmokyHomeDock`) and Account (`SmokyDock`). `current` is
  * "home" | "search" | "library" | "downloads" | "settings" | "".
- * The preview's Details phone shows Home active, so Details passes
- * "home". */
+ * Details passes "home". Every item navigates. */
 @Composable
 fun SmokyBrowseDock(
     pal: BrowsePalette,
@@ -254,64 +263,66 @@ fun SmokyBrowseDock(
     onDownloads: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val muted = pal.ink2
-    val g1 = tokens?.redOrange1 ?: Color(0xFFFF2D20)
-    val g2 = tokens?.redOrange2 ?: Color(0xFFFF7A18)
+    // (v2.1.30 B&W) Light mode: light glass pill, dark icons/labels,
+    // grey active pill — same shape as dark.
+    val dark = isSystemInDarkTheme()
+    val dockBg = if (dark) Color(0xFF1C1C1F).copy(alpha = 0.92f) else Color(0xFFFFFFFF).copy(alpha = 0.92f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
+    val activePill = if (dark) Color(0xFF3D3D42) else Color(0xFFE4E4E8)
     Box(
-        modifier = Modifier.fillMaxWidth()
-            .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .shadow(14.dp, RoundedCornerShape(999.dp))
                 .clip(RoundedCornerShape(999.dp))
-                // (v2.1.29 C3) Solid #19191D in dark (like Home's dock):
-                // glass over the scrolling poster grid was unreadable.
-                .background(
-                    if (tokens != null) Color(0xFF19191D) else pal.panel,
-                    RoundedCornerShape(999.dp),
-                )
-                .border(1.dp, pal.line, RoundedCornerShape(999.dp))
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .background(dockBg, RoundedCornerShape(999.dp))
+                .border(1.dp, dockBorder, RoundedCornerShape(999.dp))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SmokyBrowseDockItem("Home", SmokyBrowseIconKind.HOME, current == "home", muted, g1, g2, onHome)
-            SmokyBrowseDockItem("Search", SmokyBrowseIconKind.SEARCH, current == "search", muted, g1, g2, onSearch)
-            SmokyBrowseDockItem("Library", SmokyBrowseIconKind.LIBRARY, current == "library", muted, g1, g2, onLibrary)
-            SmokyBrowseDockItem("Downloads", SmokyBrowseIconKind.DOWNLOADS, current == "downloads", muted, g1, g2, onDownloads)
-            SmokyBrowseDockItem("Settings", SmokyBrowseIconKind.SETTINGS, current == "settings", muted, g1, g2, onSettings)
+            SmokyBrowseDockItem("Home", SmokyBrowseIconKind.HOME, current == "home", dark, activePill, onHome)
+            SmokyBrowseDockItem("Search", SmokyBrowseIconKind.SEARCH, current == "search", dark, activePill, onSearch)
+            SmokyBrowseDockItem("Library", SmokyBrowseIconKind.LIBRARY, current == "library", dark, activePill, onLibrary)
+            SmokyBrowseDockItem("Downloads", SmokyBrowseIconKind.DOWNLOADS, current == "downloads", dark, activePill, onDownloads)
+            SmokyBrowseDockItem("Settings", SmokyBrowseIconKind.SETTINGS, current == "settings", dark, activePill, onSettings)
         }
     }
 }
 
 @Composable
-private fun SmokyBrowseDockItem(
+private fun androidx.compose.foundation.layout.RowScope.SmokyBrowseDockItem(
     label: String,
     icon: SmokyBrowseIconKind,
     active: Boolean,
-    muted: Color,
-    gradient1: Color,
-    gradient2: Color,
+    dark: Boolean,
+    activePill: Color,
     onClick: () -> Unit,
 ) {
+    val pillBg by animateColorAsState(
+        targetValue = if (active) activePill else Color.Transparent,
+        animationSpec = tween(220),
+        label = "dockPill",
+    )
+    val fg = if (dark) { if (active) Color.White else Color.White.copy(alpha = 0.82f) } else { if (active) Color.Black else Color.Black.copy(alpha = 0.75f) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
+            .weight(1f)
             .clip(RoundedCornerShape(999.dp))
-            .then(
-                if (active) Modifier.background(
-                    Brush.horizontalGradient(listOf(gradient1, gradient2)),
-                ) else Modifier,
-            )
+            .background(pillBg, RoundedCornerShape(999.dp))
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(vertical = 7.dp),
     ) {
-        SmokyBrowseIcon(icon, if (active) Color.White else muted, size = 21.dp)
+        SmokyBrowseIcon(icon, fg, size = 22.dp)
         Spacer(Modifier.height(3.dp))
         Text(
             label,
-            color = if (active) Color.White else muted,
+            color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Normal,
             maxLines = 1,
