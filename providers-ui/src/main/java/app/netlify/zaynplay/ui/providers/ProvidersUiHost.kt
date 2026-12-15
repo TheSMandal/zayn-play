@@ -1,6 +1,13 @@
 package app.netlify.zaynplay.ui.providers
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -10,8 +17,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import app.netlify.zaynplay.ui.home.SmokyHomeMeshBackground
 import app.netlify.zaynplay.ui.home.smokyHomeTokens
@@ -66,11 +78,30 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
         if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
         Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
             Box(modifier = Modifier.weight(1f)) {
-                when (dest) {
-                    is ProvidersDestination.List -> ProvidersListScreen(pal, viewModel)
-                    is ProvidersDestination.RepoDetail -> RepoDetailScreen(pal, viewModel, dest.repoId)
-                    is ProvidersDestination.TestAll -> TestAllScreen(pal, viewModel)
-                    is ProvidersDestination.AddSite -> AddSiteScreen(pal, viewModel, dest.repoId)
+                // (v2.1.29 P1) Fade 180 ms + slide 12dp by stack depth.
+                val depth = state.backStack.size
+                var prevDepth by remember { mutableIntStateOf(depth) }
+                val forward = depth >= prevDepth
+                LaunchedEffect(depth) { prevDepth = depth }
+                val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+                AnimatedContent(
+                    targetState = dest,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + slideInHorizontally(tween(180)) {
+                            if (forward) slidePx else -slidePx
+                        }) togetherWith
+                            (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) {
+                                if (forward) -slidePx else slidePx
+                            })
+                    },
+                    label = "providersDest",
+                ) { target ->
+                    when (target) {
+                        is ProvidersDestination.List -> ProvidersListScreen(pal, viewModel)
+                        is ProvidersDestination.RepoDetail -> RepoDetailScreen(pal, viewModel, target.repoId)
+                        is ProvidersDestination.TestAll -> TestAllScreen(pal, viewModel)
+                        is ProvidersDestination.AddSite -> AddSiteScreen(pal, viewModel, target.repoId)
+                    }
                 }
             }
         }
