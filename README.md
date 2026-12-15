@@ -30,6 +30,8 @@
 
 - **Providers restore for real after login** — reinstall, log in, and every provider you had ON comes back ON everywhere: Home tabs, the Providers page, and content loads. ON stays ON until you turn it OFF; OFF syncs too.
 - **Real titles everywhere** — More Like This, search results, lists, Library and Watch History now show each title's real name instead of "Untitled" when a provider leaves it blank.
+- **Arrange providers your way** — long-press and drag in the Select Provider list to set your own order; Home tabs follow it and it syncs with your account.
+- **Readable popups** — the Select Provider list and long-press menu are less transparent, so text stays clear over posters.
 - **Same bottom bar everywhere** — the navigation bar now has the same layered backing on every screen, and the header shows the app's real icon.
 - **New player options look** — circular glass buttons in a centered row; the selected option glows with a red-to-orange gradient and pops slightly bigger.
 - **All player options, always visible** — the player's bottom options row no longer hides options behind an arrow. Every option (subtitles, audio, quality, episodes, speed, and more) is shown together by default, and the row is centered for a cleaner look.
