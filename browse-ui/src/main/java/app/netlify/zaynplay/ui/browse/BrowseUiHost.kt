@@ -1,6 +1,13 @@
 package app.netlify.zaynplay.ui.browse
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -10,8 +17,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import app.netlify.zaynplay.ui.home.HomeItem
 
@@ -67,12 +79,33 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
         if (dark) SmokyBrowseMeshBackground(tokens!!)
         Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
             Box(modifier = Modifier.weight(1f)) {
-            when (dest) {
-                is BrowseDestination.Search -> SearchScreen(pal, sizes, isTv, viewModel, false, onBack)
-                is BrowseDestination.ProviderSearch -> SearchScreen(pal, sizes, isTv, viewModel, true, onBack)
-                is BrowseDestination.Details -> DetailsScreen(pal, sizes, isTv, viewModel, onBack)
-                is BrowseDestination.List -> ListScreen(pal, sizes, isTv, viewModel, onBack)
-                is BrowseDestination.Library -> LibraryScreen(pal, sizes, isTv, viewModel, onBack)
+            // (v2.1.29 P1) Screen transition: fade 180 ms + slide
+            // 12dp, direction by back-stack depth (push forward,
+            // pop/root-switch back). Dock stays outside, unanimated.
+            val depth = state.backStack.size
+            var prevDepth by remember { mutableIntStateOf(depth) }
+            val forward = depth >= prevDepth
+            LaunchedEffect(depth) { prevDepth = depth }
+            val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+            AnimatedContent(
+                targetState = dest,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(180)) {
+                        if (forward) slidePx else -slidePx
+                    }) togetherWith
+                        (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) {
+                            if (forward) -slidePx else slidePx
+                        })
+                },
+                label = "browseDest",
+            ) { target ->
+                when (target) {
+                    is BrowseDestination.Search -> SearchScreen(pal, sizes, isTv, viewModel, false, onBack)
+                    is BrowseDestination.ProviderSearch -> SearchScreen(pal, sizes, isTv, viewModel, true, onBack)
+                    is BrowseDestination.Details -> DetailsScreen(pal, sizes, isTv, viewModel, onBack)
+                    is BrowseDestination.List -> ListScreen(pal, sizes, isTv, viewModel, onBack)
+                    is BrowseDestination.Library -> LibraryScreen(pal, sizes, isTv, viewModel, onBack)
+                }
             }
         }
         // (v2.1.22) Bottom dock on every Browse page that shows one
@@ -86,22 +119,22 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
                 pal, "search",
                 onHome = { viewModel.goHome() },
                 onSearch = {},
-                onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onLibrary = { viewModel.switchRoot(BrowseDestination.Library) },
                 onDownloads = { viewModel.goDownloads() },
                 onSettings = { viewModel.goSettings() },
             )
             is BrowseDestination.ProviderSearch -> BrowseDock(
                 pal, "search",
                 onHome = { viewModel.goHome() },
-                onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
-                onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onSearch = { viewModel.switchRoot(BrowseDestination.Search) },
+                onLibrary = { viewModel.switchRoot(BrowseDestination.Library) },
                 onDownloads = { viewModel.goDownloads() },
                 onSettings = { viewModel.goSettings() },
             )
             is BrowseDestination.Library -> BrowseDock(
                 pal, "library",
                 onHome = { viewModel.goHome() },
-                onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
+                onSearch = { viewModel.switchRoot(BrowseDestination.Search) },
                 onLibrary = {},
                 onDownloads = { viewModel.goDownloads() },
                 onSettings = { viewModel.goSettings() },
@@ -109,8 +142,8 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             is BrowseDestination.Details -> BrowseDock(
                 pal, "home",
                 onHome = { viewModel.goHome() },
-                onSearch = { viewModel.navigateTo(BrowseDestination.Search) },
-                onLibrary = { viewModel.navigateTo(BrowseDestination.Library) },
+                onSearch = { viewModel.switchRoot(BrowseDestination.Search) },
+                onLibrary = { viewModel.switchRoot(BrowseDestination.Library) },
                 onDownloads = { viewModel.goDownloads() },
                 onSettings = { viewModel.goSettings() },
             )
@@ -147,8 +180,8 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             onPlayFromBeginning = { viewModel.dismissCwMenu(); viewModel.playFromBeginning(hist) },
             onMarkWatched = {
                 viewModel.dismissCwMenu()
-                val libEntry = state.library.entries.firstOrNull { it.url == entry.url }
-                if (libEntry != null) viewModel.markWatched(libEntry)
+                // (v2.1.29 Bug 10) Creates a completed entry if none.
+                viewModel.markWatchedItem(item)
             },
             onLibraryToggle = {
                 viewModel.dismissCwMenu()
