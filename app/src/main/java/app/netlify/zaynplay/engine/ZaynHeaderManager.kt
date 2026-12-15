@@ -80,6 +80,13 @@ object ZaynHeaderManager {
      * nothing. */
     fun reattachToken(topUrl: String, childUrl: String): String {
         if (childUrl.contains("?")) return childUrl
+        // (v2.1.29 E-48) Never leak the signed query to another host:
+        // an absolute child URL on a different host gets no token.
+        val topHost = try { java.net.URI(topUrl).host } catch (e: Exception) { null }
+        val childHost = try { java.net.URI(childUrl).host } catch (e: Exception) { null }
+        if (childHost != null && topHost != null && !childHost.equals(topHost, ignoreCase = true)) {
+            return childUrl
+        }
         val query = topUrl.substringAfter("?", "").substringBefore("#")
         if (query.isEmpty()) return childUrl
         val hashIdx = childUrl.indexOf('#')
