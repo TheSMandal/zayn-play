@@ -46,7 +46,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.accountui.R
@@ -279,7 +281,12 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold) }
+    ) {
+        Text(
+            text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Gallery `.btn.ghost`: transparent, 1px field-border, card-text colour. */
@@ -552,7 +559,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
         // and scrolls from the top. Login/Signup stay top-aligned.
         contentAlignment = if (state.mode == "welcome") Alignment.Center else Alignment.TopCenter,
     ) {
-        if (dark) SmokyMeshBackground(smokyDarkTokens())
+        if (dark) SmokyMeshBackground(remember { smokyDarkTokens() })
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -576,9 +583,10 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             }
             if (!state.error.isNullOrBlank()) HeroErrorText(hero, state.error)
             if (state.busy) HeroStatusText(hero, if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…")
-            // Preview phone 8 footer (`.lfoot`: muted 12px).
+            val loginContext = LocalContext.current
+            val loginVersion = remember(loginContext) { liveVersionName(loginContext) }
             Text(
-                "Zayn Play • v2.1.28",
+                "Zayn Play • v$loginVersion",
                 color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
             )
@@ -590,24 +598,32 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
 private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
     val bn = vm.uiState.value.isBengali
-    var email by remember(state.email) { mutableStateOf(state.email) }
+    val sending = state.busy || vm.uiState.value.otp.sending
     HeroPad {
         HeroTitle(if (bn) "আবার স্বাগতম" else "Welcome back", pal)
         HeroField(
             pal = pal,
             label = if (bn) "ইমেল" else "Email",
-            value = email,
-            onValueChange = { email = it },
+            value = state.email,
+            onValueChange = { vm.setLoginField(state.copy(email = it)) },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
         )
-        HeroPrimaryButton(pal, if (bn) "লগ ইন" else "Log in") {
-            if (!AccountStrings.validEmail(email.trim())) {
+        HeroPrimaryButton(
+            pal,
+            if (sending) {
+                if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
+            } else {
+                if (bn) "লগ ইন" else "Log in"
+            },
+            enabled = !sending,
+        ) {
+            if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
                 return@HeroPrimaryButton
             }
-            vm.setLoginField(state.copy(email = email.trim(), error = null))
-            vm.requestOtp(email.trim(), "login", isSignup = false)
+            vm.setLoginField(state.copy(email = state.email.trim(), error = null))
+            vm.requestOtp(state.email.trim(), "login", isSignup = false)
         }
         HeroSwitch(pal, if (bn) "নতুন এখানে? " else "New here? ", if (bn) "সাইন আপ" else "Sign up") {
             vm.setLoginField(state.copy(mode = "signup", error = null))
@@ -619,16 +635,9 @@ private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
 private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
     val state = vm.uiState.value.login
     val bn = vm.uiState.value.isBengali
-    var name by remember { mutableStateOf(state.name) }
-    var email by remember { mutableStateOf(state.email) }
-    var mobile by remember { mutableStateOf(state.mobile) }
-    var dob by remember { mutableStateOf(state.dob) }
-    var sex by remember { mutableStateOf(state.sex) }
+    val sending = state.busy || vm.uiState.value.otp.sending
     HeroPad {
         HeroTitle(if (bn) "আপনার অ্যাকাউন্ট তৈরি করুন" else "Create your account", pal)
-        // (Phase 5A) Optional signup photo (the HTML signup panel had
-        // it first, top): staged in the ViewModel, persisted
-        // locally-only at OTP verify — never sent to the server.
         HeroPhotoTile(
             pal = pal,
             bn = bn,
@@ -636,12 +645,16 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             onAdd = { vm.requestSignupPhoto() },
             onRemove = { vm.clearSignupPhoto() },
         )
-        HeroField(pal, if (bn) "নাম" else "Name", name, { name = it }, if (bn) "আপনার নাম" else "Your name")
+        HeroField(
+            pal, if (bn) "নাম" else "Name", state.name,
+            { vm.setLoginField(state.copy(name = it)) },
+            if (bn) "আপনার নাম" else "Your name",
+        )
         HeroField(
             pal = pal,
             label = if (bn) "ইমেল" else "Email",
-            value = email,
-            onValueChange = { email = it },
+            value = state.email,
+            onValueChange = { vm.setLoginField(state.copy(email = it)) },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
         )
@@ -649,43 +662,52 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
         HeroField(
             pal = pal,
             label = if (bn) "মোবাইল নম্বর" else "Mobile number",
-            value = mobile,
-            onValueChange = { mobile = it },
+            value = state.mobile,
+            onValueChange = { vm.setLoginField(state.copy(mobile = it)) },
             placeholder = "+91 98765 43210",
             keyboardType = KeyboardType.Phone,
         )
-        HeroSexRow(pal, bn, sex) { sex = it }
+        HeroSexRow(pal, bn, state.sex) { vm.setLoginField(state.copy(sex = it)) }
         HeroField(
             pal = pal,
             label = if (bn) "জন্ম তারিখ" else "Date of birth",
-            value = dob,
-            onValueChange = { dob = it },
+            value = state.dob,
+            onValueChange = { vm.setLoginField(state.copy(dob = it)) },
             placeholder = "DD / MM / YYYY",
             keyboardType = KeyboardType.Number,
         )
-        HeroPrimaryButton(pal, if (bn) "OTP পাঠান" else "Send OTP") {
-            // Validation mirrors zpAuthSubmitSignup (HTML:6796-6815):
-            // name ≤100, mobile 7–15 digits, DOB DD/MM/YYYY→ISO.
-            if (name.trim().isBlank() || name.length > 100) {
+        HeroPrimaryButton(
+            pal,
+            if (sending) {
+                if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
+            } else {
+                if (bn) "OTP পাঠান" else "Send OTP"
+            },
+            enabled = !sending,
+        ) {
+            if (state.name.trim().isBlank() || state.name.length > 100) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_name", "", bn)))
                 return@HeroPrimaryButton
             }
-            if (!AccountStrings.validMobile(mobile.trim())) {
+            if (!AccountStrings.validMobile(state.mobile.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", bn)))
                 return@HeroPrimaryButton
             }
-            if (AccountStrings.dobToIso(dob).isBlank()) {
+            if (AccountStrings.dobToIso(state.dob).isBlank()) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", bn)))
                 return@HeroPrimaryButton
             }
-            if (!AccountStrings.validEmail(email.trim())) {
+            if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
                 return@HeroPrimaryButton
             }
             vm.setLoginField(
-                state.copy(name = name.trim(), email = email.trim(), mobile = mobile.trim(), dob = dob.trim(), sex = sex, error = null),
+                state.copy(
+                    name = state.name.trim(), email = state.email.trim(),
+                    mobile = state.mobile.trim(), dob = state.dob.trim(), error = null,
+                ),
             )
-            vm.requestOtp(email.trim(), "signup", isSignup = true)
+            vm.requestOtp(state.email.trim(), "signup", isSignup = true)
         }
         HeroSwitch(pal, if (bn) "অ্যাকাউন্ট আছে? " else "Already have an account? ", if (bn) "লগ ইন" else "Log in") {
             vm.setLoginField(state.copy(mode = "login", error = null))
@@ -708,7 +730,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        if (dark) SmokyMeshBackground(smokyDarkTokens())
+        if (dark) SmokyMeshBackground(remember { smokyDarkTokens() })
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -716,7 +738,24 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             HeroPoster(hero, bn)
             HeroPad {
                 HeroTitle(if (bn) "যাচাইকরণ কোড লিখুন" else "Enter verification code", hero)
-                HeroHint(hero, if (bn) "কোড পাঠানো হয়েছে ${otp.email} • ১০ মিনিটের মধ্যে মেয়াদ শেষ হবে" else "Code sent to ${otp.email} • Expires in 10 minutes", top = 0.dp, bottom = 4.dp)
+                Text(
+                    if (bn) "কোড পাঠানো হয়েছে" else "Code sent to",
+                    color = hero.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    otp.email,
+                    color = hero.text, fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                )
+                HeroHint(
+                    hero,
+                    if (bn) "১০ মিনিটের মধ্যে মেয়াদ শেষ হবে" else "Expires in 10 minutes",
+                    top = 2.dp, bottom = 4.dp,
+                )
                 HeroOtpBoxes(hero, otp.code) { vm.setOtpCode(it) }
                 if (otp.sending) HeroStatusText(hero, if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…")
                 if (otp.sent) HeroStatusText(hero, if (bn) "কোড পাঠানো হয়েছে — ইমেল দেখুন (স্প্যামও দেখুন)।" else "Code sent — check your email (also check spam).")
@@ -726,9 +765,33 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                     hero, if (otp.verifying) if (bn) "যাচাই করা হচ্ছে…" else "Verifying…" else if (bn) "যাচাই করুন" else "Verify",
                     enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
                 ) { vm.verifyOtp() }
-                HeroSwitch(hero, if (bn) "কোড পাননি? " else "Did not get the code? ", if (bn) "আবার কোড পাঠান" else "Resend code") { vm.resendOtp() }
+                val resendBlocked = otp.sending || otp.verifying || otp.resendCooldownSec > 0
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (bn) "কোড পাননি? " else "Did not get the code? ",
+                        color = hero.muted, fontSize = 13.sp,
+                    )
+                    Text(
+                        when {
+                            otp.resendCooldownSec > 0 && bn -> "আবার কোড পাঠান (${otp.resendCooldownSec}s)"
+                            otp.resendCooldownSec > 0 -> "Resend code (${otp.resendCooldownSec}s)"
+                            bn -> "আবার কোড পাঠান"
+                            else -> "Resend code"
+                        },
+                        color = if (resendBlocked) hero.muted else hero.accent,
+                        fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(enabled = !resendBlocked) { vm.resendOtp() },
+                    )
+                }
+                val otpContext = LocalContext.current
+                val otpVersion = remember(otpContext) { liveVersionName(otpContext) }
                 Text(
-                    "Zayn Play • v2.1.28",
+                    "Zayn Play • v$otpVersion",
                     color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
                 )
