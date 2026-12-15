@@ -2049,7 +2049,17 @@ class ZaynEngine(
                 val rid = repoId(repo.url)
                 val pluginRow = store.providerRowSnapshot(rid, p.name)
                 if (pluginRow?.on == true) {
-                    for (api in apis) store.setProviderOn(rid, api.name, true)
+                    // (v2.1.30) Expansion is not a new toggle: keep
+                    // the plugin row's decision time on the API rows,
+                    // and never resurrect an API whose explicit OFF
+                    // is newer than the plugin ON.
+                    for (api in apis) {
+                        val apiRow = store.providerRowSnapshot(rid, api.name)
+                        if (apiRow != null && !apiRow.on &&
+                            apiRow.updatedAt > pluginRow.updatedAt
+                        ) continue
+                        store.setProviderOnAt(rid, api.name, true, pluginRow.updatedAt)
+                    }
                     store.deleteProviderRow(rid, p.name)
                 } else if (pluginRow != null && !pluginRow.on) {
                     // (v2.1.29 E-11) An API explicitly turned ON after
@@ -2085,7 +2095,11 @@ class ZaynEngine(
                     val pluginRow = store.providerRowSnapshot(rid, p.name)
                     if (pluginRow?.on == true) {
                         for (apiName in remembered) {
-                            store.setProviderOn(rid, apiName, true)
+                            val apiRow = store.providerRowSnapshot(rid, apiName)
+                            if (apiRow != null && !apiRow.on &&
+                                apiRow.updatedAt > pluginRow.updatedAt
+                            ) continue
+                            store.setProviderOnAt(rid, apiName, true, pluginRow.updatedAt)
                             store.setProviderAutoOff(rid, apiName, false)
                         }
                         store.deleteProviderRow(rid, p.name)
@@ -2818,7 +2832,18 @@ class ZaynEngine(
                 store.deleteProviderRow(repoId, providerName)
             }
             for (api in apis) {
-                store.setProviderOn(repoId, api.name, true)
+                // (v2.1.30) Restored plugin-name ON expansion keeps
+                // the account decision time; a manual toggle deleted
+                // the plugin row first, so it stamps now as before.
+                // A newer explicit API OFF is never resurrected.
+                val apiRow = store.providerRowSnapshot(repoId, api.name)
+                if (pluginOffRow?.on == true && apiRow != null && !apiRow.on &&
+                    apiRow.updatedAt > pluginOffRow.updatedAt
+                ) continue
+                store.setProviderOnAt(
+                    repoId, api.name, true,
+                    if (pluginOffRow?.on == true) pluginOffRow.updatedAt else 0L,
+                )
                 store.setProviderAutoOff(repoId, api.name, false)
             }
             // (repo-fix-2 OFF-2 closure) Delete the plugin-name row
@@ -6791,7 +6816,10 @@ class ZaynEngine(
             // (the old keep-local outcome, without the whole-map
             // write that reset absent rows).
             if (legacyProvOn != null) {
-                store.mergeProviderDecisions(legacyProvOn, json.optJSONObject("provOnAt"))
+                val applied = store.mergeProviderDecisionsApplied(
+                    legacyProvOn, json.optJSONObject("provOnAt"),
+                )
+                restoreProviderPlugins(applied)
             }
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
@@ -6813,10 +6841,11 @@ class ZaynEngine(
         // user decision — an imported autoOff=true must never hide a
         // provider that is ON after the decision merge (both Home
         // paths skip autoOff rows, so a stale snapshot blanked Home).
-        val provOnMerged = store.mergeProviderDecisions(
+        val appliedDecisions = store.mergeProviderDecisionsApplied(
             json.optJSONObject("provOn"),
             json.optJSONObject("provOnAt"),
         )
+        val provOnMerged = appliedDecisions.size
         val provAutoOffMerged = mergeProviderMap(
             "zayn/provAutoOff",
             filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
@@ -6830,6 +6859,10 @@ class ZaynEngine(
         // + remembered API names.
         val customSitesMerged = mergeCustomSites(json.optJSONObject("customSites"))
         val apiNamesMerged = store.mergeProviderApiNames(json.optJSONObject("providerApiNames"))
+        // (v2.1.30 restore consistency) Make the restored ON/OFF
+        // REAL on this device (install/load ON, unload applied OFF)
+        // — after apiNames merge, which the load resolution needs.
+        restoreProviderPlugins(appliedDecisions)
         return ok(
             JSONObject()
                 .put("restored", true)
@@ -6854,6 +6887,62 @@ class ZaynEngine(
      * backup row wins only when it is newer (updatedAt); a row the
      * backup does not have stays untouched. Returns merged count.
      */
+    /**
+     * (v2.1.30 restore consistency) A restore used to merge only the
+     * ON/OFF rows: on a fresh install the Home tabs appeared (ON
+     * pairs drive them) but no plugin was installed or loaded, so
+     * tapping a tab could not load content, and the Providers page
+     * showed OFF whenever the ON row was stored under a MainAPI name
+     * while the unloaded plugin's row still carried the plugin name.
+     * Make the restore REAL, in the background, with the exact load
+     * job a manual ON toggle starts (download + dex load + per-API
+     * expansion + remembered names) — without rewriting the decision
+     * rows, so their account timestamps stand. Every ON pair whose
+     * plugin is not loaded gets a job (not only newly-applied keys:
+     * a pull that applied nothing on a wiped device must still
+     * install). Symmetrically, an applied OFF whose plugin is still
+     * loaded is unloaded (the unload job itself refuses while a
+     * sibling API is ON). Already-loaded ON providers are untouched,
+     * so a same-device logout/login restore downloads nothing.
+     */
+    private fun restoreProviderPlugins(appliedKeys: List<String>) {
+        bridgeScope.launch {
+            try {
+                val unloaded = mutableSetOf<String>()
+                for (k in appliedKeys) {
+                    val rid = k.substringBefore("|", "")
+                    val name = k.substringAfter("|", "")
+                    if (rid.isBlank() || name.isBlank()) continue
+                    if (store.isProviderOn(rid, name)) continue
+                    val repo = findRepo(rid) ?: continue
+                    if (localPluginData(repo, name) == null) continue
+                    val key = canonicalProviderKey(rid, name)
+                    if (!unloaded.add(key)) continue
+                    val gen = providerLoadGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+                    cancelProviderLoad(key)
+                    startProviderUnloadJob(repo, rid, name, key, gen)
+                }
+                val started = mutableSetOf<String>()
+                for ((rid, name) in store.providerOnPairs()) {
+                    val repo = findRepo(rid) ?: continue
+                    if (store.isProviderAutoOff(rid, name)) continue
+                    if (resolveApi(name, null, rid) != null) continue
+                    val key = canonicalProviderKey(rid, name)
+                    if (!started.add(key)) continue
+                    if (providerLoadJobs[key]?.isActive == true) continue
+                    val gen = providerLoadGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+                    cancelProviderLoad(key)
+                    EngineLogger.log("bridge", "restore install ON provider $name")
+                    startProviderLoadJob(repo, rid, name, key, gen, listOf("$rid|$name"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                EngineLogger.log("bridge", "restoreProviderPlugins threw ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
     /** (v2.1.29 E-06) Union-merge custom sites per key, deduped by
      * name+url; local sites are never removed. */
     private fun mergeCustomSites(incoming: JSONObject?): Int {
