@@ -81,9 +81,14 @@ data class ProvidersUiState(
     val updateChecking: Boolean = false,
     val repoTypeFilter: String = "all",
     val siteProv: String = "",
+    /** (v2.1.29 Bug 15) Repo of the picked provider — identity is
+     * repoId+providerName, never the name alone. */
+    val siteProvRepoId: String = "",
     val siteName: String = "",
     val siteUrl: String = "",
-    val siteLang: String = "", // blank until picked (submit stores 'বাংলা' when blank, v31AddSiteToST)
+    // (v2.1.29 Bug 37) Default matches the picker English names
+    // and shows in the field (was blank field, Bengali stored).
+    val siteLang: String = "English",
     val siteError: String? = null,
     val siteBusy: Boolean = false,
     val toast: String? = null,
@@ -127,6 +132,8 @@ class ProvidersViewModel(
     private data class ToggleMark(val on: Boolean, val autoOff: Boolean, val catalogSeq: Long, val atMs: Long)
     private val toggleMarks = mutableMapOf<String, ToggleMark>()
     private var loadPollJob: Job? = null
+    // (v2.1.29 Bug 28) Repo-delete arm timeout job.
+    private var deleteArmJob: Job? = null
 
     fun updateEngine(e: HomeEngine) {
         engine = e
@@ -172,6 +179,11 @@ class ProvidersViewModel(
     // ---- navigation (hand-rolled stack, clean pop) ----
 
     fun navigateTo(dest: ProvidersDestination) {
+        // (v2.1.29 Bug 16) Same-destination guard: double-tap Open /
+        // Test All / Add Site must not stack duplicates.
+        if (_uiState.value.backStack.lastOrNull() == dest) return
+        // (v2.1.29 Bug 28) Any navigation disarms repo delete.
+        clearDeleteConfirm()
         _uiState.update { state ->
             val stack = (state.backStack + dest).takeLast(MAX_BACK_STACK)
             state.copy(backStack = stack)
@@ -186,6 +198,7 @@ class ProvidersViewModel(
      * hijack Back. Within-Providers pushes still use navigateTo().
      */
     fun navigateAsRoot(dest: ProvidersDestination) {
+        clearDeleteConfirm()
         _uiState.update { it.copy(backStack = listOf(dest)) }
         onDestinationEntered(dest)
     }
@@ -193,17 +206,20 @@ class ProvidersViewModel(
     fun popBack(): Boolean {
         val stack = _uiState.value.backStack
         if (stack.size <= 1) return false
+        clearDeleteConfirm()
         _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
         _uiState.value.backStack.lastOrNull()?.let { onDestinationEntered(it) }
         return true
     }
 
     fun goHome() {
+        clearDeleteConfirm()
         _uiState.update { it.copy(backStack = emptyList()) }
         onNavigate(ProvidersNav.Go("home"))
     }
 
     fun goSettings() {
+        clearDeleteConfirm()
         _uiState.update { it.copy(backStack = emptyList()) }
         onNavigate(ProvidersNav.Go("settings"))
     }
@@ -370,7 +386,7 @@ class ProvidersViewModel(
                         providerCount = r.optInt("providerCount", 0),
                         providersOn = r.optInt("providersOn", 0),
                     )
-                }.filter { it.id.isNotBlank() }
+                }.filter { it.id.isNotBlank() }.distinctBy { it.id }
                 // repoProviders in parallel chunks of 4 (rebuildCatalogInner, HTML:10969-10979).
                 val byRepo = mutableMapOf<String, List<ProviderRow>>()
                 val dead = mutableSetOf<String>()
@@ -426,7 +442,7 @@ class ProvidersViewModel(
                     providerCount = r.optInt("providerCount", 0),
                     providersOn = r.optInt("providersOn", 0),
                 )
-            }.filter { it.id.isNotBlank() }
+            }.filter { it.id.isNotBlank() }.distinctBy { it.id }
             if (repos.isEmpty() || seq != catalogSeq.get()) return
             val byRepo = mutableMapOf<String, List<ProviderRow>>()
             for (repo in repos) {
@@ -512,6 +528,8 @@ class ProvidersViewModel(
                 loadError = if (p.isNull("loadError")) null else p.optString("loadError"),
             )
         }.filter { it.name.isNotBlank() }
+            // (v2.1.29 Bug 1) Duplicate row keys crash Lazy keys.
+            .distinctBy { it.key }
     }
 
     /** v2.1.13 A: load a repo's providers BEFORE navigating, never paint fallback rows. */
@@ -588,12 +606,23 @@ class ProvidersViewModel(
         }
     }
 
-    /** Two-tap delete arm (HTML:14473-14491): first tap arms, second tap deletes. */
+    /** Two-tap delete arm (HTML:14473-14491): first tap arms, second
+     * tap deletes. (v2.1.29 Bug 28) The arm EXPIRES after 6 s and on
+     * any navigation — it used to stay armed forever, so a later
+     * single tap deleted immediately. */
     fun deleteRepo(repoId: String) {
         if (_uiState.value.confirmDeleteRepoId != repoId) {
             _uiState.update { it.copy(confirmDeleteRepoId = repoId) }
+            deleteArmJob?.cancel()
+            deleteArmJob = viewModelScope.launch {
+                delay(6_000L)
+                if (_uiState.value.confirmDeleteRepoId == repoId) {
+                    _uiState.update { it.copy(confirmDeleteRepoId = null) }
+                }
+            }
             return
         }
+        deleteArmJob?.cancel()
         _uiState.update { it.copy(confirmDeleteRepoId = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -612,7 +641,10 @@ class ProvidersViewModel(
     }
 
     fun clearDeleteConfirm() {
-        _uiState.update { it.copy(confirmDeleteRepoId = null) }
+        deleteArmJob?.cancel()
+        if (_uiState.value.confirmDeleteRepoId != null) {
+            _uiState.update { it.copy(confirmDeleteRepoId = null) }
+        }
     }
 
     // ---- provider toggle (+ post-toggle health check) ----
@@ -766,6 +798,11 @@ class ProvidersViewModel(
     fun testProvider(repoId: String, providerName: String) {
         val key = "$repoId|$providerName"
         if (key in _uiState.value.testingKeys) return
+        // (v2.1.29 Bug 25) No shared-state clash with Test All.
+        if (_uiState.value.testAll.running) {
+            toast(ProvidersStrings.testing(_uiState.value.isBengali))
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(testingKeys = it.testingKeys + key) }
             toast(ProvidersStrings.testing(_uiState.value.isBengali))
@@ -805,6 +842,11 @@ class ProvidersViewModel(
     /** v31RunTestAll (HTML:13449-13470): sequential, providerOrder then name; single-flight. */
     fun runTestAll() {
         if (_uiState.value.testAll.running) return
+        // (v2.1.29 Bug 25) No shared-state clash with a single test.
+        if (_uiState.value.testingKeys.isNotEmpty()) {
+            toast(ProvidersStrings.testing(_uiState.value.isBengali))
+            return
+        }
         testAllJob?.cancel()
         testAllJob = viewModelScope.launch(Dispatchers.IO) {
             val jobs = mutableListOf<Pair<String, String>>()
@@ -821,13 +863,22 @@ class ProvidersViewModel(
                 val ib = order.indexOf("${b.first}|${b.second}").let { if (it == -1) 1_000_000_000 else it }
                 if (ia != ib) ia - ib else a.second.compareTo(b.second)
             }
-            _uiState.update { it.copy(testAll = TestAllState(running = true, done = 0, total = sorted.size, pass = 0)) }
+            // (v2.1.29 Bug 25) Clear previous results at run start —
+            // a re-run must never display the last run's rows as if
+            // they were current.
+            _uiState.update {
+                it.copy(
+                    testResults = emptyMap(),
+                    testAll = TestAllState(running = true, done = 0, total = sorted.size, pass = 0),
+                )
+            }
             if (sorted.isEmpty()) {
                 _uiState.update { it.copy(testAll = TestAllState(running = false, done = 0, total = 0, pass = 0)) }
                 return@launch
             }
             var pass = 0
             for ((index, job) in sorted.withIndex()) {
+                if (_uiState.value.testAll.cancelled) return@launch
                 try {
                     val res = runProviderTest(job.first, job.second)
                     if (res.passed) pass++
@@ -857,8 +908,10 @@ class ProvidersViewModel(
     }
 
     fun cancelTestAll() {
+        if (!_uiState.value.testAll.running) return
+        // (v2.1.29 Bug 25) Honest cancelled summary (see screens).
+        _uiState.update { it.copy(testAll = it.testAll.copy(running = false, cancelled = true)) }
         testAllJob?.cancel()
-        _uiState.update { it.copy(testAll = it.testAll.copy(running = false)) }
     }
 
     // ---- plugin update check ----
@@ -907,7 +960,7 @@ class ProvidersViewModel(
                                 providerName = parts[1],
                                 name = s.optString("name", ""),
                                 url = s.optString("url", ""),
-                                lang = s.optString("lang", "বাংলা"),
+                                lang = s.optString("lang", "English"),
                             ),
                         )
                     }
@@ -930,10 +983,14 @@ class ProvidersViewModel(
         return out.sortedBy { it.second }
     }
 
-    fun setSiteField(prov: String? = null, name: String? = null, url: String? = null, lang: String? = null) {
+    fun setSiteField(
+        prov: String? = null, provRepoId: String? = null,
+        name: String? = null, url: String? = null, lang: String? = null,
+    ) {
         _uiState.update {
             it.copy(
                 siteProv = prov ?: it.siteProv,
+                siteProvRepoId = provRepoId ?: it.siteProvRepoId,
                 siteName = name ?: it.siteName,
                 siteUrl = url ?: it.siteUrl,
                 siteLang = lang ?: it.siteLang,
@@ -963,17 +1020,29 @@ class ProvidersViewModel(
             try {
                 val sitesData = callData("customSitesGet", JSONObject())
                 val sites = sitesData.optJSONObject("sites") ?: JSONObject()
-                // repoOfProv: the provider's own repo, else the hint repo the form opened from.
-                val repoId = _uiState.value.providersByRepo.entries
-                    .firstOrNull { (_, rows) -> rows.any { it.name == state.siteProv } }?.key
-                    ?: repoIdHint
+                // (v2.1.29 Bug 15) The PICKED repoId+providerName is
+                // the identity — never "first repo containing that
+                // name" (duplicate names filed under the wrong repo).
+                // The hint is only for a form opened without a pick.
+                val repoId = state.siteProvRepoId.ifBlank { repoIdHint }
+                val providerKnown = _uiState.value.providersByRepo[repoId]
+                    ?.any { it.name == state.siteProv } == true
+                if (!providerKnown) {
+                    _uiState.update {
+                        it.copy(
+                            siteBusy = false,
+                            siteError = ProvidersStrings.pickProviderFirst(bn),
+                        )
+                    }
+                    return@launch
+                }
                 val key = "$repoId|${state.siteProv}"
                 val arr = sites.optJSONArray(key) ?: JSONArray()
                 arr.put(
                     JSONObject()
                         .put("name", state.siteName.trim())
                         .put("url", state.siteUrl.trim())
-                        .put("lang", state.siteLang.ifBlank { "বাংলা" }),
+                        .put("lang", state.siteLang.ifBlank { "English" }),
                 )
                 sites.put(key, arr)
                 callData("customSitesSet", JSONObject().put("sites", sites))
@@ -992,19 +1061,21 @@ class ProvidersViewModel(
         }
     }
 
-    /** v31DelSiteFromST (HTML:13468-13483): first match only, then customSitesSet. */
-    fun deleteSite(name: String) {
+    /** (v2.1.29 Bug 15) Delete by full identity repoId+providerName
+     * (+ name/url within that one list) — the old name-only delete
+     * removed the first same-named site in ANY repo. */
+    fun deleteSite(site: CustomSite) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val sitesData = callData("customSitesGet", JSONObject())
                 val sites = sitesData.optJSONObject("sites") ?: JSONObject()
+                val key = "${site.repoId}|${site.providerName}"
+                val arr = sites.optJSONArray(key)
                 var done = false
-                val keys = sites.keys()
-                while (keys.hasNext() && !done) {
-                    val k = keys.next()
-                    val arr = sites.optJSONArray(k) ?: continue
+                if (arr != null) {
                     for (i in 0 until arr.length()) {
-                        if (arr.optJSONObject(i)?.optString("name") == name) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        if (o.optString("name") == site.name && o.optString("url") == site.url) {
                             arr.remove(i)
                             done = true
                             break
@@ -1014,7 +1085,7 @@ class ProvidersViewModel(
                 if (done) {
                     callData("customSitesSet", JSONObject().put("sites", sites))
                     loadCustomSites()
-                    toast(ProvidersStrings.siteRemoved(_uiState.value.isBengali, name))
+                    toast(ProvidersStrings.siteRemoved(_uiState.value.isBengali, site.name))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1026,10 +1097,17 @@ class ProvidersViewModel(
 
     // ---- drag reorder (zpProvDragEnd, HTML:13216-13232) ----
 
-    /** Moves a provider within its repo's ordered list and persists the merged global order. */
-    fun moveProvider(repoId: String, fromIndex: Int, toIndex: Int) {
+    /** (v2.1.29 Bug 14) Moves a provider by NAME within its repo's
+     * ordered list and persists the merged global order. The old
+     * shape took the index within the FILTERED shown list and
+     * applied it to the unfiltered list — with a category filter on
+     * it swapped different providers than the ones on screen. The
+     * target is the neighbouring VISIBLE provider's name. */
+    fun moveProvider(repoId: String, fromName: String, toName: String) {
         val names = orderedNames(repoId).toMutableList()
-        if (fromIndex !in names.indices || toIndex !in names.indices || fromIndex == toIndex) return
+        val fromIndex = names.indexOf(fromName)
+        val toIndex = names.indexOf(toName)
+        if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return
         val moved = names.removeAt(fromIndex)
         names.add(toIndex, moved)
         val domKeys = names.map { "$repoId|$it" }
@@ -1055,6 +1133,7 @@ class ProvidersViewModel(
         toggleJobs.values.forEach { it.cancel() }
         toggleJobs.clear()
         loadPollJob?.cancel()
+        deleteArmJob?.cancel()
         super.onCleared()
     }
 }
