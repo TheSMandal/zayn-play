@@ -420,7 +420,16 @@ fun SmokyDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xFF19191D), RoundedCornerShape(999.dp))
+                // (v2.1.30) Dock uniformity: dark keeps the solid
+                // #19191D pill (same as Home/Browse); light uses the
+                // opaque card colour (white) like Home/Browse light
+                // docks instead of a dark pill. glassCard is 6%-white
+                // glass in dark (alpha < 0.5) and opaque white in
+                // light, so alpha selects the mode.
+                .background(
+                    if (glassCard.alpha > 0.5f) glassCard else Color(0xFF19191D),
+                    RoundedCornerShape(999.dp),
+                )
                 .border(1.dp, line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
