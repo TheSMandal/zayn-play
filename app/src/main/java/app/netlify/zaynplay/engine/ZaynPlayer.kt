@@ -1398,13 +1398,29 @@ class ZaynPlayer(
     private fun tracksSnapshotFrom(tracks: Tracks): JSONObject {
         val audio = JSONArray()
         val subs = JSONArray()
+        val video = JSONArray()
         for (g in 0 until tracks.groups.size) {
             val group = tracks.groups[g]
             val isAudio = group.type == C.TRACK_TYPE_AUDIO
             val isText = group.type == C.TRACK_TYPE_TEXT
-            if (!isAudio && !isText) continue
+            val isVideo = group.type == C.TRACK_TYPE_VIDEO
+            if (!isAudio && !isText && !isVideo) continue
             for (t in 0 until group.length) {
                 val f = group.getTrackFormat(t)
+                if (isVideo) {
+                    // (v2.1.29 quality) Real video renditions for the
+                    // player's resolution option (owner report
+                    // 2026-12-16: no resolution option visible).
+                    video.put(
+                        JSONObject()
+                            .put("id", "v:$g:$t")
+                            .put("width", f.width)
+                            .put("height", f.height)
+                            .put("bitrate", f.bitrate)
+                            .put("selected", group.isTrackSelected(t)),
+                    )
+                    continue
+                }
                 val entry = JSONObject()
                     .put("id", (if (isAudio) "a" else "s") + ":$g:$t")
                     .put("lang", f.language ?: JSONObject.NULL)
@@ -1416,7 +1432,8 @@ class ZaynPlayer(
                 } else subs.put(entry)
             }
         }
-        return JSONObject().put("ready", true).put("audio", audio).put("subtitles", subs)
+        return JSONObject().put("ready", true).put("audio", audio)
+            .put("subtitles", subs).put("video", video)
     }
 
     fun tracksSnapshot(): JSONObject =
@@ -1469,6 +1486,60 @@ class ZaynPlayer(
                 .build()
             lastAudio = fmt.language
             EngineLogger.log("player", "exo: audio track set id=a:$foundG:$foundT lang=${fmt.language}")
+        }
+        return true
+    }
+
+    /**
+     * (v2.1.29 quality) Resolution pick from the player's Quality
+     * panel, applied to the CURRENT stream: a real rendition id
+     * ("v:g:t") pins that video track via override (+ max-size at its
+     * height so the link cap cannot filter it out); blank id = Auto
+     * (override cleared, adaptive selection back under the picked
+     * link's own resolution cap).
+     */
+    fun setVideoTrack(trackId: String?): Boolean {
+        val wantId = trackId?.takeIf { it.isNotBlank() }
+        mainHandler.post {
+            val p = player ?: return@post
+            if (wantId == null) {
+                val capH = currentLink?.let { resolutionHeightFor(it.qualityLabel) } ?: 0
+                val builder = p.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                if (capH > 0) builder.setMaxVideoSize(Int.MAX_VALUE, capH)
+                else builder.setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                p.trackSelectionParameters = builder.build()
+                EngineLogger.log("player", "exo: video quality Auto (cap=${capH}p)")
+                return@post
+            }
+            val tracks = p.currentTracks
+            var foundGroup: Tracks.Group? = null
+            var foundG = -1
+            var foundT = -1
+            for (g in 0 until tracks.groups.size) {
+                val group = tracks.groups[g]
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                for (t in 0 until group.length) {
+                    if ("v:$g:$t" == wantId) {
+                        foundGroup = group; foundG = g; foundT = t; break
+                    }
+                }
+                if (foundGroup != null) break
+            }
+            if (foundGroup == null) {
+                EngineLogger.log("player", "exo: video track not found at apply time trackId=$trackId")
+                return@post
+            }
+            val fmt = foundGroup.getTrackFormat(foundT)
+            val builder = p.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(foundGroup.mediaTrackGroup, foundT))
+            if (fmt.height > 0) builder.setMaxVideoSize(Int.MAX_VALUE, fmt.height)
+            p.trackSelectionParameters = builder.build()
+            if (fmt.height > 0) lastQuality = "${fmt.height}p"
+            EngineLogger.log(
+                "player",
+                "exo: video track set id=v:$foundG:$foundT ${fmt.width}x${fmt.height} bitrate=${fmt.bitrate}",
+            )
         }
         return true
     }
