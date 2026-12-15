@@ -40,7 +40,8 @@ class ZaynAccounts(private val store: EngineStore) {
         val arr = JSONArray()
         for (p in PROVIDERS) {
             val entry = map.optJSONObject(p)
-            val loggedIn = entry != null
+            // (v2.1.29 E-35) Blank token = logged out, never signed-in.
+            val loggedIn = entry != null && entry.optString("token", "").isNotBlank()
             val obj = JSONObject()
                 .put("provider", p)
                 .put("name", NAMES[p] ?: p)
