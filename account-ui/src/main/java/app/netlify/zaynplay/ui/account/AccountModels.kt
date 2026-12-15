@@ -2,6 +2,7 @@ package app.netlify.zaynplay.ui.account
 
 import org.json.JSONArray
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 3 native Account & Settings) Models + navigation types.
@@ -104,12 +105,12 @@ sealed class AccountDestination {
     }
 
     companion object {
-        fun decode(o: JSONObject): AccountDestination? = when (o.optString("t", "")) {
+        fun decode(o: JSONObject): AccountDestination? = when (o.str("t", "")) {
             "login" -> Login
-            "otp" -> Otp(o.optString("email", ""), o.optString("purpose", "login"), o.optBoolean("isSignup", false))
+            "otp" -> Otp(o.str("email", ""), o.str("purpose", "login"), o.optBoolean("isSignup", false))
             "profile" -> Profile
             "settings" -> SettingsHub
-            "settingsPage" -> SettingsPage(o.optString("page", "g-play"))
+            "settingsPage" -> SettingsPage(o.str("page", "g-play"))
             "backup" -> Backup
             "restore" -> Restore
             "downloads" -> Downloads
