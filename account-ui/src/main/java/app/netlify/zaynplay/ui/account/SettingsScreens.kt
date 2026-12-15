@@ -216,6 +216,11 @@ private val OPT_BUFFER = OptionSpec(
 )
 private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", "ডিস্ক বাফারের আকার", listOf("100 MB", "250 MB", "500 MB", "1 GB"), default = "100 MB")
 // Look page (rLook).
+// (v2.1.30 B&W) Two modes only: Dark (black) / Light (white).
+private val OPT_THEME = OptionSpec(
+    "theme", "Theme", "থিম", listOf("dark", "light"),
+    listOf("Dark", "Light"), listOf("ডার্ক", "লাইট"), default = "dark",
+)
 private val OPT_LAYOUT = OptionSpec(
     "layout", "App layout", "অ্যাপের লেআউট", listOf("auto", "phone", "tablet", "tv"),
     listOf("Auto", "Phone", "Tablet", "TV"), listOf("অটো", "ফোন", "ট্যাবলেট", "টিভি"), default = "auto",
@@ -267,7 +272,7 @@ private val OPTION_SPEC_BY_KEY = listOf(
     OPT_SUB_LANG, OPT_SUB_FILTER, OPT_SUB_SIZE, OPT_SUB_COLOR,
     OPT_SUB_STYLE, OPT_SUB_POS_V, OPT_SUB_POS_H,
     OPT_BUFFER, OPT_BUF_DISK,
-    OPT_LAYOUT, OPT_POSTER_UI,
+    OPT_THEME, OPT_LAYOUT, OPT_POSTER_UI,
     OPT_BACKUP_FREQ, OPT_BACKUP_FOLDER,
     OPT_DL_QUALITY, OPT_DNS,
     OPT_MEDIA,
@@ -313,7 +318,7 @@ private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("✓", color = pal.onAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -339,11 +344,14 @@ private fun OptionRow(pal: AccountPalette, label: String, selected: Boolean, onC
  * the snapshot lands / when the key is absent. */
 private fun currentPickValue(vm: AccountViewModel, spec: OptionSpec): String {
     val settings = vm.uiState.value.settings
-    return if (settings != null && settings.has(spec.key)) {
+    val value = if (settings != null && settings.has(spec.key)) {
         settings.str(spec.key, spec.default)
     } else {
         spec.default
     }
+    // (v2.1.30 B&W) Legacy stored "system" means Dark (the app was
+    // forced dark before the two-mode choice existed).
+    return if (spec.key == "theme" && value == "system") "dark" else value
 }
 
 private fun currentMultiValue(vm: AccountViewModel, spec: OptionSpec): List<String> {
@@ -448,16 +456,22 @@ fun SettingsScaffold(
             AccountHeader(pal, title)
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
-                    .accountContentWidth(vm.formFactor).padding(bottom = 8.dp),
+                    .accountContentWidth(vm.formFactor)
+                    // (v2.1.30) Floating pill nav: content scrolls
+                    // full screen behind it; bottom padding (inside
+                    // the scroll area) clears the pill.
+                    .padding(bottom = if (smoky) 112.dp else 8.dp),
             ) { content() }
             // (v2.1.25 Fix 3) The hub's floating dock on every Smoky
             // Settings page — same dock, same active item ("settings",
             // a no-op tap like on the hub). Backup/Restore/Updater use
             // this scaffold with smoky=true too (full-app audit), so
             // they get the mesh + dock like every other sub-page.
-            if (smoky) {
-                val dark = isSmokyDark()
-                val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+        }
+        if (smoky) {
+            val dark = isSmokyDark()
+            val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
                 SmokyDock(
                     active = "settings",
                     onHome = { vm.goHome() },
@@ -468,8 +482,8 @@ fun SettingsScaffold(
                     muted = pal.muted,
                     glassCard = pal.card,
                     line = pal.border,
-                    gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
-                    gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                    gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
+                    gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
                     bn = vm.uiState.value.isBengali,
                 )
             }
@@ -589,6 +603,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Server selection", "সার্ভার বাছাই", "Playback", "প্লেব্যাক", "server auto manual সার্ভার", "opt:mode"),
         entry("Source priority", "সোর্সের অগ্রাধিকার", "Playback", "প্লেব্যাক", "source priority quality speed", "opt:srcPrio"),
         entry("Resume playback", "রিজিউম প্লেব্যাক", "Playback", "প্লেব্যাক", "resume playback", "g-play"),
+        entry("Theme", "থিম", "Look", "লুক", "theme dark light black white mode থিম ডার্ক লাইট", "opt:theme"),
         entry("App layout", "অ্যাপের লেআউট", "Look", "লুক", "layout phone tablet tv লেআউট", "opt:layout"),
         entry("What posters show", "পোস্টারে যা দেখাবে", "Look", "লুক", "poster rating year পোস্টার", "opt:posterUI"),
         entry("Continue Watching row", "Continue Watching সারি", "Look", "লুক", "continue watching row trending home", "g-look"),
@@ -618,7 +633,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
                     .statusBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+                    // (v2.1.30) Floating pill nav: full-screen scroll
+                    // behind it, bottom padding clears the pill.
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
@@ -642,7 +659,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Text(
                         if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
                         // (E2) desc token over the ember blob.
-                        color = if (dark) Color(0xFFD6D6E2) else spal.muted, fontSize = 12.5.sp,
+                        color = if (dark) Color(0xFFD4D4D4) else spal.muted, fontSize = 12.5.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
@@ -823,6 +840,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
                 )
             }
+        }
+        Box(modifier = Modifier.align(Alignment.BottomCenter)) {
             SmokyDock(
                 active = "settings",
                 onHome = { vm.goHome() },
@@ -833,8 +852,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                 muted = spal.muted,
                 glassCard = cardBg,
                 line = cardBorder,
-                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
-                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
                 bn = bn,
             )
         }
@@ -989,7 +1008,7 @@ private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
                 valueRange = 5f..60f, steps = 10,
                 onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
                 colors = SliderDefaults.colors(
-                    thumbColor = pal.accent,
+                    thumbColor = pal.onAccent,
                     activeTrackColor = pal.accent,
                     inactiveTrackColor = pal.border,
                 ),
@@ -1063,6 +1082,8 @@ private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
+            PickRow(pal, vm, OPT_THEME)
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_LAYOUT)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "পোস্টারের নিচে শিরোনাম" else "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
