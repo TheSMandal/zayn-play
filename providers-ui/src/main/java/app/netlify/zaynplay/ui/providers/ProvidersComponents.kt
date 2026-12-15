@@ -58,37 +58,38 @@ data class ProvidersPalette(
     val border: Color,
     val gradient1: Color,
     val gradient2: Color,
+    // (v2.1.30 B&W) Text/icon colour ON the accent/gradient.
+    val onAccent: Color = Color(0xFF000000),
 )
 
 val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFF2F3F7),
-    card = Color.White,
-    text = Color(0xFF111111),
-    muted = Color(0xFF666666),
-    accent = Color(0xFFE8261C),
-    accentText = Color(0xFFE8261C),
-    danger = Color(0xFFD32F2F),
-    success = Color(0xFFE8261C),
-    border = Color(0xFFE0E0E0),
-    gradient1 = Color(0xFFE8261C),
-    gradient2 = Color(0xFFFF7A1A),
+    bg = Color(0xFFFFFFFF),
+    card = Color(0xFFF2F2F4),
+    text = Color(0xFF0A0A0B),
+    muted = Color(0xFF3D3D44),
+    accent = Color(0xFF000000),
+    accentText = Color(0xFF000000),
+    danger = Color(0xFF000000),
+    success = Color(0xFF000000),
+    border = Color(0xFFE3E3E7),
+    gradient1 = Color(0xFF0A0A0B),
+    gradient2 = Color(0xFF0A0A0B),
+    onAccent = Color(0xFFFFFFFF),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    // (v2.1.25 full-app audit) Transparent: the ember mesh is drawn
-    // behind by ProvidersUiHost, never painted over — same pattern as
-    // smokyBrowsePalette / smokyAccountPalette.
-    bg = Color.Transparent,
-    card = Color.White.copy(alpha = 0.06f),
-    text = Color(0xFFF5F5F4),
-    muted = Color(0xFFB8B8C4),
-    accent = Color(0xFFFB923C),
-    accentText = Color(0xFFFB923C),
-    danger = Color(0xFFEF5350),
-    success = Color(0xFFFB923C),
+    bg = Color(0xFF000000),
+    card = Color(0xFF161618),
+    text = Color(0xFFFFFFFF),
+    muted = Color(0xFFD9D9DE),
+    accent = Color(0xFFFFFFFF),
+    accentText = Color(0xFFFFFFFF),
+    danger = Color(0xFFFFFFFF),
+    success = Color(0xFFFFFFFF),
     border = Color.White.copy(alpha = 0.14f),
-    gradient1 = Color(0xFFFF2D20),
-    gradient2 = Color(0xFFFF7A18),
+    gradient1 = Color(0xFFFFFFFF),
+    gradient2 = Color(0xFFFFFFFF),
+    onAccent = Color(0xFF000000),
 )
 
 @Composable
@@ -221,15 +222,16 @@ private fun hexColor(hex: String): Color {
 
 /** provLogo (HTML:3066-3072): brand tile, else initials over a hashed palette colour. */
 fun providerLogo(name: String): Triple<Color, Color, String> {
-    BRAND_TILES[name]?.let { return Triple(hexColor(it.first), hexColor(it.second), it.third) }
+    // (v2.1.30 B&W) Provider tiles are monochrome: dark grey tile,
+    // white initials, in both modes (brand mark text kept).
+    BRAND_TILES[name]?.let { return Triple(Color(0xFF262626), Color.White, it.third) }
     val words = name.replace(Regex("[^A-Za-z0-9 ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
     val mark = if (words.size > 1) {
         (words[0].first().toString() + words[1].first().toString()).uppercase()
     } else {
         name.take(2).uppercase()
     }
-    val bg = TILE_PALETTE[hashStr(name.ifBlank { "?" }) % TILE_PALETTE.size]
-    return Triple(hexColor(bg), Color.White, mark)
+    return Triple(Color(0xFF262626), Color.White, mark)
 }
 
 @Composable
