@@ -99,7 +99,6 @@ class ProvidersViewModel(
     companion object {
         private const val MAX_BACK_STACK = 50
         private const val RECENT_TOGGLE_MS = 5_000L
-        private const val CHECK_ONE_DELAY_MS = 700L
         private const val REPO_PROVIDERS_CHUNK = 4
     }
 
@@ -114,10 +113,20 @@ class ProvidersViewModel(
     // toggling B cancelled A's in-flight toggle, skipping applyLocalOn +
     // loadCatalog and leaving A's UI state stale.
     private val toggleJobs = mutableMapOf<String, Job>()
-    private var checkOneJob: Job? = null
 
     /** key -> toggle time ms (ZP_RECENT_TOGGLE, HTML:10987-10995). */
     private val recentToggle = mutableMapOf<String, Long>()
+    // (v2.1.28 Fix 1) Deterministic stale-catalog guard: every catalog
+    // fetch carries a sequence number; a toggle records the sequence
+    // current at tap time plus the value it set. A catalog reply whose
+    // fetch STARTED before the toggle can never overwrite that key,
+    // however long the manifest fetch took (the old 5 s window expired
+    // mid-fetch, so a pre-toggle reply flipped the switch back OFF —
+    // "turn on doesn't take / turns off by itself").
+    private val catalogSeq = AtomicLong(0)
+    private data class ToggleMark(val on: Boolean, val autoOff: Boolean, val catalogSeq: Long, val atMs: Long)
+    private val toggleMarks = mutableMapOf<String, ToggleMark>()
+    private var loadPollJob: Job? = null
 
     fun updateEngine(e: HomeEngine) {
         engine = e
@@ -125,8 +134,12 @@ class ProvidersViewModel(
 
     init {
         loadSettings()
-        loadCatalog()
-        loadCustomSites()
+        // (v2.1.28 Fix 3) Catalog + custom sites load on first
+        // Providers entry (onDestinationEntered), not at cold start:
+        // the manifest fetch per repo competed with Home's first
+        // feed for network/CPU on every launch, even when the user
+        // never opened Providers. Entry paint is cache-first
+        // (paintLocalCatalog), so the tab still opens instantly.
     }
 
     // ---- engine plumbing (copied from AccountViewModel) ----
@@ -208,7 +221,7 @@ class ProvidersViewModel(
                 _uiState.update { it.copy(repoTypeFilter = "all") }
                 ensureRepoLoaded(dest.repoId)
             }
-            is ProvidersDestination.AddSite -> loadCustomSites()
+            is ProvidersDestination.AddSite -> { loadCatalog(); loadCustomSites() }
             is ProvidersDestination.TestAll -> Unit
         }
     }
@@ -248,6 +261,20 @@ class ProvidersViewModel(
     }
 
     fun setSetting(key: String, value: Any?) {
+        // (v2.1.28 Fix 3) Optimistic paint, same as Account: the
+        // plugAutoUpd switch waited for the IO round-trip before
+        // flipping. Honest revert on failure.
+        val previous = _uiState.value
+        _uiState.update { state ->
+            val snap = JSONObject(state.settings?.toString() ?: "{}")
+            if (value == null) snap.remove(key) else snap.put(key, value)
+            var s = state.copy(settings = snap)
+            if (key == "plugAutoUpd" && value is Boolean) s = s.copy(plugAutoUpd = value)
+            if (key == "providerOrder" && value is List<*>) {
+                s = s.copy(providerOrder = value.filterIsInstance<String>())
+            }
+            s
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val params = JSONObject().put("key", key)
@@ -260,19 +287,16 @@ class ProvidersViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
-                _uiState.update { state ->
-                    val snap = JSONObject(state.settings?.toString() ?: "{}")
-                    if (value == null) snap.remove(key) else snap.put(key, value)
-                    var s = state.copy(settings = snap)
-                    if (key == "plugAutoUpd" && value is Boolean) s = s.copy(plugAutoUpd = value)
-                    if (key == "providerOrder" && value is List<*>) {
-                        s = s.copy(providerOrder = value.filterIsInstance<String>())
-                    }
-                    s
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        settings = previous.settings,
+                        plugAutoUpd = previous.plugAutoUpd,
+                        providerOrder = previous.providerOrder,
+                    )
+                }
                 toast(if (_uiState.value.isBengali) "সেটিংস সংরক্ষণ করা যায়নি" else "Could not save setting")
             }
         }
@@ -323,9 +347,15 @@ class ProvidersViewModel(
 
     fun loadCatalog() {
         catalogJob?.cancel()
+        val seq = catalogSeq.incrementAndGet()
         catalogJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(catalogLoading = true, catalogError = null) }
             try {
+                // (v2.1.28 Fix 1) Cache-first paint: snapshot rows +
+                // live ON state from disk, instantly; the manifest
+                // fetch below replaces them when it lands. The screen
+                // no longer waits on the network to show known rows.
+                paintLocalCatalog(seq)
                 val reposData = callData("repos", JSONObject())
                 val reposArr = reposData.optJSONArray("repos") ?: JSONArray()
                 val repos = (0 until reposArr.length()).mapNotNull { i ->
@@ -360,7 +390,7 @@ class ProvidersViewModel(
                         if (rows == null) dead.add(id) else byRepo[id] = rows
                     }
                 }
-                applyCatalog(repos, byRepo, dead)
+                applyCatalog(repos, byRepo, dead, seq)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -378,15 +408,66 @@ class ProvidersViewModel(
         catalogJob?.join()
     }
 
-    private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>) {
+    /** Snapshot paint for loadCatalog (see call site). Best-effort:
+     * any failure leaves the network fetch as the only source. */
+    private suspend fun paintLocalCatalog(seq: Long) {
+        try {
+            val reposData = callData("repos", JSONObject())
+            val reposArr = reposData.optJSONArray("repos") ?: JSONArray()
+            val repos = (0 until reposArr.length()).mapNotNull { i ->
+                val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
+                RepoItem(
+                    id = r.optString("id", ""),
+                    catalogueId = if (r.isNull("catalogueId")) null else r.optString("catalogueId"),
+                    name = r.optString("name", ""),
+                    url = r.optString("url", ""),
+                    iconUrl = if (r.isNull("iconUrl")) null else r.optString("iconUrl"),
+                    description = if (r.isNull("description")) null else r.optString("description"),
+                    providerCount = r.optInt("providerCount", 0),
+                    providersOn = r.optInt("providersOn", 0),
+                )
+            }.filter { it.id.isNotBlank() }
+            if (repos.isEmpty() || seq != catalogSeq.get()) return
+            val byRepo = mutableMapOf<String, List<ProviderRow>>()
+            for (repo in repos) {
+                try {
+                    val rows = parseProviders(
+                        repo.id,
+                        callData("repoProvidersLocal", JSONObject().put("repoId", repo.id)),
+                    )
+                    if (rows.isNotEmpty()) byRepo[repo.id] = rows
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // No snapshot for this repo yet; network fills it.
+                }
+            }
+            if (byRepo.isEmpty() || seq != catalogSeq.get()) return
+            val merged = _uiState.value.providersByRepo + byRepo
+            _uiState.update { it.copy(repos = repos, providersByRepo = merged) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Local paint is best-effort only.
+        }
+    }
+
+    private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
         val now = System.currentTimeMillis()
         val guarded = byRepo.mapValues { (_, rows) ->
             rows.map { row ->
-                val t = recentToggle[row.key]
-                if (t != null && now - t < RECENT_TOGGLE_MS) {
-                    val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
-                    if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
-                } else row
+                val mark = toggleMarks[row.key]
+                if (mark != null && mark.catalogSeq >= seq) {
+                    // Fetch started before (or at) this toggle: the
+                    // toggled value wins, however old the reply is.
+                    row.copy(on = mark.on, autoOff = mark.autoOff)
+                } else {
+                    val t = recentToggle[row.key]
+                    if (t != null && now - t < RECENT_TOGGLE_MS) {
+                        val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
+                        if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
+                    } else row
+                }
             }
         }
         _uiState.update {
@@ -435,8 +516,26 @@ class ProvidersViewModel(
 
     /** v2.1.13 A: load a repo's providers BEFORE navigating, never paint fallback rows. */
     fun ensureRepoLoaded(repoId: String) {
-        if ((_uiState.value.providersByRepo[repoId]?.isNotEmpty() == true)) return
         viewModelScope.launch(Dispatchers.IO) {
+            // (v2.1.28 Fix 1) Cache-first: snapshot rows paint
+            // instantly; the manifest refresh follows and a failed
+            // refresh keeps the known rows instead of marking the
+            // repo dead over them.
+            try {
+                val localRows = parseProviders(
+                    repoId,
+                    callData("repoProvidersLocal", JSONObject().put("repoId", repoId)),
+                )
+                if (localRows.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(providersByRepo = it.providersByRepo + (repoId to localRows))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No snapshot yet; network below is the only source.
+            }
             _uiState.update { it.copy(loadingRepoIds = it.loadingRepoIds + repoId) }
             try {
                 val rows = parseProviders(repoId, callData("repoProviders", JSONObject().put("repoId", repoId)))
@@ -451,7 +550,11 @@ class ProvidersViewModel(
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(loadingRepoIds = it.loadingRepoIds - repoId, repoDead = it.repoDead + repoId)
+                    val hasRows = it.providersByRepo[repoId]?.isNotEmpty() == true
+                    it.copy(
+                        loadingRepoIds = it.loadingRepoIds - repoId,
+                        repoDead = if (hasRows) it.repoDead else it.repoDead + repoId,
+                    )
                 }
             }
         }
@@ -520,40 +623,68 @@ class ProvidersViewModel(
         // (v2.1.24 B5) Cancel only this provider's previous toggle, never
         // another provider's in-flight toggle.
         toggleJobs[key]?.cancel()
+        val beforeRow = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
+        val beforeOn = beforeRow?.on == true
+        val beforeAuto = beforeRow?.autoOff == true
+        // (v2.1.28 Fix 1) Which rows this toggle paints: ONLY the
+        // tapped row, except a collapsed plugin-name row (name ==
+        // pluginName with sibling API rows in the list), where the
+        // engine expands to every API. The old shape mirrored onto
+        // EVERY sibling API row, so turning one API ON painted its
+        // siblings ON too — then the next catalog read flipped them
+        // back OFF ("turns off by itself").
+        val siblingKeys = provKeysFor(beforeRow?.internalName ?: providerName, providerName)
+        val keys = if (beforeRow != null && beforeRow.name == beforeRow.pluginName && siblingKeys.size > 1) {
+            siblingKeys
+        } else {
+            listOf(key)
+        }
+        // (v2.1.28 Fix 1) Optimistic flip in the same tick: the switch
+        // used to stay put (disabled) until the engine replied, which
+        // could mean a manifest fetch — "when I go to turn it on, it
+        // doesn't turn on". Reverted honestly on engine error below.
+        val tapSeq = catalogSeq.get()
+        for (k in keys) {
+            recentToggle[k] = System.currentTimeMillis()
+            toggleMarks[k] = ToggleMark(nowOn, false, tapSeq, System.currentTimeMillis())
+        }
+        applyLocalOn(keys, nowOn, false)
         val job = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
             try {
-                val beforeRow = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
-                val beforeOn = beforeRow?.on == true && beforeRow.autoOff == false
-                val beforeAuto = beforeRow?.autoOff == true
                 val data = callData(
                     "providerSetOn",
                     JSONObject().put("repoId", repoId).put("providerName", providerName).put("on", nowOn),
                 )
                 val ddOn = data.optBoolean("on", nowOn)
                 val ddAutoOff = data.optBoolean("autoOff", false)
-                recentToggle[key] = System.currentTimeMillis()
-                // Mirror onto every API key of the plugin (HTML:14840-14858).
-                val keys = provKeysFor(
-                    beforeRow?.internalName ?: providerName,
-                    providerName,
-                ).ifEmpty { listOf(key) }
-                for (k in keys) recentToggle[k] = System.currentTimeMillis()
+                for (k in keys) {
+                    recentToggle[k] = System.currentTimeMillis()
+                    toggleMarks[k] = ToggleMark(ddOn, ddAutoOff, catalogSeq.get(), System.currentTimeMillis())
+                }
                 applyLocalOn(keys, ddOn, ddAutoOff)
                 _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
                 loadCatalog()
-                if (nowOn) {
-                    // checkOne 700 ms later (HTML:14859-14867).
-                    checkOneJob?.cancel()
-                    checkOneJob = viewModelScope.launch(Dispatchers.IO) {
-                        delay(CHECK_ONE_DELAY_MS)
-                        checkOne(repoId, providerName, beforeOn, beforeAuto)
-                    }
+                if (nowOn && ddOn) {
+                    // (v2.1.28 Fix 1) Poll THIS provider's load state
+                    // until done/failed, then refresh once so expanded
+                    // per-API rows + the honest load result land. The
+                    // old checkOne ran a FULL health sweep of every
+                    // provider 700 ms after every ON — competing with
+                    // the toggle's own download, stamping health, and
+                    // making the whole app feel slow. Manual Test /
+                    // Test All are unchanged.
+                    pollProviderLoad(repoId, providerName, keys)
                 }
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
                 throw e
             } catch (e: Exception) {
+                // Honest revert of the optimistic flip.
+                for (k in keys) {
+                    toggleMarks[k] = ToggleMark(beforeOn, beforeAuto, catalogSeq.get(), System.currentTimeMillis())
+                }
+                applyLocalOn(keys, beforeOn, beforeAuto)
                 _uiState.update { it.copy(togglingKeys = it.togglingKeys - key) }
                 val err = e as? EngineError
                 val detail = err?.message?.takeIf { it.isNotBlank() && it != err.code }
@@ -567,34 +698,49 @@ class ProvidersViewModel(
         job.invokeOnCompletion { if (toggleJobs[key] === job) toggleJobs.remove(key) }
     }
 
+    /** Poll providerLoadState for one provider (500 ms, ~110 s cap —
+     * the engine load job's own budget is 100 s), painting the row's
+     * loadState as it goes; one catalog refresh at the end. */
+    private fun pollProviderLoad(repoId: String, providerName: String, keys: List<String>) {
+        loadPollJob?.cancel()
+        loadPollJob = viewModelScope.launch(Dispatchers.IO) {
+            var waitedMs = 0L
+            while (waitedMs < 110_000L) {
+                delay(500)
+                waitedMs += 500
+                val data = try {
+                    callData(
+                        "providerLoadState",
+                        JSONObject().put("repoId", repoId).put("providerName", providerName),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@launch
+                }
+                val state = data.optString("state", "idle")
+                val error = if (data.isNull("error")) null else data.optString("error")
+                _uiState.update { st ->
+                    st.copy(
+                        providersByRepo = st.providersByRepo.mapValues { (_, rows) ->
+                            rows.map { row ->
+                                if (row.key in keys) row.copy(loadState = state, loadError = error) else row
+                            }
+                        },
+                    )
+                }
+                if (state == "done" || state == "failed" || state == "idle") break
+            }
+            loadCatalog()
+        }
+    }
+
     private fun applyLocalOn(keys: List<String>, on: Boolean, autoOff: Boolean) {
         _uiState.update { state ->
             val next = state.providersByRepo.mapValues { (_, rows) ->
                 rows.map { row -> if (row.key in keys) row.copy(on = on, autoOff = autoOff) else row }
             }
             state.copy(providersByRepo = next)
-        }
-    }
-
-    /** checkOne (HTML:11208-11224): post-toggle health check; auto-off/on toasts only on a visible flip. */
-    private suspend fun checkOne(repoId: String, providerName: String, beforeOn: Boolean, beforeAuto: Boolean) {
-        val key = "$repoId|$providerName"
-        try {
-            callData("providerHealthCheck", JSONObject().put("onlyOn", false))
-            // (v2.1.24 B12) Join the reload instead of guessing a 500 ms
-            // settle: on a slow device the catalog may not have landed yet
-            // and the row read below would be the pre-toggle row.
-            loadCatalogAwait()
-            val row = _uiState.value.providersByRepo[repoId]?.firstOrNull { it.name == providerName }
-            val nowOn = row?.on == true && row?.autoOff == false
-            val nowAuto = row?.autoOff == true
-            val bn = _uiState.value.isBengali
-            if (beforeOn && !nowOn && nowAuto) toast(ProvidersStrings.providerAutoOff(bn, providerName))
-            else if (beforeAuto && nowOn) toast(ProvidersStrings.providerAutoOn(bn, providerName))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Silent on failure (checkOne silent=true in the toggle path).
         }
     }
 
@@ -908,7 +1054,7 @@ class ProvidersViewModel(
         testAllJob?.cancel()
         toggleJobs.values.forEach { it.cancel() }
         toggleJobs.clear()
-        checkOneJob?.cancel()
+        loadPollJob?.cancel()
         super.onCleared()
     }
 }
