@@ -63,7 +63,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -268,12 +270,20 @@ fun HomeScreen(viewModel: HomeViewModel) {
             .background(pal.bg),
     ) {
         if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
+        // (v2.1.30) Dock uniformity (owner, 2026-12-16): Home now uses
+        // the SAME structure as Settings/Browse — content in a
+        // weight(1f) area ABOVE the dock, dock in flow over the mesh
+        // (the "double-layer covering" he saw on Settings). Before,
+        // the LazyColumn filled the whole screen and the dock floated
+        // over scrolling posters with nothing under/behind it.
+        Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .nestedScroll(ptrConnection),
-            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 100.dp),
+            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 8.dp),
         ) {
             if (isTv) {
                 item { TvNav(pal, state, viewModel) }
@@ -392,12 +402,13 @@ fun HomeScreen(viewModel: HomeViewModel) {
             }
         }
 
-        // Pull-to-refresh indicator (JS .ptr-ind: glass ring + "Refreshing…").
-        PtrIndicator(pullPxState, state.refreshing, pal)
-
         if (!isTv) {
             SmokyHomeDock(pal, viewModel)
         }
+        }
+
+        // Pull-to-refresh indicator (JS .ptr-ind: glass ring + "Refreshing…").
+        PtrIndicator(pullPxState, state.refreshing, pal)
 
         if (state.showPicker) {
             ProviderPickerSheet(pal, state, viewModel)
@@ -473,16 +484,19 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Logo mark: rounded-square gradient with a white "Z".
-            Box(
+            // (v2.1.30) The app's actual main icon (Logo #1 "Crimson
+            // Play", ic_logo_mark — same artwork as the launcher icon
+            // and the login/splash logo), per owner 2026-12-16. Was a
+            // simplified gradient box with a text "Z". The vector's
+            // tile sits inset 4/64 in its canvas, so scale 64/56 makes
+            // the tile exactly the old 40dp box, same size/position.
+            Image(
+                painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
+                contentDescription = "Zayn Play logo",
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(listOf(LogoFrom, LogoTo))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(text = "Z", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-            }
+                    .graphicsLayer(scaleX = 64f / 56f, scaleY = 64f / 56f),
+            )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "ZAYN ",
@@ -543,15 +557,14 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
+        // (v2.1.30) Same main-icon artwork as the phone AppBar.
+        Image(
+            painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
+            contentDescription = "Zayn Play logo",
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(Brush.linearGradient(listOf(LogoFrom, LogoTo))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "Z", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
-        }
+                .graphicsLayer(scaleX = 64f / 56f, scaleY = 64f / 56f),
+        )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
         Spacer(modifier = Modifier.weight(1f))
