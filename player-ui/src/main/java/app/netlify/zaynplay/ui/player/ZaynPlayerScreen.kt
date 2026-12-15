@@ -21,7 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -30,6 +33,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
@@ -344,7 +348,7 @@ internal fun ZaynPlayerScreen(
                     nextEpisodeAutoPlaySourceName = null,
                     nextEpisodeAutoPlayCountdown = null,
                     onPlayNextEpisode = { runtime.playNextEpisode() },
-                    onDismissNextEpisode = { runtime.showNextEpisodeCard = false },
+                    onDismissNextEpisode = { runtime.dismissNextEpisode() },
                     errorMessage = runtime.errorMessage,
                     onDismissError = { runtime.errorMessage = null },
                 )
@@ -353,23 +357,95 @@ internal fun ZaynPlayerScreen(
                 //      renders in the fallback — the page overlay is hidden
                 //      while the native player is up). ----
                 if (runtime.subtitleCueText.isNotBlank() && !runtime.playerControlsLocked) {
+                    // (v2.1.29) Cue position + edge style come from
+                    // the Settings-seeded style (subPosV/subPosH/
+                    // subStyle — persisted but never rendered
+                    // before). Bottom keeps the exact previous
+                    // placement; top/middle and left/right are the
+                    // other stored choices, honoured as stored.
                     val style = runtime.subtitleStyle
-                    Text(
-                        text = runtime.subtitleCueText,
-                        color = style.textColor,
-                        fontSize = style.fontSizeSp.sp,
-                        fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
-                        textAlign = TextAlign.Center,
+                    val cueAlignment = when (style.verticalPosition) {
+                        "top" -> when (style.horizontalPosition) {
+                            "left" -> Alignment.TopStart
+                            "right" -> Alignment.TopEnd
+                            else -> Alignment.TopCenter
+                        }
+                        "middle" -> when (style.horizontalPosition) {
+                            "left" -> Alignment.CenterStart
+                            "right" -> Alignment.CenterEnd
+                            else -> Alignment.Center
+                        }
+                        else -> when (style.horizontalPosition) {
+                            "left" -> Alignment.BottomStart
+                            "right" -> Alignment.BottomEnd
+                            else -> Alignment.BottomCenter
+                        }
+                    }
+                    val cueTextAlign = when (style.horizontalPosition) {
+                        "left" -> TextAlign.Start
+                        "right" -> TextAlign.End
+                        else -> TextAlign.Center
+                    }
+                    val cueShadow = when (style.edgeStyle) {
+                        "shadow" -> Shadow(Color.Black, Offset(2f, 2f), 4f)
+                        "raised" -> Shadow(Color.Black, Offset(1f, 2f), 1f)
+                        "depressed" -> Shadow(
+                            Color.Black.copy(alpha = 0.6f),
+                            Offset(-1f, -1f),
+                            1f,
+                        )
+                        else -> null
+                    }
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
+                            .align(cueAlignment)
                             .padding(
                                 start = 24.dp,
                                 end = 24.dp,
-                                bottom = runtime.overlayBottomPadding + 96.dp,
+                                top = if (style.verticalPosition == "top") 48.dp else 0.dp,
+                                bottom = if (style.verticalPosition == "bottom") {
+                                    runtime.overlayBottomPadding + 96.dp
+                                } else {
+                                    0.dp
+                                },
                             )
                             .background(style.backgroundColor)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                    ) {
+                        if (style.edgeStyle == "outline") {
+                            // Real outline: a stroked copy behind
+                            // the filled cue (Compose has no text
+                            // outline in one Text).
+                            Text(
+                                text = runtime.subtitleCueText,
+                                color = style.outlineColor,
+                                fontSize = style.fontSizeSp.sp,
+                                fontWeight = if (style.bold) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                textAlign = cueTextAlign,
+                                style = TextStyle(
+                                    drawStyle = Stroke(
+                                        width = with(density) { 2.dp.toPx() },
+                                    ),
+                                ),
+                            )
+                        }
+                        Text(
+                            text = runtime.subtitleCueText,
+                            color = style.textColor,
+                            fontSize = style.fontSizeSp.sp,
+                            fontWeight = if (style.bold) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            textAlign = cueTextAlign,
+                            style = TextStyle(shadow = cueShadow),
+                        )
+                    }
                 }
 
                 // ---- Panels / modals ----
@@ -400,7 +476,7 @@ internal fun ZaynPlayerScreen(
                             useCustomSubtitles = runtime.useCustomSubtitles,
                             subtitleStyle = runtime.subtitleStyle,
                             subtitleDelayMs = runtime.subtitleDelayMs,
-                            onSubtitleStyleChange = { runtime.subtitleStyle = it },
+                            onSubtitleStyleChange = { runtime.updateSubtitleStyle(it) },
                             onSubtitleDelayChange = { runtime.setSubtitleDelay(it) },
                             onSelectEmbedded = { runtime.selectSubtitleTrack(it) },
                             onSelectOff = { runtime.selectSubtitleTrack(-1) },
@@ -431,8 +507,8 @@ internal fun ZaynPlayerScreen(
                     ) {
                         PlayerEpisodesPanel(
                             episodes = runtime.episodes,
-                            currentEpisodeNumber = runtime.episodeNumber,
-                            onSelect = { runtime.showEpisodesPanel = false },
+                            currentEpisodeId = runtime.currentEpisodeId,
+                            onSelect = { runtime.selectEpisode(it) },
                             onDismiss = { runtime.showEpisodesPanel = false },
                         )
                     }
