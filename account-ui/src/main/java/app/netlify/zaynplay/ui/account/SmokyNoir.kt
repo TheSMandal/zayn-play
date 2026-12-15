@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,8 +110,7 @@ data class SmokyTokens(
     val avatarTo: Color,
 )
 
-/** The preview's exact dark Smoky tokens. Call only in dark mode. */
-fun smokyDarkTokens(): SmokyTokens = SmokyTokens(
+private val SMOKY_DARK_TOKENS = SmokyTokens(
     meshBase = Color(0xFF0A0A0F),
     blobEmber = Color(0xFF7C2D12),
     blobDeep = Color(0xFF451A03),
@@ -134,10 +136,26 @@ fun smokyDarkTokens(): SmokyTokens = SmokyTokens(
     avatarTo = Color(0xFFE8261C),
 )
 
+/** The preview's exact dark Smoky tokens (cached singleton — no
+ * per-recomposition allocation). Call only in dark mode. */
+fun smokyDarkTokens(): SmokyTokens = SMOKY_DARK_TOKENS
+
 /** The Smoky colours as an AccountPalette (dark mode only). bg is
  * Transparent: the mesh is drawn behind the screen, never painted over. */
+private val SMOKY_ACCOUNT_PALETTE = AccountPalette(
+        bg = Color.Transparent,
+        card = Color.White.copy(alpha = 0.06f),
+        text = Color(0xFFF5F5F4),
+        muted = Color(0xFFB8B8C4),
+        accent = Color(0xFFFB923C),
+        accentText = Color(0xFFFB923C),
+        danger = Color(0xFFEF5350),
+        green = Color(0xFF4ADE80),
+        border = Color.White.copy(alpha = 0.14f),
+    )
+
 fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
-    AccountPalette(
+    if (tokens === SMOKY_DARK_TOKENS) SMOKY_ACCOUNT_PALETTE else AccountPalette(
         bg = Color.Transparent,
         card = tokens.glassCard,
         text = tokens.ink,
@@ -186,14 +204,20 @@ fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
  * margins, matching the hub's tiles/rows — the card no longer spans
  * edge to edge. Callers are the Settings sub-pages only. */
 @Composable
-fun SmokySettingsCard(pal: AccountPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun SmokySettingsCard(
+    pal: AccountPalette,
+    modifier: Modifier = Modifier,
+    sideMargin: Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
     Box(
         modifier = modifier
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = sideMargin)
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .background(pal.card, RoundedCornerShape(16.dp))
             .border(1.dp, pal.border, RoundedCornerShape(16.dp))
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
     ) { content() }
 }
 
@@ -333,19 +357,24 @@ fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
  * gradient initial avatar — never a blank circle, never a crash. */
 @Composable
 fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier = Modifier) {
-    val bitmap = remember(photoDataUrl) {
-        try {
-            if (photoDataUrl.isBlank()) null
-            else {
-                val base64 = if (photoDataUrl.contains(",")) photoDataUrl.substringAfter(",") else photoDataUrl
-                if (base64.isBlank()) null
+    // (v2.1.29 P4) Decode off the main thread (Home avatar pattern):
+    // Base64 + BitmapFactory inside remember ran on the UI thread on
+    // every hub/Profile entry.
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, photoDataUrl) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            try {
+                if (photoDataUrl.isBlank()) null
                 else {
-                    val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val base64 = if (photoDataUrl.contains(",")) photoDataUrl.substringAfter(",") else photoDataUrl
+                    if (base64.isBlank()) null
+                    else {
+                        val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
                 }
+            } catch (e: Exception) {
+                null
             }
-        } catch (e: Exception) {
-            null
         }
     }
     if (bitmap != null) {
@@ -380,6 +409,7 @@ fun SmokyDock(
     line: Color,
     gradient1: Color,
     gradient2: Color,
+    bn: Boolean = false,
 ) {
     Box(
         modifier = Modifier.fillMaxWidth()
@@ -388,17 +418,18 @@ fun SmokyDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(glassCard, RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF19191D), RoundedCornerShape(999.dp))
                 .border(1.dp, line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SmokyDockItem("Home", SmokyIconKind.HOME, active == "home", muted, gradient1, gradient2, onHome)
-            SmokyDockItem("Search", SmokyIconKind.SEARCH, active == "search", muted, gradient1, gradient2, onSearch)
-            SmokyDockItem("Library", SmokyIconKind.LIBRARY, active == "library", muted, gradient1, gradient2, onLibrary)
-            SmokyDockItem("Downloads", SmokyIconKind.DOWNLOADS, active == "downloads", muted, gradient1, gradient2, onDownloads)
-            SmokyDockItem("Settings", SmokyIconKind.SETTINGS, active == "settings", muted, gradient1, gradient2, onSettings)
+            SmokyDockItem(if (bn) "হোম" else "Home", SmokyIconKind.HOME, active == "home", muted, gradient1, gradient2, onHome)
+            SmokyDockItem(if (bn) "খুঁজুন" else "Search", SmokyIconKind.SEARCH, active == "search", muted, gradient1, gradient2, onSearch)
+            SmokyDockItem(if (bn) "লাইব্রেরি" else "Library", SmokyIconKind.LIBRARY, active == "library", muted, gradient1, gradient2, onLibrary)
+            SmokyDockItem(if (bn) "ডাউনলোড" else "Downloads", SmokyIconKind.DOWNLOADS, active == "downloads", muted, gradient1, gradient2, onDownloads)
+            SmokyDockItem(if (bn) "সেটিংস" else "Settings", SmokyIconKind.SETTINGS, active == "settings", muted, gradient1, gradient2, onSettings)
         }
     }
 }
@@ -432,6 +463,7 @@ private fun SmokyDockItem(
             color = if (active) Color.White else muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Normal,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
         )
     }
 }
