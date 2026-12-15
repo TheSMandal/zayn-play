@@ -802,13 +802,18 @@ fun LongPressMenu(
                             .fillMaxWidth()
                             .padding(top = 16.dp)
                             .clip(RoundedCornerShape(28.dp))
-                            // (v2.1.25 full-app audit) Smoky glass card +
-                            // 1px line border: the flat #1C1C22 fill and
-                            // 9%-white border were pre-Smoky leftovers.
-                            // Glass over the dialog scrim reads the same
-                            // dark surface, now token-correct.
-                            .background(pal.panel)
-                            .border(1.dp, pal.line, RoundedCornerShape(28.dp)),
+                            // (v2.1.30) Near-opaque glass sheet:
+                            // pal.panel is 6%-white glass, so posters
+                            // showed through the menu rows (same
+                            // unreadable-sheet bug as the provider
+                            // picker). ~94% Smoky Noir keeps a hint
+                            // of glass with fully readable rows; the
+                            // overlay is dark in both modes and row
+                            // text is fixed light, so the surface is
+                            // fixed dark too (light pal.panel was
+                            // white under light text).
+                            .background(Color(0xF012121A))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)),
                     ) {
                         if (cw != null) {
                             MenuSheetRow("Go to details", MenuSheetIconKind.INFO, false, onDetails)
