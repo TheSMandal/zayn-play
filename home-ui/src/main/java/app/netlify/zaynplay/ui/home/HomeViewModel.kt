@@ -1251,6 +1251,9 @@ class HomeViewModel(
                 series = healList(s.series),
                 movies = healList(s.movies),
                 dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
+                // (v2.1.30) BYW copies were missed: enriched titles
+                // never reached the Because You Watched rail.
+                byw = healList(s.byw),
             )
         }
     }
