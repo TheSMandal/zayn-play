@@ -17,8 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -85,7 +85,7 @@ internal fun NextEpisodeCard(
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = Icons.Outlined.Close,
                         contentDescription = PlayerStrings.DISMISS,
                         tint = Color.White.copy(alpha = 0.7f),
                         modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
@@ -125,9 +125,9 @@ internal fun NextEpisodeCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
+                                imageVector = Icons.Outlined.PlayArrow,
                                 contentDescription = PlayerStrings.PLAY_NEXT_EPISODE,
-                                tint = Color.White,
+                                tint = Color.Black,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
