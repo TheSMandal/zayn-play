@@ -23,6 +23,7 @@ import androidx.appcompat.app.AppCompatDelegate
 object ThemePrefs {
     private const val PREFS_NAME = "zaynplay"
     private const val KEY_THEME_PREF = "theme_pref"
+    private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
 
     /** (Fix 16) Always dark — the stored/system choice is ignored. */
     fun modeFor(pref: String?): Int = AppCompatDelegate.MODE_NIGHT_YES
@@ -37,5 +38,17 @@ object ThemePrefs {
     fun store(context: Context, pref: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_THEME_PREF, pref).apply()
+    }
+
+    /** (v2.1.29) POST_NOTIFICATIONS was already requested once —
+     *  MainActivity asks a single time after login/Home entry and
+     *  never nags again, whatever the answer was. */
+    fun notificationPermissionAsked(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NOTIFICATION_ASKED, false)
+
+    fun markNotificationPermissionAsked(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
     }
 }
