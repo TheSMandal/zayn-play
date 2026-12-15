@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -491,8 +492,54 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         Text(notes, color = spal.text, fontSize = 13.sp)
                     }
                     Spacer(Modifier.height(16.dp))
-                    AccountPrimaryButton(spal, if (update.downloading) "Downloading…" else "আপডেট বসান", enabled = !update.downloading && !update.installing) {
-                        vm.downloadUpdate()
+                    // (v2.1.28) Direct install: the download runs with
+                    // autoInstall=false, and the old screen never
+                    // offered the install step afterwards — the
+                    // primary button stayed "আপডেট বসান" (re-download)
+                    // and the only "Install downloaded update" button
+                    // lived in the no-update branch below, unreachable
+                    // while an update record exists. That is the
+                    // owner's "the direct install option isn't coming".
+                    // Once downloaded+verified, the primary button IS
+                    // the install button.
+                    AccountPrimaryButton(
+                        spal,
+                        when {
+                            update.installing -> "ইনস্টল হচ্ছে…"
+                            update.downloading -> "Downloading…"
+                            update.downloaded -> "এখন ইনস্টল করুন (Install now)"
+                            else -> "আপডেট বসান"
+                        },
+                        enabled = !update.downloading && !update.installing,
+                    ) {
+                        if (update.downloaded) vm.installUpdate() else vm.downloadUpdate()
+                    }
+                    // (v2.1.28) Visible progress while downloading: a
+                    // moving bar + plain text here, and the real
+                    // percentage/MB in the system notification
+                    // (ZaynUpdater.notifyDownloadProgress). Before,
+                    // only the button label changed, so the owner
+                    // could not tell it was downloading.
+                    if (update.downloading) {
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = spal.accentText,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "ডাউনলোড হচ্ছে — উপরের নোটিফিকেশনে % দেখা যাবে। অ্যাপ বন্ধ করবেন না।",
+                            color = spal.muted, fontSize = 13.sp,
+                        )
+                    }
+                    // (v2.1.28) The downloaded/installing status line
+                    // was suppressed exactly when an update record
+                    // exists (the trailing block below required
+                    // record==null), so "downloaded — install now?"
+                    // never showed. Show it in this branch too.
+                    if ((update.downloaded || update.installing) && !update.statusText.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        StatusText(spal, update.statusText)
                     }
                     Spacer(Modifier.height(10.dp))
                     // (audit W9-U-E) Reinstall is disabled while a
@@ -548,9 +595,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     }
                 }
                 ErrorText(spal, update.error)
-                if (!update.statusText.isNullOrBlank() && (record == null || !record.updateAvailable)) {
-                    StatusText(spal, update.statusText)
-                }
+                // (v2.1.28) No trailing statusText here: the no-update
+                // branch above already shows it (this block duplicated
+                // it), and the update branch shows the
+                // downloaded/installing status next to the buttons.
                 Spacer(Modifier.height(12.dp))
                 Text(
                     "Updates are verified before installing (size, SHA-256, package, versionCode and the app's own signing certificate — ZaynUpdater.verifyApk). " +
