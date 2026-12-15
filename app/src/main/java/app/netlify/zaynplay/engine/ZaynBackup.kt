@@ -84,6 +84,9 @@ object ZaynBackup {
             .put("settings", settings)
             .put("repos", repos)
             .put("provOn", store.readJsonMap("zayn/provOn"))
+            // (v2.1.29 account provider state) Explicit-toggle times
+            // next to provOn: latest toggle wins on pull.
+            .put("provOnAt", store.providerDecisionMap())
             .put("provAutoOff", store.readJsonMap("zayn/provAutoOff"))
             .put("provHealth", store.readJsonMap("zayn/provHealth"))
             .put("provHealthDetail", healthDetail)
