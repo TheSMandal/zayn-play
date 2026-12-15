@@ -2,6 +2,7 @@ package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -129,13 +131,21 @@ fun ProvidersHeader(pal: ProvidersPalette, title: String) {
 }
 
 @Composable
-fun ProvidersCard(pal: ProvidersPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun ProvidersCard(
+    pal: ProvidersPalette,
+    modifier: Modifier = Modifier,
+    // (v2.1.29 Bug 37) Optional whole-card tap (repo card body).
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(pal.card, RoundedCornerShape(18.dp))
             .border(1.dp, pal.border, RoundedCornerShape(18.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(14.dp),
     ) {
         content()
