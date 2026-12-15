@@ -51,6 +51,10 @@ class EngineStore(private val context: Context) : HomeSettings {
             so it stays out of SETTING_DEFAULTS / the settings UI. */
         private const val KEY_PROVIDER_API_NAMES = "zayn/providerApiNames"
 
+        // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
+        // engine read-modify-write was unprotected with a per-instance lock).
+        internal val sharedMapLock = Any()
+
         /** The 11 app languages (engine-design.md §4.5, strict rule). */
         val APP_LANGS_11 = listOf(
             "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
@@ -226,6 +230,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             // ty, at } }, max 500 entries, oldest evicted by `at`.
             // Written by the Browse healed-titles bridge; read by it.
             "healedTitles" to JSONObject(),
+            // (v2.1.29) Default playback speed / persisted subtitle
+            // delay / recent searches / subtitle bg+bold (defaults
+            // match SubtitleStyleState.DEFAULT: transparent bg, not bold).
+            "playSpeed" to "1",
+            "subDelayMs" to 0,
+            "searchHistory" to emptyList<String>(),
+            "subBg" to false,
+            "subBold" to false,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -314,7 +326,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "backupFolder" to { v ->
                 isPick(v, "/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play")
             },
-            "dlQuality" to { v -> isPick(v, "Auto", "4K", "2K", "1080p", "720p", "480p") },
+            "dlQuality" to { v -> isPick(v, "Auto", "4K", "2K", "1080p", "720p", "480p", "360p") },
             "wifiOnly" to { v -> isBool(v) },
             "dns" to { v ->
                 isPick(v, "system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield")
@@ -349,6 +361,14 @@ class EngineStore(private val context: Context) : HomeSettings {
             // (Phase 6) Native stores (see the defaults above).
             "savedProvider" to { v -> v is String },
             "healedTitles" to { v -> v is JSONObject },
+            "playSpeed" to { v -> isPick(v, "0.5", "0.75", "1", "1.25", "1.5", "2") },
+            "subDelayMs" to { v -> v is Number && v.toInt() in -60000..60000 },
+            "searchHistory" to { v ->
+                v is JSONArray && v.length() <= 50 &&
+                    (0 until v.length()).all { v.opt(it) is String && v.optString(it).length <= 200 }
+            },
+            "subBg" to { v -> isBool(v) },
+            "subBold" to { v -> isBool(v) },
         )
     }
 
@@ -401,10 +421,14 @@ class EngineStore(private val context: Context) : HomeSettings {
 
     // ---- settings ----
 
-    /** All settings: stored values overlaid on the schema defaults. */
-    fun settingsSnapshot(): JSONObject {
+    /** All settings: stored values overlaid on the schema defaults.
+     * (v2.1.29 E-56) [includeHeavy]=false skips profilePhoto/healedTitles
+     * (backup export strips them anyway); settingsGet keeps them because
+     * the profile/healed UI reads them from the snapshot. */
+    fun settingsSnapshot(includeHeavy: Boolean = true): JSONObject {
         val out = JSONObject()
         for ((key, def) in SETTING_DEFAULTS) {
+            if (!includeHeavy && (key == "profilePhoto" || key == "healedTitles")) continue
             out.put(key, storedOrDefault(key, def))
         }
         return out
@@ -481,16 +505,25 @@ class EngineStore(private val context: Context) : HomeSettings {
         return null
     }
 
-    /** Reset every setting to its schema default (settings reset). The
-        provider maps, library, progress and downloads are untouched —
-        a settings reset must never wipe the user's data. */
+    /** Reset user-facing settings to defaults (settings reset).
+     * (v2.1.29 E-05) Identity/profile/engine-bookkeeping keys are
+     * EXCLUDED — reset must never wipe cloud identity, profile,
+     * provider order/pin, saved provider, healed titles or backup
+     * bookkeeping. (E-56) One batch edit; counts only landed writes. */
     fun resetSettingsToDefaults(): Int {
-        var n = 0
+        val excluded = setOf(
+            "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
+            "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+            "cloudBirthDate", "cloudLastBackup",
+            "providerOrder", "providerPin", "savedProvider", "healedTitles",
+            "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
+        )
+        val entries = LinkedHashMap<String, String>()
         for ((key, def) in SETTING_DEFAULTS) {
-            val wrapped = JSONObject().put("v", def).toString()
-            prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)
-            n++
+            if (key in excluded) continue
+            entries[SETTINGS_PREFIX + key] = JSONObject().put("v", def).toString()
         }
+        val n = prefs.setWrappersBatch(entries)
         try {
             ThemePrefs.store(context, getSettingString("theme", "system"))
         } catch (e: Exception) {
@@ -502,7 +535,7 @@ class EngineStore(private val context: Context) : HomeSettings {
     // (v0.2.1-a) Health probes run in async chunks and do
     // read-modify-write on shared provider state; every read+write pair
     // below runs under one lock so two probes cannot clobber each other.
-    private val mapLock = Any()
+    private val mapLock: Any get() = sharedMapLock
 
     private fun providerRow(repoId: String, providerName: String): ProviderRow? {
         room.providerRow("$repoId|$providerName")?.let { return it }
@@ -513,10 +546,13 @@ class EngineStore(private val context: Context) : HomeSettings {
         // difference. Exact match stays first, so this costs one extra
         // in-memory scan only on a miss.
         val want = normaliseProviderName(providerName)
-        return room.providerRows().firstOrNull {
+        // (v2.1.29 E-39) Refuse ambiguous normalised matches instead of
+        // first-wins ("HD-Hub" vs "HDHub" are distinct providers).
+        val matches = room.providerRows().filter {
             it.key.startsWith("$repoId|") &&
                 normaliseProviderName(it.key.substringAfter("|", it.key)) == want
         }
+        return if (matches.size == 1) matches[0] else null
     }
 
     /** (v2.1.23 Fix 20) Same rule as ZaynEngine.normaliseName:
@@ -614,15 +650,59 @@ class EngineStore(private val context: Context) : HomeSettings {
         on a collapsed (unloaded) row can only resolve its per-API
         rows from this map. Empty when the plugin never loaded under
         this build — the providerEntries mirror is the backstop then. */
-    fun providerApiNames(repoId: String, internalName: String): List<String> {
-        val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return emptyList()
-        return try {
-            val arr = JSONObject(raw).optJSONArray("$repoId|$internalName") ?: return emptyList()
-            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
-        } catch (e: Exception) {
-            emptyList()
-        }
+    // (v2.1.29 E-53) Parsed apiNames cache, invalidated by raw change.
+    @Volatile private var apiNamesCacheRaw: String? = null
+    @Volatile private var apiNamesCacheObj: JSONObject? = null
+
+    private fun apiNamesObject(): JSONObject {
+        val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return JSONObject()
+        if (raw == apiNamesCacheRaw) apiNamesCacheObj?.let { return it }
+        val obj = try { JSONObject(raw) } catch (e: Exception) { JSONObject() }
+        apiNamesCacheRaw = raw
+        apiNamesCacheObj = obj
+        return obj
     }
+
+    fun providerApiNames(repoId: String, internalName: String): List<String> {
+        val arr = apiNamesObject().optJSONArray("$repoId|$internalName") ?: return emptyList()
+        return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+    }
+
+    /** (v2.1.29 E-06) Whole remembered-names map for backup export. */
+    fun providerApiNamesMap(): JSONObject = JSONObject(apiNamesObject().toString())
+
+    /** (v2.1.29 E-06) Merge imported remembered names (union per key). */
+    fun mergeProviderApiNames(incoming: JSONObject?): Int {
+        if (incoming == null) return 0
+        var merged = 0
+        synchronized(mapLock) {
+            val obj = JSONObject(apiNamesObject().toString())
+            val keys = incoming.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val inc = incoming.optJSONArray(k) ?: continue
+                val names = LinkedHashSet<String>()
+                obj.optJSONArray(k)?.let { cur ->
+                    for (i in 0 until cur.length()) cur.optString(i).takeIf { it.isNotBlank() }?.let { names += it }
+                }
+                for (i in 0 until inc.length()) inc.optString(i).takeIf { it.isNotBlank() }?.let { names += it }
+                if (names.isNotEmpty()) {
+                    obj.put(k, JSONArray(names.toList()))
+                    merged++
+                }
+            }
+            if (merged > 0) {
+                prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+                apiNamesCacheRaw = null
+                apiNamesCacheObj = null
+            }
+        }
+        return merged
+    }
+
+    /** (v2.1.29 E-53) All provider rows in one query, keyed by row key. */
+    fun providerRowsByKey(): Map<String, ProviderRow> =
+        room.providerRows().associateBy { it.key }
 
     /** Remember a plugin's MainAPI names (call while it is loaded).
         No-op when the stored names already match, so the frequent
