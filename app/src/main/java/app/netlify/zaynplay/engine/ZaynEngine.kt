@@ -1725,8 +1725,17 @@ class ZaynEngine(
                 // those APIs, never as the plugin name: a plugin-name
                 // tab cannot resolve to one API (multi-API) and shows
                 // the "wrong name" until a network refresh expands it.
-                val remembered = local?.let { (data, _) ->
-                    store.providerApiNames(rid, data.internalName)
+                // (v2.1.29 multi-API tabs) Remembered names must also
+                // resolve when the .cs3 is not on disk yet (just
+                // toggled ON, or account-restored apiNames on a fresh
+                // device): the snapshot row carries the internalName.
+                // Before, local==null skipped expansion and Home got
+                // one plugin-named tab ("CNC Verse").
+                val rememberedInternal = local?.first?.internalName
+                    ?: snapshotRowFor(repo, pairName)?.str("internalName", "")
+                        ?.takeIf { it.isNotBlank() }
+                val remembered = rememberedInternal?.let {
+                    store.providerApiNames(rid, it)
                 } ?: emptyList()
                 if (remembered.isNotEmpty() && pairName !in remembered) {
                     seen.add(key)
@@ -1739,7 +1748,7 @@ class ZaynEngine(
                                 .put("repoId", rid)
                                 .put("name", apiName)
                                 .put("parent", repo.name)
-                                .put("internalName", local?.first?.internalName ?: JSONObject.NULL)
+                                .put("internalName", rememberedInternal ?: JSONObject.NULL)
                                 .put("pluginName", pairName)
                                 .put("lang", JSONObject.NULL)
                                 .put("mainUrl", JSONObject.NULL)
@@ -2206,19 +2215,34 @@ class ZaynEngine(
         val writtenKeys: List<String>
         if (on) {
             val apis = local?.second ?: emptyList()
-            if (apis.isNotEmpty() && canonicalName !in apis.map { it.name }) {
+            // (v2.1.29 multi-API tabs) Symmetric with the OFF branch:
+            // resolve remembered per-API names even when the plugin
+            // is not loaded yet. The old ON branch expanded only
+            // when already loaded, so turning CNC Verse ON wrote a
+            // single plugin-name row and Home showed ONE "CNC Verse"
+            // tab instead of Netflix/Disney/Prime Video/... until
+            // the download finished and something re-read providers.
+            val onInternalName = local?.first?.internalName ?: wrapper?.plugin?.internalName
+                ?: snapshotRowFor(repo, providerName)?.str("internalName", "")?.takeIf { it.isNotBlank() }
+            val rememberedOnApis = if (apis.isEmpty() && onInternalName != null) {
+                store.providerApiNames(repoId, onInternalName)
+            } else {
+                emptyList()
+            }
+            val onApiNames = if (apis.isNotEmpty()) apis.map { it.name } else rememberedOnApis
+            if (onApiNames.isNotEmpty() && canonicalName !in onApiNames) {
                 // (v0.2.11 B F1) ON-ing a multi-API plugin ONs each of its
                 // MainAPIs and clears the plugin-name key.
-                for (api in apis) {
-                    store.setProviderOn(repoId, api.name, true)
-                    store.setProviderAutoOff(repoId, api.name, false)
+                for (apiName in onApiNames) {
+                    store.setProviderOn(repoId, apiName, true)
+                    store.setProviderAutoOff(repoId, apiName, false)
                 }
                 // (repo-fix-2 OFF-2 closure) Delete the plugin-name row
                 // instead of writing it false, so a present row with
                 // on=false stays an unambiguous explicit OFF (see
                 // providerEntries).
                 store.deleteProviderRow(repoId, canonicalName)
-                writtenKeys = apis.map { "$repoId|${it.name}" }
+                writtenKeys = onApiNames.map { "$repoId|$it" }
             } else {
                 store.setProviderOn(repoId, canonicalName, true)
                 store.setProviderAutoOff(repoId, canonicalName, false)
@@ -2276,9 +2300,14 @@ class ZaynEngine(
         // multi-API plugin-name row ONs each real API and clears the
         // plugin-name key, so re-reading that cleared key would report
         // false while the provider is genuinely ON.
-        val apisNow = local?.second ?: emptyList()
-        val effectiveOn = if (on && apisNow.isNotEmpty() && canonicalName !in apisNow.map { it.name }) {
-            apisNow.any { store.isProviderOn(repoId, it.name) }
+        // (v2.1.29 multi-API tabs) Remembered expansion clears the
+        // plugin-name key too — writtenKeys names the real APIs.
+        val effectiveOn = if (on && writtenKeys.isNotEmpty() &&
+            writtenKeys.none { it == "$repoId|$canonicalName" }
+        ) {
+            writtenKeys.any {
+                store.isProviderOn(repoId, it.substringAfter("|", ""))
+            }
         } else {
             store.isProviderOn(repoId, canonicalName)
         }
@@ -6632,11 +6661,14 @@ class ZaynEngine(
         // Legacy 0.1.7 format: {installed, provOn, pb, theme, lang}.
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0") {
             val legacyProvOn = json.optJSONObject("provOn")
-            // (v1.0.26 item 6) Merge, not whole-map replace: a
-            // an older backup has no built-in keys, and
-            // writeJsonMap would reset those rows to OFF.
-            // mergeProviderMap keeps keys the backup lacks.
-            if (legacyProvOn != null) mergeProviderMapKeepLocal("zayn/provOn", legacyProvOn)
+            // (v2.1.29 account provider state) Timestamped decision
+            // merge; legacy snapshots carry no times, so existing
+            // local rows keep their value and missing keys are taken
+            // (the old keep-local outcome, without the whole-map
+            // write that reset absent rows).
+            if (legacyProvOn != null) {
+                store.mergeProviderDecisions(legacyProvOn, json.optJSONObject("provOnAt"))
+            }
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
         var settingsApplied = 0
@@ -6650,8 +6682,21 @@ class ZaynEngine(
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
-        val provOnMerged = mergeProviderMapKeepLocal("zayn/provOn", json.optJSONObject("provOn"))
-        val provAutoOffMerged = mergeProviderMap("zayn/provAutoOff", json.optJSONObject("provAutoOff"))
+        // (v2.1.29 account provider state) ON/OFF merges by explicit
+        // decision time (provOnAt): latest toggle wins, a stale pull
+        // never resurrects OFF or kills ON, a fresh device takes the
+        // account state fully. autoOff is health bookkeeping, not a
+        // user decision — an imported autoOff=true must never hide a
+        // provider that is ON after the decision merge (both Home
+        // paths skip autoOff rows, so a stale snapshot blanked Home).
+        val provOnMerged = store.mergeProviderDecisions(
+            json.optJSONObject("provOn"),
+            json.optJSONObject("provOnAt"),
+        )
+        val provAutoOffMerged = mergeProviderMap(
+            "zayn/provAutoOff",
+            filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
+        )
         val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
         val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
         val libraryMerged = mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
@@ -6798,29 +6843,29 @@ class ZaynEngine(
     }
 
     /**
-     * (v2.1.9) Merge a provider map with LOCAL values winning: keys the
-     * device already has keep the device's value; only keys the device
-     * lacks are taken from the backup. Used for provOn only: a restore
-     * (cloud / Drive / backup file) must never override the user's saved
-     * provider toggle — a provider the user hid stays hidden, and a
-     * provider the admin turned OFF never comes back through a stale
-     * snapshot (the catalog filter hides admin-OFF providers regardless).
-     * The other provider maps keep the overlay merge above.
+     * (v2.1.29 account provider state) Drop imported autoOff=true
+     * for providers that are ON locally (after the decision merge):
+     * autoOff is stale health bookkeeping, and both Home provider
+     * paths skip autoOff rows — importing it hid ON providers and
+     * left Home on "No provider selected".
      */
-    private fun mergeProviderMapKeepLocal(key: String, incoming: JSONObject?): Int {
-        if (incoming == null) return 0
-        val merged = JSONObject(store.readJsonMap(key).toString())
-        var count = 0
+    private fun filterAutoOffForOnProviders(incoming: JSONObject?): JSONObject? {
+        if (incoming == null) return null
+        val out = JSONObject()
         val keys = incoming.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            if (!merged.has(k)) {
-                merged.put(k, incoming.opt(k))
-                count++
+            val repoId = k.substringBefore("|", "")
+            val name = k.substringAfter("|", "")
+            if (incoming.optBoolean(k, false) && repoId.isNotBlank() && name.isNotBlank() &&
+                store.isProviderOn(repoId, name)
+            ) {
+                out.put(k, false)
+            } else {
+                out.put(k, incoming.opt(k))
             }
         }
-        store.writeJsonMap(key, merged)
-        return count
+        return out
     }
 
     /** Size of a file or directory tree (bytes). Shared by cacheClear / cacheSize.
