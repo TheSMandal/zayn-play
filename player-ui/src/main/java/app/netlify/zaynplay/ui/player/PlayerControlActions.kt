@@ -17,17 +17,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.Toc
-import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.Toc
+import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,21 +74,21 @@ internal fun PlayerToolbar(
         if (onSwitchEngineClick != null) {
             PlayerAction(
                 description = PlayerStrings.SWITCH_ENGINE,
-                icon = Icons.Rounded.SwapHoriz,
+                icon = Icons.Outlined.SwapHoriz,
                 onClick = onSwitchEngineClick,
             )
         }
         if (onPartyClick != null) {
             PlayerAction(
                 description = "Party",
-                icon = Icons.Rounded.Groups,
+                icon = Icons.Outlined.Groups,
                 onClick = onPartyClick,
                 tint = if (partyActive) MaterialTheme.colorScheme.primary else Color.White,
             )
         }
         PlayerAction(
             description = if (isLocked) PlayerStrings.UNLOCK_CONTROLS else PlayerStrings.LOCK_CONTROLS,
-            icon = if (isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+            icon = if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
             onClick = onLockToggle,
         )
         PlayerBackButton(
@@ -267,16 +267,16 @@ private fun PlayerAction(
                         .shadow(
                             elevation = (10f * activeAnim).dp,
                             shape = CircleShape,
-                            ambientColor = Color(0xFFFF5014).copy(alpha = 0.55f * activeAnim),
-                            spotColor = Color(0xFFFF5014).copy(alpha = 0.55f * activeAnim),
+                            ambientColor = Color(0xFFFFFFFF).copy(alpha = 0.55f * activeAnim),
+                            spotColor = Color(0xFFFFFFFF).copy(alpha = 0.55f * activeAnim),
                         )
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.09f * (1f - activeAnim)), CircleShape)
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(
-                                    Color(0xFFFF2D20).copy(alpha = activeAnim),
-                                    Color(0xFFFF7A18).copy(alpha = activeAnim),
+                                    Color(0xFFFFFFFF).copy(alpha = activeAnim),
+                                    Color(0xFFD9D9D9).copy(alpha = activeAnim),
                                 ),
                             ),
                             CircleShape,
@@ -293,10 +293,13 @@ private fun PlayerAction(
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
+        // (v2.1.30 B&W) Selected button is a white fill — its icon
+        // fades white -> black with the same animation.
+        val iconTint = if (glassCircle) androidx.compose.ui.graphics.lerp(tint, Color.Black, activeAnim) else tint
         if (painter != null) {
-            Icon(painter, description, tint = tint, modifier = Modifier.size(iconSize))
+            Icon(painter, description, tint = iconTint, modifier = Modifier.size(iconSize))
         } else if (icon != null) {
-            Icon(icon, description, tint = tint, modifier = Modifier.size(iconSize))
+            Icon(icon, description, tint = iconTint, modifier = Modifier.size(iconSize))
         }
     }
 }
@@ -322,7 +325,7 @@ internal fun playerControlActions(
         onNextEpisodeClick?.let {
             PlayerControlAction(
                 PlayerStrings.NEXT_EPISODE, it,
-                icon = Icons.Rounded.SkipNext, iconSize = 40.dp, id = "next",
+                icon = Icons.Outlined.SkipNext, iconSize = 40.dp, id = "next",
             )
         },
         PlayerControlAction(
@@ -339,12 +342,12 @@ internal fun playerControlActions(
         // sites). Lists Auto + the stream's real renditions.
         PlayerControlAction(
             PlayerStrings.INFO_QUALITY, onQualityClick,
-            icon = Icons.Rounded.HighQuality, id = "quality",
+            icon = Icons.Outlined.HighQuality, id = "quality",
         ),
         onChaptersClick?.let {
             PlayerControlAction(
                 PlayerStrings.CHAPTERS, it,
-                icon = Icons.AutoMirrored.Rounded.Toc, id = "chapters",
+                icon = Icons.AutoMirrored.Outlined.Toc, id = "chapters",
             )
         },
         onSourcesClick?.let {
@@ -361,7 +364,7 @@ internal fun playerControlActions(
         },
         PlayerControlAction(
             "${PlayerStrings.SPEED} ${formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed)}",
-            onSpeedClick, icon = Icons.Rounded.Speed, id = "speed",
+            onSpeedClick, icon = Icons.Outlined.Speed, id = "speed",
         ),
         PlayerControlAction(
             resizeMode.label, onResizeModeClick,
@@ -370,19 +373,19 @@ internal fun playerControlActions(
         onOpenInExternalPlayer?.let {
             PlayerControlAction(
                 PlayerStrings.OPEN_EXTERNAL_PLAYER, it,
-                icon = Icons.AutoMirrored.Rounded.OpenInNew, id = "external",
+                icon = Icons.AutoMirrored.Outlined.OpenInNew, id = "external",
             )
         },
         onStreamInfoClick?.let {
             PlayerControlAction(
                 PlayerStrings.STREAM_INFO, it,
-                icon = Icons.Rounded.Info, id = "info",
+                icon = Icons.Outlined.Info, id = "info",
             )
         },
         onSubmitIntroClick?.let {
             PlayerControlAction(
                 PlayerStrings.SUBMIT_INTRO, it,
-                icon = Icons.Rounded.Flag, id = "submitIntro",
+                icon = Icons.Outlined.Flag, id = "submitIntro",
             )
         },
     )
