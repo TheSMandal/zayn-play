@@ -91,6 +91,12 @@ class ZaynPosterCache(context: Context) {
 
     /** URLs currently being fetched by a concurrent prefetch() call. */
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    // (v2.1.29 E-36) Shared semaphore (was per-call: concurrent calls
+    // multiplied concurrency) + clear generation: a clear() invalidates
+    // in-flight fetches instead of racing the closed cache.
+    private val sharedSem = Semaphore(MAX_PREFETCH_CONCURRENCY)
+    private val clearGen = java.util.concurrent.atomic.AtomicLong(0)
     private val hits = AtomicLong(0)
     private val misses = AtomicLong(0)
     private val evictedBytes = AtomicLong(0)
@@ -108,7 +114,7 @@ class ZaynPosterCache(context: Context) {
     suspend fun prefetch(urls: List<String>): Int {
         val distinct = urls.filter { it.isNotBlank() }.distinct().take(MAX_PREFETCH_PER_CALL)
         if (distinct.isEmpty()) return 0
-        val sem = Semaphore(MAX_PREFETCH_CONCURRENCY)
+        val sem = sharedSem
         return coroutineScope {
             distinct.map { url ->
                 async {
@@ -135,9 +141,15 @@ class ZaynPosterCache(context: Context) {
                 val currentCache = cache
                 // Cache pre-check: a FORCE_CACHE request answers from
                 // disk only (200 = hit, 504 = miss) — no network.
+                val genAtStart = clearGen.get()
+                // (v2.1.29 E-36) Max-stale 7 days: stale entries refresh
+                // instead of counting as hits forever.
                 val probeReq = Request.Builder().url(url)
                     .header("User-Agent", "ZaynPlay/1.0")
-                    .cacheControl(CacheControl.FORCE_CACHE)
+                    .cacheControl(
+                        CacheControl.Builder().onlyIfCached()
+                            .maxStale(7, java.util.concurrent.TimeUnit.DAYS).build(),
+                    )
                     .build()
                 val cached = currentClient.newCall(probeReq).await().use { it.isSuccessful }
                 if (cached) {
@@ -153,7 +165,13 @@ class ZaynPosterCache(context: Context) {
                 val req = Request.Builder().url(url).header("User-Agent", "ZaynPlay/1.0").build()
                 var downloaded = 0L
                 var ok = false
+                if (genAtStart != clearGen.get()) return@withTimeout 0
                 currentClient.newCall(req).await().use { resp ->
+                    // (v2.1.29 E-36) Images only.
+                    val ct = (resp.header("Content-Type") ?: "").lowercase()
+                    if (resp.isSuccessful && ct.isNotBlank() && !ct.startsWith("image/")) {
+                        return@use
+                    }
                     val body = resp.body ?: return@use
                     // Stream in 8 KB chunks: the body is consumed (which
                     // is what populates the OkHttp cache) without ever
@@ -207,6 +225,7 @@ class ZaynPosterCache(context: Context) {
      * reused that same instance afterwards.
      */
     fun clear() {
+        clearGen.incrementAndGet()
         synchronized(lock) {
             try {
                 cache.close()
