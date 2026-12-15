@@ -8,6 +8,7 @@ import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeProvider
 import app.netlify.zaynplay.ui.home.HomeSection
 import app.netlify.zaynplay.ui.home.HomeSettings
+import app.netlify.zaynplay.ui.home.TitleEnricher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -137,7 +138,9 @@ class BrowseViewModel(
         private const val MAX_LIST_ITEMS = 500
         private const val MAX_BACK_STACK = 50
         private const val TITLES_MAX = 800
-        private const val HEALED_MAX = 500
+        // (v2.1.30) 2000: whole-feed enrichment heals 100+ cards per
+        // provider; 500 evicted heals back to "Untitled" on revisit.
+        private const val HEALED_MAX = 2000
         // (v2.1.23 Fix 14) "all" removed — only the three real lists.
         private val LIB_FILTERS = listOf("watching", "plantowatch", "completed")
     }
@@ -177,19 +180,45 @@ class BrowseViewModel(
 
     /** MainActivity sets this (native healed-titles store); null = healing unavailable. */
     var healedBridge: HealedTitlesBridge? = null
+    @Volatile
     private var healedLoaded = false
+    private val healedLoadLock = Any()
     // (v2.1.24 B7) ConcurrentHashMap: read by applyHealed during derivation,
     // written by the healed-store load — both on Dispatchers.IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
 
-    // (v2.1.30) Blank-title enrichment attempts, item id -> attempt time.
-    // Some providers (e.g. CNC Verse/Disney recommendations) return
-    // SearchResponses with a blank name but a real poster/url; Home has
-    // enriched those per-card since v2.1.23 Fix 11, Browse never did —
-    // More Like This / search / list cards sat on "Untitled" forever
-    // unless the title was already in the healed store. Retry is
-    // allowed after 5 min so a transient failure cannot stick.
-    private val enrichAttempted = ConcurrentHashMap<String, Long>()
+    // (v2.1.30) Blank-title enrichment queue, shared with Home
+    // (TitleEnrichment.kt). Some providers (e.g. CNC Verse/Disney
+    // recommendations) return SearchResponses with a blank name but a
+    // real poster/url; Home has enriched those per-card since v2.1.23
+    // Fix 11, Browse never did — More Like This / search / list cards
+    // sat on "Untitled" forever unless the title was already in the
+    // healed store. The queue takes every blank (no 32-card cap —
+    // that cap consumed all blanks and enriched only the first 32,
+    // leaving Home full of "Untitled", owner report 2026-12-16),
+    // dedupes, and retries failures with backoff.
+    private val titleEnricher = TitleEnricher(
+        scope = viewModelScope,
+        fetchTitle = { item ->
+            val fromStore = applyHealed(item).title
+            if (fromStore.isNotBlank()) {
+                fromStore
+            } else {
+                val d = callData(
+                    "details",
+                    JSONObject().put("url", item.url).put("providerName", item.providerName),
+                )
+                d.str("title", "")
+            }
+        },
+        onHealed = { healedItem ->
+            saveHealed(healedItem)
+            if (healedItem.apiName.isNotBlank() && healedItem.apiName != healedItem.providerName) {
+                saveHealed(healedItem.copy(providerName = healedItem.apiName))
+            }
+            applyTitleToState(healedItem)
+        },
+    )
 
     /** In-memory title store (JS TITLES equivalent), fed by feeds + search results. */
     // (v2.1.24 B7) Synchronized map: insertion order matters (oldest
@@ -685,11 +714,22 @@ class BrowseViewModel(
 
     private fun loadHealedIfNeeded() {
         if (healedLoaded) return
-        healedLoaded = true
+        // (v2.1.30) Only latch once the bridge is actually wired: the
+        // old shape set healedLoaded=true before checking the bridge,
+        // so a first applyHealed before MainActivity wired it disabled
+        // store healing for the whole ViewModel lifetime.
         val bridge = healedBridge ?: return
+        synchronized(healedLoadLock) {
+            if (healedLoaded) return
+            healedLoaded = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val all = bridge.readAll() ?: return@launch
+                val all = bridge.readAll()
+                if (all == null) {
+                    healedLoaded = false
+                    return@launch
+                }
                 val keys = all.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
@@ -706,8 +746,11 @@ class BrowseViewModel(
                         .forEach { healed.remove(it.key) }
                 }
             } catch (e: CancellationException) {
+                healedLoaded = false
                 throw e
             } catch (e: Exception) {
+                // (v2.1.30) A failed read retries on the next applyHealed.
+                healedLoaded = false
             }
         }
     }
@@ -715,8 +758,15 @@ class BrowseViewModel(
     /** Fills a blank title/synopsis from the healed store; applies a persisted type correction. */
     fun applyHealed(item: HomeItem): HomeItem {
         loadHealedIfNeeded()
-        val key = "${item.providerName}|${item.url}"
-        val h = healed[key] ?: return item
+        // (v2.1.30) Check the apiName key too: the same item can be
+        // healed under either name depending on the surface.
+        val h = healed["${item.providerName}|${item.url}"]
+            ?: if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
+                healed["${item.apiName}|${item.url}"]
+            } else {
+                null
+            }
+            ?: return item
         var out = item
         if (out.title.isBlank() && h.title.isNotBlank()) out = out.copy(title = h.title)
         if (h.type.isNotBlank() && (h.type == "series" || h.type == "movie")) out = out.copy(type = h.type)
@@ -749,55 +799,16 @@ class BrowseViewModel(
     }
 
     /**
-     * (v2.1.30) Per-card blank-title enrichment, mirroring Home's
-     * scheduleEnrichment (v2.1.23 Fix 11): one cheap `details` call per
-     * blank card, max 32 per pass, concurrency 8. The real title is
-     * saved to the healed store and applied to every Browse surface
-     * showing the item. A card whose provider genuinely supplies no
-     * name stays blank ("Untitled" is then honest) — never invented.
+     * (v2.1.30) Queue every blank card for enrichment (shared queue,
+     * see TitleEnrichment.kt): one cheap `details` call per blank,
+     * concurrency 8, failures retried with backoff, no per-pass cap.
+     * The real title is saved to the healed store and applied to
+     * every Browse surface showing the item. A card whose provider
+     * genuinely supplies no name stays blank ("Untitled" is then
+     * honest) — never invented.
      */
     private fun scheduleTitleEnrichment(candidates: List<HomeItem>) {
-        val now = System.currentTimeMillis()
-        val todo = candidates.distinctBy { it.id }
-            .filter { it.title.isBlank() && it.url.isNotBlank() && it.providerName.isNotBlank() }
-            .filter { item ->
-                val prev = enrichAttempted[item.id]
-                if (prev != null && now - prev < 5 * 60_000L) {
-                    false
-                } else {
-                    enrichAttempted[item.id] = now
-                    true
-                }
-            }
-            .take(32)
-        if (todo.isEmpty()) return
-        if (enrichAttempted.size > 2000) enrichAttempted.clear()
-        viewModelScope.launch(Dispatchers.IO) {
-            val sem = Semaphore(8)
-            coroutineScope {
-                todo.map { item ->
-                    async {
-                        sem.withPermit {
-                            try {
-                                val d = callData(
-                                    "details",
-                                    JSONObject().put("url", item.url).put("providerName", item.providerName),
-                                )
-                                val title = d.str("title", "")
-                                if (title.isBlank()) return@async
-                                val healedItem = item.copy(title = title)
-                                saveHealed(healedItem)
-                                applyTitleToState(healedItem)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // One bad card never blocks the rest.
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
-            }
-        }
+        titleEnricher.enqueue(candidates)
     }
 
     /** Replace one item's title on every Browse surface that shows it. */
