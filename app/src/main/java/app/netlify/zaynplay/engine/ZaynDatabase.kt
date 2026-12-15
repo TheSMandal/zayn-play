@@ -342,6 +342,11 @@ class ZaynRoomStore(context: Context) {
     }
 
     fun writeJsonMap(key: String, map: JSONObject) {
+        // (v2.1.29 E-09) Atomic whole-map replace in one Room transaction.
+        db.runInTransaction { writeJsonMapLocked(key, map) }
+    }
+
+    private fun writeJsonMapLocked(key: String, map: JSONObject) {
         // Whole-map replace (backup import's legacy path + clearRepoState
         // only). New code prefers putMapEntry; this stays for compat.
         val keys = map.keys()
@@ -456,7 +461,11 @@ class ZaynRoomStore(context: Context) {
         val out = JSONObject()
         for (row in db.customSiteDao().getAll()) {
             try {
-                out.put(row.key, JSONObject(row.json))
+                val obj = JSONObject(row.json)
+                // (v2.1.29) Sites are stored wrapped {"value":[...]} —
+                // unwrap so callers see {key: [{name,url,lang}]}.
+                val arr = obj.optJSONArray("value")
+                if (arr != null) out.put(row.key, arr) else out.put(row.key, obj)
             } catch (e: Exception) {
                 EngineLogger.log("store", "room: corrupt custom site skipped ${row.key}")
             }
@@ -465,6 +474,11 @@ class ZaynRoomStore(context: Context) {
     }
 
     fun setCustomSites(map: JSONObject) {
+        // (v2.1.29 E-09) Atomic: delete+inserts in one transaction.
+        db.runInTransaction { setCustomSitesLocked(map) }
+    }
+
+    private fun setCustomSitesLocked(map: JSONObject) {
         db.customSiteDao().deleteAll()
         val keys = map.keys()
         val now = System.currentTimeMillis()
