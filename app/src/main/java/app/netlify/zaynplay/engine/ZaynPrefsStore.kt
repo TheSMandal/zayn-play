@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
@@ -35,6 +37,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 private val Context.zaynSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "zayn_settings",
+    // (v2.1.29 E-14) A corrupt settings file recovers to empty (defaults)
+    // instead of throwing on every read/edit forever.
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 class ZaynPrefsStore private constructor(private val context: Context) {
@@ -55,6 +60,10 @@ class ZaynPrefsStore private constructor(private val context: Context) {
     /** In-memory mirror of every stored wrapper string, keyed by the
         full `zayn/settings/<key>` string. */
     private val cache = ConcurrentHashMap<String, String>()
+
+    // (v2.1.29 E-14) One write lock: cache order and DataStore edit
+    // order can never invert, and a rollback never clobbers a newer write.
+    private val writeLock = Any()
 
     init {
         try {
@@ -81,7 +90,7 @@ class ZaynPrefsStore private constructor(private val context: Context) {
      * write now ALSO rolls the cache back to its previous value, so
      * the in-memory state never claims "saved" for a value the disk
      * does not hold, and returns false so the caller can surface it. */
-    fun setWrapper(fullKey: String, wrapper: String): Boolean {
+    fun setWrapper(fullKey: String, wrapper: String): Boolean = synchronized(writeLock) {
         val previous = cache[fullKey]
         cache[fullKey] = wrapper
         return try {
@@ -98,9 +107,31 @@ class ZaynPrefsStore private constructor(private val context: Context) {
         }
     }
 
+    /** (v2.1.29 E-56) Batch write in ONE DataStore edit (settings reset).
+     * Returns how many entries landed (all or none). */
+    fun setWrappersBatch(entries: Map<String, String>): Int = synchronized(writeLock) {
+        if (entries.isEmpty()) return 0
+        val previous = entries.keys.associateWith { cache[it] }
+        for ((k, v) in entries) cache[k] = v
+        try {
+            runBlocking {
+                dataStore.edit { prefs ->
+                    for ((k, v) in entries) prefs[stringPreferencesKey(k)] = v
+                }
+            }
+            entries.size
+        } catch (e: Exception) {
+            for ((k, prev) in previous) {
+                if (prev == null) cache.remove(k) else cache[k] = prev
+            }
+            EngineLogger.log("store", "prefs: batch write failed: ${e.message}")
+            0
+        }
+    }
+
     /** @return true when the removal reached the DataStore file. Same
      * cache-rollback rule as setWrapper (W8-W1). */
-    fun removeWrapper(fullKey: String): Boolean {
+    fun removeWrapper(fullKey: String): Boolean = synchronized(writeLock) {
         val previous = cache[fullKey]
         cache.remove(fullKey)
         return try {
