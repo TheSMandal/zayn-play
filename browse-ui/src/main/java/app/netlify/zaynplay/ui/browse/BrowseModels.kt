@@ -4,6 +4,7 @@ import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import org.json.JSONArray
 import org.json.JSONObject
+import app.netlify.zaynplay.ui.home.str
 
 /**
  * (Phase 2 native Browse) Models + navigation types for the Browse screens.
@@ -68,16 +69,16 @@ sealed class BrowseDestination {
     }
 
     companion object {
-        fun decode(o: JSONObject): BrowseDestination? = when (o.optString("t", "")) {
+        fun decode(o: JSONObject): BrowseDestination? = when (o.str("t", "")) {
             "search" -> Search
             "psearch" -> ProviderSearch
             "library" -> Library
             "details" -> o.optJSONObject("item")?.let { Details(itemFromJson(it)) }
             "list" -> List(
-                o.optString("kind", ""),
-                o.optString("providerKey", ""),
+                o.str("kind", ""),
+                o.str("providerKey", ""),
                 o.optInt("sectionIndex", -1),
-                o.optString("sectionName", ""),
+                o.str("sectionName", ""),
             )
 
             else -> null
@@ -108,16 +109,16 @@ fun itemToJson(item: HomeItem): JSONObject = JSONObject()
     .put("mainUrl", item.mainUrl)
 
 fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
-    id = o.optString("id", ""),
-    title = o.optString("title", ""),
-    type = o.optString("type", "movie"),
-    poster = if (o.isNull("poster")) "" else o.optString("poster", ""),
-    year = if (o.isNull("year")) "" else o.optString("year", ""),
+    id = o.str("id", ""),
+    title = o.str("title", ""),
+    type = o.str("type", "movie"),
+    poster = if (o.isNull("poster")) "" else o.str("poster", ""),
+    year = if (o.isNull("year")) "" else o.str("year", ""),
     rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
-    url = o.optString("url", ""),
-    apiName = o.optString("apiName", ""),
-    providerName = o.optString("providerName", ""),
-    mainUrl = o.optString("mainUrl", ""),
+    url = o.str("url", ""),
+    apiName = o.str("apiName", ""),
+    providerName = o.str("providerName", ""),
+    mainUrl = o.str("mainUrl", ""),
 )
 
 /** Healed-titles store bridge (Q4 decision (i)): the store lives in the
