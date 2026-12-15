@@ -59,26 +59,9 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * providerTileColor (twin copy: :account-ui cannot depend on :browse-ui).
  * The four preview providers keep their exact preview colours; any other
  * provider gets a deterministic colour from the same palette. */
-private val DOWNLOAD_PROVIDER_TILE_COLORS = listOf(
-    Color(0xFFE8261C), // red — Castle TV
-    Color(0xFF2563EB), // blue — CNC Verse
-    Color(0xFFF97316), // orange — HDhub4u
-    Color(0xFF16A34A), // green — VegaMovies
-    Color(0xFF9333EA), // purple
-    Color(0xFFDB2777), // pink
-    Color(0xFF0891B2), // teal
-    Color(0xFFD97706), // amber
-)
+private val DOWNLOAD_PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-private fun downloadProviderTileColor(name: String): Color {
-    when (name.trim().lowercase()) {
-        "castle tv" -> return Color(0xFFE8261C)
-        "cnc verse" -> return Color(0xFF2563EB)
-        "hdhub4u" -> return Color(0xFFF97316)
-        "vegamovies" -> return Color(0xFF16A34A)
-    }
-    return DOWNLOAD_PROVIDER_TILE_COLORS[(name.hashCode() and 0x7fffffff) % DOWNLOAD_PROVIDER_TILE_COLORS.size]
-}
+private fun downloadProviderTileColor(name: String): Color = Color(0xFF262626) // (v2.1.30 B&W)
 
 /** (v2.1.23) Provider row under a download row's poster: 24dp rounded
  * tile with the provider's first letter in white bold + the provider
@@ -160,7 +143,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     // exactly Home's AppBar top. The mesh background
                     // stays full-bleed behind the bar.
                     .statusBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp), // (v2.1.30) clear floating pill nav
             ) {
                 Text(
                     if (bn) "ডাউনলোড" else "Downloads",
@@ -213,8 +196,8 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     .background(
                                         Brush.horizontalGradient(
                                             listOf(
-                                                if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
-                                                if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                                                if (dark) tokens!!.redOrange1 else Color(0xFF000000),
+                                                if (dark) tokens!!.redOrange2 else Color(0xFF333333),
                                             ),
                                         ),
                                     ),
@@ -434,6 +417,8 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 }
                 ErrorText(spal, dl.error)
             }
+        }
+        Box(modifier = Modifier.align(Alignment.BottomCenter)) {
             SmokyDock(
                 active = "downloads",
                 onHome = { vm.goHome() },
@@ -444,8 +429,8 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 muted = spal.muted,
                 glassCard = spal.card,
                 line = spal.border,
-                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
-                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
                 bn = bn,
             )
         }
