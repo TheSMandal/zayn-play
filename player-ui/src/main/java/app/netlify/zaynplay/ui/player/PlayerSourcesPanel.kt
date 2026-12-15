@@ -75,8 +75,13 @@ internal fun PlayerSourcesPanel(
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(sources, key = { it.url }) { link ->
                         PlayerPanelRow(
-                            title = link.name.ifBlank { link.source },
-                            subtitle = link.qualityLabel,
+                            // (v2.1.29 null-fix) Real values only:
+                            // blank quality hides the subtitle line
+                            // instead of rendering an empty/"null" row.
+                            title = link.name.ifBlank { link.source }
+                                .ifBlank { link.qualityLabel }
+                                .ifBlank { "${PlayerStrings.SOURCES} ${link.index + 1}" },
+                            subtitle = link.qualityLabel.takeIf { it.isNotBlank() },
                             selected = false,
                             onClick = { onSelect(link) },
                         )
