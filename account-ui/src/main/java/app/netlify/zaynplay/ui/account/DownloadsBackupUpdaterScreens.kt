@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -26,7 +28,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -128,10 +133,13 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
     // renders the preview's exact tokens + ember mesh; light mode
     // keeps the standard light palette.
     val dark = isSmokyDark()
-    val tokens = if (dark) smokyDarkTokens() else null
-    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
+    val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+    val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     val state = vm.uiState.value
+    val bn = state.isBengali
     val dl = state.downloads
+    var armedAction by remember { mutableStateOf<String?>(null) }
+    var deleteCompletedArmed by remember { mutableStateOf(false) }
     // Live progress: 2 s poll while visible (audit U-19 — no event
     // channel was verified, so none is invented).
     DisposableEffect(Unit) {
@@ -155,18 +163,27 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
             ) {
                 Text(
-                    "Downloads",
+                    if (bn) "ডাউনলোড" else "Downloads",
                     color = spal.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 6.dp),
                 )
                 Text(
-                    "Watch offline, anytime",
+                    if (bn) "অফলাইনে দেখুন, যেকোনো সময়" else "Watch offline, anytime",
                     color = spal.muted, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp),
                 )
-                AccountCard(spal) {
+                // (S11) SmokySettingsCard everywhere; sideMargin 0 because
+                // this column already pads 16dp (no double inset).
+                SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                     Column {
-                        Text("Storage", color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (bn) "স্টোরেজ" else "Storage",
+                            color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
                         // (v2.1.23 Fix 10) Downloads #4 'Storage Gauge' from the approved
                         // gallery (cloud/downloads-designs-5.html, phone #4): big usage
                         // bar (12dp, radius 99, track White .12, fill red-orange
@@ -207,37 +224,80 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Used: ${AccountStrings.formatBytes(dl.usedBytes)}", color = spal.muted, fontSize = 12.5.sp)
-                            Text("Free: ${AccountStrings.formatBytes(dl.freeBytes)}", color = spal.muted, fontSize = 12.5.sp)
-                            Text("Total: ${AccountStrings.formatBytes(dl.totalBytes)}", color = spal.muted, fontSize = 12.5.sp)
+                            Text((if (bn) "ব্যবহৃত: " else "Used: ") + AccountStrings.formatBytes(dl.usedBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
+                            Text((if (bn) "খালি: " else "Free: ") + AccountStrings.formatBytes(dl.freeBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
+                            Text((if (bn) "মোট: " else "Total: ") + AccountStrings.formatBytes(dl.totalBytes), color = spal.muted, fontSize = 12.5.sp, maxLines = 1)
                         }
                         if (dl.path.isNotBlank()) {
-                            Text(dl.path, color = spal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                            Text(
+                                dl.path, color = spal.muted, fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
                         }
                         Text(
-                            "Downloads are stored in the app's own folder, not shared Downloads (audit §8.1).",
-                            color = spal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                            if (bn) {
+                                "ডাউনলোড অ্যাপের নিজের ফোল্ডারে থাকে।"
+                            } else {
+                                "Downloads are stored in the app's own folder."
+                            },
+                            color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                            modifier = Modifier.padding(top = 6.dp),
                         )
                     }
                 }
                 if (dl.orphans.isNotEmpty()) {
-                    AccountCard(spal) {
+                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                         Column {
-                            Text("${dl.orphans.size} orphan file(s) — files with no download row.", color = spal.text, fontSize = 15.sp)
+                            Text(
+                                if (bn) {
+                                    "${dl.orphans.size}টি অনাথ ফাইল — কোনো ডাউনলোডের সঙ্গে নেই।"
+                                } else {
+                                    "${dl.orphans.size} orphan file(s) — files with no download row."
+                                },
+                                color = spal.text, fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            )
                             Spacer(Modifier.height(8.dp))
-                            AccountSecondaryButton(spal, "Delete orphan files") { vm.deleteOrphans() }
+                            AccountSecondaryButton(spal, if (bn) "অনাথ ফাইল মুছুন" else "Delete orphan files") { vm.deleteOrphans() }
                         }
                     }
                 }
+                val doneCount = dl.items.count { it.status == "done" }
+                if (doneCount >= 1) {
+                    Spacer(Modifier.height(6.dp))
+                    AccountDangerButton(
+                        spal,
+                        when {
+                            deleteCompletedArmed && bn -> "আবার ট্যাপ করুন — সম্পন্ন ডাউনলোড মুছে যাবে"
+                            deleteCompletedArmed -> "Tap again — completed downloads will be deleted"
+                            bn -> "সম্পন্ন ডাউনলোড মুছুন ($doneCount)"
+                            else -> "Delete completed ($doneCount)"
+                        },
+                    ) {
+                        if (deleteCompletedArmed) {
+                            deleteCompletedArmed = false
+                            vm.deleteCompletedDownloads()
+                        } else {
+                            deleteCompletedArmed = true
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (dl.items.isEmpty() && !dl.loading) {
-                    AccountCard(spal) {
-                        Text("No downloads yet.", color = spal.muted, fontSize = 15.sp)
+                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                        Text(
+                            if (bn) "এখনো কোনো ডাউনলোড নেই।" else "No downloads yet.",
+                            color = spal.muted, fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
                     }
                 }
                 dl.items.forEach { row ->
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .padding(vertical = 5.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(spal.card, RoundedCornerShape(16.dp))
                             .border(1.dp, spal.border, RoundedCornerShape(16.dp))
                             .padding(12.dp),
@@ -252,20 +312,30 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(row.title.ifBlank { "Untitled" }, color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     Text(
-                                        "${AccountStrings.downloadStateText(row.status, row.fileMissing)} • ${row.progressPct}% • " +
-                                            "${AccountStrings.formatBytes(row.downloadedBytes)} / ${if (row.totalBytes > 0) AccountStrings.formatBytes(row.totalBytes) else "—"} • ${row.providerName}",
-                                        color = spal.muted, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp),
+                                        row.title.ifBlank { if (bn) "শিরোনাম নেই" else "Untitled" },
+                                        color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${AccountStrings.downloadStateText(row.status, row.fileMissing, bn)} • ${row.progressPct}% • " +
+                                            "${AccountStrings.formatBytes(row.downloadedBytes)} / ${if (row.totalBytes > 0) AccountStrings.formatBytes(row.totalBytes) else "—"}",
+                                        color = spal.muted, fontSize = 12.5.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                     if (row.status == "failed" && row.error.isNotBlank()) {
-                                        Text("Error: ${row.error}", color = spal.danger, fontSize = 13.sp)
+                                        Text(
+                                            (if (bn) "সমস্যা: " else "Error: ") + row.error,
+                                            color = spal.danger, fontSize = 13.sp,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                                 if (row.status == "done" && !row.fileMissing) {
                                     val green = if (dark) tokens!!.green else spal.green
                                     Text(
-                                        "✓ Downloaded",
+                                        if (bn) "✓ ডাউনলোড হয়েছে" else "✓ Downloaded",
                                         color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         modifier = Modifier
                                             .border(1.dp, green, RoundedCornerShape(99.dp))
@@ -277,30 +347,87 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 DownloadProviderRow(row.providerName, spal.muted)
                             }
                             Row {
+                                fun armKey(action: String) = row.id + ":" + action
                                 when {
                                     row.fileMissing -> {
-                                        TextButton(onClick = { vm.redownload(row) }) { Text("Re-download", color = spal.accentText) }
+                                        TextButton(onClick = { vm.redownload(row) }) {
+                                            Text(if (bn) "আবার ডাউনলোড" else "Re-download", color = spal.accentText, fontSize = 14.sp)
+                                        }
                                     }
                                     row.status == "done" -> {
-                                        TextButton(onClick = { vm.openDownload(row.id) }) { Text("Open", color = spal.accentText) }
+                                        TextButton(onClick = { vm.openDownload(row.id) }) {
+                                            Text(if (bn) "খুলুন" else "Open", color = spal.accentText, fontSize = 14.sp)
+                                        }
                                     }
                                     row.status == "downloading" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "pause") }) { Text("Pause", color = spal.accentText) }
-                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                        TextButton(onClick = { vm.downloadControl(row.id, "pause") }) {
+                                            Text(if (bn) "থামান" else "Pause", color = spal.accentText, fontSize = 14.sp)
+                                        }
+                                        TextButton(onClick = {
+                                            if (armedAction == armKey("cancel")) {
+                                                armedAction = null
+                                                vm.downloadControl(row.id, "cancel")
+                                            } else {
+                                                armedAction = armKey("cancel")
+                                            }
+                                        }) {
+                                            Text(
+                                                if (armedAction == armKey("cancel")) {
+                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                                } else {
+                                                    if (bn) "বাতিল" else "Cancel"
+                                                },
+                                                color = spal.danger, fontSize = 14.sp,
+                                            )
+                                        }
                                     }
-                                    row.status == "queued" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
-                                    }
-                                    row.status == "paused" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "resume") }) { Text("Resume", color = spal.accentText) }
-                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
-                                    }
-                                    row.status == "failed" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "retry") }) { Text("Retry", color = spal.accentText) }
-                                        TextButton(onClick = { vm.downloadControl(row.id, "cancel") }) { Text("Cancel", color = spal.danger) }
+                                    row.status == "queued" || row.status == "paused" || row.status == "failed" -> {
+                                        if (row.status == "paused") {
+                                            TextButton(onClick = { vm.downloadControl(row.id, "resume") }) {
+                                                Text(if (bn) "চালু করুন" else "Resume", color = spal.accentText, fontSize = 14.sp)
+                                            }
+                                        }
+                                        if (row.status == "failed") {
+                                            TextButton(onClick = { vm.downloadControl(row.id, "retry") }) {
+                                                Text(if (bn) "আবার চেষ্টা" else "Retry", color = spal.accentText, fontSize = 14.sp)
+                                            }
+                                        }
+                                        TextButton(onClick = {
+                                            if (armedAction == armKey("cancel")) {
+                                                armedAction = null
+                                                vm.downloadControl(row.id, "cancel")
+                                            } else {
+                                                armedAction = armKey("cancel")
+                                            }
+                                        }) {
+                                            Text(
+                                                if (armedAction == armKey("cancel")) {
+                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                                } else {
+                                                    if (bn) "বাতিল" else "Cancel"
+                                                },
+                                                color = spal.danger, fontSize = 14.sp,
+                                            )
+                                        }
                                     }
                                 }
-                                TextButton(onClick = { vm.downloadControl(row.id, "delete") }) { Text("Delete", color = spal.danger) }
+                                TextButton(onClick = {
+                                    if (armedAction == armKey("delete")) {
+                                        armedAction = null
+                                        vm.downloadControl(row.id, "delete")
+                                    } else {
+                                        armedAction = armKey("delete")
+                                    }
+                                }) {
+                                    Text(
+                                        if (armedAction == armKey("delete")) {
+                                            if (bn) "আবার ট্যাপ — মুছে যাবে" else "Tap again to delete"
+                                        } else {
+                                            if (bn) "মুছুন" else "Delete"
+                                        },
+                                        color = spal.danger, fontSize = 14.sp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -313,12 +440,13 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 onSearch = { vm.onNavigate(AccountNav.Go("search")) },
                 onLibrary = { vm.onNavigate(AccountNav.Go("library")) },
                 onDownloads = {},
-                onSettings = { vm.navigateTo(AccountDestination.SettingsHub) },
+                onSettings = { vm.navigateAsRoot(AccountDestination.SettingsHub) },
                 muted = spal.muted,
                 glassCard = spal.card,
                 line = spal.border,
                 gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFFFF2D20),
                 gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFFFF7A18),
+                bn = bn,
             )
         }
     }
@@ -326,6 +454,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
 
 @Composable
 fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+    val bn = vm.uiState.value.isBengali
     val backup = vm.uiState.value.backup
     // (v2.1.25 full-app audit) Smoky palette + mesh + dock, like every
     // other Settings page (same derivation as DownloadsScreen): before,
@@ -333,32 +462,53 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     // GREEN #22B05A primary button in dark mode. Fonts unchanged
     // (15sp body / 14sp / 13sp muted match the Settings scale).
     val dark = isSmokyDark()
-    val tokens = if (dark) smokyDarkTokens() else null
-    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
-    SettingsScaffold(spal, vm, "Backup", onBack, smoky = true) {
-        AccountCard(spal) {
+    val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+    val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
+    SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true) {
+        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
-                    "Back up your settings, library, progress and downloads list to a file in Downloads. " +
-                        "Your sign-in token is never exported (audit §6.1) — sign in again after a restore on a fresh install.",
+                    if (bn) {
+                        "আপনার সেটিংস, লাইব্রেরি, অগ্রগতি ও ডাউনলোডের তালিকা ডাউনলোডে একটি ফাইলে ব্যাকআপ করুন। " +
+                            "সাইন-ইন টোকেন কখনো রপ্তানি হয় না — নতুন ইনস্টলে রিস্টোরের পর আবার সাইন ইন করুন।"
+                    } else {
+                        "Back up your settings, library, progress and downloads list to a file in Downloads. " +
+                            "Your sign-in token is never exported — sign in again after a restore on a fresh install."
+                    },
                     color = spal.text, fontSize = 15.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 )
                 Spacer(Modifier.height(16.dp))
-                AccountPrimaryButton(spal, if (backup.busy) "Backing up…" else "Back up now", enabled = !backup.busy) {
+                AccountPrimaryButton(
+                    spal,
+                    when {
+                        backup.busy && bn -> "ব্যাকআপ হচ্ছে…"
+                        backup.busy -> "Backing up…"
+                        bn -> "এখন ব্যাকআপ করুন"
+                        else -> "Back up now"
+                    },
+                    enabled = !backup.busy,
+                ) {
                     vm.manualBackup()
                 }
                 if (!backup.lastFile.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text("Saved: ${backup.lastFile}", color = spal.text, fontSize = 14.sp)
+                    Text((if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile, color = spal.text, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
                     if (!backup.lastPath.isNullOrBlank()) Text(backup.lastPath!!, color = spal.muted, fontSize = 13.sp)
                     Text("${AccountStrings.formatBytes(backup.lastBytes)}", color = spal.muted, fontSize = 13.sp)
                 }
                 ErrorText(spal, backup.error)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Automatic backup: ${vm.settingString("backupFreq", "weekly")} → ${vm.settingString("backupFolder", "/Zayn Play/Backup")}. " +
-                        "Change it in Settings → Backup & Restore. The latest 4 backup files are kept.",
+                    (if (bn) "স্বয়ংক্রিয় ব্যাকআপ: " else "Automatic backup: ") +
+                        "${vm.settingString("backupFreq", "weekly")} → ${vm.settingString("backupFolder", "/Zayn Play/Backup")}. " +
+                        if (bn) {
+                            "সেটিংস → ব্যাকআপ ও রিস্টোরে বদলান। সর্বশেষ ৪টি ব্যাকআপ ফাইল রাখা হয়।"
+                        } else {
+                            "Change it in Settings → Backup & Restore. The latest 4 backup files are kept."
+                        },
                     color = spal.muted, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
         }
@@ -367,25 +517,38 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
 
 @Composable
 fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+    val bn = vm.uiState.value.isBengali
     val backup = vm.uiState.value.backup
     // (v2.1.25 full-app audit) Smoky palette + mesh + dock — see
     // BackupScreen: raw `pal` was pure-black bg/card + GREEN primary
     // button in dark mode. Fonts unchanged (15sp body / 14sp match
     // the Settings scale).
     val dark = isSmokyDark()
-    val tokens = if (dark) smokyDarkTokens() else null
-    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
-    SettingsScaffold(spal, vm, "Restore", onBack, smoky = true) {
-        AccountCard(spal) {
+    val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+    val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
+    SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true) {
+        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
-                    "Restore merges a backup file into this device (newest updatedAt wins; " +
-                        "unknown keys are skipped and counted). Nothing on the device is lost. " +
-                        "Note: a file restore overwrites a manual profile photo (audit U-17, preserved as-is).",
+                    if (bn) {
+                        "রিস্টোর ব্যাকআপ ফাইল এই ডিভাইসে মিশিয়ে দেয়। ডিভাইসের কিছু হারাবে না।"
+                    } else {
+                        "Restore merges a backup file into this device. Nothing on the device is lost."
+                    },
                     color = spal.text, fontSize = 15.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 )
                 Spacer(Modifier.height(16.dp))
-                AccountPrimaryButton(spal, if (backup.busy) "Restoring…" else "Choose backup file", enabled = !backup.busy) {
+                AccountPrimaryButton(
+                    spal,
+                    when {
+                        backup.busy && bn -> "রিস্টোর হচ্ছে…"
+                        backup.busy -> "Restoring…"
+                        bn -> "ব্যাকআপ ফাইল বেছে নিন"
+                        else -> "Choose backup file"
+                    },
+                    enabled = !backup.busy,
+                ) {
                     vm.onNavigate(AccountNav.PickRestoreFile)
                 }
                 if (!backup.restoreResult.isNullOrBlank()) {
@@ -416,14 +579,15 @@ private fun cleanUpdateChangelog(body: String): String {
 
 @Composable
 fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+    val bn = vm.uiState.value.isBengali
     val update = vm.uiState.value.update
     // (v2.1.25 full-app audit) Smoky palette + mesh + dock — see
     // BackupScreen: raw `pal` was pure-black bg/card + GREEN primary
     // button in dark mode. Fonts unchanged (16sp Bold title / 18sp
     // Bold accent headline / 13sp muted / 12sp note match the scale).
     val dark = isSmokyDark()
-    val tokens = if (dark) smokyDarkTokens() else null
-    val spal = if (dark) smokyAccountPalette(tokens!!) else pal
+    val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
+    val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     val record = update.record
     // (audit W9-U-D) Installed version, read live from PackageManager —
     // never a hardcoded literal (the old "v2.1.18 (versionCode 2118)"
@@ -450,33 +614,43 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
             "Zayn Play v${info.versionName ?: "?"} (versionCode $code)"
         } catch (e: Exception) {
             null
-        } ?: if (update.installedVersionCode > 0) {
+        } ?: (if (update.installedVersionCode > 0) {
             "Zayn Play (versionCode ${update.installedVersionCode})"
         } else {
             "Zayn Play"
-        }
+        })
     }
     // (v2.1.27 Fix 5) The direct Update screen: Settings → Update
     // lands here (see FIX5-REPORT.md for the one-line hub change in
     // SettingsScreens.kt) with the "Check for updates" option on it.
-    SettingsScaffold(spal, vm, "Update", onBack, smoky = true) {
-        AccountCard(spal) {
+    SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true) {
+        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
-                Text(installedVersionLine, color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Installed versionCode: ${update.installedVersionCode}",
-                    color = spal.muted, fontSize = 13.sp,
+                    installedVersionLine, color = spal.text, fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 )
+                if (update.installedVersionCode > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        (if (bn) "ইনস্টল করা versionCode: " else "Installed versionCode: ") +
+                            update.installedVersionCode,
+                        color = spal.muted, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 if (record != null && record.updateAvailable) {
                     Text(
-                        "নতুন আপডেট এসেছে — v${record.version}",
+                        if (bn) "নতুন আপডেট এসেছে — v${record.version}" else "New update available — v${record.version}",
                         color = spal.accentText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text("Asset: ${record.assetName}", color = spal.muted, fontSize = 13.sp)
-                    if (record.size > 0) Text("Size: ${AccountStrings.formatBytes(record.size)}", color = spal.muted, fontSize = 13.sp)
+                    Text((if (bn) "ফাইল: " else "Asset: ") + record.assetName, color = spal.muted, fontSize = 13.sp)
+                    if (record.size > 0) Text((if (bn) "আকার: " else "Size: ") + AccountStrings.formatBytes(record.size), color = spal.muted, fontSize = 13.sp)
                     // (v2.1.27 Fix 5) What's new — the FULL real release
                     // notes, machine-metadata lines stripped
                     // (cleanUpdateChangelog), never the old 500-char
@@ -485,7 +659,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     if (notes.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            if (record.version.isNotBlank()) "What's new in v${record.version}" else "What's new",
+                            if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
                             color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -505,10 +679,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     AccountPrimaryButton(
                         spal,
                         when {
-                            update.installing -> "ইনস্টল হচ্ছে…"
-                            update.downloading -> "Downloading…"
-                            update.downloaded -> "এখন ইনস্টল করুন (Install now)"
-                            else -> "আপডেট বসান"
+                            update.installing -> if (bn) "ইনস্টল হচ্ছে…" else "Installing…"
+                            update.downloading -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
+                            update.downloaded -> if (bn) "এখন ইনস্টল করুন" else "Install now"
+                            else -> if (bn) "আপডেট বসান" else "Install update"
                         },
                         enabled = !update.downloading && !update.installing,
                     ) {
@@ -528,7 +702,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "ডাউনলোড হচ্ছে — উপরের নোটিফিকেশনে % দেখা যাবে। অ্যাপ বন্ধ করবেন না।",
+                            if (bn) "ডাউনলোড হচ্ছে — উপরের নোটিফিকেশনে % দেখা যাবে। অ্যাপ বন্ধ করবেন না।" else "Downloading — see % in the notification above. Do not close the app.",
                             color = spal.muted, fontSize = 13.sp,
                         )
                     }
@@ -556,11 +730,12 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedButton(
                             onClick = {},
                             enabled = false,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text("আবার বসান (Reinstall)", fontSize = 15.sp) }
+                            border = BorderStroke(1.dp, spal.border),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) { Text(if (bn) "আবার বসান" else "Reinstall", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     } else {
-                        AccountSecondaryButton(spal, "আবার বসান (Reinstall)") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, if (bn) "আবার বসান" else "Reinstall") { vm.installUpdate() }
                     }
                     // (v2.1.27 Fix 5) The "check your update" option
                     // stays on the screen even when an update is
@@ -573,25 +748,50 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedButton(
                             onClick = {},
                             enabled = false,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text(if (update.checking) "আপডেট দেখা হচ্ছে…" else "Check for updates", fontSize = 15.sp) }
+                            border = BorderStroke(1.dp, spal.border),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text(
+                                if (update.checking) {
+                                    if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                                } else {
+                                    if (bn) "আপডেট দেখুন" else "Check for updates"
+                                },
+                                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     } else {
-                        AccountSecondaryButton(spal, "Check for updates") { vm.checkUpdate(manual = true) }
+                        AccountSecondaryButton(spal, if (bn) "আপডেট দেখুন" else "Check for updates") { vm.checkUpdate(manual = true) }
                     }
                 } else {
                     // (v2.1.25 Fix 5-ext) The check auto-runs on open,
                     // so while it runs the status says so instead of
                     // "Tap below to check for updates." The button
                     // stays as a manual re-check.
-                    StatusText(spal, update.statusText ?: if (update.checking) "আপডেট দেখা হচ্ছে…" else "Tap below to check for updates.")
+                    StatusText(
+                        spal,
+                        update.statusText ?: (if (update.checking) {
+                            if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                        } else {
+                            if (bn) "আপডেট দেখতে নিচে ট্যাপ করুন।" else "Tap below to check for updates."
+                        }),
+                    )
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(spal, if (update.checking) "আপডেট দেখা হচ্ছে…" else "Check for updates", enabled = !update.checking) {
+                    AccountPrimaryButton(
+                        spal,
+                        if (update.checking) {
+                            if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                        } else {
+                            if (bn) "আপডেট দেখুন" else "Check for updates"
+                        },
+                        enabled = !update.checking,
+                    ) {
                         vm.checkUpdate(manual = true)
                     }
                     if (update.downloaded) {
                         Spacer(Modifier.height(10.dp))
-                        AccountSecondaryButton(spal, "Install downloaded update") { vm.installUpdate() }
+                        AccountSecondaryButton(spal, if (bn) "ডাউনলোড করা আপডেট বসান" else "Install downloaded update") { vm.installUpdate() }
                     }
                 }
                 ErrorText(spal, update.error)
@@ -601,9 +801,13 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 // downloaded/installing status next to the buttons.
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Updates are verified before installing (size, SHA-256, package, versionCode and the app's own signing certificate — ZaynUpdater.verifyApk). " +
-                        "The installer never fires on bad bytes.",
-                    color = spal.muted, fontSize = 12.sp,
+                    if (bn) {
+                        "বসানোর আগে আপডেট যাচাই করা হয়। খারাপ ফাইলে ইনস্টলার কখনো চালু হয় না।"
+                    } else {
+                        "Updates are verified before installing. The installer never fires on bad bytes."
+                    },
+                    color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
         }
