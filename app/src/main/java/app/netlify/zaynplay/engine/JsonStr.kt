@@ -26,3 +26,14 @@ internal fun JSONArray.str(index: Int, fallback: String = ""): String {
     val value = opt(index) ?: return fallback
     return if (value is String) value else value.toString()
 }
+
+/**
+ * Nullable twin of [JSONObject.str] for fields that are genuinely
+ * optional (e.g. provider health): the string value, or null when the
+ * key is missing or JSON null. Never the literal "null".
+ */
+internal fun JSONObject.strOrNull(key: String): String? {
+    if (isNull(key)) return null
+    val value = opt(key) ?: return null
+    return if (value is String) value else value.toString()
+}
