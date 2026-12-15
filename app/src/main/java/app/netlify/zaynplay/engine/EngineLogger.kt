@@ -34,7 +34,9 @@ object EngineLogger {
 
     @Synchronized
     fun log(tag: String, msg: String) {
-        lines.addLast("${dateFmt.format(Date())} $tag: $msg")
+        // (v2.1.29 E-44) Redact INSIDE the logger: no caller can leak a
+        // signed URL / token into the shareable log by forgetting.
+        lines.addLast("${dateFmt.format(Date())} $tag: ${ZaynLogRedactor.redactText(msg)}")
         while (lines.size > MAX_LINES) lines.removeFirst()
     }
 
@@ -42,7 +44,7 @@ object EngineLogger {
      * the dedicated perf ring and mirrored into the main ring. */
     @Synchronized
     fun logPerf(tag: String, msg: String) {
-        val line = "${System.currentTimeMillis()} perf $tag: $msg"
+        val line = "${System.currentTimeMillis()} perf $tag: ${ZaynLogRedactor.redactText(msg)}"
         perfLines.addLast(line)
         while (perfLines.size > MAX_PERF_LINES) perfLines.removeFirst()
         lines.addLast(line)
