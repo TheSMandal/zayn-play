@@ -148,7 +148,7 @@ object ZaynMigration {
                     key = k,
                     on = provOn.optBoolean(k, false),
                     autoOff = provAutoOff.optBoolean(k, false),
-                    health = if (provHealth.has(k)) provHealth.str(k, null) else null,
+                    health = if (provHealth.has(k)) provHealth.strOrNull(k) else null,
                     healthDetail = detail?.toString() ?: "",
                     updatedAt = legacyAt.takeIf { it > 0 }
                         ?: System.currentTimeMillis(),
