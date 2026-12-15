@@ -264,7 +264,12 @@ fun SmokyBrowseDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(pal.panel, RoundedCornerShape(999.dp))
+                // (v2.1.29 C3) Solid #19191D in dark (like Home's dock):
+                // glass over the scrolling poster grid was unreadable.
+                .background(
+                    if (tokens != null) Color(0xFF19191D) else pal.panel,
+                    RoundedCornerShape(999.dp),
+                )
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -308,6 +313,8 @@ private fun SmokyBrowseDockItem(
             color = if (active) Color.White else muted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
