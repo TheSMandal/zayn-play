@@ -21,9 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Forward10
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -307,7 +307,7 @@ private fun CenterControls(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SideControlButton(
-            icon = Icons.Rounded.Replay10,
+            icon = Icons.Outlined.Replay10,
             contentDescription = PlayerStrings.SEEK_BACK_10,
             metrics = metrics,
             onClick = onSeekBack,
@@ -319,7 +319,7 @@ private fun CenterControls(
             onClick = onTogglePlayback,
         )
         SideControlButton(
-            icon = Icons.Rounded.Forward10,
+            icon = Icons.Outlined.Forward10,
             contentDescription = PlayerStrings.SEEK_FORWARD_10,
             metrics = metrics,
             onClick = onSeekForward,
@@ -426,7 +426,7 @@ internal fun LockedPlayerOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Lock,
+                    imageVector = Icons.Outlined.Lock,
                     contentDescription = PlayerStrings.UNLOCK_CONTROLS,
                     tint = Color.White,
                     modifier = Modifier.size(34.dp),
