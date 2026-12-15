@@ -25,6 +25,7 @@ internal object PlayerStrings {
     const val CLOSE_PLAYER = "Close player"
     const val SUBS = "Subs"
     const val AUDIO = "Audio"
+    const val AUTO = "Auto"
     const val SOURCES = "Sources"
     const val EPISODES = "Episodes"
     const val CHAPTERS = "Chapters"
