@@ -136,7 +136,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "seekAmt" to 10,
             "bufDisk" to "100 MB",
             "buffer" to "normal",
-            "theme" to "system",
+            "theme" to "dark", // (v2.1.30 B&W) Dark default; legacy "system" reads as Dark
             // (v1.0.18 P17-13) Default is "auto": MainActivity's
             // formFactor() detects phone/tablet/TV until the user picks
             // one. A "phone" default would force phone layout on tablets.
@@ -527,7 +527,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup",
-            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles",
+            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme",
             "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
         )
         val entries = LinkedHashMap<String, String>()
@@ -537,7 +537,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         }
         val n = prefs.setWrappersBatch(entries)
         try {
-            ThemePrefs.store(context, getSettingString("theme", "system"))
+            ThemePrefs.store(context, getSettingString("theme", "dark"))
         } catch (e: Exception) {
         }
         return n
