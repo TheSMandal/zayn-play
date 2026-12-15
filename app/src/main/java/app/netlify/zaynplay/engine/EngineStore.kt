@@ -201,6 +201,12 @@ class EngineStore(private val context: Context) : HomeSettings {
             "cloudLastBackup" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
+            // (v2.1.30 provider reorder) Epoch-ms of the last explicit
+            // reorder (Select Provider drag / Providers ↑↓). Rides in
+            // the account snapshot next to providerOrder so a stale
+            // pull never scrambles a newer local arrangement — latest
+            // explicit reorder wins, like provOnAt for ON/OFF.
+            "providerOrderAt" to 0L,
             "providerPin" to JSONObject(),
             "jsdelivrProxy" to false,
             // (repo-fix-2 §9) Old→new repo-id map from the identity
@@ -354,6 +360,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "providerOrder" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
+            "providerOrderAt" to { v -> v is Number && v.toLong() >= 0L },
             "providerPin" to { v -> v is JSONObject },
             // (repo-fix-2 §9) repoIdRemap is an object of old→new id strings.
             "repoIdRemap" to { v -> v is JSONObject },
@@ -454,6 +461,11 @@ class EngineStore(private val context: Context) : HomeSettings {
         return if (v is Boolean) v else def
     }
 
+    fun getSettingLong(key: String, def: Long): Long {
+        val v = storedOrDefault(key, def)
+        return if (v is Number) v.toLong() else def
+    }
+
     override fun getSettingStringList(key: String, def: List<String>): List<String> {
         val v = storedOrDefault(key, def)
         return when (v) {
@@ -515,7 +527,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup",
-            "providerOrder", "providerPin", "savedProvider", "healedTitles",
+            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles",
             "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
         )
         val entries = LinkedHashMap<String, String>()
