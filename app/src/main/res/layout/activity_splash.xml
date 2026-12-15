@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash #13 "Bokeh Nights" — native cold-start splash.
-     Logo #1 (Crimson Play), wordmark ZAYN PLAY, tagline
+<!-- Native cold-start splash (v2.1.30 black-and-white).
+     L6 "Spotlight Stage" mark, wordmark ZAYN PLAY centred below, tagline
      "ONE APPS EVERY UNIVERSE", credit DESIGN BY / SAMIM MANDAL. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/splash_root"
@@ -31,21 +31,21 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-black"
-                android:letterSpacing="0.05"
+                android:letterSpacing="0.07"
                 android:text="ZAYN"
                 android:textColor="@color/splash_wm"
                 android:textSize="27sp"
-                android:textStyle="bold" />
+                android:textStyle="bold|italic" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-black"
-                android:letterSpacing="0.05"
+                android:letterSpacing="0.07"
                 android:text="PLAY"
                 android:textColor="@color/splash_play"
                 android:textSize="27sp"
-                android:textStyle="bold" />
+                android:textStyle="bold|italic" />
         </LinearLayout>
 
         <TextView
@@ -57,7 +57,7 @@
             android:textColor="@color/splash_tag"
             android:textSize="11sp" />
 
-        <!-- Loading dots (preview .splash-dots): 3 red dots, 9dp, 6dp gaps,
+        <!-- Loading dots: 3 monochrome dots, 9dp, 6dp gaps,
              opacities .45 / .75 / 1 — pulsed by SplashActivity as a
              scale + alpha wave (1 -> 1.6, dim floor -> full opacity,
              1.05s, ease-in-out, infinite, 0/.16/.32s stagger).
