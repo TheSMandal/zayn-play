@@ -151,6 +151,11 @@ class ZaynPlayer(
     @Volatile private var lastSource = ""
     @Volatile private var lastAudio: String? = null
     @Volatile private var lastVolume = 1f
+    // (v2.1.29 seek-error) Captured in onPlayerError before the engine
+    // recovery hook runs: was the user actually playing (vs paused)?
+    // Same-source recovery must resume only if they were.
+    @Volatile private var lastPlayWhenReady = false
+    @Volatile private var lastErrorClass: PlaybackErrorClass? = null
     @Volatile private var muted = false
     @Volatile private var preMuteVolume = 1f
     // (v1.0.22 C ITEM 7) Live video size (from onVideoSizeChanged) + the
@@ -643,6 +648,8 @@ class ZaynPlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            lastPlayWhenReady = player?.playWhenReady ?: lastPlaying
+            lastErrorClass = classifyPlaybackError(error)
             // (v1.0.13 P2-B) Log the failure in full: message + cause chain +
             // failing URI, token-redacted — the V1.0.12 log recorded only the
             // errorCodeName (INVESTIGATION-4 §3.5).
@@ -672,6 +679,7 @@ class ZaynPlayer(
                 JSONObject()
                     .put("code", "playback_error")
                     .put("message", "Video could not be played")
+                    .put("errorClass", lastErrorClass?.name ?: "OTHER")
                     .put("retryable", true),
             )
             pushState()
@@ -1138,6 +1146,10 @@ class ZaynPlayer(
             // is attached via setVideoTextureView in ensurePlayer.
             val p = player ?: return@post
             currentLink = link
+            lastErrorClass = null
+            // A seek queued during the previous play's recovery must
+            // never land on this (possibly different-server) media.
+            pendingSeekSec = null
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
@@ -1679,7 +1691,9 @@ class ZaynPlayer(
         // resume on a player with no loaded media is a silent no-op that
         // returns a stale cached snapshot — refuse it with an error
         // snapshot instead of the silent ok.
-        if ((action == "seek" || action == "resume") && !hasActiveMedia()) {
+        if ((action == "seek" || action == "resume") && !hasActiveMedia() &&
+            currentLink == null
+        ) {
             EngineLogger.log("player", "control $action rejected — no active media (playback_error)")
             return errorStateSnapshot()
         }
@@ -1701,7 +1715,9 @@ class ZaynPlayer(
             val p = player
             // (v1.0.13 P6-C) The media can die between control() and this
             // posted run — re-check before issuing seek/resume.
-            if ((action == "seek" || action == "resume") && !hasActiveMedia()) {
+            if ((action == "seek" || action == "resume") && !hasActiveMedia() &&
+                currentLink == null
+            ) {
                 EngineLogger.log("player", "control $action rejected — no active media (playback_error)")
                 return@post
             }
@@ -1780,7 +1796,9 @@ class ZaynPlayer(
 
     /** (v1.0.13 P6-C) The state snapshot with a playback_error marker, so a
      * refused control is distinguishable from a stale ok snapshot. */
-    private fun errorStateSnapshot(): JSONObject = stateSnapshot().put("error", "playback_error")
+    private fun errorStateSnapshot(): JSONObject = stateSnapshot()
+        .put("error", "playback_error")
+        .put("errorClass", lastErrorClass?.name ?: "OTHER")
 
     private fun pushState() {
         lastPushStateMs = System.currentTimeMillis()
@@ -1809,13 +1827,20 @@ class ZaynPlayer(
                 p?.volume = 1f
             }
             pendingSeekSec?.let { sec ->
-                pendingSeekSec = null
                 volumeOnly = false
                 // (v1.0.13 P6-C) Drop a coalesced seek when the media died
-                // after control() queued it.
-                if (!hasActiveMedia()) {
+                // after control() queued it. (v2.1.29 seek-error) While
+                // a source is still loaded (same-source recovery
+                // pending), KEEP the seek queued: recoverCurrent
+                // applies it instead of the error position, and no
+                // error overlay is manufactured for seeking.
+                if (!hasActiveMedia() && currentLink != null) {
+                    EngineLogger.log("player", "control seek queued during recovery")
+                } else if (!hasActiveMedia()) {
+                    pendingSeekSec = null
                     EngineLogger.log("player", "control seek rejected — no active media (playback_error)")
                 } else {
+                    pendingSeekSec = null
                     val target = (sec * 1000).toLong()
                     val dur = p?.duration ?: 0L
                     p?.seekTo(target.coerceIn(0, if (dur > 0) dur else target))
@@ -1848,6 +1873,53 @@ class ZaynPlayer(
     /** Current link (for resume / next-episode), or null. */
     fun currentLink(): PlayLink? = currentLink
 
+    /** (v2.1.29 seek-error) playWhenReady captured at the last error. */
+    fun playWhenReadyAtError(): Boolean = lastPlayWhenReady
+
+    /** (v2.1.29 seek-error) Class of the last error, for the UI reason. */
+    fun lastErrorClassName(): String? = lastErrorClass?.name
+
+    /**
+     * (v2.1.29 seek-error) Same-source recovery after a transient
+     * mid-playback failure (e.g. a segment fetch failing right after
+     * a seek into an unbuffered position): ExoPlayer is IDLE after
+     * onPlayerError, so re-prepare the SAME media source and seek
+     * back to where the user was. This keeps the chosen server and
+     * resolution; the engine only moves to the next server when
+     * bounded same-source retries are exhausted. Returns false when
+     * there is nothing loaded to recover.
+     */
+    fun recoverCurrent(positionMs: Long, playWhenReady: Boolean): Boolean {
+        if (player == null || currentLink == null) return false
+        mainHandler.post {
+            val p = player ?: return@post
+            if (currentLink == null) return@post
+            // A seek the user made while recovery was pending wins
+            // over the error position.
+            val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong() }
+            pendingSeekSec = null
+            val targetMs = queuedSeekMs ?: positionMs
+            try {
+                EngineLogger.log(
+                    "player",
+                    "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady",
+                )
+                p.prepare()
+                if (targetMs > 0) p.seekTo(targetMs)
+                if (playWhenReady) p.play() else p.pause()
+                lastPosMs = targetMs.coerceAtLeast(0)
+                lastPlaying = playWhenReady
+                pushState()
+            } catch (e: Exception) {
+                EngineLogger.log(
+                    "player",
+                    "same-source recovery failed ${e.javaClass.simpleName}: ${e.message}",
+                )
+            }
+        }
+        return true
+    }
+
     fun pauseForBackground() {
         mainHandler.post { player?.pause() }
     }
@@ -1866,6 +1938,11 @@ class ZaynPlayer(
                 player?.stop()
                 player?.clearMediaItems()
             } catch (e: Exception) { }
+            // (v2.1.29 seek-error) Nothing is loaded any more: a
+            // pending same-source recovery or queued seek must not
+            // resurrect playback after the user left the player.
+            currentLink = null
+            pendingSeekSec = null
             // (repo-fix-2 stale frame) The TextureView still holds this
             // title's last frame after stop(): hide it at once and arm
             // the gate, so no later stage-open can re-expose it before
