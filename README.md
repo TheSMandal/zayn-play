@@ -28,6 +28,9 @@
 
 ## What's new in v2.1.39
 
+- **New Repositories section** — repositories list with totals, provider/ON counts, "+" and Add Repository, per-repository Edit and Delete; inside a repository: All providers ON/OFF, provider search, category list with counts including NSFW, and clean provider rows with ON/OFF switches.
+
+- **NSFW category in repositories** — the category list inside every repository now includes NSFW, and providers of that type are counted and filtered under it correctly.
 - **All providers ON / OFF per repository** — every repository page now has All providers ON and All providers OFF buttons at the top, above the category list, so a whole repository can be switched in one tap. The category list still filters what is shown.
 - **Providers stay ON** — turning a provider ON no longer flips back OFF by itself while it downloads; every list refresh now respects the switch you just tapped.
 - **Instant repository add** — adding a repository by link now completes immediately; its name, icon and provider list fill in right behind it instead of making you wait for the download.
