@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.33-E8261C.svg" alt="Version 2.1.33" />
+  <img src="https://img.shields.io/badge/version-2.1.34-E8261C.svg" alt="Version 2.1.34" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.34
+
+- **Real titles everywhere** — cards no longer sit on "Untitled": when a provider leaves a title blank, the app now reads the real name from the provider's own data instantly, and background healing covers the rest on Home, Browse, Search, Library, History and details.
+- **Full details page** — rating, year, movie runtime, content rating, status (Ongoing/Completed/Coming Soon), genres, cast, synopsis, backdrop and next-episode date are shown whenever the provider supplies them; anything absent stays hidden, never faked.
+- **Episode runtimes** — each episode shows its runtime (and air date and rating when supplied) beside the episode name.
+- **Faster details** — details paint instantly from the card, refresh without losing your season, and recommendation posters warm up in the background.
+- **Tap to explore** — on the details page, tap a genre, a cast member, the year, an alternate title, the Movie/Series badge or the provider name to open matching content from the same provider.
 
 ## What's new in v2.1.33
 
@@ -103,10 +111,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.33`).
-3. Download the APK file (for example `ZaynPlay-2.1.33-universal.apk`).
+2. Open the latest release (for example `v2.1.34`).
+3. Download the APK file (for example `ZaynPlay-2.1.34-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.33` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.34` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
