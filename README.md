@@ -29,6 +29,7 @@
 ## What's new in v2.1.31
 
 - **Truly full-screen** — content now runs edge to edge behind the floating navigation bar, with no white or black bar below it in Light or Dark mode.
+- **Profile photo syncs again** — your profile photo is saved with your account and comes back after reinstall + login, on Home and in Settings.
 
 ## What's new in v2.1.30
 
