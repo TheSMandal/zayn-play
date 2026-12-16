@@ -137,38 +137,46 @@ private data class HeroPalette(
     // black/white in light).
     val cta: Color,
     val onCta: Color,
+    val dark: Boolean,
 )
 
 private val HeroRed = Color(0xFF262626) // (v2.1.30 B&W) legacy name, grey now
 
 private fun heroPalette(dark: Boolean): HeroPalette =
+    // (Gradient look) Preview tokens; flat fields are mid stops,
+    // painted surfaces use the AccountPalette gradient brushes.
     if (dark) {
         HeroPalette(
-            pageBg = Color(0xFF000000),
-            field = Color(0xFF161618),
-            fieldBd = Color.White.copy(alpha = 0.16f),
-            text = Color(0xFFFFFFFF),
-            muted = Color(0xFFD9D9DE),
-            redText = Color(0xFFFFFFFF),
+            pageBg = Color(0xFF060607),
+            field = Color(0xFF151518),
+            fieldBd = Color.White.copy(alpha = 0.13f),
+            text = Color(0xFFF5F5F7),
+            muted = Color(0xFFA7A7AE),
+            redText = Color(0xFFF5F5F7),
             accent = Color(0xFFFFFFFF),
-            ok = Color(0xFFFFFFFF),
-            cta = Color(0xFFFFFFFF),
-            onCta = Color(0xFF000000),
+            ok = Color(0xFFF5F5F7),
+            cta = Color(0xFFDEDEE4),
+            onCta = Color(0xFF0A0A0B),
+            dark = true,
         )
     } else {
         HeroPalette(
-            pageBg = Color(0xFFFFFFFF),
-            field = Color(0xFFF2F2F4),
-            fieldBd = Color(0xFFD9D9D9),
-            text = Color(0xFF0A0A0B),
-            muted = Color(0xFF3D3D44),
-            redText = Color(0xFF000000),
-            accent = Color(0xFF000000),
-            ok = Color(0xFF000000),
-            cta = Color(0xFF000000),
+            pageBg = Color(0xFFECECF0),
+            field = Color(0xFFE7E7EC),
+            fieldBd = Color(0xFF101013).copy(alpha = 0.12f),
+            text = Color(0xFF101013),
+            muted = Color(0xFF5C5C64),
+            redText = Color(0xFF101013),
+            accent = Color(0xFF101013),
+            ok = Color(0xFF101013),
+            cta = Color(0xFF141417),
             onCta = Color(0xFFFFFFFF),
+            dark = false,
         )
     }
+
+private fun HeroPalette.accountPal(): AccountPalette =
+    if (dark) AccountDarkPalette else AccountLightPalette
 
 /** Gallery `.v-hero .poster`: gradient, 36/24/28 padding, centred.
  * (v2.1.22) The POSTER GRADIENT is re-skinned in dark mode to the
@@ -185,15 +193,8 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
             .fillMaxWidth()
             .drawBehind {
                 if (dark) {
-                    // Linear ember base first.
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0.0f to Color(0xFF000000),
-                            1.0f to Color(0xFF000000),
-                            start = Offset.Zero,
-                            end = Offset(0f, size.height),
-                        ),
-                    )
+                    // (Gradient look) Bg gradient base.
+                    drawRect(brush = pal.accountPal().gradientBgBrush())
                     // Radial amber glow, 38% at 70%/15% (240x180).
                     val amberC = Offset(size.width * 0.70f, size.height * 0.15f)
                     val amberR = maxOf(120.dp.toPx(), 90.dp.toPx())
@@ -219,44 +220,32 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                         size = Size(260.dp.toPx(), 220.dp.toPx()),
                     )
                 } else {
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0.0f to Color(0xFF262626),
-                            0.5f to Color(0xFF000000),
-                            1.0f to Color(0xFF000000),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height),
-                        ),
-                    )
+                    drawRect(brush = pal.accountPal().gradientBgBrush())
                 }
             }
             .padding(top = 36.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Image(
-                painter = painterResource(R.drawable.ic_logo_mark),
-                contentDescription = "Zayn Play logo",
-                // Enlarged 96dp -> 112dp with header/splash logo
-                // (owner 2026-12-16: logo looked too small);
-                // circular with ring like the Home header logo
-                // (owner 2026-12-16). Hero is always dark, so
-                // the ring is white at low alpha in both modes.
-                modifier = Modifier.size(112.dp).clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-            )
+            // (Gradient look) Round logo: white gradient in Dark,
+            // black gradient in Light (preview .logo).
+            AccountGradientLogo(pal.accountPal(), 112.dp)
             // (v2.1.33) No separate "Zayn Play" text: the wordmark
             // tile above already carries the name.
             Spacer(Modifier.height(14.dp))
             Text(
                 "ONE APPS EVERY UNIVERSE",
-                color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                letterSpacing = 3.sp,
+                style = pal.accountPal().gradientHeadingStyle(
+                    11.sp, FontWeight.Bold, letterSpacing = 3.sp,
+                ),
             )
             Spacer(Modifier.height(14.dp))
             // (v2.1.24) Brand tagline stays English by design; only the
             // subtitle sentence follows the selected language.
-            Text(if (bn) "যা ভালোবাসো, সব দেখো" else "Watch everything you love", color = Color.White, fontSize = 14.sp)
+            Text(
+                if (bn) "যা ভালোবাসো, সব দেখো" else "Watch everything you love",
+                style = pal.accountPal().gradientMutedStyle(14.sp),
+            )
         }
     }
 }
@@ -276,7 +265,7 @@ private fun HeroPad(content: @Composable () -> Unit) {
 private fun HeroTitle(text: String, pal: HeroPalette) {
     Text(
         text,
-        color = pal.text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+        style = pal.accountPal().gradientHeadingStyle(18.sp, FontWeight.Bold),
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
     )
@@ -292,13 +281,18 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
             .fillMaxWidth()
             .padding(top = 16.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) pal.cta else pal.cta.copy(alpha = 0.65f))
+            .background(
+                if (enabled) pal.accountPal().gradientSelectedBrush()
+                else pal.accountPal().gradientTrackBrush(),
+                RoundedCornerShape(16.dp),
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = pal.onCta, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+            text, color = if (enabled) pal.onCta else pal.muted,
+            fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -312,7 +306,7 @@ private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit)
             .fillMaxWidth()
             .padding(top = 16.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.Transparent)
+            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(12.dp))
             .border(1.dp, pal.fieldBd, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 13.dp),
@@ -344,7 +338,7 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.field, RoundedCornerShape(14.dp))
+            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(14.dp))
             .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
             .padding(horizontal = 15.dp, vertical = 13.dp),
         decorationBox = { innerTextField ->
@@ -427,8 +421,12 @@ private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Bo
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) pal.cta else Color.Transparent)
-            .border(1.dp, if (selected) pal.cta else pal.fieldBd, RoundedCornerShape(10.dp))
+            .background(
+                if (selected) pal.accountPal().gradientSelectedBrush()
+                else pal.accountPal().gradientChipBrush(),
+                RoundedCornerShape(10.dp),
+            )
+            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -462,7 +460,10 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(56.dp).dashedCircleBorder(pal.fieldBd),
+            modifier = Modifier.size(56.dp)
+                .clip(CircleShape)
+                .background(pal.accountPal().gradientChipBrush(), CircleShape)
+                .dashedCircleBorder(pal.fieldBd),
             contentAlignment = Alignment.Center,
         ) {
             Text(if (hasPhoto) "✓" else "+", color = pal.muted, fontSize = 26.sp)
@@ -480,7 +481,9 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
                         if (bn) "ঐচ্ছিক" else "Optional",
                         color = pal.ok, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .border(1.dp, pal.ok, RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(20.dp))
+                            .border(1.dp, pal.fieldBd, RoundedCornerShape(20.dp))
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
@@ -524,7 +527,7 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(pal.field, RoundedCornerShape(10.dp))
+                                .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(10.dp))
                                 .border(1.dp, pal.fieldBd, RoundedCornerShape(10.dp))
                                 .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center,
@@ -565,7 +568,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF000000) else hero.pageBg)
+            .background(hero.accountPal().gradientBgBrush())
             .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
@@ -574,7 +577,6 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
         // and scrolls from the top. Login/Signup stay top-aligned.
         contentAlignment = if (state.mode == "welcome") Alignment.Center else Alignment.TopCenter,
     ) {
-        if (dark) SmokyMeshBackground(remember { smokyDarkTokens() })
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -740,12 +742,11 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (dark) Color(0xFF000000) else hero.pageBg)
+            .background(hero.accountPal().gradientBgBrush())
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        if (dark) SmokyMeshBackground(remember { smokyDarkTokens() })
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
