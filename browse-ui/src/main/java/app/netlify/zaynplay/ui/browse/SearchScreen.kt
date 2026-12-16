@@ -460,9 +460,10 @@ private fun SearchFilterPanel(
                 SearchFilterGroup(
                     pal, "Genre",
                     listOf(
-                        "All", "Action", "Adventure", "Animation", "Comedy", "Crime",
-                        "Drama", "Family", "Fantasy", "Horror", "International",
-                        "Mystery", "Romance", "Sci-Fi", "Thriller",
+                        "All", "Action", "Adventure", "Animation", "Biography", "Comedy",
+                        "Crime", "Documentary", "Drama", "Family", "Fantasy", "History",
+                        "Horror", "International", "Music", "Mystery", "Romance", "Sci-Fi",
+                        "Sport", "Suspense", "Thriller", "War", "Western",
                     ),
                     selected = draft.genre.ifBlank { "All" },
                 ) { draft = draft.copy(genre = if (it == "All") "" else it) }
