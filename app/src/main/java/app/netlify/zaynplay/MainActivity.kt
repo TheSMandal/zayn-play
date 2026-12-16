@@ -3047,6 +3047,16 @@ class MainActivity : AppCompatActivity() {
                     val idx = nav.kind.toIntOrNull() ?: -1
                     showBrowseView(BrowseDestination.List(nav.kind, key, idx))
                 }
+                // (v2.1.35) Home Filter results: List screen scoped
+                // to the selected provider; the encoded filter rides
+                // in sectionName (process-death safe).
+                is HomeNav.Filter -> showBrowseView(
+                    BrowseDestination.List(
+                        kind = "filter",
+                        providerKey = nav.providerKey,
+                        sectionName = nav.filter.encode(),
+                    ),
+                )
                 is HomeNav.Go -> when (nav.route) {
                     "home" -> showHome()
                     "search" -> showBrowseView(BrowseDestination.Search)
