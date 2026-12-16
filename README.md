@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.40
 
+- **Update and Test all repos** — the Providers page now has an Update button that manually refreshes every repository and downloads newer plugins right away (even while automatic updates stay on), and a Test all repos button that tests every provider and shows the results.
 - **General Settings cleaned up** — the "Open downloads" row is removed from General Settings. General now opens with Secure DNS, then Battery settings, Clear watch history and Reset settings, then the full Home & posters section, then Downloads, with Cache as the very last section. Download quality and Wi-Fi only downloads stay in General, and the Downloads page itself stays on the bottom navbar.
 
 ## What's new in v2.1.39
