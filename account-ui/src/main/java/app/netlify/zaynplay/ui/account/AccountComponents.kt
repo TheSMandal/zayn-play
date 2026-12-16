@@ -120,64 +120,70 @@ val AccountDarkPalette = AccountPalette(
 // black text, heading text #fff->#d9d9de->#8f8f98. Light is the
 // preview inverse. Flat palette fields above are the mid stops, for
 // the few M3 slots that only accept a Color (slider, text fields).
-fun AccountPalette.gradientBgBrush(): Brush = Brush.linearGradient(
+// (v2.1.41 smooth) Gradient brushes are size-independent: cache by
+// palette+kind instead of allocating on every recomposition.
+private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
+private fun AccountPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
+    gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
+
+fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
     0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
     1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun AccountPalette.gradientCardBrush(): Brush = Brush.linearGradient(
+fun AccountPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
     0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
     1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun AccountPalette.gradientChipBrush(): Brush = Brush.linearGradient(
+fun AccountPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
         if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
         if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
     ),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun AccountPalette.gradientSelectedBrush(): Brush = Brush.linearGradient(
+fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
     0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
     1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun AccountPalette.gradientTrackBrush(): Brush = Brush.linearGradient(
+fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
         if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
         if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
     ),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
 /** Conic profile-picture ring (preview .ava). */
-fun AccountPalette.gradientRingBrush(): Brush = Brush.sweepGradient(
+fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush") { Brush.sweepGradient(
     if (dark) {
         listOf(Color(0xFFFFFFFF), Color(0xFF8A8A93), Color(0xFF2C2C31), Color(0xFFD9D9DE), Color(0xFFFFFFFF))
     } else {
         listOf(Color(0xFF101013), Color(0xFF8A8A93), Color(0xFFE3E3E8), Color(0xFF3A3A41), Color(0xFF101013))
     },
-)
+) }
 
-fun AccountPalette.gradientHeadingBrush(): Brush = Brush.verticalGradient(
+fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
     0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
     0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
     1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
-)
+) }
 
-fun AccountPalette.gradientMutedBrush(): Brush = Brush.verticalGradient(
+fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
     listOf(
         if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
         if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
     ),
-)
+) }
 
 fun AccountPalette.gradientHeadingStyle(
     fontSize: TextUnit, fontWeight: FontWeight,
