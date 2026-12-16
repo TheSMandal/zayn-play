@@ -1290,6 +1290,71 @@ class BrowseViewModel(
     fun goSettings() = onNavigate(BrowseNav.Go("settings"))
     fun goDownloads() = onNavigate(BrowseNav.Go("downloads"))
 
+    /**
+     * (v2.1.44 profile isolation) Profile switched: Browse had NO
+     * switch handling (Home did), so the previous profile's
+     * in-memory title pool, feeds, details/filter caches, search
+     * results, provider list, library and progress all survived
+     * in this ViewModel — global search merged the local pool
+     * from BOTH profiles and the filter scan walked the stale
+     * provider list (owner: two profiles, different repos, search
+     * searched both). Clear everything profile-scoped, cancel
+     * in-flight profile work, bump every token so a late reply
+     * from the old profile can never paint, then reload from the
+     * new profile's live state. Downloads are device-level and
+     * deliberately untouched.
+     */
+    fun onProfileSwitched() {
+        searchDebounceJob?.cancel()
+        psearchDebounceJob?.cancel()
+        searchJob?.cancel()
+        psearchJob?.cancel()
+        searchFilterJob?.cancel()
+        detailsJob?.cancel()
+        listJob?.cancel()
+        feedJob?.cancel()
+        providerJob?.cancel()
+        libraryJob?.cancel()
+        searchToken.incrementAndGet()
+        psearchToken.incrementAndGet()
+        searchFilterToken.incrementAndGet()
+        listToken.incrementAndGet()
+        synchronized(titles) { titles.clear() }
+        feedMem.clear()
+        detailsCache.clear()
+        detailsCacheAt.clear()
+        filterMetaCache.clear()
+        filterListCache.clear()
+        globalFilterCache.clear()
+        progressRows = emptyList()
+        progressLoaded = false
+        savedProviderKey = null
+        planToggleInFlight.clear()
+        _uiState.update {
+            it.copy(
+                providers = emptyList(),
+                selectedKey = null,
+                providersLoading = true,
+                backStack = listOf(BrowseDestination.Search),
+                search = SearchUiState(),
+                psearch = SearchUiState(),
+                details = null,
+                detailsLoading = false,
+                list = null,
+                library = LibraryUiState(),
+                cwMenu = null,
+                searchHistory = emptyList(),
+                episodeDownloads = emptyMap(),
+                seasonDownload = null,
+                movieDownloadSheet = null,
+            )
+        }
+        loadProvidersLocal()
+        loadProviders()
+        loadLibrary()
+        refreshSearchHistory()
+    }
+
     // ---- search (global + provider; 300 ms dual debounce, token guards) ----
 
     fun onSearchQueryChanged(query: String, providerScope: Boolean) {
@@ -2488,7 +2553,7 @@ class BrowseViewModel(
 
     /** Details Play: plays exactly the labelled episode (Bug 12) and
      * passes the full episode list + index through the seam. */
-    fun playDetails() {
+    fun playDetails(forceExternal: Boolean = false, fromBeginning: Boolean = false) {
         // Foreground priority: enrichment parks while links load.
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
@@ -2499,12 +2564,21 @@ class BrowseViewModel(
             val epKey = ep.progressKey()
             onNavigate(
                 BrowseNav.Play(
-                    item, resumeSecFor(item, epKey), ep.data.ifBlank { null }, epKey,
+                    item,
+                    if (fromBeginning) 0 else resumeSecFor(item, epKey),
+                    ep.data.ifBlank { null }, epKey,
                     episodes = details.episodes, episodeIndex = index,
+                    forceExternal = forceExternal,
                 ),
             )
         } else {
-            onNavigate(BrowseNav.Play(item, resumeSecFor(item, "")))
+            onNavigate(
+                BrowseNav.Play(
+                    item,
+                    if (fromBeginning) 0 else resumeSecFor(item, ""),
+                    forceExternal = forceExternal,
+                ),
+            )
         }
     }
 
@@ -2929,17 +3003,141 @@ class BrowseViewModel(
         }
     }
 
-    fun playEpisode(ep: EpisodeRow) {
+    fun playEpisode(
+        ep: EpisodeRow,
+        forceExternal: Boolean = false,
+        fromBeginning: Boolean = false,
+    ) {
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
         val epKey = ep.progressKey()
         onNavigate(
             BrowseNav.Play(
-                details.item, resumeSecFor(details.item, epKey), ep.data.ifBlank { null }, epKey,
+                details.item,
+                if (fromBeginning) 0 else resumeSecFor(details.item, epKey),
+                ep.data.ifBlank { null }, epKey,
                 episodes = details.episodes,
                 episodeIndex = details.episodes.indexOf(ep),
+                forceExternal = forceExternal,
             ),
         )
+    }
+
+    /** (v2.1.44) Episodes of one season option ("2" / "other"),
+     * in list order — the season long-press menu's target set. */
+    fun episodesForSeasonOpt(details: DetailsData, opt: String): List<EpisodeRow> =
+        when (opt) {
+            "all" -> details.episodes
+            "other" -> details.episodes.filter { it.season == null }
+            else -> details.episodes.filter { it.season == opt.toIntOrNull() }
+        }
+
+    /** (v2.1.44) Download a named season from its long-press
+     * menu: select it first (downloadSeason reads seasonSel),
+     * then run the existing whole-season queue. */
+    fun downloadSeasonOpt(opt: String) {
+        setDetailsSeason(opt)
+        downloadSeason()
+    }
+
+    /** (v2.1.44) Mark ONE episode watched: a completed progress
+     * row under its exact S<s>E<n> key. Duration comes from the
+     * existing progress row, else the provider's real episode
+     * runtime — never invented; with neither, say so honestly
+     * instead of writing a fake duration. */
+    fun markEpisodeWatched(ep: EpisodeRow) {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        val epKey = ep.progressKey()
+        if (epKey.isBlank()) {
+            showToast("Could not mark as watched")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadProgressRows()
+                val dur = progressRows.firstOrNull {
+                    it.str("ep", "") == epKey &&
+                        (it.str("url", "").isBlank() || item.url.isBlank() ||
+                            it.str("url", "") == item.url) &&
+                        (it.str("providerName", "").isBlank() ||
+                            it.str("providerName", "") == item.providerName)
+                }?.optInt("durSec", 0)?.takeIf { it > 0 }
+                    ?: ep.runTimeMin?.takeIf { it > 0 }?.times(60)
+                if (dur == null) {
+                    showToast(
+                        if (isBengali()) "এই এপিসোডের সময় জানা নেই — দেখা হয়েছে বলা যাচ্ছে না"
+                        else "Episode length unknown — cannot mark watched",
+                    )
+                    return@launch
+                }
+                callData(
+                    "progressSet",
+                    JSONObject().put("title", item.title).put("posSec", dur).put("durSec", dur)
+                        .put("url", item.url).put("providerName", item.providerName)
+                        .put("ep", epKey),
+                )
+                progressLoaded = false
+                loadProgressRows()
+                showToast(BrowseStrings.markedWatched(isBengali()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("Could not mark as watched")
+            }
+        }
+    }
+
+    /** (v2.1.44) Mark every episode of a season watched, same
+     * real-duration rule per episode; episodes with no known
+     * length are skipped and counted in the toast, never faked. */
+    fun markSeasonWatched(opt: String) {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        val episodes = episodesForSeasonOpt(details, opt)
+        if (episodes.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadProgressRows()
+                var marked = 0
+                var skipped = 0
+                for (ep in episodes) {
+                    val epKey = ep.progressKey()
+                    if (epKey.isBlank()) { skipped++; continue }
+                    val dur = progressRows.firstOrNull {
+                        it.str("ep", "") == epKey &&
+                            (it.str("url", "").isBlank() || item.url.isBlank() ||
+                                it.str("url", "") == item.url) &&
+                            (it.str("providerName", "").isBlank() ||
+                                it.str("providerName", "") == item.providerName)
+                    }?.optInt("durSec", 0)?.takeIf { it > 0 }
+                        ?: ep.runTimeMin?.takeIf { it > 0 }?.times(60)
+                    if (dur == null) { skipped++; continue }
+                    callData(
+                        "progressSet",
+                        JSONObject().put("title", item.title).put("posSec", dur).put("durSec", dur)
+                            .put("url", item.url).put("providerName", item.providerName)
+                            .put("ep", epKey),
+                    )
+                    marked++
+                }
+                progressLoaded = false
+                loadProgressRows()
+                showToast(
+                    if (isBengali()) {
+                        "$marked এপিসোড দেখা হয়েছে" +
+                            if (skipped > 0) " • $skipped বাদ (সময় জানা নেই)" else ""
+                    } else {
+                        "$marked episodes marked watched" +
+                            if (skipped > 0) " • $skipped skipped (length unknown)" else ""
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("Could not mark as watched")
+            }
+        }
     }
 
     fun playItem(item: HomeItem) {
