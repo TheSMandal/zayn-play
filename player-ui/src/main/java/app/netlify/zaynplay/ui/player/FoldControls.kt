@@ -57,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,7 +85,6 @@ import kotlin.math.roundToInt
  * PlayerBadge chips; NuvioTokens values are local constants.
  */
 private val TileShape = RoundedCornerShape(PlayerRadiusXl)
-private val TileColor = Color.White.copy(alpha = 0.08f)
 private val TileBorder = Color.White.copy(alpha = 0.06f)
 private val TileGap = 10.dp
 private val RowHeight = 60.dp
@@ -238,7 +236,7 @@ internal fun FoldControls(
                     Icon(
                         imageVector = if (playbackSnapshot.isPlaying) PlayerIcons.pause else PlayerIcons.play,
                         contentDescription = if (playbackSnapshot.isPlaying) PlayerStrings.PAUSE else PlayerStrings.PLAY,
-                        tint = Color.White,
+                        tint = Color.Black,
                         modifier = Modifier.size(PlayerIconXxl),
                     )
                 }
@@ -298,7 +296,7 @@ internal fun FoldControls(
 private fun Tile(
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    background: Brush = SolidColor(TileColor),
+    background: Brush = ZaynPlayerTokens.glassBrush(),
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
@@ -494,7 +492,7 @@ private fun LevelTile(
         modifier = modifier
             .fillMaxHeight()
             .clip(TileShape)
-            .background(TileColor)
+            .background(ZaynPlayerTokens.glassBrush())
             .border(PlayerBorderThin, TileBorder, TileShape)
             .drawBehind {
                 clipRect(top = size.height * (1f - fraction)) {
