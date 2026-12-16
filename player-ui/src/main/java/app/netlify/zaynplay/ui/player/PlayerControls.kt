@@ -106,6 +106,7 @@ internal fun PlayerControlsShell(
     foldLayout: Boolean = false,
     gestureController: PlayerGestureController? = null,
     onWake: () -> Unit = {},
+    activeActionId: String? = null,
 ) {
     if (foldLayout) {
         FoldControls(
@@ -140,6 +141,7 @@ internal fun PlayerControlsShell(
             onOpenInExternalPlayer = onOpenInExternalPlayer,
             onStreamInfoClick = onStreamInfoClick,
             gestureController = gestureController,
+            activeActionId = activeActionId,
             dimmed = !showPlaybackControls,
             onWake = onWake,
             horizontalSafePadding = horizontalSafePadding,
@@ -281,6 +283,7 @@ internal fun PlayerControlsShell(
                         onStreamInfoClick = onStreamInfoClick,
                         onSubmitIntroClick = null,
                         onInteraction = onInteraction,
+                        activeActionId = activeActionId,
                     )
                 }
             }
@@ -299,11 +302,11 @@ private fun CenterControls(
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(metrics.centerGap),
+        horizontalArrangement = Arrangement.spacedBy(maxOf(metrics.centerGap, 72.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SideControlButton(
-            icon = Icons.Outlined.Replay10,
+            icon = PlayerIcons.rew10,
             contentDescription = PlayerStrings.SEEK_BACK_10,
             metrics = metrics,
             onClick = onSeekBack,
@@ -315,7 +318,7 @@ private fun CenterControls(
             onClick = onTogglePlayback,
         )
         SideControlButton(
-            icon = Icons.Outlined.Forward10,
+            icon = PlayerIcons.fwd10,
             contentDescription = PlayerStrings.SEEK_FORWARD_10,
             metrics = metrics,
             onClick = onSeekForward,
@@ -337,15 +340,15 @@ private fun SideControlButton(
             .clip(CircleShape)
             .background(ZaynPlayerTokens.glassBrush(), CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .clickable(onClick = onClick)
-            .padding(metrics.sideButtonPadding),
+            .size(maxOf(58.dp, metrics.playIconSize + 24.dp))
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(metrics.playIconSize),
+            modifier = Modifier.size(maxOf(58.dp, metrics.playIconSize + 24.dp) * 0.55f),
         )
     }
 }
@@ -362,13 +365,13 @@ internal fun PlayPauseControlButton(
             .clip(CircleShape)
             .background(ZaynPlayerTokens.glassBrush(), CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .clickable(onClick = onClick)
-            .padding(metrics.playButtonPadding),
+            .size(maxOf(72.dp, metrics.playIconSize + 30.dp))
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (isBuffering) {
             PlayerLoadingIndicator(
-                modifier = Modifier.size(metrics.playIconSize),
+                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
             )
         } else {
             Icon(
@@ -379,7 +382,7 @@ internal fun PlayPauseControlButton(
                     PlayerStrings.PLAY
                 },
                 tint = Color.White,
-                modifier = Modifier.size(metrics.playIconSize),
+                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
             )
         }
     }
@@ -422,15 +425,15 @@ internal fun LockedPlayerOverlay(
                 modifier = Modifier
                     .size(78.dp)
                     .clip(CircleShape)
-                    .background(ZaynPlayerTokens.glassBrush(), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                    .background(Color.White, CircleShape)
+                    .border(1.dp, Color.White, CircleShape)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Lock,
+                    imageVector = PlayerIcons.unlock,
                     contentDescription = PlayerStrings.UNLOCK_CONTROLS,
-                    tint = Color.White,
+                    tint = Color.Black,
                     modifier = Modifier.size(34.dp),
                 )
             }
