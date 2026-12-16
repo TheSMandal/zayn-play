@@ -103,8 +103,8 @@ sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
     data class Play(val item: HomeItem, val resumeSec: Int) : HomeNav()
     data class PlayCw(val entry: CwEntry) : HomeNav()
-    /** (v2.1.23 Fix 13) Long-press on a Continue Watching card → the CW menu (MainActivity opens the CW list + shows it). */
-    data class CwMenu(val entry: CwEntry) : HomeNav()
+    // (v2.1.33) No CwMenu nav: Home long-press opens the popup ON
+    // Home (HomeUiState.lpItem) — it must never navigate away.
     /** kind: "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME). */
     data class SeeAll(val kind: String) : HomeNav()
     data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home" | "providers" | "updater" | "profile" (v2.1.29)
@@ -141,6 +141,13 @@ data class HomeUiState(
     val showPicker: Boolean = false,
     /** "url|providerName" keys currently in the library as plan-to-watch. */
     val planToWatchKeys: Set<String> = emptySet(),
+    /** "url|providerName" keys in the library under ANY status (long-press menu). */
+    val libraryKeys: Set<String> = emptySet(),
+    /** (v2.1.33) Home long-press popup, shown ON Home (never navigates
+     *  to another page): the item, plus its CW entry when long-pressed
+     *  from Continue Watching. Null item = popup hidden. */
+    val lpItem: HomeItem? = null,
+    val lpCw: CwEntry? = null,
     val resumeEnabled: Boolean = true,
     val rowTrend: Boolean = true,
     val rowCw: Boolean = true,
@@ -1481,13 +1488,16 @@ class HomeViewModel(
                 val data = callData("library", JSONObject())
                 val items = data.optJSONArray("items") ?: return@launch
                 val keys = mutableSetOf<String>()
+                val allKeys = mutableSetOf<String>()
                 for (i in 0 until items.length()) {
                     val o = items.optJSONObject(i) ?: continue
+                    val k = "${o.str("url", "")}|${o.str("providerName", "")}"
+                    allKeys.add(k)
                     if (o.str("status", "") == "plantowatch") {
-                        keys.add("${o.str("url", "")}|${o.str("providerName", "")}")
+                        keys.add(k)
                     }
                 }
-                _uiState.update { it.copy(planToWatchKeys = keys) }
+                _uiState.update { it.copy(planToWatchKeys = keys, libraryKeys = allKeys) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1542,13 +1552,177 @@ class HomeViewModel(
     fun isPlanToWatch(item: HomeItem): Boolean =
         "${item.url}|${item.providerName}" in _uiState.value.planToWatchKeys
 
+    // ---- (v2.1.33) Home long-press popup: opens ON Home, every
+    // option is a real action (same engine arms as the Browse menu).
+    // Previously CW long-press navigated to the full CW list page and
+    // content cards had no long-press at all (owner report). ----
+
+    fun showItemMenu(item: HomeItem) {
+        loadLibraryMembership()
+        // If this title is in Continue Watching, the popup gets the
+        // CW options too (Play / Start from beginning / Remove).
+        val cw = _uiState.value.cw.firstOrNull {
+            it.url == item.url && it.providerName == item.providerName
+        }
+        _uiState.update { it.copy(lpItem = item, lpCw = cw) }
+    }
+
+    fun showCwMenu(entry: CwEntry) {
+        loadLibraryMembership()
+        val item = HomeItem(
+            id = "cw-${entry.base}", title = entry.title,
+            type = if (entry.ep.isNotBlank()) "series" else "movie",
+            poster = entry.poster, year = "", rating = null, url = entry.url,
+            apiName = entry.providerName, providerName = entry.providerName, mainUrl = "",
+        )
+        _uiState.update { it.copy(lpItem = item, lpCw = entry) }
+    }
+
+    fun dismissItemMenu() {
+        _uiState.update { it.copy(lpItem = null, lpCw = null) }
+    }
+
+    fun lpInLibrary(item: HomeItem): Boolean =
+        "${item.url}|${item.providerName}" in _uiState.value.libraryKeys
+
+    /** Popup: Go to details. */
+    fun lpDetails(item: HomeItem) {
+        dismissItemMenu()
+        openDetails(item)
+    }
+
+    /** Popup: Play (CW entry resumes; plain item resumes via progress). */
+    fun lpPlay(item: HomeItem, cw: CwEntry?) {
+        dismissItemMenu()
+        if (cw != null) playCw(cw) else onNavigate(HomeNav.Play(item, resumeSecFor(item)))
+    }
+
+    /** Popup: Start from beginning — clears progress first, then plays at 0. */
+    fun lpPlayFromBeginning(item: HomeItem, cw: CwEntry) {
+        dismissItemMenu()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                clearProgressRows(cw.title, cw.url, cw.providerName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+            _uiState.update { s -> s.copy(cw = s.cw.filterNot { it.base == cw.base }) }
+            onNavigate(HomeNav.Play(item, 0))
+        }
+    }
+
+    /** Popup: Mark as watched — library completed + progress rows
+     *  completed (or cleared when no duration is known). */
+    fun lpMarkWatched(item: HomeItem) {
+        dismissItemMenu()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData(
+                    "librarySet",
+                    JSONObject().put("url", item.url).put("providerName", item.providerName)
+                        .put("status", "completed").put("title", item.title)
+                        .put("type", item.type).put("poster", item.poster).put("year", item.year),
+                )
+                val rows = progressRows.filter {
+                    it.str("url", "") == item.url && it.str("providerName", "") == item.providerName
+                }
+                for (row in rows) {
+                    val pos = row.optInt("posSec", 0)
+                    val dur = row.optInt("durSec", 0)
+                    if (pos <= 0) continue
+                    if (dur > 0) {
+                        callData(
+                            "progressSet",
+                            JSONObject().put("title", item.title).put("posSec", dur).put("durSec", dur)
+                                .put("url", item.url).put("providerName", item.providerName)
+                                .put("ep", row.str("ep", "")),
+                        )
+                    } else {
+                        callData(
+                            "clearProgress",
+                            JSONObject().put("title", item.title).put("url", item.url)
+                                .put("providerName", item.providerName).put("ep", row.str("ep", "")),
+                        )
+                    }
+                }
+                loadLibraryMembership()
+                loadProgress()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** Popup: Add to library / Remove from library (any status → remove). */
+    fun lpLibraryToggle(item: HomeItem) {
+        dismissItemMenu()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val inLib = lpInLibrary(item)
+                callData(
+                    "librarySet",
+                    JSONObject().put("url", item.url).put("providerName", item.providerName)
+                        .put("status", if (inLib) "remove" else "plantowatch")
+                        .put("title", item.title).put("type", item.type)
+                        .put("poster", item.poster).put("year", item.year),
+                )
+                loadLibraryMembership()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** Popup: Remove from Continue Watching — deletes every progress
+     *  row and drops the card from the Home rail immediately. */
+    fun lpRemoveCw(cw: CwEntry) {
+        dismissItemMenu()
+        if (cw.url.isBlank()) return
+        // Immediate UI removal; the engine clear follows on IO.
+        _uiState.update { s -> s.copy(cw = s.cw.filterNot { it.base == cw.base }) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                clearProgressRows(cw.title, cw.url, cw.providerName)
+                loadProgress()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                loadProgress()
+            }
+        }
+    }
+
+    /** Clear every progress row for url+provider (each ep + bare key). */
+    private suspend fun clearProgressRows(title: String, url: String, providerName: String) {
+        if (url.isBlank()) return
+        val rows = progressRows.filter {
+            it.str("url", "") == url && it.str("providerName", "") == providerName
+        }
+        for (row in rows) {
+            callData(
+                "clearProgress",
+                JSONObject().put("title", title).put("url", url)
+                    .put("providerName", providerName).put("ep", row.str("ep", "")),
+            )
+        }
+        callData(
+            "clearProgress",
+            JSONObject().put("title", title).put("url", url)
+                .put("providerName", providerName).put("ep", ""),
+        )
+        progressRows = progressRows.filterNot {
+            it.str("url", "") == url && it.str("providerName", "") == providerName
+        }
+    }
+
     // ---- navigation (out to MainActivity) ----
 
     fun openDetails(item: HomeItem) = onNavigate(HomeNav.Details(item))
     fun playHero(item: HomeItem) = onNavigate(HomeNav.Play(item, resumeSecFor(item)))
     fun playCw(entry: CwEntry) = onNavigate(HomeNav.PlayCw(entry))
-    /** (v2.1.23 Fix 13) Long-press on a Continue Watching card → the CW menu. */
-    fun showCwMenu(entry: CwEntry) = onNavigate(HomeNav.CwMenu(entry))
     fun openSearch() = onNavigate(HomeNav.Go("psearch"))
     fun openSettings() = onNavigate(HomeNav.Go("settings"))
     // (v2.1.29 Bug 34 seams) Labelled entry points go to their real
