@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * (v2.1.30) Shared blank-title enrichment queue for Home + Browse.
@@ -29,11 +30,22 @@ import java.util.concurrent.ConcurrentHashMap
  * This queue instead:
  *  - accepts ALL blank candidates (deduped by item id, enqueue order
  *    = priority, so hero/first rails heal first), no per-pass cap;
- *  - drains with bounded concurrency (8) in one worker job that is
- *    never cancelled by a new derive — new candidates just append;
- *  - retries a failed/blank fetch up to 3 rounds (5 s, then 15 s
+ *  - drains with bounded concurrency in one worker job that is
+ *    never cancelled by a new derive — new candidates just append.
+ *    The budget is GLOBAL (companion semaphore): Home + Browse each
+ *    own an enricher, and at 12 each their combined flood of full
+ *    provider load() calls starved foreground details/play on the
+ *    shared dispatcher (log: loadLinks never completed during the
+ *    flood). Total in-flight enrichment is now 4 across BOTH;
+ *  - parks before each attempt while foreground work (details open /
+ *    play) is noted via [noteForegroundActivity], so enrichment
+ *    never competes with what the user just tapped;
+ *  - retries a failed/blank fetch up to 3 rounds (10 s, then 30 s
  *    later) before resting it for [RETRY_WINDOW_MS], after which any
- *    later enqueue (derive, search, refresh) tries again;
+ *    later enqueue (derive, search, refresh) tries again. A shared
+ *    success/failure cooldown stops a re-presented blank copy (a
+ *    surface the heal did not paint, or the other ViewModel) from
+ *    immediately re-probing the same item;
  *  - never invents a title: [fetchTitle] returns the provider's real
  *    name or blank, and blank stays blank ("Untitled" is then honest).
  *
@@ -47,20 +59,76 @@ class TitleEnricher(
     private val onHealed: (HomeItem) -> Unit,
 ) {
     companion object {
-        // (v2.1.38) 6: at 4, a feed with 100+ blanks took minutes
-        // to heal (owner: "Untitled" returned on many contents);
-        // the per-attempt timeout below stops one hung provider
-        // load() from holding a worker for the engine's 120 s cap.
-        private const val CONCURRENCY = 12 // (v2.1.43 perf)
-        private const val ATTEMPT_TIMEOUT_MS = 20_000L // (v2.1.43 perf)
+        // (v2.1.43) TOTAL across both enrichers (Home + Browse),
+        // not per instance: 12+12 full load() probes flooded the
+        // shared dispatcher/per-host budget and foreground
+        // details/play never completed. 4 keeps healing moving
+        // (a blank-title feed still heals, just behind the user).
+        private const val CONCURRENCY = 4
+        /** The one shared budget both instances drain through. */
+        private val sharedSemaphore = Semaphore(CONCURRENCY)
+        private const val ATTEMPT_TIMEOUT_MS = 20_000L
         /** Drain in chunks so a newer screen's blanks (enqueued at
          * the front) are not stuck behind a previous provider's
          * whole feed. */
-        private const val DRAIN_CHUNK = 64 // (v2.1.43 perf)
+        private const val DRAIN_CHUNK = 24
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
         private const val MAX_PENDING = 2000
+
+        /** Shared (cross-ViewModel) cooldown: item id -> epoch ms
+         * until which enqueue must skip it. Set on success (a stale
+         * blank copy re-presented by a derive/other VM must not
+         * re-probe a title already healed into the store) and on
+         * failure (the other VM must not duplicate a probe this
+         * one is already retrying/resting). Bounded in enqueue. */
+        private val cooldownUntil = ConcurrentHashMap<String, Long>()
+
+        /** Foreground pause gate: enrichers park before each attempt
+         * while this is in the future. */
+        @Volatile
+        var foregroundBusyUntilMs: Long = 0L
+            private set
+        private val foregroundSeq = AtomicLong(0)
+        @Volatile
+        private var foregroundOwner: Long = 0L
+
+        /**
+         * Note foreground work the user is waiting on (details open,
+         * play): enrichment attempts park until [durationMs] passes
+         * or the owner clears it via [clearForegroundActivity].
+         * Returns an owner token so a stale clear (a cancelled
+         * details fetch finishing after a newer open) cannot lift a
+         * newer note's gate. Play paths note without clearing — the
+         * gate simply expires.
+         */
+        fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
+            val token = foregroundSeq.incrementAndGet()
+            foregroundOwner = token
+            val until = System.currentTimeMillis() + durationMs
+            if (until > foregroundBusyUntilMs) foregroundBusyUntilMs = until
+            return token
+        }
+
+        /** Lift the gate early (details settled) — owner token only. */
+        fun clearForegroundActivity(token: Long) {
+            if (token != 0L && foregroundOwner == token) {
+                foregroundBusyUntilMs = 0L
+            }
+        }
+
+        /** Keyed by every id form of the item (id, provider|url,
+         * api|url): Home and Browse copies of one card can carry
+         * different id forms, and the cooldown must still match. */
+        private fun cooldownKeys(item: HomeItem): List<String> =
+            listOf(item.id, "${item.providerName}|${item.url}", "${item.apiName}|${item.url}")
+                .filter { it.isNotBlank() }.distinct()
+
+        private fun noteCooldown(item: HomeItem, durationMs: Long) {
+            val until = System.currentTimeMillis() + durationMs
+            for (k in cooldownKeys(item)) cooldownUntil[k] = until
+        }
     }
 
     private val lock = Any()
@@ -92,6 +160,17 @@ class TitleEnricher(
                     .forEach { lastAttemptAt.remove(it.key); rounds.remove(it.key) }
             }
         }
+        // Bound the shared cooldown map the same way: expired
+        // entries carry no information; if still oversized (all
+        // cooling), drop the soonest to expire.
+        if (cooldownUntil.size > MAX_PENDING) {
+            cooldownUntil.entries.removeAll { it.value <= now }
+            if (cooldownUntil.size > MAX_PENDING) {
+                cooldownUntil.entries.sortedBy { it.value }
+                    .take(cooldownUntil.size - MAX_PENDING)
+                    .forEach { cooldownUntil.remove(it.key) }
+            }
+        }
         var added = false
         synchronized(lock) {
             // Newest derive = the screen the user is looking at:
@@ -107,6 +186,9 @@ class TitleEnricher(
                 if (pending.containsKey(item.id) || item.id in inFlight) continue
                 val last = lastAttemptAt[item.id]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
+                // Shared cooldown (success/failure, either VM,
+                // any id form of the same card).
+                if (cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }) continue
                 fresh.add(item)
                 added = true
             }
@@ -130,6 +212,9 @@ class TitleEnricher(
     fun clearAttempts() {
         lastAttemptAt.clear()
         rounds.clear()
+        // Explicit refresh also lifts the shared cooldown: the user
+        // asked for a retry now, not after the rest window.
+        cooldownUntil.clear()
     }
 
     private fun kick() {
@@ -163,12 +248,13 @@ class TitleEnricher(
                 inFlight.addAll(items.map { it.id })
                 items
             }
-            val sem = Semaphore(CONCURRENCY)
             try {
                 coroutineScope {
                     batch.map { item ->
                         async {
-                            sem.withPermit { attempt(item) }
+                            // Global budget: both enrichers together
+                            // never exceed CONCURRENCY in flight.
+                            sharedSemaphore.withPermit { attempt(item) }
                         }
                     }.forEach { it.await() }
                 }
@@ -184,6 +270,17 @@ class TitleEnricher(
     }
 
     private suspend fun attempt(item: HomeItem) {
+        // Foreground pause gate: park (holding the shared permit,
+        // so no other enrichment attempt starts either) while a
+        // details/play the user tapped is in flight. Attempts
+        // already fetching when the note landed run to their
+        // timeout — a provider load() cannot be safely recalled —
+        // but at total concurrency 4 they no longer flood it.
+        while (true) {
+            val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            delay(remaining.coerceIn(50L, 500L))
+        }
         lastAttemptAt[item.id] = System.currentTimeMillis()
         val title = try {
             withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchTitle(item) } ?: ""
@@ -195,6 +292,12 @@ class TitleEnricher(
         if (title.isNotBlank() && !title.trim().equals("Untitled", ignoreCase = true)) {
             rounds.remove(item.id)
             lastAttemptAt.remove(item.id)
+            // Success cooldown: a stale blank copy re-presented by a
+            // later derive (or the other VM, whose healed map may
+            // not have re-read the store yet) must not immediately
+            // re-probe this item. The heal is in the store; the
+            // next derive/store re-read paints it without network.
+            noteCooldown(item, RETRY_WINDOW_MS)
             try {
                 onHealed(item.copy(title = title))
             } catch (e: CancellationException) {
@@ -210,10 +313,23 @@ class TitleEnricher(
         val round = (rounds[item.id] ?: 0) + 1
         if (round >= MAX_ROUNDS) {
             rounds.remove(item.id)
+            // Failure rest, shared: the other VM does not start its
+            // own probe cycle for an item that just exhausted ours.
+            // (This instance's rest is lastAttemptAt, set above.)
+            noteCooldown(item, RETRY_WINDOW_MS)
             return
         }
         rounds[item.id] = round
-        val backoffMs = if (round == 1) 2_000L else 6_000L // (v2.1.43 perf)
+        // Longer backoff: a blank-title provider (e.g. Hotstar/
+        // Disney, titled=0/100) answers every probe with a full
+        // load(); 2 s/6 s retries just re-flooded it.
+        val backoffMs = if (round == 1) 10_000L else 30_000L
+        // While this instance backs off + retries, the other VM's
+        // enqueue of the same blank is a duplicate probe — cool it
+        // past the retry + one attempt timeout. The internal retry
+        // below re-queues directly (not via enqueue), so it is not
+        // blocked by its own cooldown.
+        noteCooldown(item, backoffMs + ATTEMPT_TIMEOUT_MS + 5_000L)
         scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             synchronized(lock) {
