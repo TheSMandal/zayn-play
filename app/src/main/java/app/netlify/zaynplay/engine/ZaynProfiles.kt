@@ -173,7 +173,19 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val bundle = profile.optJSONObject("bundle") ?: JSONObject()
         val settings = bundle.optJSONObject("settings") ?: JSONObject()
         for (k in PROFILE_SETTING_KEYS) {
-            if (!settings.has(k)) continue
+            if (!settings.has(k)) {
+                // (profile isolation fix) A bundle missing a key
+                // (new/imported profile) must not inherit the
+                // outgoing profile's value.
+                when (k) {
+                    "providerOrder", "searchHistory", "media" ->
+                        store.setSetting(k, JSONArray())
+                    "providerOrderAt" -> store.setSetting(k, 0L)
+                    "profileName", "profilePhoto" -> Unit // set below
+                    else -> store.setSetting(k, "")
+                }
+                continue
+            }
             // Profile meta wins for name/photo (edit screen writes
             // there first); bundle settings carry the rest.
             if (k == "profileName") continue
@@ -336,7 +348,8 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
 
     /** Edit name/avatar/photo. photo == null keeps, "" clears.
-     * Editing a PIN-locked profile that is not active needs its PIN. */
+     * Editing a PIN-locked profile always needs its PIN — active
+     * or not (owner 2026-12-16). */
     fun update(
         id: String,
         name: String,
@@ -347,7 +360,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val doc = docLocked()
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
         val isActive = doc.str("activeId", "") == id
-        if (!isActive && !pinOk(profile, pin)) {
+        if (!pinOk(profile, pin)) {
             return err("pin_required", "Enter this profile's PIN")
         }
         val cleanName = name.trim().take(MAX_NAME)
@@ -449,7 +462,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         }
         val profile = find(doc, id) ?: return err("not_found", "Profile not found")
         val isActive = doc.str("activeId", "") == id
-        if (!isActive && !pinOk(profile, pin)) {
+        if (!pinOk(profile, pin)) {
             return err("pin_required", "Enter this profile's PIN")
         }
         var changed = emptyList<String>()
@@ -506,9 +519,13 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         ok(JSONObject().put("changedProviders", JSONArray(changed)))
     }
 
-    fun setDefault(id: String): JSONObject = synchronized(LOCK) {
+    /** Making a PIN-locked profile the default needs its PIN too. */
+    fun setDefault(id: String, pin: String = ""): JSONObject = synchronized(LOCK) {
         val doc = docLocked()
-        if (find(doc, id) == null) return err("not_found", "Profile not found")
+        val profile = find(doc, id) ?: return err("not_found", "Profile not found")
+        if (!pinOk(profile, pin)) {
+            return err("pin_required", "Enter this profile's PIN")
+        }
         captureActiveLocked(doc)
         doc.put("defaultId", id)
         touchMeta(doc)
@@ -648,6 +665,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         readTombstones(incoming)
 
         val activeId = doc.str("activeId", "")
+        var activeBundleToApply: JSONObject? = null
         for (i in 0 until incomingProfiles.length()) {
             val inc = incomingProfiles.optJSONObject(i) ?: continue
             val id = inc.str("id", "")
@@ -659,20 +677,27 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 local == null -> localById[id] = JSONObject(inc.toString())
                 inc.optLong("updatedAt", 0L) > local.optLong("updatedAt", 0L) -> {
                     if (id == activeId) {
-                        // Active profile: live stores already merged
-                        // by the top-level import; take only meta
-                        // (name/avatar/PIN) from the newer copy.
-                        local.put("name", inc.str("name", local.str("name", "")))
-                        local.put("avatar", inc.str("avatar", ""))
-                        if (inc.str("pinHash", "").isNotBlank() ||
-                            local.str("pinHash", "").isBlank()
+                        // (profile isolation fix) The top-level
+                        // snapshot merge is profile-blind, so it is
+                        // skipped when a profiles document rides the
+                        // snapshot; a newer copy of the ACTIVE
+                        // profile is applied from its own bundle
+                        // below instead. A stripped file backup must
+                        // not wipe a local lock/photo.
+                        val adopted = JSONObject(inc.toString())
+                        if (adopted.str("pinHash", "").isBlank() &&
+                            local.str("pinHash", "").isNotBlank()
                         ) {
-                            local.put("pinHash", inc.str("pinHash", ""))
-                            local.put("pinSalt", inc.str("pinSalt", ""))
+                            adopted.put("pinHash", local.str("pinHash", ""))
+                            adopted.put("pinSalt", local.str("pinSalt", ""))
                         }
-                        if (inc.str("photo", "").isNotBlank()) {
-                            local.put("photo", inc.str("photo", ""))
+                        if (adopted.str("photo", "").isBlank() &&
+                            local.str("photo", "").isNotBlank()
+                        ) {
+                            adopted.put("photo", local.str("photo", ""))
                         }
+                        localById[id] = adopted
+                        activeBundleToApply = adopted
                     } else {
                         val adopted = JSONObject(inc.toString())
                         // A shareable file backup strips PIN hashes
@@ -719,10 +744,16 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         if (find(doc, doc.str("defaultId", "")) == null) {
             doc.put("defaultId", activeId)
         }
-        // Re-capture active so its bundle matches the merged live data.
+        // Apply a newer active-profile bundle to the live stores;
+        // otherwise re-capture active so its bundle matches live.
+        var changed = emptyList<String>()
+        val toApply = activeBundleToApply
+        if (toApply != null && find(doc, activeId) === toApply) {
+            changed = applyBundleLocked(toApply)
+        }
         captureActiveLocked(doc)
         saveDoc(doc)
         EngineLogger.log("profiles", "profiles merged from snapshot")
-        emptyList()
+        changed
     }
 }
