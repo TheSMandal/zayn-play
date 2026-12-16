@@ -87,7 +87,7 @@ internal fun NextEpisodeCard(
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
-                        imageVector = Icons.Outlined.Close,
+                        imageVector = PlayerIcons.close,
                         contentDescription = PlayerStrings.DISMISS,
                         tint = Color.White.copy(alpha = 0.7f),
                         modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
@@ -127,7 +127,7 @@ internal fun NextEpisodeCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
+                                imageVector = PlayerIcons.play,
                                 contentDescription = PlayerStrings.PLAY_NEXT_EPISODE,
                                 tint = Color.Black,
                                 modifier = Modifier.size(24.dp),
