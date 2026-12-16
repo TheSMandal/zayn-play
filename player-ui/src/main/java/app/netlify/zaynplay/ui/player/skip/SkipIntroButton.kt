@@ -84,13 +84,13 @@ internal fun SkipIntroButton(
                 color = Color.White,
             )
             Icon(
-                imageVector = Icons.Outlined.FastForward,
+                imageVector = PlayerIcons.next,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(18.dp).padding(start = 4.dp),
             )
             Icon(
-                imageVector = Icons.Outlined.Close,
+                imageVector = PlayerIcons.close,
                 contentDescription = PlayerStrings.DISMISS,
                 tint = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
