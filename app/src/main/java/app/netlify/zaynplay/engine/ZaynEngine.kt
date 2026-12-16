@@ -1274,6 +1274,19 @@ class ZaynEngine(
                     )
                     ok(JSONObject().put("cleared", true))
                 }
+                // (v2.1.39) Remove one CW content under every key/
+                // identity variant (blank-url legacy rows included),
+                // tombstoned so sync cannot resurrect it.
+                "clearProgressContent" -> ok(
+                    JSONObject().put(
+                        "cleared",
+                        library.clearProgressContent(
+                            params.str("title", ""),
+                            params.str("url", ""),
+                            params.str("providerName", ""),
+                        ),
+                    ),
+                )
                 // (v2.1.29) Clear ALL progress/CW rows; library untouched.
                 "progressClearAll" -> ok(JSONObject().put("cleared", library.clearAllProgress()))
                 // ---- Phase C: downloads (E22–E25) ----
@@ -7395,6 +7408,35 @@ class ZaynEngine(
             val oldEntry = store.mapEntry(key, k)
             val newAt = newEntry.optLong("updatedAt", 0L)
             val oldAt = oldEntry?.optLong("updatedAt", 0L) ?: 0L
+            // (v2.1.39) A local Remove tombstone for the same content
+            // (any key variant: legacy/title/blank-url) blocks a
+            // stale incoming progress row from resurrecting the CW
+            // card, even when this exact key is absent locally.
+            if (key == EngineStore.KEY_PROGRESS &&
+                newEntry.optInt("posSec", 0) > 0 &&
+                !newEntry.optBoolean("deleted", false)
+            ) {
+                val local = store.readJsonMap(EngineStore.KEY_PROGRESS)
+                val lk = local.keys()
+                var blocked = false
+                while (lk.hasNext() && !blocked) {
+                    val row = local.optJSONObject(lk.next()) ?: continue
+                    if (!row.optBoolean("deleted", false)) continue
+                    if (row.optLong("updatedAt", 0L) < newAt) continue
+                    val sameUrl = newEntry.str("url", "").isNotBlank() &&
+                        row.str("url", "") == newEntry.str("url", "")
+                    val sameBlankTitle = newEntry.str("url", "").isBlank() &&
+                        row.str("url", "").isBlank() &&
+                        row.str("title", "").isNotBlank() &&
+                        row.str("title", "") == newEntry.str("title", "")
+                    if ((sameUrl || sameBlankTitle) &&
+                        row.str("ep", "") == newEntry.str("ep", "")
+                    ) {
+                        blocked = true
+                    }
+                }
+                if (blocked) continue
+            }
             if (oldEntry == null || newAt >= oldAt) {
                 store.putMapEntry(key, k, newEntry)
                 merged++
