@@ -516,13 +516,21 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // owner pick 2026-12-16, mode-adaptive. Enlarged
             // 40dp -> 50dp (owner 2026-12-16: logo looked too
             // small); the ZAYN PLAY text beside it stays as the
-            // header wordmark.
+            // header wordmark. Inner glyph then cropped bigger
+            // inside the same 50dp box (owner 2026-12-16: box
+            // size OK, wordmark inside too small — asset glyph
+            // 50% -> 75% of tile width, all ic_logo_mark copies
+            // + splash scaled alike; launcher icon untouched).
+            // Circular tile with a B&W ring (owner 2026-12-16:
+            // "gol kore debe"); glyph max radius is 85% of the
+            // tile radius, so nothing clips inside the circle.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
                     .size(50.dp)
-                    .clip(RoundedCornerShape(12.dp)),
+                    .clip(CircleShape)
+                    .border(1.dp, pal.cardBorder, CircleShape),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -586,13 +594,15 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
     ) {
         // (v2.1.33) Same ZAYN Wordmark tile as the phone AppBar.
         // Enlarged 38dp -> 46dp with the header logo (owner
-        // 2026-12-16: logo looked too small).
+        // 2026-12-16: logo looked too small); circular with
+        // ring like the phone header (owner 2026-12-16).
         Image(
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
             contentDescription = "Zayn Play logo",
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(11.dp)),
+                .clip(CircleShape)
+                .border(1.dp, pal.cardBorder, CircleShape),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
