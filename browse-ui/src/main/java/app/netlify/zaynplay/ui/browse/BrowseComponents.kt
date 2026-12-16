@@ -98,38 +98,38 @@ data class BrowsePalette(
     // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
     // dark (Smoky), the existing red-orange in light.
     val gradient1: Color = Color(0xFFFFFFFF),
-    val gradient2: Color = Color(0xFFD9D9D9),
+    val gradient2: Color = Color(0xFFA9A9B3),
     // (v2.1.30 B&W) Text/icon colour ON the gradient.
-    val onGradient: Color = Color(0xFF000000),
+    val onGradient: Color = Color(0xFF0A0A0B),
 )
 
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF000000),
-    panel = Color(0xFF161618),
-    panel2 = Color(0xFF222226),
-    line = Color(0xFF2B2B30),
+    bg = Color(0xFF060607),
+    panel = Color(0xFF232329),
+    panel2 = Color(0xFF26262C),
+    line = Color(0xFF34343B),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFD9D9DE),
-    cardBorder = Color(0xFF2B2B30),
-    lineStrong = Color(0xFF2B2B30),
+    ink2 = Color(0xFFC9C9CF),
+    cardBorder = Color(0xFF34343B),
+    lineStrong = Color(0xFF3A3A41),
     gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFFFFFFF),
-    onGradient = Color(0xFF000000),
+    gradient2 = Color(0xFFA9A9B3),
+    onGradient = Color(0xFF0A0A0B),
 )
 
 val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF2F2F4),
-    panel2 = Color(0xFFE7E7EA),
-    line = Color(0xFFE3E3E7),
-    ink = Color(0xFF0A0A0B),
-    ink2 = Color(0xFF3D3D44),
-    cardBorder = Color(0xFFE3E3E7),
-    lineStrong = Color(0xFFE3E3E7),
-    gradient1 = Color(0xFF0A0A0B),
+    bg = Color(0xFFECECF0),
+    panel = Color(0xFFF7F7FA),
+    panel2 = Color(0xFFE7E7EC),
+    line = Color(0xFFD9D9DF),
+    ink = Color(0xFF101013),
+    ink2 = Color(0xFF4A4A52),
+    cardBorder = Color(0xFFD9D9DF),
+    lineStrong = Color(0xFFC9C9D1),
+    gradient1 = Color(0xFF3A3A41),
     gradient2 = Color(0xFF0A0A0B),
     onGradient = Color(0xFFFFFFFF),
 )
@@ -153,7 +153,7 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * deterministic colour from the same palette (hash of its name). */
 private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color = Color(0xFF262626) // (v2.1.30 B&W) dark grey tile, white initial, both modes
+fun providerTileColor(name: String): Color = Color(0xFF26262C) // (v2.1.30 B&W) dark grey tile, white initial, both modes
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -169,7 +169,7 @@ fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(24.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(providerTileColor(name)),
+                .background(gradTileBrush(pal)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -326,20 +326,22 @@ fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
         Text(
             text = "‹",
             color = pal.ink,
-            fontSize = 30.sp,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(gradChipBrush(pal))
+                .border(1.dp, pal.line, androidx.compose.foundation.shape.CircleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onBack() }
-                .padding(end = 12.dp),
+                .padding(horizontal = 13.dp, vertical = 3.dp),
         )
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = title,
-            color = pal.ink,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
+            style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -391,12 +393,8 @@ fun GenreChip(pal: BrowsePalette, text: String, onClick: (() -> Unit)? = null) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (dark) Color.White.copy(alpha = 0.05f) else pal.panel2)
-            .border(
-                1.dp,
-                if (dark) Color.White.copy(alpha = 0.20f) else pal.line,
-                RoundedCornerShape(999.dp),
-            )
+            .background(gradChipBrush(pal))
+            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
@@ -422,7 +420,7 @@ fun EpisodeRowView(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(pal.panel)
+            .background(gradCardBrush(pal))
             .clickable { onClick() }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -526,7 +524,7 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(28.dp))
-                    .background(pal.panel2),
+                    .background(gradCardBrush(pal)),
                 contentAlignment = Alignment.Center,
             ) {
                 // (v2.1.22) Preview `.ca`: 56px circle, 17px/800 initials
@@ -575,7 +573,7 @@ fun SeasonPicker(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(pal.panel2)
+                .background(gradChipBrush(pal))
                 .clickable { expanded = true }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
@@ -585,7 +583,7 @@ fun SeasonPicker(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = if (darkMenu) Color(0xFF1A1A1A) else pal.panel,
+            containerColor = if (darkMenu) Color(0xFF232329) else Color(0xFFEDEDF1),
         ) {
             for (opt in options) {
                 val optLabel = when (opt) {
@@ -630,7 +628,7 @@ fun ListFooter(
         if (state.error != null) {
             Text(text = state.error, color = pal.ink2, fontSize = 13.sp)
             Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onLoadMore) {
+            TextButton(onClick = onLoadMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
                 Text(text = "Retry", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
             return
@@ -643,7 +641,7 @@ fun ListFooter(
             Text(text = text, color = pal.ink2, fontSize = 13.sp)
             return
         }
-        TextButton(onClick = onLoadMore, enabled = !state.loadingMore) {
+        TextButton(onClick = onLoadMore, enabled = !state.loadingMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
             Text(
                 text = if (state.loadingMore) BrowseStrings.LOADING else BrowseStrings.LOAD_MORE,
                 color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
@@ -749,9 +747,7 @@ fun LongPressMenu(
                         CwMenuCard(item, cw)
                         Text(
                             text = item.title,
-                            color = Color(0xFFFFFFFF),
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            style = gradHeadingStyle(pal, 19.sp, FontWeight.ExtraBold, forceDark = true),
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -784,9 +780,7 @@ fun LongPressMenu(
                             )
                             Text(
                                 text = item.title,
-                                color = Color(0xFFFFFFFF),
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                style = gradHeadingStyle(pal, 20.sp, FontWeight.ExtraBold, forceDark = true),
                                 textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -817,7 +811,7 @@ fun LongPressMenu(
                             // text is fixed light, so the surface is
                             // fixed dark too (light pal.panel was
                             // white under light text).
-                            .background(Color(0xF0161618))
+                            .background(gradSheetBrush(pal, forceDark = true))
                             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)),
                     ) {
                         if (cw != null) {
@@ -876,7 +870,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 10.dp, end = 10.dp)
-                    .background(Color(0x9E000000), RoundedCornerShape(999.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A41), Color(0xCC000000))), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
@@ -914,7 +908,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Color(0x47FFFFFF)),
+                    .background(Brush.linearGradient(listOf(Color(0x663A3A41), Color(0x661D1D21)))),
             ) {
                 Box(
                     modifier = Modifier
@@ -926,7 +920,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                         // the GREEN #22C55E fill was a non-Smoky accent.
                         // Track stays White .28 — it sits over poster
                         // art and needs the contrast.
-                        .background(Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)))),
+                        .background(gradSelectedBrush(pal, forceDark = true)),
                 )
             }
         }
@@ -1021,16 +1015,16 @@ fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: ()
     // (v2.1.25 full-app audit) Selected chip is the Smoky active
     // gradient #ff2d20 -> #ff7a18 via the palette (was the near-miss
     // #E8261C -> #FF7A1A pair).
-    val bg = if (selected) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else null
+    val bg = if (selected) gradSelectedBrush(pal) else gradChipBrush(pal)
     // (v2.1.29 C5) One chip spec app-wide: radius 999, pad 15/9,
     // 13.5sp SemiBold, inactive muted (was radius 18, pad 14/7, 13sp).
     Box(
         modifier = Modifier
             .widthIn(max = 240.dp)
             .clip(RoundedCornerShape(999.dp))
+            .background(bg)
             .then(
-                if (bg != null) Modifier.background(bg)
-                else Modifier.background(pal.panel2).border(BorderStroke(1.dp, pal.line), RoundedCornerShape(999.dp)),
+                if (selected) Modifier else Modifier.border(BorderStroke(1.dp, pal.line), RoundedCornerShape(999.dp)),
             )
             .clickable { onClick() }
             .padding(horizontal = 15.dp, vertical = 9.dp),
