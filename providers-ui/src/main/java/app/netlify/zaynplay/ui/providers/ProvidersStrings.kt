@@ -91,6 +91,7 @@ object ProvidersStrings {
 
     // ---- Test All (HTML:13077-13122, 13421-13470, 14569-14572) ----
     fun testAll(bn: Boolean) = tr("সব পরীক্ষা করুন", "Test all", bn)
+    fun testAllRepos(bn: Boolean) = tr("সব রিপো পরীক্ষা করুন", "Test all repos", bn)
     fun testing(bn: Boolean) = tr("পরীক্ষা চলছে…", "Testing…", bn)
     fun testAllDone(bn: Boolean, pass: Int, total: Int) = if (bn) {
         "পরীক্ষা শেষ — ${bnNum(pass)}/${bnNum(total)} পাস"
