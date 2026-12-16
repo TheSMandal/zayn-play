@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Design No.4 static faint halo ring around logo. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <stroke android:width="1dp" android:color="#24000000" />
+    <solid android:color="#00000000" />
+</shape>
