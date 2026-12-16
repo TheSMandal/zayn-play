@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.39
 
+- **Cache options in General** — the Cache menu is removed from Settings; buffering, disk buffer, clear cache and cache sizes now live in General, so nothing is lost.
 - **Subtitles and Gestures in Playback** — the Subtitles and Gestures menus are removed from Settings; all their options now live inside Playback, so nothing is lost.
 - **Downloads options in General** — the Downloads menu is removed from Settings; open downloads, download quality and Wi-Fi only downloads now live in General. The Downloads page itself stays on the bottom navbar.
 - **Dark/Light toggle in Settings** — a Dark/Light switch now sits at the top-right of Settings, Dark by default, and syncs to your account. The Look menu is removed; its layout, poster and Home-row options moved into General, so nothing is lost.
