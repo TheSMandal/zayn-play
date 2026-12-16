@@ -185,14 +185,12 @@ fun SmokySettingsCard(
     sideMargin: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
+    // (Settings tabs preview) Transparent container: each option
+    // row is its own card (preview .orow), no outer grouped card.
     Box(
         modifier = modifier
             .padding(horizontal = sideMargin)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .fillMaxWidth(),
     ) { content() }
 }
 
