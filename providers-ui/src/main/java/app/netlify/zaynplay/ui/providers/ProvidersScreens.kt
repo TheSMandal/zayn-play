@@ -521,7 +521,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     )
                 }
             }
-            itemsIndexed(shown, key = { _, row -> row.key }) { _, row ->
+            itemsIndexed(shown, key = { _, row -> row.key }, contentType = { _, _ -> "provider" }) { _, row ->
                 val isOn = row.on && !row.autoOff
                 val toggling = row.key in state.togglingKeys ||
                     repoId in state.bulkToggleByRepo
