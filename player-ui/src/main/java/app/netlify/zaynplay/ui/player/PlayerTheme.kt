@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -84,10 +85,13 @@ internal val ZaynPlayerTokens = PlayerTokens(
     textPrimary = Color(0xFFFFFFFF),
     textSecondary = Color(0xFFD9D9DE),
     textMuted = Color(0xFFD9D9DE),
-    surfaceElevated = Color.White.copy(alpha = 0.10f),
-    surfaceCard = Color.White.copy(alpha = 0.06f),
-    surfacePopover = Color.White.copy(alpha = 0.10f),
-    borderDefault = Color.White.copy(alpha = 0.14f),
+    // (v2.1.42 owner pick, preview Design 3 "Smoked Black") Deep
+    // smoked-black glass: black 48% fill, white 24% hairline border,
+    // white icons/text. Strict black-and-white, no colour anywhere.
+    surfaceElevated = Color.Black.copy(alpha = 0.48f),
+    surfaceCard = Color.Black.copy(alpha = 0.48f),
+    surfacePopover = Color.Black.copy(alpha = 0.48f),
+    borderDefault = Color.White.copy(alpha = 0.24f),
     danger = Color(0xFFFFFFFF),
     focusRing = ZaynPlayerRed,
     background = Color(0xFF000000),
@@ -107,7 +111,7 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
             primary = ZaynPlayerRed,
             onPrimary = Color(0xFF000000),
             background = Color(0xFF000000),
-            surface = Color.White.copy(alpha = 0.06f),
+            surface = Color.Black.copy(alpha = 0.48f),
             onSurface = Color(0xFFFFFFFF),
         ),
         content = content,
@@ -122,22 +126,25 @@ private val accentBrushCached: Brush = Brush.linearGradient(
 )
 internal fun PlayerTokens.accentBrush(): Brush = accentBrushCached
 
-/** (gradient look) Panel/popup surface: subtle charcoal gradient,
- *  white text stays fully readable over video. */
+/** (v2.1.42 Smoked Black) Panel/popup surface: smoked-black glass
+ *  gradient (near-black top edge catching a little light, pure black
+ *  below), white text fully readable over video. The alpha argument
+ *  scales the smoke exactly as callers already expect. */
 private val panelBrushCache = java.util.concurrent.ConcurrentHashMap<Float, Brush>()
 internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush =
     panelBrushCache.getOrPut(alpha) {
         Brush.linearGradient(
             colors = listOf(
-                Color(0xFF2B2B30).copy(alpha = alpha),
-                Color(0xFF111113).copy(alpha = alpha),
+                Color(0xFF141414).copy(alpha = alpha),
+                Color(0xFF000000).copy(alpha = alpha),
             ),
         )
     }
 
-/** (gradient look) Unselected chip/button glass: faint white gradient. */
+/** (v2.1.42 Smoked Black) Button/chip/HUD glass: the preview's
+ *  black 48% smoked fill. */
 private val glassBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f)),
+    colors = listOf(Color.Black.copy(alpha = 0.48f), Color.Black.copy(alpha = 0.42f)),
 )
 internal fun PlayerTokens.glassBrush(): Brush = glassBrushCached
 
@@ -188,7 +195,15 @@ internal fun PlayerBackButton(
                 if (containerColor == Color.Transparent) {
                     Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
                 } else {
-                    ZaynPlayerTokens.panelBrush(alpha = 0.82f)
+                    // (v2.1.42 Smoked Black) black 48% glass.
+                    ZaynPlayerTokens.glassBrush()
+                },
+            )
+            .then(
+                if (containerColor == Color.Transparent) {
+                    Modifier
+                } else {
+                    Modifier.border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                 },
             )
             .clickable(onClick = onClick),
