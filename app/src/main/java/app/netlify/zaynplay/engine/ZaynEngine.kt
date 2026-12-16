@@ -4837,7 +4837,53 @@ class ZaynEngine(
             null
         }
         val resp = (loaded as? Resource.Success<LoadResponse>)?.value ?: return null
-        return loadDataOf(resp)
+        return episodeDataOf(resp, params)
+    }
+
+    /**
+     * (v2.1.43 season fix) The loadLinks data for the episode the
+     * caller actually asked for. The old fresh-load fallback took
+     * loadDataOf() = the FIRST episode of the series, so whenever
+     * the direct episode data failed (non-JSON data, or a
+     * deserialization error), season 4 episode 1 silently played
+     * season 1 episode 1. Now: season+episode params (or the
+     * "S<s>E<n>" ep key) select the exact row; if that row is not
+     * in the fresh load, return null (honest no_data) instead of
+     * playing a different episode. No episode requested (movie /
+     * series-level play) keeps the old first-episode behaviour.
+     */
+    private fun episodeDataOf(resp: LoadResponse, params: JSONObject): String? {
+        val epKeyMatch = Regex("^S(\\d+)E(\\d+)$")
+            .matchEntire(params.str("ep", ""))
+        val wantSeason = if (params.has("season") && !params.isNull("season")) {
+            params.optInt("season")
+        } else {
+            epKeyMatch?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val wantEpisode = if (params.has("episode") && !params.isNull("episode")) {
+            params.optInt("episode")
+        } else {
+            epKeyMatch?.groupValues?.get(2)?.toIntOrNull()
+                ?: params.str("ep", "").removePrefix("E").toIntOrNull()
+        }
+        if (wantSeason == null && wantEpisode == null) return loadDataOf(resp)
+        val all: List<Episode> = when (resp) {
+            is TvSeriesLoadResponse -> resp.episodes
+            is AnimeLoadResponse -> resp.episodes.values.flatten()
+            else -> return loadDataOf(resp)
+        }
+        val match = all.firstOrNull { e ->
+            (wantSeason == null || e.season == wantSeason) &&
+                (wantEpisode == null || e.episode == wantEpisode)
+        }
+        if (match == null) {
+            EngineLogger.log(
+                "bridge",
+                "fresh load has no S${wantSeason}E${wantEpisode} — refusing to play a different episode",
+            )
+            return null
+        }
+        return match.data
     }
 
     private data class ResolvedLinks(
@@ -5018,7 +5064,12 @@ class ZaynEngine(
         // <60 s ago for the same provider + data — reuse it instead of
         // running loadLinks a third time for the same play.
         // (v2.1.29 E-34) Repo-scoped cache key.
-        val linksCacheKey = "${repoId ?: params.str("repoId", "")}|$providerName|${sha256Hex16(data)}"
+        // (v2.1.43 season fix) Episode identity rides in the cache
+        // key too: a provider whose episode data string is identical
+        // across seasons must not serve season 1's links for
+        // season 4 inside the TTL.
+        val linksCacheKey = "${repoId ?: params.str("repoId", "")}|$providerName|" +
+            "${params.str("ep", "")}|${sha256Hex16(data)}"
         resolvedLinksCache[linksCacheKey]?.let { entry ->
             if (System.currentTimeMillis() - entry.atMs < 60_000) {
                 EngineLogger.log("bridge", "resolveLinks cache hit provider=$providerName")
@@ -5144,7 +5195,7 @@ class ZaynEngine(
         // the provider's load() produced it seconds earlier, so stale data
         // is not the cause. Fall back ONCE to a fresh load(url) ->
         // loadDataOf(resp) (for a series: the FIRST episode's data, which
-        // normally carries a title) and retry loadLinks with that data.
+        // normally carries a title) and retry loadLinks with that data. (v2.1.43 season fix: fresh data is the REQUESTED episode via episodeDataOf, not the first episode.)
         // (v1.0.13 P2-A) The fallback also runs when the direct loadLinks
         // was skipped for non-JSON data (skipDirectLoadLinks) — the fresh
         // load IS the path for that data.
@@ -5153,7 +5204,9 @@ class ZaynEngine(
                 var freshData = try {
                     val loaded = APIRepository(api).load(pageUrl)
                     val resp = (loaded as? Resource.Success<LoadResponse>)?.value
-                    if (resp != null) loadDataOf(resp) else null
+                    // (v2.1.43 season fix) Exact requested episode,
+                    // never loadDataOf's first-episode default.
+                    if (resp != null) episodeDataOf(resp, params) else null
                 } catch (e: Exception) {
                     null
                 }
