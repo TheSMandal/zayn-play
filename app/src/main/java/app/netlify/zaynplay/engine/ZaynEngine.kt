@@ -4876,39 +4876,108 @@ class ZaynEngine(
     // with what was found. If loadLinks finishes inside the grace
     // window its real result (ok/error) is returned unchanged, so
     // fast providers behave exactly as before.
+    //
+    // (v2.1.43 audit) The first cut ran loadLinks on a DETACHED Job():
+    // the outer timeout / user exit never cancelled the extractor, so
+    // zombie loadLinks calls accumulated, the bounded retry overlapped
+    // them, late callbacks kept mutating foundLinks after the early
+    // return, the partial subset was cached as a complete result, and
+    // the grace clock started on ANY non-torrent link (DRM / HTML /
+    // dead). Now the extractor is a CHILD job (supervisorScope/async
+    // in the caller's scope, so parent cancellation propagates to it),
+    // callbacks are gated shut before any return, the early return
+    // cancels and bounded-joins the child, the result is flagged
+    // earlyPartial so callers mark it partial and never cache it as
+    // complete, and only a plausibly playable link starts the grace.
+    private data class EarlyLoadLinksResult(
+        val result: APIRepository.LoadLinksResult,
+        val earlyPartial: Boolean,
+    )
+
+    /** A link worth starting the early-play grace for: a real stream
+     * type or stream URL, never DRM (unplayable here), never a
+     * torrent/magnet, never an obvious web page / text file. */
+    private fun isPlausiblyPlayable(link: ExtractorLink): Boolean {
+        if (link is DrmExtractorLink) return false
+        if (link.type == ExtractorLinkType.TORRENT ||
+            link.type == ExtractorLinkType.MAGNET
+        ) return false
+        val path = link.url.substringBefore('?').substringBefore('#').lowercase()
+        if (path.endsWith(".txt") || path.endsWith(".html") ||
+            path.endsWith(".htm")
+        ) return false
+        return link.type == ExtractorLinkType.M3U8 ||
+            link.type == ExtractorLinkType.DASH ||
+            link.type == ExtractorLinkType.VIDEO ||
+            path.endsWith(".m3u8") || path.endsWith(".mpd") ||
+            path.endsWith(".mp4") || path.endsWith(".mkv")
+    }
+
     private suspend fun loadLinksEarly(
         api: MainAPI,
         data: String,
         foundLinks: MutableList<ExtractorLink>,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
-    ): APIRepository.LoadLinksResult {
-        // Detached job: cancelling must not make the caller wait for a
-        // plugin that ignores cancellation in a blocking call.
-        val job = CoroutineScope(currentCoroutineContext() + Job()).async {
-            APIRepository(api).loadLinks(data, false, subtitleCallback, callback)
+    ): EarlyLoadLinksResult {
+        // Callback gate: closed before EVERY return path, so a late
+        // extractor callback can never mutate foundLinks/foundSubs
+        // after the caller has snapshotted them. The gate check and
+        // the callback run under the foundLinks monitor (the same
+        // monitor the caller's synchronizedList add and snapshot use),
+        // and closing takes that monitor too — no callback can slip
+        // between the check and the add.
+        val closed = AtomicBoolean(false)
+        fun closeGate() {
+            synchronized(foundLinks) { closed.set(true) }
         }
-        var firstPlayableAtMs = 0L
-        while (!job.isCompleted) {
-            val hasPlayable = synchronized(foundLinks) {
-                foundLinks.any {
-                    it.type != ExtractorLinkType.TORRENT &&
-                        it.type != ExtractorLinkType.MAGNET &&
-                        !it.url.substringBefore('?').endsWith(".txt", ignoreCase = true)
-                }
-            }
-            if (hasPlayable) {
-                val now = System.currentTimeMillis()
-                if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
-                if (now - firstPlayableAtMs >= 3_500L) {
-                    job.cancel()
-                    EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled")
-                    return APIRepository.LoadLinksResult(true, null)
-                }
-            }
-            delay(100)
+        // Child of the caller's job (NOT detached, NOT supervisorScope):
+        // outer timeout / user exit cancels the extractor, but returning
+        // early never waits for a plugin stuck in a blocking call.
+        val job = CoroutineScope(currentCoroutineContext()).async {
+            APIRepository(api).loadLinks(
+                data,
+                false,
+                { s -> synchronized(foundLinks) { if (!closed.get()) subtitleCallback(s) } },
+                { l -> synchronized(foundLinks) { if (!closed.get()) callback(l) } },
+            )
         }
-        return job.await()
+        try {
+            var firstPlayableAtMs = 0L
+            while (!job.isCompleted) {
+                val hasPlayable = synchronized(foundLinks) {
+                    foundLinks.any { isPlausiblyPlayable(it) }
+                }
+                if (hasPlayable) {
+                    val now = System.currentTimeMillis()
+                    if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
+                    if (now - firstPlayableAtMs >= 3_500L) {
+                        closeGate()
+                        job.cancel()
+                        // Bounded join: give the extractor a moment to
+                        // actually stop (so a retry never overlaps it),
+                        // but never hang the play on a plugin stuck in
+                        // a blocking call — the gate already makes its
+                        // late callbacks harmless.
+                        val joined = withTimeoutOrNull(1_500L) { job.join() } != null
+                        EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined")
+                        return EarlyLoadLinksResult(
+                            APIRepository.LoadLinksResult(true, null),
+                            earlyPartial = true,
+                        )
+                    }
+                }
+                delay(100)
+            }
+            return EarlyLoadLinksResult(job.await(), earlyPartial = false)
+        } finally {
+            // Outer timeout / user exit: close the gate and cancel the
+            // child (parent cancellation already propagates through
+            // supervisorScope; this makes the stop explicit and covers
+            // the early-return path too).
+            closeGate()
+            if (!job.isCompleted) job.cancel()
+        }
     }
 
     private suspend fun resolveLinks(params: JSONObject, repoId: String? = null): Pair<ResolvedLinks?, String?> {
@@ -4918,9 +4987,17 @@ class ZaynEngine(
         // same server and could push the play past its timeout into
         // the long-wait-then-error the owner reported on some
         // providers. Stop the warm job; this call does the work once.
-        if (warmLinksActive.get()) {
-            warmLinksJob?.cancel()
-            EngineLogger.log("bridge", "warmLinks cancelled — real link resolution started")
+        // (v2.1.43 audit) Cancel AND bounded-join: cancel alone let
+        // the warm loadLinks keep running into this resolution (the
+        // exact competition this was meant to stop) until it noticed.
+        // The join is bounded so a warm job stuck in a blocking plugin
+        // call can never hang the play.
+        if (warmLinksActive.get() || warmLinksJob?.isActive == true) {
+            val warm = warmLinksJob
+            warm?.cancel()
+            val joined = warm == null ||
+                withTimeoutOrNull(2_000L) { warm.join() } != null
+            EngineLogger.log("bridge", "warmLinks cancelled — real link resolution started joined=$joined")
         }
         val resolveStartMs = System.currentTimeMillis()
         val providerName = params.str("providerName", "")
@@ -5001,7 +5078,8 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val linksResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
                     } else {
@@ -5010,6 +5088,9 @@ class ZaynEngine(
                         linksResult.error?.let { EngineLogger.log("bridge", "resolveLinks loadLinks failed: $it") }
                         if (isDeserializationError(linksError)) logDataShapeOnFailure(dataForLinks, dataSource)
                     }
+                    // (v2.1.43 audit) Early-play subset is partial:
+                    // honest in the links reply, never cached complete.
+                    if (early.earlyPartial) partial = true
                 }
             }
         } catch (e: TimeoutCancellationException) {
@@ -5039,7 +5120,8 @@ class ZaynEngine(
                 withTimeout(timeoutSec * 1000L) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val retryResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                        val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
                             linksError = null
@@ -5049,6 +5131,7 @@ class ZaynEngine(
                             retryResult.error?.let { EngineLogger.log("bridge", "resolveLinks retry loadLinks failed: $it") }
                             if (isDeserializationError(linksError)) logDataShapeOnFailure(dataForLinks, dataSource)
                         }
+                        if (early.earlyPartial) partial = true
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -5092,7 +5175,8 @@ class ZaynEngine(
                     try {
                         withTimeout(timeoutSec * 1000L) {
                             loadLinksAttempts++
-                            val retryResult = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }) { l -> retryLinks += l }
+                            val retryResult = early.result
                             if (retryResult.ok) {
                                 synchronized(foundLinks) {
                                     foundLinks.clear()
@@ -5109,6 +5193,7 @@ class ZaynEngine(
                                 retryResult.error?.let { EngineLogger.log("bridge", "resolveLinks fallback loadLinks failed: $it") }
                                 if (isDeserializationError(retryResult.error)) logDataShapeOnFailure(freshData, "fresh")
                             }
+                            if (early.earlyPartial) partial = true
                         }
                     } catch (e: TimeoutCancellationException) {
                         partial = true
@@ -5132,13 +5217,15 @@ class ZaynEngine(
             try {
                 withTimeout(timeoutSec * 1000L) {
                     loadLinksAttempts++
-                    val rawResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
                     } else {
                         linksError = rawResult.error
                         rawResult.error?.let { EngineLogger.log("bridge", "resolveLinks raw loadLinks failed: $it") }
                     }
+                    if (early.earlyPartial) partial = true
                 }
             } catch (e: TimeoutCancellationException) {
                 partial = true
@@ -5193,8 +5280,11 @@ class ZaynEngine(
         val resolved = ResolvedLinks(api, linksSnapshot, subsSnapshot, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && linksSnapshot.isEmpty() && !loadLinksOk)
         // (v1.0.28 D-F3) Populate the cache only on a real success with
         // no signed URL among the links (a signed token must never be
-        // served from cache to a later play).
-        if (loadLinksOk && linksSnapshot.isNotEmpty() && linksSnapshot.none { ZaynHeaderManager.isSignedUrl(it.url) }) {
+        // served from cache to a later play). (v2.1.43 audit) Never
+        // cache a partial result: an early-play subset cached as
+        // complete hid the servers that had not arrived yet from
+        // every later play inside the TTL.
+        if (loadLinksOk && !partial && linksSnapshot.isNotEmpty() && linksSnapshot.none { ZaynHeaderManager.isSignedUrl(it.url) }) {
             if (resolvedLinksCache.size > 32) {
                 resolvedLinksCache.keys.take(resolvedLinksCache.size - 32)
                     .forEach { resolvedLinksCache.remove(it) }
@@ -6389,6 +6479,15 @@ class ZaynEngine(
         // resolution, probe, ranking and auto-retry above it are
         // engine-independent and untouched.
         lastProbeSkipReason = null
+        // (v2.1.43 audit) A NEW play clears the previous session's
+        // dead-session latch NOW, at resolve start — it used to clear
+        // only after a link was picked, so a seek/resume tapped while
+        // this play was still resolving hit the OLD session's latch
+        // and manufactured a false "Playback error" overlay over the
+        // loading screen. If this play is rejected, its own error
+        // reply tells the user; the old latch must not speak for it.
+        playbackFailed = false
+        lastPlaybackErrorClass = null
         val mode = params.str("mode", store.getSettingString("mode", "auto"))
         val titleForLog = params.str("title", "")
         val linkIndexForLog = if (params.has("linkIndex") && !params.isNull("linkIndex")) params.optInt("linkIndex", -1) else -1
@@ -6813,6 +6912,18 @@ class ZaynEngine(
         if (playbackFailed && (action == "seek" || action == "resume" || action == "toggle" || action == "rate")) {
             EngineLogger.log("player", "playerControl $action rejected — dead session (playback_error)")
             return err("playback_error", "Video could not be played", lastPlaybackErrorClass)
+        }
+        // (v2.1.43 audit) Seek/resume with NO media loaded and no dead
+        // session means a play is still resolving (or none started):
+        // that is not a playback error. ZaynPlayer.control refuses it
+        // with an error snapshot, which the UI turned into the
+        // "Playback error" overlay over the loading screen. Answer
+        // with the plain state snapshot instead — a harmless no-op
+        // until media exists. (Rate is NOT intercepted: the saved
+        // default speed is applied during resolve on purpose.)
+        if ((action == "seek" || action == "resume") && player.currentLink() == null) {
+            EngineLogger.log("player", "playerControl $action ignored — no media loaded yet (resolving)")
+            return ok(JSONObject().put("state", activeStateSnapshot()))
         }
         // (v2.1.29 seek-error) Manual Retry for a play with no stream
         // params to re-resolve (a download): re-prepare the same
