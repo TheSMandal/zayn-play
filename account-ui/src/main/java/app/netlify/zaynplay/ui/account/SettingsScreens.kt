@@ -365,21 +365,33 @@ private fun currentMultiValue(vm: AccountViewModel, spec: OptionSpec): List<Stri
     }
 }
 
+// (v2.1.37 owner: no intermediate pages in Settings) Pick/Multi
+// rows expand their options INLINE on the same page — tapping a
+// row opens the options right under it, no extra page in between.
+// The opt:<key> destination stays as a direct-options alias for
+// settings-search deep links / restored stacks.
 @Composable
 private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
     val bn = vm.uiState.value.isBengali
     val current = currentPickValue(vm, spec)
-    AccountRow(pal, spec.title(bn), null, onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                spec.displayLabel(current, bn), color = pal.accentText, fontSize = 14.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 140.dp),
-            )
-            Text(
-                " ▾",
-                color = pal.muted, fontSize = 14.sp,
-            )
+    var expanded by remember(spec.key) { mutableStateOf(false) }
+    Column {
+        AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    spec.displayLabel(current, bn), color = pal.accentText, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp),
+                )
+                Text(
+                    if (expanded) " \u25b4" else " \u25be",
+                    color = pal.muted, fontSize = 14.sp,
+                )
+            }
+        }
+        if (expanded) {
+            AccountDivider(pal)
+            OptionListContent(pal, vm, spec, onPicked = { expanded = false })
         }
     }
 }
@@ -388,45 +400,116 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
 private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
     val bn = vm.uiState.value.isBengali
     val current = currentMultiValue(vm, spec)
-    val shown = current.map { spec.displayLabel(it, bn) }.joinToString(", ").ifBlank { "—" }
-    AccountRow(
-        pal, spec.title(bn), shown,
-        onClick = { vm.navigateTo(AccountDestination.SettingsPage("opt:${spec.key}")) },
-        subtitleMaxLines = 2,
-    ) {
-        Text(
-            "▾",
-            color = pal.muted, fontSize = 14.sp,
-        )
+    val shown = current.map { spec.displayLabel(it, bn) }.joinToString(", ").ifBlank { "\u2014" }
+    var expanded by remember(spec.key) { mutableStateOf(false) }
+    Column {
+        AccountRow(
+            pal, spec.title(bn), shown,
+            onClick = { expanded = !expanded },
+            subtitleMaxLines = 2,
+        ) {
+            Text(
+                if (expanded) "\u25b4" else "\u25be",
+                color = pal.muted, fontSize = 14.sp,
+            )
+        }
+        if (expanded) {
+            AccountDivider(pal)
+            OptionListContent(pal, vm, spec)
+        }
     }
 }
 
+/** Section title inside a Settings page (flattened sub-sections). */
 @Composable
-private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
+private fun SettingsSectionTitle(pal: AccountPalette, title: String) {
+    Text(
+        title, color = pal.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+
+/**
+ * The option rows themselves, card-less so they can render inline
+ * under a PickRow/MultiRow, directly on the Preferred Media page,
+ * or inside OptionListPage (deep-link alias). `reorder` (Preferred
+ * Media) adds up/down controls on checked rows: the stored array
+ * order IS the priority order, so moving a type up/down reorders
+ * its priority. Single-select calls onPicked after saving so an
+ * inline expansion can collapse.
+ */
+@Composable
+private fun OptionListContent(
+    pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec,
+    onPicked: (() -> Unit)? = null, reorder: Boolean = false,
+) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
-        Column {
-            if (spec.multi) {
-                val current = currentMultiValue(vm, spec)
-                spec.options.forEachIndexed { i, opt ->
-                    if (i > 0) AccountDivider(pal)
-                    val checked = current.contains(opt)
+    Column {
+        if (spec.multi) {
+            val current = currentMultiValue(vm, spec)
+            spec.options.forEachIndexed { i, opt ->
+                if (i > 0) AccountDivider(pal)
+                val checked = current.contains(opt)
+                if (reorder && checked) {
+                    val pos = current.indexOf(opt)
+                    AccountRow(
+                        pal, spec.label(i, bn),
+                        onClick = { vm.setSetting(spec.key, JSONArray(current - opt)) },
+                        highlight = true, opticalCenterTitle = true,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "\u2191", color = if (pos > 0) pal.accentText else pal.muted,
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                    if (pos > 0) {
+                                        val next = current.toMutableList()
+                                        next.removeAt(pos); next.add(pos - 1, opt)
+                                        vm.setSetting(spec.key, JSONArray(next))
+                                    }
+                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                "\u2193", color = if (pos < current.lastIndex) pal.accentText else pal.muted,
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                    if (pos < current.lastIndex) {
+                                        val next = current.toMutableList()
+                                        next.removeAt(pos); next.add(pos + 1, opt)
+                                        vm.setSetting(spec.key, JSONArray(next))
+                                    }
+                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            SelectionIndicator(pal, true)
+                        }
+                    }
+                } else {
                     OptionRow(pal, spec.label(i, bn), checked) {
                         val next = if (current.contains(opt)) current - opt else current + opt
                         vm.setSetting(spec.key, JSONArray(next))
                     }
                 }
-            } else {
-                val current = currentPickValue(vm, spec)
-                spec.options.forEachIndexed { i, opt ->
-                    if (i > 0) AccountDivider(pal)
-                    val selected = opt == current
-                    OptionRow(pal, spec.label(i, bn), selected) {
-                        vm.setSetting(spec.key, opt)
-                    }
+            }
+        } else {
+            val current = currentPickValue(vm, spec)
+            spec.options.forEachIndexed { i, opt ->
+                if (i > 0) AccountDivider(pal)
+                val selected = opt == current
+                OptionRow(pal, spec.label(i, bn), selected) {
+                    vm.setSetting(spec.key, opt)
+                    onPicked?.invoke()
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
+    SmokySettingsCard(pal) {
+        OptionListContent(pal, vm, spec, reorder = spec.key == "media")
     }
 }
 
@@ -955,19 +1038,27 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "লিংক আবার ব্যবহার" else "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
             AccountDivider(pal)
-            AccountRow(pal, if (bn) "সাবটাইটেল" else "Subtitles", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-subs")) })
-            AccountDivider(pal)
-            AccountRow(pal, if (bn) "জেসচার" else "Gestures", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-gesture")) })
-            AccountDivider(pal)
-            AccountRow(pal, if (bn) "ক্যাশ" else "Cache", onClick = { vm.navigateTo(AccountDestination.SettingsPage("play-cache")) })
+            // (v2.1.37 owner: no intermediate pages) Subtitles /
+            // Gestures / Cache options live directly on this page.
+            SettingsSectionTitle(pal, if (bn) "সাবটাইটেল" else "Subtitles")
+            SubtitlesContent(pal, vm)
+            SettingsSectionTitle(pal, if (bn) "জেসচার" else "Gestures")
+            GestureContent(pal, vm)
+            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
+            CacheContent(pal, vm)
         }
     }
 }
 
 @Composable
 private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
-    SmokySettingsCard(pal) {
-        Column {
+    // Direct-options alias for settings-search deep links.
+    SmokySettingsCard(pal) { SubtitlesContent(pal, vm) }
+}
+
+@Composable
+private fun SubtitlesContent(pal: AccountPalette, vm: AccountViewModel) {
+    Column {
             PickRow(pal, vm, OPT_SUB_LANG)
             AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_FILTER)
@@ -981,15 +1072,19 @@ private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
             PickRow(pal, vm, OPT_SUB_POS_V)
             AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_POS_H)
-        }
     }
 }
 
 @Composable
 private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
+    // Direct-options alias for settings-search deep links.
+    SmokySettingsCard(pal) { GestureContent(pal, vm) }
+}
+
+@Composable
+private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
-        Column {
+    Column {
             AccountToggleRow(pal, if (bn) "সোয়াইপ করে সিক" else "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "সোয়াইপে উজ্জ্বলতা/শব্দ" else "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
@@ -1023,17 +1118,21 @@ private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-        }
     }
 }
 
 @Composable
 private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
+    // Direct-options alias for settings-search deep links.
+    SmokySettingsCard(pal) { CacheContent(pal, vm) }
+}
+
+@Composable
+private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val info = vm.uiState.value.cacheInfo
     LaunchedEffect(Unit) { vm.loadCacheInfo() }
-    SmokySettingsCard(pal) {
-        Column {
+    Column {
             PickRow(pal, vm, OPT_BUFFER)
             AccountDivider(pal)
             PickRow(pal, vm, OPT_BUF_DISK)
@@ -1082,7 +1181,6 @@ private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
                     Text(if (bn) "ক্যাশের আকার দেখুন" else "Show cache sizes", color = pal.accentText, fontSize = 14.sp)
                 }
             }
-        }
     }
 }
 
@@ -1149,12 +1247,32 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "স্বয়ংক্রিয় প্লাগইন আপডেট" else "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
             AccountDivider(pal)
+            // (v2.1.37 owner: no intermediate pages) Backup and
+            // restore act directly here; result shows inline.
             AccountRow(
                 pal,
-                if (bn) "এখন ব্যাকআপ করুন" else "Back up now",
+                when {
+                    backup.busy && bn -> "ব্যাকআপ হচ্ছে…"
+                    backup.busy -> "Backing up…"
+                    bn -> "এখন ব্যাকআপ করুন"
+                    else -> "Back up now"
+                },
                 if (bn) "ডাউনলোডে ব্যাকআপ ফাইল রাখুন" else "Save a backup file to Downloads",
-                onClick = { vm.navigateTo(AccountDestination.Backup) },
+                onClick = { if (!backup.busy) vm.manualBackup() },
             )
+            if (!backup.lastFile.isNullOrBlank()) {
+                Text(
+                    (if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile,
+                    color = pal.text, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            if (!backup.error.isNullOrBlank()) {
+                Text(
+                    backup.error!!, color = pal.danger, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
             if (profile.lastBackup.isNotBlank()) {
                 Text(
                     (if (bn) "শেষ ক্লাউড সিঙ্ক: " else "Last cloud sync: ") +
@@ -1174,11 +1292,29 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             PickRow(pal, vm, OPT_BACKUP_FREQ)
             AccountDivider(pal)
-            AccountRow(pal, if (bn) "ব্যাকআপ থেকে রিস্টোর" else "Restore from backup", onClick = { vm.navigateTo(AccountDestination.Restore) })
+            AccountRow(
+                pal,
+                if (bn) "ব্যাকআপ থেকে রিস্টোর" else "Restore from backup",
+                if (bn) "ব্যাকআপ ফাইল বেছে নিন" else "Choose a backup file",
+                onClick = { if (!backup.busy) vm.onNavigate(AccountNav.PickRestoreFile) },
+            )
+            if (!backup.restoreResult.isNullOrBlank()) {
+                Text(
+                    backup.restoreResult!!, color = pal.green, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
             AccountDivider(pal)
             PickRow(pal, vm, OPT_BACKUP_FOLDER)
             AccountDivider(pal)
-            AccountRow(pal, if (bn) "অ্যাপ লগ" else "App log", onClick = { vm.navigateTo(AccountDestination.SettingsPage("logcat")) })
+            var logExpanded by remember { mutableStateOf(false) }
+            AccountRow(
+                pal, if (bn) "অ্যাপ লগ" else "App log",
+                onClick = { logExpanded = !logExpanded },
+            ) {
+                Text(if (logExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+            }
+            if (logExpanded) LogcatContent(pal, vm)
         }
     }
 }
@@ -1254,11 +1390,17 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
     SmokySettingsCard(pal) {
         Column {
             Text(
-                if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
-                color = pal.muted, fontSize = 13.sp,
+                if (bn) {
+                    "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার — ট্যাপ করে চালু/বন্ধ করুন, \u2191 \u2193 দিয়ে অগ্রাধিকারের ক্রম বদলান"
+                } else {
+                    "Movies / series / anime priority — tap to turn on/off, use \u2191 \u2193 to change priority order"
+                },
+                color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             )
-            MultiRow(pal, vm, OPT_MEDIA)
+            // (v2.1.37 owner: no intermediate page) Every media
+            // type option is right here, reorderable.
+            OptionListContent(pal, vm, OPT_MEDIA, reorder = true)
         }
     }
 }
@@ -1292,16 +1434,27 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountRow(pal, if (bn) "ডেভেলপার" else "Developer", "Samim Mandal")
             AccountDivider(pal)
-            AccountRow(pal, if (bn) "দায় অস্বীকার" else "Disclaimer", onClick = { vm.navigateTo(AccountDestination.SettingsPage("disclaimer")) })
+            var disclaimerExpanded by remember { mutableStateOf(false) }
+            AccountRow(
+                pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
+                onClick = { disclaimerExpanded = !disclaimerExpanded },
+            ) {
+                Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+            }
+            if (disclaimerExpanded) DisclaimerContent(pal, vm)
         }
     }
 }
 
 @Composable
 private fun DisclaimerPage(pal: AccountPalette, vm: AccountViewModel) {
+    SmokySettingsCard(pal) { DisclaimerContent(pal, vm) }
+}
+
+@Composable
+private fun DisclaimerContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
-        Text(
+    Text(
             if (bn) {
                 "Zayn Play একটি স্ট্রিমিং অ্যাপ। কনটেন্ট তৃতীয় পক্ষের প্রোভাইডাররা দেয়; " +
                     "Zayn Play কোনো মিডিয়া হোস্ট করে না। ব্যবহার নিজের বিবেচনায় করুন।"
@@ -1311,18 +1464,21 @@ private fun DisclaimerPage(pal: AccountPalette, vm: AccountViewModel) {
             },
             color = pal.text, fontSize = 15.sp,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-        )
-    }
+    )
 }
 
 @Composable
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
+    SmokySettingsCard(pal) { LogcatContent(pal, vm) }
+}
+
+@Composable
+private fun LogcatContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val text = vm.uiState.value.logcatText
     LaunchedEffect(Unit) { vm.loadLogcat(200) }
     val context = LocalContext.current
-    SmokySettingsCard(pal) {
-        Column {
+    Column {
             Row {
                 TextButton(onClick = { vm.loadLogcat(200) }) {
                     Text(if (bn) "লগ রিফ্রেশ" else "Refresh log", color = pal.accentText, fontSize = 14.sp)
@@ -1345,7 +1501,6 @@ private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
                 color = pal.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
-        }
     }
 }
 
