@@ -197,7 +197,7 @@ private fun HeroPalette.accountPal(): AccountPalette =
  * mode keeps the gallery's red poster gradient. */
 @Composable
 private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) {
-    // (Design 18 Editorial Lines) Flat bg, centred round logo with
+    // (Design 18 Editorial Lines) Flat bg, centred Logo Design 40 tile with
     // faint halo ring + animated expanding ring, tagline, thin rule.
     val logoSize = if (compact) 36.dp else 83.dp
     val faint = if (pal.dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.13f)
@@ -227,7 +227,7 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) 
                     .alpha(pulseAlpha)
                     .border(1.dp, pal.text, CircleShape),
             )
-            AccountGradientLogo(pal.accountPal(), logoSize)
+            AccountGradientLogo(pal.accountPal(), logoSize * 0.88f)
         }
         Spacer(Modifier.height(if (compact) 6.dp else 15.dp))
         Text(
