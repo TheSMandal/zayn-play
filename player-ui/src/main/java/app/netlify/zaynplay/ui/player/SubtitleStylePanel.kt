@@ -56,7 +56,7 @@ internal fun SubtitleStylePanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Remove,
+                    imageVector = PlayerIcons.remove,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
                     tint = Color.White,
                     modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
@@ -69,7 +69,7 @@ internal fun SubtitleStylePanel(
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 )
                 Icon(
-                    imageVector = Icons.Outlined.Add,
+                    imageVector = PlayerIcons.add,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
                     tint = Color.White,
                     modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
