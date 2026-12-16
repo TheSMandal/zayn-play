@@ -84,6 +84,12 @@ data class ProvidersUiState(
     val addRepoBusy: Boolean = false,
     val updateChecking: Boolean = false,
     val repoTypeFilter: String = "all",
+    /** (v2.1.39 preview) Repo-detail provider name search. */
+    val repoSearch: String = "",
+    /** (v2.1.39 owner ask) Inline repo edit (URL) on the list. */
+    val editRepoId: String? = null,
+    val editRepoInput: String = "",
+    val editRepoBusy: Boolean = false,
     val siteProv: String = "",
     /** (v2.1.29 Bug 15) Repo of the picked provider — identity is
      * repoId+providerName, never the name alone. */
@@ -565,7 +571,10 @@ class ProvidersViewModel(
                 healthDetail = if (p.isNull("healthDetail")) null else p.optJSONObject("healthDetail"),
                 hasSettings = p.optBoolean("hasSettings", false),
                 mainUrl = if (p.isNull("mainUrl")) null else p.str("mainUrl"),
-                types = p.optJSONArray("types")?.let { a -> (0 until a.length()).mapNotNull { a.str(it) } } ?: emptyList(),
+                types = p.optJSONArray("types")?.let { a ->
+                    (0 until a.length()).mapNotNull { a.str(it) }
+                        .map { canonicalMediaType(it) }.filter { it.isNotBlank() }.distinct()
+                } ?: emptyList(),
                 iconUrl = if (p.isNull("iconUrl")) null else p.str("iconUrl"),
                 description = if (p.isNull("description")) null else p.str("description"),
                 authors = p.optJSONArray("authors")?.let { a -> (0 until a.length()).mapNotNull { a.str(it) } } ?: emptyList(),
@@ -629,7 +638,72 @@ class ProvidersViewModel(
     }
 
     fun openRepo(repoId: String) {
+        // (v2.1.39 preview) Opening a repo resets category + search.
+        _uiState.update { it.copy(repoTypeFilter = "all", repoSearch = "") }
         navigateTo(ProvidersDestination.RepoDetail(repoId))
+    }
+
+    fun setRepoSearch(text: String) {
+        _uiState.update { it.copy(repoSearch = text) }
+    }
+
+    fun startEditRepo(repo: RepoItem) {
+        _uiState.update { it.copy(editRepoId = repo.id, editRepoInput = repo.url) }
+    }
+
+    fun setEditRepoInput(text: String) {
+        _uiState.update { it.copy(editRepoInput = text) }
+    }
+
+    fun cancelEditRepo() {
+        _uiState.update { it.copy(editRepoId = null, editRepoInput = "") }
+    }
+
+    /** (v2.1.39 owner ask) Edit a repo's link: add the new link,
+     * carry this repo's ON providers over by name, then remove the
+     * old repo. If the new link resolves to an already-installed
+     * repo (no new repo appears) nothing is removed — safe no-op. */
+    fun saveEditRepo() {
+        val st = _uiState.value
+        val repoId = st.editRepoId ?: return
+        val input = st.editRepoInput.trim()
+        if (input.isBlank() || st.editRepoBusy) return
+        val old = st.repos.firstOrNull { it.id == repoId }
+        if (old != null && input == old.url.trim()) { cancelEditRepo(); return }
+        val onNames = (st.providersByRepo[repoId] ?: emptyList())
+            .filter { it.on && !it.autoOff }.map { it.name }
+        val beforeIds = st.repos.map { it.id }.toSet()
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(editRepoBusy = true) }
+            try {
+                callData("repoAdd", JSONObject().put("input", input))
+                val after = parseRepos(callData("repos", JSONObject()))
+                val added = after.firstOrNull { it.id !in beforeIds }
+                if (added != null) {
+                    for (name in onNames) {
+                        try {
+                            callData(
+                                "providerSetOn",
+                                JSONObject().put("repoId", added.id)
+                                    .put("providerName", name).put("on", true),
+                            )
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { /* provider may not exist in new repo */ }
+                    }
+                    callData("repoRemove", JSONObject().put("repoId", repoId))
+                    onProviderToggled?.invoke()
+                }
+                _uiState.update {
+                    it.copy(editRepoId = null, editRepoInput = "", editRepoBusy = false)
+                }
+                loadCatalog()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(editRepoBusy = false) }
+                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+            }
+        }
     }
 
     // ---- add / delete repo ----
