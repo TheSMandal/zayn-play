@@ -220,9 +220,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         }
                         Text(
                             if (bn) {
-                                "ডাউনলোড অ্যাপের নিজের ফোল্ডারে থাকে।"
+                                "ডাউনলোড ফোনের Download/Zayn Play ফোল্ডারে থাকে।"
                             } else {
-                                "Downloads are stored in the app's own folder."
+                                "Downloads are saved in your phone's Download/Zayn Play folder."
                             },
                             color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
                             modifier = Modifier.padding(top = 6.dp),
