@@ -533,14 +533,36 @@ class ZaynEngine(
             // fields only — never touch the player off the main thread)
             // and clamp it: within 30 s of the end restarts at 0, same
             // rule as the play-time safeStartSec guard.
+            // (v2.1.41 seek-error regression) First error after a
+            // user seek: new incident at the seek TARGET, with a
+            // fresh bounded budget. Before, replenishment required
+            // 30 s of progress past the last incident, so a seek at
+            // e.g. 0:12 (or backwards) after start-up retries were
+            // spent failed straight to the overlay, and recovery
+            // resumed at the stale pre-seek position.
+            val seekTargetMs = player.consumeSeekAwaitingPlaybackMs()
+            if (seekTargetMs != null) {
+                if (ap != null) {
+                    ap.attempts = 1
+                    ap.authReresolved = false
+                    ap.sourceReresolved = false
+                    ap.decodeReresolved = false
+                    ap.sameSourceRetries = 0
+                    ap.lastIncidentPosSec = -1
+                    val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
+                    ap.triedUrls.retainAll(setOfNotNull(currentUrl))
+                } else {
+                    noSessionSameSourceRetries = 0
+                    noSessionLastIncidentPosSec = -1
+                }
+                EngineLogger.log("player", "recovery budget replenished after user seek targetMs=$seekTargetMs session=${ap?.session ?: 0}")
+            }
             if (ap != null) {
-                val posMs = player.positionMs()
+                val posMs = seekTargetMs ?: player.positionMs()
                 val durMs = player.durationMs()
                 val posSec = (posMs / 1000).toInt()
-                if (posSec > 0) {
-                    ap.safeStartSec = if (durMs > 0 && posSec >= durMs / 1000 - 30) 0 else posSec
-                    EngineLogger.log("player", "retry resume position posSec=${ap.safeStartSec} session=${ap.session}")
-                }
+                ap.safeStartSec = if (durMs > 0 && posSec >= durMs / 1000 - 30) 0 else posSec
+                EngineLogger.log("player", "retry resume position posSec=${ap.safeStartSec} session=${ap.session}")
             }
             val errorClass = player.classifyPlaybackError(error)
             lastPlaybackErrorClass = errorClass.name
@@ -551,7 +573,7 @@ class ZaynEngine(
             // seek long after the initial retries were spent went
             // straight to the dead-session overlay. Real progress
             // (>=30 s past the last incident) replenishes the budget.
-            val incidentPosSec = (player.positionMs() / 1000).toInt()
+            val incidentPosSec = ((seekTargetMs ?: player.positionMs()) / 1000).toInt()
             if (ap != null && ap.lastIncidentPosSec >= 0 &&
                 incidentPosSec >= ap.lastIncidentPosSec + 30
             ) {
@@ -596,7 +618,9 @@ class ZaynEngine(
                     noSessionSameSourceRetries = attemptNo
                     noSessionLastIncidentPosSec = incidentPosSec
                 }
-                val recoverPosMs = if (ap != null && ap.safeStartSec > 0) {
+                val recoverPosMs = if (seekTargetMs != null) {
+                    seekTargetMs
+                } else if (ap != null && ap.safeStartSec > 0) {
                     ap.safeStartSec * 1000L
                 } else {
                     val dur = player.durationMs()
