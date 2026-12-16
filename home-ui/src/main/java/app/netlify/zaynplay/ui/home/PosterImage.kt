@@ -39,6 +39,10 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.dnsoverhttps.DnsOverHttps
+import java.net.InetAddress
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -66,7 +70,9 @@ object PosterLoader {
     // (v2.1.42 perf) 64 MB: at 32 MB only ~40 card posters stayed
     // resident, so scrolling back re-decoded from disk constantly.
     private const val MAX_MEM_BYTES = 64L * 1024L * 1024L
-    private const val MAX_POSTER_BYTES = 5L * 1024L * 1024L
+    // (v2.1.43) 8 MB: full-HD hero/backdrop posters over 5 MB
+    // were skipped entirely (grey placeholder forever).
+    private const val MAX_POSTER_BYTES = 8L * 1024L * 1024L
     // (v2.1.42 perf) 1920: the player opening overlay asks for a
     // 1920px backdrop, but the old 1200 cap silently downscaled it.
     private const val MAX_DIMENSION_PX = 1920
@@ -148,9 +154,32 @@ object PosterLoader {
         }
     }
 
+    /** (v2.1.43) DoH first, system fallback — same shape as the
+     * provider stack's FallbackDns (home-ui cannot import the
+     * vendored engine). Poster CDNs that the WiFi/ISP DNS blocks or
+     * mis-resolves loaded on mobile data but never on WiFi. */
+    private class PosterFallbackDns(private val primary: Dns) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            try { primary.lookup(hostname) } catch (e: Exception) { Dns.SYSTEM.lookup(hostname) }
+    }
+
     private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
+                .apply {
+                    dns(
+                        PosterFallbackDns(
+                            DnsOverHttps.Builder()
+                                .client(build())
+                                .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+                                .bootstrapDnsHosts(
+                                    listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+                                        .map { InetAddress.getByName(it) },
+                                )
+                                .build(),
+                        ),
+                    )
+                }
                 .cache(
                     Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L)
                         .also { diskCache = it },
@@ -160,8 +189,8 @@ object PosterLoader {
                 // 5-at-a-time (owner: photos load slowly). Posters are
                 // small; allow real parallelism + a warm pool.
                 .dispatcher(Dispatcher().apply {
-                    maxRequests = 48
-                    maxRequestsPerHost = 16
+                    maxRequests = 64
+                    maxRequestsPerHost = 24
                 })
                 .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
                 // (v2.1.38 perf) Many poster CDNs send no-cache/no-store,
@@ -286,7 +315,11 @@ object PosterLoader {
                             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
                                 "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
                         )
-                        .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+                        // (v2.1.43) No AVIF: BitmapFactory cannot
+                        // decode it on most phones, so CDNs that
+                        // honoured the old avif-first Accept served
+                        // posters that never painted.
+                        .header("Accept", "image/webp,image/jpeg,image/png,image/*;q=0.8")
                     for ((k, v) in headers) {
                         if (k.isNotBlank() && v.isNotBlank()) {
                             try { b.header(k, v) } catch (e: IllegalArgumentException) { }
@@ -411,9 +444,9 @@ fun PosterImage(
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
             val loaded = PosterLoader.load(context, url, targetMaxPx, headers)
-            if (loaded == null && retryTick == 0) {
-                delay(700)
-                retryTick = 1
+            if (loaded == null && retryTick < 2) {
+                delay(700L * (retryTick + 1))
+                retryTick += 1
             } else {
                 bitmap = loaded
                 // (v2.1.23 Fix 8) Report the final failure (after the
