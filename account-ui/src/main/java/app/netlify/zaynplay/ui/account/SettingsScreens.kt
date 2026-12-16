@@ -1546,12 +1546,8 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
     val versionCode = remember(context) { liveVersionCode(context) }
     SmokySettingsCard(pal) {
         Column {
-            // Logo Design 40 "TV Orbit Clean" (owner pick
-            // 2026-12-16), centred above the version row.
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                contentAlignment = androidx.compose.ui.Alignment.Center,
-            ) { AccountGradientLogo(pal, 96.dp) }
+            // (v2.1.41 owner) No logo on Settings → About —
+            // the logo stays on the Update screen instead.
             AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
             AccountDivider(pal)
             AccountRow(
