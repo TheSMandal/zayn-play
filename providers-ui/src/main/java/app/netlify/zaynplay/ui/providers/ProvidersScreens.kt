@@ -84,7 +84,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 Column {
                     Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted)) {
+                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted), shape = RoundedCornerShape(999.dp)) {
                         Text(ProvidersStrings.retry(bn), color = pal.onAccent)
                     }
                 }
@@ -167,6 +167,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     onValueChange = { vm.setAddRepoInput(it) },
                     placeholder = { Text(ProvidersStrings.addRepoPlaceholder(bn), fontSize = 13.sp) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
                     // (v2.1.26 Fix 2) Explicit Smoky colours — the M3
                     // defaults left the "zaynplay" placeholder nearly
@@ -190,6 +191,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     onClick = { vm.addRepo() },
                     enabled = !state.addRepoBusy && state.addRepoInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                    shape = RoundedCornerShape(999.dp),
                 ) {
                     Text(ProvidersStrings.add(bn), color = if (!state.addRepoBusy && state.addRepoInput.isNotBlank()) pal.onAccent else pal.muted)
                 }
@@ -202,6 +204,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 enabled = !state.updateChecking,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = pal.card, contentColor = pal.text, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                shape = RoundedCornerShape(999.dp),
             ) {
                 Text(if (state.updateChecking) ProvidersStrings.updating(bn) else "⟳ ${ProvidersStrings.update(bn)}", color = if (state.updateChecking) pal.muted else pal.text)
             }
@@ -218,6 +221,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                    shape = RoundedCornerShape(999.dp),
                 ) {
                     Text(ProvidersStrings.testAll(bn), color = pal.onAccent)
                 }
@@ -495,6 +499,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 onClick = { vm.navigateTo(ProvidersDestination.AddSite(repoId)) },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                                shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
                             }
@@ -503,6 +508,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 onClick = { vm.deleteRepo(repoId) },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = pal.danger, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                                shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = pal.onAccent)
                             }
