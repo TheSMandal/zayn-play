@@ -404,7 +404,9 @@ class HomeViewModel(
     /** (v2.1.34) Literal "null" from a provider is absent, never a
      * title (Browse had this guard; Home parse/enrichment did not). */
     private fun cleanNull(v: String): String =
-        if (v.trim().equals("null", ignoreCase = true)) "" else v
+        if (v.trim().equals("null", ignoreCase = true) ||
+            v.trim().equals("Untitled", ignoreCase = true)
+        ) "" else v
 
     /** Real title from a `details` reply: title first, then the
      * alternate-name fields the engine now carries. */
