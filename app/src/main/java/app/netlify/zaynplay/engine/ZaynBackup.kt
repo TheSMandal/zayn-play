@@ -49,14 +49,27 @@ object ZaynBackup {
         FILE_PREFIX + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
             .format(java.util.Date()) + ".json"
 
-    fun exportJson(context: Context, store: EngineStore): JSONObject {
+    fun exportJson(
+        context: Context,
+        store: EngineStore,
+        includeProfilePhoto: Boolean = false,
+    ): JSONObject {
         // (v2.1.29 E-07) No cloud identity / profile photo in a
         // shareable file; heavy keys excluded from the snapshot.
+        // (v2.1.31 profile-photo regression) The CLOUD snapshot is
+        // account-private, not shareable: it MUST carry profilePhoto
+        // (as it did before v2.1.29), or a reinstall+login restore
+        // has no photo and Home/Settings fall back to the initial.
+        // Only the cloud path (backupExport) passes true; the file
+        // backup stays stripped.
         val settings = store.settingsSnapshot(includeHeavy = false)
         for (k in listOf(
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup", "profilePhoto",
         )) settings.remove(k)
+        if (includeProfilePhoto) {
+            settings.put("profilePhoto", store.getSettingString("profilePhoto", ""))
+        }
         // (v2.1.29 E-07) Download rows: strip signed URL + headers
         // (cookies/referer) — they are credentials, not backup data.
         val downloads = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
