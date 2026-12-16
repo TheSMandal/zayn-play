@@ -191,6 +191,107 @@ class ZaynPlayer(
     @Volatile private var lastTracksJson: JSONObject? = null
     private var tickerRunning = false
 
+    // (v2.1.38 playback-error audit) Stall watchdog: Media3 has no
+    // stall error code (STALLED was reserved, never returned), so a
+    // server that accepts the connection then never delivers segments
+    // left the user on an endless spinner with no recovery at all.
+    // The watchdog samples every 2 s while a link is loaded; if the
+    // player is BUFFERING with playWhenReady and neither position nor
+    // buffered position has advanced for the threshold (30 s before
+    // the first frame, 20 s after), it routes a synthetic timeout
+    // through the SAME engine recovery hook as a real error:
+    // same-source recovery first, then next server / fresh links.
+    private var stallWatchdogRunning = false
+    private var stallLastProgressAtMs = 0L
+    private var stallLastPosMs = -1L
+    private var stallLastBufferedMs = -1L
+    private val stallWatchdog = object : Runnable {
+        override fun run() {
+            if (!stallWatchdogRunning) return
+            checkStall()
+            if (stallWatchdogRunning) mainHandler.postDelayed(this, 2_000)
+        }
+    }
+
+    private fun armStallWatchdog() {
+        stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
+        stallLastPosMs = -1L
+        stallLastBufferedMs = -1L
+        if (stallWatchdogRunning) return
+        stallWatchdogRunning = true
+        mainHandler.postDelayed(stallWatchdog, 2_000)
+    }
+
+    private fun disarmStallWatchdog() {
+        stallWatchdogRunning = false
+        mainHandler.removeCallbacks(stallWatchdog)
+    }
+
+    private fun checkStall() {
+        val p = player ?: return
+        if (currentLink == null || p.playerError != null) return
+        if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
+            // Playing, paused, ended or idle: not a stall. Keep the
+            // progress clock fresh so a later buffering spell is
+            // measured from when it actually starts.
+            stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
+            stallLastPosMs = p.currentPosition.coerceAtLeast(0)
+            stallLastBufferedMs = p.bufferedPosition.coerceAtLeast(0)
+            return
+        }
+        val pos = p.currentPosition.coerceAtLeast(0)
+        val buffered = p.bufferedPosition.coerceAtLeast(0)
+        if (pos > stallLastPosMs + 500 || buffered > stallLastBufferedMs + 500) {
+            stallLastPosMs = maxOf(stallLastPosMs, pos)
+            stallLastBufferedMs = maxOf(stallLastBufferedMs, buffered)
+            stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
+            return
+        }
+        val thresholdMs = if (awaitingFirstFrame) 30_000L else 20_000L
+        val stalledMs = android.os.SystemClock.elapsedRealtime() - stallLastProgressAtMs
+        if (stalledMs < thresholdMs) return
+        // Give the recovery a full new window before any re-fire.
+        stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
+        stallLastPosMs = pos
+        stallLastBufferedMs = buffered
+        lastPlayWhenReady = true
+        lastErrorClass = PlaybackErrorClass.STALLED
+        EngineLogger.log(
+            "player",
+            "stall watchdog fired stalledMs=$stalledMs posMs=$pos bufferedMs=$buffered uri=${redactUrlForLog(currentLink?.url)} errorClass=STALLED",
+        )
+        val synthetic = PlaybackException(
+            "Playback stalled: no progress for ${stalledMs / 1000}s",
+            SocketTimeoutException("stall watchdog"),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+        val retrying = try {
+            onPlaybackError?.invoke(synthetic) ?: false
+        } catch (e: Exception) {
+            false
+        }
+        if (retrying) {
+            EngineLogger.log("player", "stall — recovery started")
+            lastPlaying = false
+            pushState()
+            return
+        }
+        // Recovery exhausted: stop the zombie buffering behind the
+        // error overlay and surface the real reason with Retry.
+        try { p.pause() } catch (e: Exception) {}
+        disarmStallWatchdog()
+        lastPlaying = false
+        onEvent(
+            "playerError",
+            JSONObject()
+                .put("code", "playback_error")
+                .put("message", "Video could not be played")
+                .put("errorClass", "STALLED")
+                .put("retryable", true),
+        )
+        pushState()
+    }
+
     // (v1.0.12 §3) Surface-lifecycle state machine (prompt §3): the 9 states
     // with one log line per transition (transitionTo). Texture identity
     // (identityHashCode) + player.surfaceSize are tracked; the Surface
@@ -656,6 +757,18 @@ class ZaynPlayer(
             awaitingFirstFrame = false
             textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            // A seek (or server-switch jump) legitimately re-buffers:
+            // measure any stall from the jump, not from before it.
+            stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
+            stallLastPosMs = -1L
+            stallLastBufferedMs = -1L
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1312,6 +1425,7 @@ class ZaynPlayer(
         diag("L5", "Player Prepared")
         if (startAtMs > 0) p.seekTo(startAtMs)
         p.play()
+        armStallWatchdog()
         transitionTo(SurfaceLifecycle.PLAYING, "play()")
         lastPlaying = true
         pushState()
@@ -1931,6 +2045,7 @@ class ZaynPlayer(
                 p.prepare()
                 if (targetMs > 0) p.seekTo(targetMs)
                 if (playWhenReady) p.play() else p.pause()
+                if (playWhenReady) armStallWatchdog()
                 lastPosMs = targetMs.coerceAtLeast(0)
                 lastPlaying = playWhenReady
                 pushState()
@@ -1963,6 +2078,7 @@ class ZaynPlayer(
             // lastPlaying=true behind if the listener never fires.
             playGeneration++
             stopTicker()
+            disarmStallWatchdog()
             lastPlaying = false
             try {
                 player?.stop()
@@ -2076,6 +2192,7 @@ class ZaynPlayer(
 
     private fun releaseNow() {
         stopTicker()
+        disarmStallWatchdog()
         try {
             // (v1.0.9) Detach the view-managed surface on release only.
             player?.setVideoTextureView(null)
