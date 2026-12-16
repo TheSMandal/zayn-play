@@ -236,6 +236,20 @@ fun HomeScreen(viewModel: HomeViewModel) {
             if (homeView.isShown) viewModel.heroNext()
         }
     }
+    // (v2.1.38 perf) Prefetch hero + first-rail posters as soon as
+    // the feed paints, so cards below the fold are already cached
+    // when scrolled to (owner: photos load slowly). Keyed on the
+    // selected provider + first poster, so enrichment republishes
+    // do not re-trigger it; PosterLoader dedupes in-flight loads.
+    val prefetchContext = androidx.compose.ui.platform.LocalContext.current
+    val prefetchKey = state.selectedKey + "|" + (state.heroItems.firstOrNull()?.poster ?: "")
+    LaunchedEffect(prefetchKey) {
+        if (state.heroItems.isEmpty()) return@LaunchedEffect
+        val urls = (state.heroItems.map { it.poster } +
+            state.dynamicSections.take(4).flatMap { sec -> sec.items.take(12).map { it.poster } })
+            .filter { it.isNotBlank() }.distinct().take(56)
+        PosterLoader.prefetch(prefetchContext, urls)
+    }
     // TV: initial focus on the hero Play action once the feed arrives.
     val feedReady = heroCount > 0
     LaunchedEffect(feedReady, isTv) {
