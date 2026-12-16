@@ -74,7 +74,7 @@ fun ListScreen(
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(11.dp),
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
                 ) {
-                    items(list.items, key = { it.id }) { item ->
+                    items(list.items, key = { it.id }, contentType = { "poster" }) { item ->
                         BrowseContentCard(
                             pal = pal, sizes = sizes, item = item,
                             showTitle = state.bottomTitles, isTv = isTv,
