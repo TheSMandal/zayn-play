@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,7 @@ internal fun PlayerBadges(
 private fun PlayerBadgeChip(badge: PlayerBadge) {
     Box(
         modifier = Modifier
+            .background(ZaynPlayerTokens.glassBrush(), RoundedCornerShape(6.dp))
             .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 3.dp),
     ) {
