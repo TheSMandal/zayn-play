@@ -17,7 +17,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,38 +65,200 @@ data class ProvidersPalette(
     val gradient1: Color,
     val gradient2: Color,
     // (v2.1.30 B&W) Text/icon colour ON the accent/gradient.
-    val onAccent: Color = Color(0xFF000000),
+    val onAccent: Color = Color(0xFF0A0A0B),
+    // (Gradient look) Which preview token set the brushes use.
+    val dark: Boolean = true,
+    val faint: Color = Color(0xFF6E6E76),
 )
 
 val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF4F4F6),
-    text = Color(0xFF0A0A0B),
-    muted = Color(0xFF4C4C54),
-    accent = Color(0xFF000000),
-    accentText = Color(0xFF000000),
-    danger = Color(0xFF000000),
-    success = Color(0xFF000000),
-    border = Color(0xFFE0E0E5),
-    gradient1 = Color(0xFF0A0A0B),
-    gradient2 = Color(0xFF0A0A0B),
+    bg = Color(0xFFECECF0),
+    card = Color(0xFFF7F7FA),
+    text = Color(0xFF101013),
+    muted = Color(0xFF5C5C64),
+    accent = Color(0xFF141417),
+    accentText = Color(0xFF101013),
+    danger = Color(0xFF101013),
+    success = Color(0xFF101013),
+    border = Color(0xFF101013).copy(alpha = 0.12f),
+    gradient1 = Color(0xFF3A3A41),
+    gradient2 = Color(0xFF000000),
     onAccent = Color(0xFFFFFFFF),
+    dark = false,
+    faint = Color(0xFF9A9AA2),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF161618),
-    text = Color(0xFFFFFFFF),
-    muted = Color(0xFFB5B5BC),
-    accent = Color(0xFFFFFFFF),
+    bg = Color(0xFF060607),
+    card = Color(0xFF19191D),
+    text = Color(0xFFF5F5F7),
+    muted = Color(0xFFA7A7AE),
+    accent = Color(0xFFDEDEE4),
     accentText = Color(0xFFFFFFFF),
-    danger = Color(0xFFFFFFFF),
-    success = Color(0xFFFFFFFF),
-    border = Color(0xFF2A2A2F),
+    danger = Color(0xFFF5F5F7),
+    success = Color(0xFFF5F5F7),
+    border = Color.White.copy(alpha = 0.13f),
     gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFFFFFFF),
-    onAccent = Color(0xFF000000),
+    gradient2 = Color(0xFFA9A9B3),
+    onAccent = Color(0xFF0A0A0B),
+    dark = true,
+    faint = Color(0xFF6E6E76),
 )
+
+// ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
+// Twin of account-ui's brushes (modules do not depend on each
+// other): Dark bg #1b1b1f->#060607, cards #2e2e34->#19191d, chips
+// #26262c->#151518, selected #fff->#dedee4->#a9a9b3 black text,
+// heading #fff->#d9d9de->#8f8f98; Light inverse.
+fun ProvidersPalette.gradientBgBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
+    0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
+    1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun ProvidersPalette.gradientCardBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
+    0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
+    1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun ProvidersPalette.gradientChipBrush(): Brush = Brush.linearGradient(
+    listOf(
+        if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
+        if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
+    ),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun ProvidersPalette.gradientSelectedBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
+    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
+    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun ProvidersPalette.gradientTrackBrush(): Brush = Brush.linearGradient(
+    listOf(
+        if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
+        if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
+    ),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun ProvidersPalette.gradientHeadingStyle(
+    fontSize: TextUnit, fontWeight: FontWeight,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = Brush.verticalGradient(
+        0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
+        0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
+        1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
+    ),
+    fontSize = fontSize, fontWeight = fontWeight,
+    letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
+fun ProvidersPalette.gradientMutedStyle(
+    fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = Brush.verticalGradient(
+        listOf(
+            if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
+            if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
+        ),
+    ),
+    fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
+)
+
+/** Gradient toggle (preview .tog); same contract as the M3 Switch. */
+@Composable
+fun ProvidersGradientToggle(
+    pal: ProvidersPalette, checked: Boolean, enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                RoundedCornerShape(999.dp),
+            )
+            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        when {
+                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
+                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
+                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                        },
+                        start = Offset.Zero, end = Offset.Infinite,
+                    ),
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+        )
+    }
+}
+
+/** Primary (selected-gradient) button; disabled = track gradient. */
+@Composable
+fun ProvidersPrimaryButton(
+    pal: ProvidersPalette, text: String, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                RoundedCornerShape(999.dp),
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = if (enabled) pal.onAccent else pal.muted,
+            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Secondary (card-gradient) button. */
+@Composable
+fun ProvidersSecondaryButton(
+    pal: ProvidersPalette, text: String, enabled: Boolean = true,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = if (enabled) pal.text else pal.muted,
+            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
 
 @Composable
 fun providersPalette(): ProvidersPalette =
@@ -126,7 +294,7 @@ fun ProvidersHeader(pal: ProvidersPalette, title: String) {
     ) {
         Text(
             title,
-            color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            style = pal.gradientHeadingStyle(20.sp, FontWeight.Bold),
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -146,7 +314,7 @@ fun ProvidersCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(pal.card, RoundedCornerShape(24.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
             .border(1.dp, pal.border, RoundedCornerShape(24.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -238,12 +406,16 @@ fun providerLogo(name: String): Triple<Color, Color, String> {
 
 @Composable
 fun ProviderLogoTile(name: String, sizeDp: Int = 44) {
-    val (bg, fg, mark) = providerLogo(name)
+    val (_, _, mark) = providerLogo(name)
+    val pal = if (isSystemInDarkTheme()) ProvidersDarkPalette else ProvidersLightPalette
     Box(
-        modifier = Modifier.size(sizeDp.dp).background(bg, RoundedCornerShape(10.dp)),
+        modifier = Modifier.size(sizeDp.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(pal.gradientChipBrush(), RoundedCornerShape(10.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(10.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(mark, color = fg, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(mark, style = pal.gradientHeadingStyle(15.sp, FontWeight.Bold), textAlign = TextAlign.Center)
     }
 }
 
