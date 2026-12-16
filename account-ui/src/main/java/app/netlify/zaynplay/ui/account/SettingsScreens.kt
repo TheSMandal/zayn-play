@@ -1437,11 +1437,6 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
-            // (v2.1.39 owner) The Cache menu is removed from
-            // Settings; its options live here in General instead.
-            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
-            CacheContent(pal, vm)
-            AccountDivider(pal)
             AccountRow(
                 pal,
                 if (bn) "ব্যাটারি সেটিংস" else "Battery settings",
@@ -1501,12 +1496,19 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             // (v2.1.39 owner) The Downloads menu is removed from
             // Settings; its options live here in General instead.
             // The Downloads page itself stays on the bottom navbar.
-            // (v2.1.40 owner) Downloads section sits at the very
-            // bottom of General, with no "Open downloads" row.
+            // (v2.1.40 owner) Downloads section sits near the
+            // bottom of General, with no "Open downloads" row,
+            // and the Cache section sits below it, last.
             SettingsSectionTitle(pal, if (bn) "ডাউনলোড" else "Downloads")
             PickRow(pal, vm, OPT_DL_QUALITY)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
+            // (v2.1.39 owner) The Cache menu is removed from
+            // Settings; its options live here in General instead.
+            // (v2.1.40 owner) Cache section is the very last
+            // section of General, below Downloads.
+            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
+            CacheContent(pal, vm)
         }
     }
 }
