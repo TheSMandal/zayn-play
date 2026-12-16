@@ -85,10 +85,10 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
                 AnimatedContent(
                     targetState = dest,
                     transitionSpec = {
-                        (fadeIn(tween(180)) + slideInHorizontally(tween(180)) {
+                        (fadeIn(tween(200)) + slideInHorizontally(tween(200)) {
                             if (forward) slidePx else -slidePx
                         }) togetherWith
-                            (fadeOut(tween(180)) + slideOutHorizontally(tween(180)) {
+                            (fadeOut(tween(140)) + slideOutHorizontally(tween(140)) {
                                 if (forward) -slidePx else slidePx
                             })
                     },
