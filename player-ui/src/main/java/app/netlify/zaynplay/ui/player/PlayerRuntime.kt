@@ -173,10 +173,11 @@ internal class ZaynPlayerRuntime(
     var showEpisodesPanel by mutableStateOf(false)
     var showChaptersPanel by mutableStateOf(false)
     var showStreamInfo by mutableStateOf(false)
+    var showSpeedPanel by mutableStateOf(false)
     val isPanelOpen: Boolean
         get() = showAudioModal || showSubtitleModal || showQualityModal ||
             showSourcesPanel || showEpisodesPanel || showChaptersPanel ||
-            showStreamInfo
+            showStreamInfo || showSpeedPanel
 
     // ---- Chapters / skip / episodes / sources ----
     // (v2.1.29) Episodes/next are fed by MainActivity; chapters and
@@ -456,8 +457,8 @@ internal class ZaynPlayerRuntime(
     fun cycleResizeMode() {
         val nextMode = resizeMode.next()
         resizeMode = nextMode
-        // ZaynPlayer.setAspectRatio accepts fit/fill/zoom/169/43
-        // (ZaynPlayer.kt:801). Nuvio wins: only fit/fill/zoom cycle.
+        // Preview order Fit -> Fill -> Zoom -> Stretch; the engine
+        // applies each mode for real (stretch = preview scale).
         scope.launch {
             runCatching {
                 engine.call(
@@ -478,6 +479,16 @@ internal class ZaynPlayerRuntime(
         }
         showGestureMessage(nextMode.label)
         controlsVisible = true
+    }
+
+    fun selectPlaybackSpeed(speed: Float) {
+        engineCall("rate", speed.toDouble())
+        showGestureMessage(formatPlaybackSpeedLabel(speed))
+        controlsVisible = true
+        scope.launch {
+            delay(260)
+            showSpeedPanel = false
+        }
     }
 
     fun cyclePlaybackSpeed() {
@@ -518,6 +529,7 @@ internal class ZaynPlayerRuntime(
         showEpisodesPanel = false
         showChaptersPanel = false
         showStreamInfo = false
+        showSpeedPanel = false
     }
 
     fun unlockPlayerControls() {
@@ -877,7 +889,7 @@ internal class ZaynPlayerRuntime(
             engineCallParams("setQuality") { put("trackId", track.id) }
         }
         scope.launch {
-            delay(200)
+            delay(260)
             showQualityModal = false
         }
     }
@@ -891,7 +903,7 @@ internal class ZaynPlayerRuntime(
             put("lang", track.language ?: "")
         }
         scope.launch {
-            delay(200)
+            delay(260)
             showAudioModal = false
         }
     }
@@ -902,6 +914,10 @@ internal class ZaynPlayerRuntime(
             selectedAddonSubtitleId = null
             useCustomSubtitles = false
             engineCall("setSubtitleOff")
+            scope.launch {
+                delay(260)
+                showSubtitleModal = false
+            }
             return
         }
         val track = subtitleTracks.firstOrNull { it.index == index } ?: return
@@ -912,6 +928,10 @@ internal class ZaynPlayerRuntime(
         engineCallParams("setSubtitleTrack") {
             put("trackId", track.id)
             put("lang", track.language ?: "")
+        }
+        scope.launch {
+            delay(260)
+            showSubtitleModal = false
         }
     }
 
@@ -924,6 +944,10 @@ internal class ZaynPlayerRuntime(
         engineCallParams("setSubtitleUrl") {
             put("url", addon.url)
             put("lang", addon.language)
+        }
+        scope.launch {
+            delay(260)
+            showSubtitleModal = false
         }
     }
 
@@ -1177,6 +1201,7 @@ internal class ZaynPlayerRuntime(
 
     fun popBack(): Boolean {
         return when {
+            showSpeedPanel -> { showSpeedPanel = false; true }
             showStreamInfo -> { showStreamInfo = false; true }
             showSubtitleModal -> { showSubtitleModal = false; true }
             showAudioModal -> { showAudioModal = false; true }
@@ -1284,6 +1309,7 @@ internal class ZaynPlayerRuntime(
             "fit" -> PlayerResizeMode.Fit
             "fill" -> PlayerResizeMode.Fill
             "zoom" -> PlayerResizeMode.Zoom
+            "stretch" -> PlayerResizeMode.Stretch
             else -> null
         }
         if (mode != null) resizeMode = mode
