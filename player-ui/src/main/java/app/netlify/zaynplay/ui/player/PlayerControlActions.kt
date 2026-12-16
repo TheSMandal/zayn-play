@@ -248,12 +248,12 @@ private fun PlayerAction(
     // icon) at any size.
     val activeAnim by animateFloatAsState(
         targetValue = if (gradientActive) 1f else 0f,
-        animationSpec = tween(200),
+        animationSpec = tween(160),
         label = "playerActionActive",
     )
     val popAnim by animateFloatAsState(
         targetValue = if (popped) 1f else 0f,
-        animationSpec = tween(200),
+        animationSpec = tween(160),
         label = "playerActionPop",
     )
     // Pop is a graphicsLayer scale: layout (centering, gaps, time
