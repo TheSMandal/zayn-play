@@ -1582,6 +1582,27 @@ class BrowseViewModel(
                                     pullFilterMatches(
                                         filter, provider, scan,
                                         query = query, target = 30, maxSourcePages = 12,
+                                        // (v2.1.38 perf) Publish each
+                                        // source page at once; the
+                                        // returned batch dedupes below.
+                                        onBatch = { part ->
+                                            val freshPart = mutableListOf<HomeItem>()
+                                            for ((item, score) in part) {
+                                                val dk = item.providerName + "|" +
+                                                    item.id.ifBlank { item.url }
+                                                if (!seenKeys.add(dk)) continue
+                                                val unique = if (usedIds.add(item.id)) item
+                                                    else item.copy(id = dk).also { usedIds.add(it.id) }
+                                                scores[unique.id] = score
+                                                freshPart.add(unique)
+                                            }
+                                            if (freshPart.isNotEmpty()) {
+                                                synchronized(all) { all.addAll(freshPart) }
+                                                registerItems(freshPart)
+                                                scheduleTitleEnrichment(freshPart)
+                                                publishMutex.withLock { publish(finished = false) }
+                                            }
+                                        },
                                     )
                                 } catch (e: CancellationException) {
                                     throw e
@@ -2437,6 +2458,7 @@ class BrowseViewModel(
         provider: HomeProvider,
         page: Int,
         knownSectionIndex: Int,
+        onBatch: (suspend (List<HomeItem>) -> Unit)? = null,
     ): Triple<List<HomeItem>, Boolean, Int> {
         val q = dest.sectionName.trim()
         val filter = when (dest.kind) {
@@ -2456,6 +2478,7 @@ class BrowseViewModel(
         val collected = pullFilterMatches(
             filter, provider, scan, query = query,
             topicKind = dest.kind, topicQuery = q,
+            onBatch = onBatch?.let { cb -> { batch -> cb(batch.map { it.first }) } },
         ).map { it.first }
         val sorted = collected.distinctBy { it.id }.sortedByDescending {
             it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
@@ -2813,6 +2836,11 @@ class BrowseViewModel(
         maxSourcePages: Int = 16,
         topicKind: String = "",
         topicQuery: String = "",
+        // (v2.1.38 perf) Streaming: each source page's new matches
+        // publish immediately instead of waiting for the whole
+        // pull (40 matches / 16 pages / 80 details calls) — owner
+        // screenshot: Drama page stuck on "Loading..." for ages.
+        onBatch: (suspend (List<Pair<HomeItem, Int>>) -> Unit)? = null,
     ): List<Pair<HomeItem, Int>> {
         if (scan.sources == null) {
             scan.sources = buildFilterSources(filter, provider, scan, query)
@@ -2873,15 +2901,25 @@ class BrowseViewModel(
             val candidates = textOk.filter {
                 !filterKnownMismatch(filter, it, source.genreProven, scan.meta[it.id])
             }
+            // (v2.1.38 perf) Cap details enrichment per source page
+            // (cast/title excepted: proof is required there). The
+            // rest stay include-unknown as before, but the first
+            // batch no longer waits on a whole page of details calls.
+            val pageMetaCap = if (topicKind == "cast" || topicKind == "title") {
+                metaBudget
+            } else {
+                minOf(metaBudget, 16)
+            }
             val needMeta = candidates.filter {
                 (topicKind == "cast" || topicKind == "title" ||
                     filterNeedsMeta(filter, it, source.genreProven)) &&
                     !scan.meta.containsKey(it.id)
-            }.take(metaBudget)
+            }.take(pageMetaCap)
             if (needMeta.isNotEmpty()) {
                 metaBudget -= needMeta.size
                 enrichFilterMeta(scan, needMeta)
             }
+            val batchStart = collected.size
             for (item in candidates) {
                 val meta = scan.meta[item.id]
                 if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
@@ -2911,6 +2949,9 @@ class BrowseViewModel(
                     ),
                 )
             }
+            if (onBatch != null && collected.size > batchStart) {
+                onBatch(collected.subList(batchStart, collected.size).toList())
+            }
         }
         return collected
     }
@@ -2922,6 +2963,7 @@ class BrowseViewModel(
         provider: HomeProvider,
         startPage: Int,
         knownSectionIndex: Int,
+        onBatch: (suspend (List<HomeItem>) -> Unit)? = null,
     ): FilterPageResult {
         val filter = HomeFilter.decode(dest.sectionName)
         val key = dest.providerKey + "|" + dest.sectionName
@@ -2930,7 +2972,10 @@ class BrowseViewModel(
         } else {
             filterScans.getOrPut(key) { FilterScan(key) }
         }
-        val collected = pullFilterMatches(filter, provider, scan).map { it.first }
+        val collected = pullFilterMatches(
+            filter, provider, scan,
+            onBatch = onBatch?.let { cb -> { batch -> cb(batch.map { it.first }) } },
+        ).map { it.first }
         return FilterPageResult(
             items = sortFiltered(filter, collected.distinctBy { it.id }),
             hasNext = !scan.done,
@@ -2971,52 +3016,75 @@ class BrowseViewModel(
                     }
                     return@launch
                 }
-                if (dest.kind == "filter") {
-                    val result = fetchFilterPage(dest, provider, 1, -1)
-                    if (!stillCurrent()) return@launch
-                    registerItems(result.items)
-                    _uiState.update {
-                        if (!listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
-                            it
-                        } else {
-                            it.copy(
-                                list = it.list?.copy(
-                                    items = result.items, page = result.lastPage, loading = false,
-                                    sectionIndex = result.sectionIndex,
-                                    exhausted = !result.hasNext,
-                                    endReason = if (!result.hasNext) "done" else "",
-                                    hasNext = result.hasNext,
-                                ),
-                            )
+                if (dest.kind == "filter" || isTopicKind(dest.kind)) {
+                    // (v2.1.38 perf) Stream + auto-continue: first
+                    // batch paints immediately, the exhaustive scan
+                    // keeps appending in the background until done —
+                    // no "Loading..." wait, no manual Load More taps.
+                    listSeen.clear()
+                    suspend fun publishBatch(batch: List<HomeItem>) {
+                        if (!stillCurrent() || batch.isEmpty()) return
+                        registerItems(batch)
+                        listSeen.addAll(batch.map { it.id })
+                        scheduleTitleEnrichment(batch)
+                        _uiState.update {
+                            val now = it.list
+                            if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
+                                it
+                            } else {
+                                it.copy(
+                                    list = now.copy(
+                                        items = (now.items + batch).distinctBy { item -> item.id }
+                                            .take(MAX_LIST_ITEMS),
+                                        loading = false, hasNext = true,
+                                    ),
+                                )
+                            }
                         }
                     }
-                    listSeen.clear()
-                    listSeen.addAll(result.items.map { it.id })
-                    scheduleTitleEnrichment(result.items)
-                    return@launch
-                }
-                if (isTopicKind(dest.kind)) {
-                    val (items, hasNext, sectionIndex) = fetchTopicPage(dest, provider, 1, -1)
+                    var page = 1
+                    var hasNext = true
+                    var guard = 0
+                    while (hasNext && stillCurrent() && guard++ < 10000) {
+                        if ((_uiState.value.list?.items?.size ?: 0) >= MAX_LIST_ITEMS) break
+                        if (page > 1) {
+                            _uiState.update {
+                                if (listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
+                                    it.copy(list = it.list?.copy(loadingMore = true))
+                                } else it
+                            }
+                        }
+                        hasNext = if (dest.kind == "filter") {
+                            val result = fetchFilterPage(dest, provider, page, -1) { batch ->
+                                publishBatch(sortFiltered(HomeFilter.decode(dest.sectionName), batch))
+                            }
+                            publishBatch(result.items)
+                            result.hasNext
+                        } else {
+                            val (items, next, _) = fetchTopicPage(dest, provider, page, -1) { batch ->
+                                publishBatch(batch)
+                            }
+                            publishBatch(items)
+                            next
+                        }
+                        page++
+                    }
                     if (!stillCurrent()) return@launch
-                    registerItems(items)
                     _uiState.update {
-                        if (!listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
+                        val now = it.list
+                        if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
                             it
                         } else {
                             it.copy(
-                                list = it.list?.copy(
-                                    items = items, page = 1, loading = false,
-                                    sectionIndex = sectionIndex,
-                                    exhausted = !hasNext,
+                                list = now.copy(
+                                    page = page - 1, loading = false, loadingMore = false,
+                                    exhausted = !hasNext || now.items.size >= MAX_LIST_ITEMS,
                                     endReason = if (!hasNext) "done" else "",
                                     hasNext = hasNext,
                                 ),
                             )
                         }
                     }
-                    listSeen.clear()
-                    listSeen.addAll(items.map { it.id })
-                    scheduleTitleEnrichment(items)
                     return@launch
                 }
                 val items: List<HomeItem>
@@ -3165,13 +3233,40 @@ class BrowseViewModel(
                     val pageItems: List<HomeItem>
                     val hasNext: Boolean
                     var consumedPage = nextPage
+                    // (v2.1.38 perf) Stream Load-More batches too.
+                    suspend fun publishMore(batch: List<HomeItem>) {
+                        if (!stillCurrent() || batch.isEmpty()) return
+                        registerItems(batch)
+                        val fresh = batch.filter { it.id !in listSeen }
+                        if (fresh.isEmpty()) return
+                        listSeen.addAll(fresh.map { it.id })
+                        scheduleTitleEnrichment(fresh)
+                        _uiState.update {
+                            val now = it.list
+                            if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
+                                it
+                            } else {
+                                it.copy(
+                                    list = now.copy(
+                                        items = (now.items + fresh).distinctBy { item -> item.id }
+                                            .take(MAX_LIST_ITEMS),
+                                        loading = false, hasNext = true,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                     if (state.kind == "filter") {
-                        val result = fetchFilterPage(dest, provider, nextPage, state.sectionIndex)
+                        val result = fetchFilterPage(dest, provider, nextPage, state.sectionIndex) { batch ->
+                            publishMore(batch)
+                        }
                         pageItems = result.items
                         hasNext = result.hasNext
                         consumedPage = result.lastPage
                     } else {
-                        val triple = fetchTopicPage(dest, provider, nextPage, state.sectionIndex)
+                        val triple = fetchTopicPage(dest, provider, nextPage, state.sectionIndex) { batch ->
+                            publishMore(batch)
+                        }
                         pageItems = triple.first
                         hasNext = triple.second
                     }
