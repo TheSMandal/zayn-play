@@ -24,7 +24,6 @@ import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -52,16 +51,16 @@ internal fun GestureFeedbackPill(
     feedback: GestureFeedbackState,
     modifier: Modifier = Modifier,
 ) {
-    val backgroundColor = if (feedback.isDanger) {
-        Color(0xFF262626).copy(alpha = 0.92f)
-    } else {
-        Color.Black.copy(alpha = 0.75f)
-    }
-    val iconBackgroundColor = if (feedback.isDanger) {
-        Color(0xFFFFFFFF).copy(alpha = 0.22f)
-    } else {
-        Color.White.copy(alpha = 0.15f)
-    }
+    // (gradient look) Charcoal gradient pill; danger reads lighter.
+    val backgroundBrush = ZaynPlayerTokens.panelBrush(
+        alpha = if (feedback.isDanger) 0.96f else 0.88f,
+    )
+    val iconBackgroundBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (feedback.isDanger) 0.28f else 0.20f),
+            Color.White.copy(alpha = if (feedback.isDanger) 0.14f else 0.08f),
+        ),
+    )
     val icon = when (feedback.icon) {
         GestureFeedbackIcon.Speed -> Icons.Outlined.Speed
         GestureFeedbackIcon.Brightness -> Icons.Outlined.Brightness6
@@ -77,7 +76,7 @@ internal fun GestureFeedbackPill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
-            .background(backgroundColor)
+            .background(backgroundBrush)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -86,7 +85,7 @@ internal fun GestureFeedbackPill(
             modifier = Modifier
                 .size(28.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(iconBackgroundColor),
+                .background(iconBackgroundBrush),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -237,7 +236,7 @@ internal fun ErrorModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.9f)),
+            .background(ZaynPlayerTokens.panelBrush(alpha = 0.94f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -269,12 +268,12 @@ internal fun ErrorModal(
                 modifier = Modifier.padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
+                Box(
                     modifier = Modifier
                         .widthIn(min = 140.dp, max = 200.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ZaynPlayerTokens.accentBrush())
                         .clickable(onClick = onRetry),
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(
                         text = PlayerStrings.RETRY,
@@ -286,12 +285,12 @@ internal fun ErrorModal(
                         textAlign = TextAlign.Center,
                     )
                 }
-                Surface(
+                Box(
                     modifier = Modifier
                         .widthIn(min = 140.dp, max = 200.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ZaynPlayerTokens.glassBrush())
                         .clickable(onClick = onDismiss),
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(
                         text = PlayerStrings.GO_BACK,
