@@ -219,7 +219,9 @@ internal fun FoldControls(
             Tile(
                 onClick = interact(onTogglePlayback),
                 modifier = Modifier.weight(1.4f).fillMaxHeight(),
-                background = ZaynPlayerTokens.accentBrush(),
+                // (v2.1.43 owner order) Glass like the seek tiles
+                // beside it — never a white fill.
+                background = ZaynPlayerTokens.glassBrush(),
             ) {
                 if (playbackSnapshot.isLoading) {
                     PlayerLoadingIndicator(modifier = Modifier.size(PlayerIconXxl))
@@ -227,7 +229,7 @@ internal fun FoldControls(
                     Icon(
                         imageVector = if (playbackSnapshot.isPlaying) PlayerIcons.pause else PlayerIcons.play,
                         contentDescription = if (playbackSnapshot.isPlaying) PlayerStrings.PAUSE else PlayerStrings.PLAY,
-                        tint = Color.Black,
+                        tint = Color.White,
                         modifier = Modifier.size(PlayerIconXxl),
                     )
                 }
@@ -366,18 +368,21 @@ private fun NowPlayingTile(
 
 @Composable
 private fun ActionTile(action: PlayerControlAction, active: Boolean = false, onClick: () -> Unit) {
-    Tile(onClick = onClick, modifier = Modifier.width(92.dp).height(76.dp), background = if (active) Brush.linearGradient(listOf(Color.White, Color.White)) else ZaynPlayerTokens.glassBrush()) {
+    // (v2.1.43 owner order) Always smoked glass, even while its popup
+    // is open — a tapped player button never turns white. `active`
+    // is kept for call-site compatibility and no longer recolours.
+    Tile(onClick = onClick, modifier = Modifier.width(92.dp).height(76.dp), background = ZaynPlayerTokens.glassBrush()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (action.painter != null) {
-                Icon(action.painter, null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(PlayerIconMd))
+                Icon(action.painter, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
             } else if (action.icon != null) {
-                Icon(action.icon, null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(PlayerIconMd))
+                Icon(action.icon, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = action.description,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                color = if (active) Color.Black.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.8f),
+                color = Color.White.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
