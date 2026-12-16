@@ -445,10 +445,107 @@ class ZaynLibrary(private val store: EngineStore) {
                     .put("updatedAt", System.currentTimeMillis()),
             )
         }
-        val legacyKey = legacyProgressKey(url, providerName, ep)
-        if (legacyKey.isNotBlank() && legacyKey != key) {
-            store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+        // (v2.1.39) Legacy/title keys are TOMBSTONED, never deleted:
+        // mergeRowMap accepts an incoming row whose key is absent
+        // locally regardless of age, so a plain delete let a stale
+        // cloud snapshot resurrect exactly those rows — some
+        // Continue Watching cards could not be removed.
+        val now = System.currentTimeMillis()
+        fun tombstone(k: String) {
+            if (k.isBlank()) return
+            val kept = store.mapEntry(EngineStore.KEY_PROGRESS, k)
+            store.putMapEntry(
+                EngineStore.KEY_PROGRESS,
+                k,
+                JSONObject()
+                    .put("posSec", 0).put("durSec", 0)
+                    .put("title", title.ifBlank { kept?.str("title", "") ?: "" })
+                    .put("url", url.ifBlank { kept?.str("url", "") ?: "" })
+                    .put("providerName", providerName.ifBlank { kept?.str("providerName", "") ?: "" })
+                    .put("ep", ep.ifBlank { kept?.str("ep", "") ?: "" })
+                    .put("deleted", true)
+                    .put("updatedAt", now),
+            )
         }
-        if (title.isNotBlank()) store.removeMapEntry(EngineStore.KEY_PROGRESS, title)
+        val legacyKey = legacyProgressKey(url, providerName, ep)
+        if (legacyKey.isNotBlank() && legacyKey != key) tombstone(legacyKey)
+        if (title.isNotBlank() && store.mapEntry(EngineStore.KEY_PROGRESS, title) != null) {
+            tombstone(title)
+        }
+    }
+
+    /**
+     * (v2.1.39) Remove EVERY progress row for one Continue Watching
+     * content, whatever key/identity variant it was stored under:
+     * content key, legacy key, title key, any episode suffix, rows
+     * with a blank url (legacy title-keyed rows — the old UI remove
+     * refused blank urls outright, so those cards never removed),
+     * and provider-name case/blank variants. Each matched row is
+     * tombstoned (deleted=true, fresh updatedAt) so cloud/profile
+     * sync merges keep the removal instead of resurrecting it.
+     * Returns rows tombstoned.
+     */
+    fun clearProgressContent(title: String, url: String = "", providerName: String = ""): Int {
+        if (title.isBlank() && url.isBlank()) return 0
+        val now = System.currentTimeMillis()
+        val map = store.readJsonMap(EngineStore.KEY_PROGRESS)
+        val bases = mutableSetOf<String>()
+        if (url.isNotBlank()) {
+            bases.add(bookmarkId(url, providerName).toString())
+            bases.add(legacyBookmarkId(url, providerName).toString())
+        }
+        fun providerMatches(rowProvider: String): Boolean =
+            providerName.isBlank() || rowProvider.isBlank() ||
+                rowProvider.equals(providerName, ignoreCase = true)
+        var n = 0
+        val keys = map.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val row = map.optJSONObject(k) ?: continue
+            val rowUrl = row.str("url", "")
+            val rowTitle = row.str("title", "")
+            val rowProvider = row.str("providerName", "")
+            val base = k.substringBefore("#ep:")
+            val match = when {
+                base in bases -> true
+                url.isNotBlank() && rowUrl == url && providerMatches(rowProvider) -> true
+                rowUrl.isBlank() && title.isNotBlank() && rowTitle == title &&
+                    providerMatches(rowProvider) -> true
+                k == title && title.isNotBlank() -> true
+                else -> false
+            }
+            if (!match) continue
+            store.putMapEntry(
+                EngineStore.KEY_PROGRESS,
+                k,
+                JSONObject()
+                    .put("posSec", 0).put("durSec", 0)
+                    .put("title", rowTitle.ifBlank { title })
+                    .put("url", rowUrl.ifBlank { url })
+                    .put("providerName", rowProvider.ifBlank { providerName })
+                    .put("ep", row.str("ep", ""))
+                    .put("deleted", true)
+                    .put("updatedAt", now),
+            )
+            n++
+        }
+        // Tombstone the canonical bare keys even when absent, so a
+        // stale snapshot row under them loses the merge.
+        for (base in bases) {
+            if (store.mapEntry(EngineStore.KEY_PROGRESS, base) == null) {
+                store.putMapEntry(
+                    EngineStore.KEY_PROGRESS,
+                    base,
+                    JSONObject()
+                        .put("posSec", 0).put("durSec", 0)
+                        .put("title", title).put("url", url)
+                        .put("providerName", providerName).put("ep", "")
+                        .put("deleted", true)
+                        .put("updatedAt", now),
+                )
+                n++
+            }
+        }
+        return n
     }
 }
