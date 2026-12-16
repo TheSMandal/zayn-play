@@ -181,6 +181,14 @@ data class DownloadRow(
     val mediaId: String,
     val url: String,
     val poster: String,
+    // (v2.1.38) Season/episode grouping + chosen server/quality.
+    val groupTitle: String = "",
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeName: String = "",
+    val source: String = "",
+    val quality: Int = 0,
+    val queueSeq: Long = 0L,
 )
 
 /** Profile fields, in the standing display order (audit §4.2):
