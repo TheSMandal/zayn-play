@@ -28,6 +28,13 @@
 
 ## What's new in v2.1.38
 
+- **Filter results in seconds** — genre, filter and topic pages paint their first results immediately: provider search runs right after the matching sections, details enrichment can no longer hold the first paint, and a slow section is skipped to the back of the queue instead of freezing the page on Loading.
+
+- **New login and sign-up design** — a clean black-and-white Editorial Lines design with the round logo, tagline, LOGIN / SIGN UP tabs, profile photo, name, email, mobile, date of birth and gender fields, and DESIGN BY SAMIM, in Dark and Light.
+
+- **Stable details page** — the title, genre and rating areas keep their space from the first frame with loading placeholders, so the Play button no longer jumps while details load.
+
+- **Real titles, faster** — contents no longer sit on "Untitled": a provider's literal "Untitled" is treated as a missing title and healed like a blank one, title healing runs faster with the current screen first, and stored titles repaint every page as soon as they load.
 - **New splash design** — a clean black-and-white splash with a halo ring around the round logo, the tagline, wave loading dots and DESIGN BY SAMIM, in Dark and Light.
 
 - **High-quality icons everywhere** — the app icon, Home logo, splash, login, Who's watching, update and email logos are redrawn at high resolution, sharp with no blur or pixelation in Dark and Light.
