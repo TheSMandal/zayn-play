@@ -145,6 +145,8 @@ data class AccountUiState(
     val update: UpdateUiState = UpdateUiState(),
     val downloads: DownloadsUiState = DownloadsUiState(),
     val backup: BackupUiState = BackupUiState(),
+    // (v2.1.36 sub-profiles)
+    val profiles: ProfilesUiState = ProfilesUiState(),
     val signingOut: Boolean = false,
     val cacheInfo: JSONObject? = null,
     val logcatText: String = "",
@@ -164,7 +166,9 @@ class AccountViewModel(
         // (audit W8-W6) Aligned to the JS pre-check (1,048,576 B): the
         // VM used to refuse at 1,000,000 B, so a 1,000,001–1,048,576 B
         // snapshot was POSTed by JS and refused by the VM.
-        private const val MAX_SNAPSHOT_BYTES = 1_048_576
+        // (v2.1.36) Profiles make the snapshot bigger; the Worker cap
+        // is 1900 KB (D1 row limit ~2 MB) — match it here.
+        private const val MAX_SNAPSHOT_BYTES = 1900 * 1024
     }
 
     private val _uiState = MutableStateFlow(AccountUiState())
@@ -196,6 +200,25 @@ class AccountViewModel(
      * to double-back to exit (AccountNav.ExitApp) instead of goHome().
      * Cleared by goHome() on successful sign-in. */
     var bootLoginMode: Boolean = false
+
+    /** (v2.1.36) True while Who's watching / the default PIN pad is
+     * the boot gate: Back must double-back to exit, never slip into
+     * Home past the profile choice/lock. Cleared by goHome(). */
+    var profileGateMode: Boolean = false
+
+    /** Replace the top destination (PIN pad -> its action screen, so
+     * Back does not land on the pad again). */
+    fun replaceTop(dest: AccountDestination) {
+        _uiState.update { state ->
+            val stack = if (state.backStack.isEmpty()) {
+                listOf(dest)
+            } else {
+                state.backStack.dropLast(1) + dest
+            }
+            state.copy(backStack = stack)
+        }
+        onDestinationEntered(dest)
+    }
 
     /** (v2.1.29 account provider state) Fired after a cloud/file
      * restore lands provider state in the store. MainActivity wires
@@ -368,6 +391,7 @@ class AccountViewModel(
         // (Phase 5A) Sign-in completed (or leaving the account flow):
         // the boot login ends here.
         bootLoginMode = false
+        profileGateMode = false
         _uiState.update { it.copy(backStack = emptyList()) }
         onNavigate(AccountNav.Go("home"))
     }
@@ -419,6 +443,10 @@ class AccountViewModel(
                 if (!u.checking && !u.downloading && !u.installing) checkUpdate(manual = false)
             }
             is AccountDestination.Backup, is AccountDestination.Restore -> loadSettings()
+            is AccountDestination.WhoIsWatching,
+            is AccountDestination.Profiles,
+            is AccountDestination.ProfileEdit,
+            is AccountDestination.ProfilePin -> loadProfiles()
             else -> Unit
         }
     }
@@ -846,6 +874,256 @@ class AccountViewModel(
         loadSettings()
         toast(if (_uiState.value.isBengali) "সেশন শেষ — আবার সাইন ইন করুন" else "Session expired — please sign in again")
         onNavigate(AccountNav.Go("boot-login"))
+    }
+
+    // ---- (v2.1.36) sub-profiles ----
+
+    /** True while the system photo picker result belongs to a
+     * sub-profile edit (MainActivity routes it to
+     * [stageProfilePhoto] instead of the account profile save). */
+    var awaitingSubProfilePhoto: Boolean = false
+
+    /** PINs verified this session (PIN pad -> edit/delete), so the
+     * edit screen's Save/Delete does not ask again. Memory only. */
+    private val verifiedProfilePins = mutableMapOf<String, String>()
+
+    fun rememberVerifiedPin(id: String, pin: String) {
+        verifiedProfilePins[id] = pin
+    }
+
+    private fun parseProfilesState(state: JSONObject) {
+        val arr = state.optJSONArray("profiles") ?: JSONArray()
+        val list = mutableListOf<SubProfile>()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            list += SubProfile(
+                id = p.str("id", ""),
+                name = p.str("name", ""),
+                avatar = p.str("avatar", ""),
+                photo = p.str("photo", ""),
+                hasPin = p.optBoolean("hasPin", false),
+                isDefault = p.optBoolean("isDefault", false),
+                isActive = p.optBoolean("isActive", false),
+            )
+        }
+        _uiState.update {
+            it.copy(
+                profiles = it.profiles.copy(
+                    profiles = list,
+                    activeId = state.str("activeId", ""),
+                    defaultId = state.str("defaultId", ""),
+                    askOnOpen = state.optBoolean("askOnOpen", false),
+                    loading = false,
+                    busy = false,
+                ),
+            )
+        }
+    }
+
+    fun loadProfiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData("profilesState", JSONObject())
+                data.optJSONObject("state")?.let { parseProfilesState(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(profiles = it.profiles.copy(loading = false)) }
+            }
+        }
+    }
+
+    /** Run one profile bridge arm; on success refresh state, sync to
+     * the account (debounced) and run [onOk]. Errors toast honestly. */
+    private fun profileCall(
+        method: String,
+        params: JSONObject,
+        onOk: (JSONObject) -> Unit = {},
+    ) {
+        if (_uiState.value.profiles.busy) return
+        _uiState.update { it.copy(profiles = it.profiles.copy(busy = true)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData(method, params)
+                data.optJSONObject("state")?.let { parseProfilesState(it) }
+                _uiState.update { it.copy(profiles = it.profiles.copy(busy = false)) }
+                loadSettings()
+                scheduleCloudBackup()
+                onOk(data)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: EngineError) {
+                _uiState.update { it.copy(profiles = it.profiles.copy(busy = false)) }
+                // Engine messages are English; Bengali UI gets the
+                // same meaning in Bengali (strict single-language).
+                val bn = _uiState.value.isBengali
+                toast(
+                    when (e.code) {
+                        "wrong_pin" -> if (bn) "ভুল PIN" else "Wrong PIN"
+                        "pin_required" -> if (bn) "এই প্রোফাইলের PIN দিন" else "Enter this profile's PIN"
+                        "invalid_pin" -> if (bn) "PIN 4–8 সংখ্যার হতে হবে" else "PIN must be 4 to 8 digits"
+                        "invalid_name" -> if (bn) "নাম খালি রাখা যাবে না" else "Name cannot be blank"
+                        "last_profile" -> if (bn) "শেষ প্রোফাইল মোছা যাবে না" else "The last profile cannot be deleted"
+                        "switch_first" -> if (bn) {
+                            "আগে অন্য প্রোফাইলে বদলান — বাকিগুলো PIN লক করা"
+                        } else {
+                            "Switch to another profile first — the others are PIN-locked"
+                        }
+                        else -> e.message ?: "Could not save"
+                    },
+                )
+                loadProfiles()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(profiles = it.profiles.copy(busy = false)) }
+                toast("Could not save — please try again")
+            }
+        }
+    }
+
+    fun createSubProfile(
+        name: String,
+        avatar: String,
+        photo: String,
+        pin: String,
+        onOk: (String) -> Unit,
+    ) {
+        profileCall(
+            "profileCreate",
+            JSONObject().put("name", name).put("avatar", avatar)
+                .put("photo", photo).put("pin", pin),
+        ) { data -> onOk(data.str("id", "")) }
+    }
+
+    fun updateSubProfile(
+        id: String,
+        name: String,
+        avatar: String,
+        photo: String?,
+        pin: String,
+        onOk: () -> Unit,
+    ) {
+        val params = JSONObject().put("id", id).put("name", name)
+            .put("avatar", avatar)
+            .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" })
+        if (photo != null) params.put("photo", photo)
+        profileCall("profileUpdate", params) { onOk() }
+    }
+
+    fun setSubProfilePin(id: String, currentPin: String, newPin: String, onOk: () -> Unit) {
+        profileCall(
+            "profileSetPin",
+            JSONObject().put("id", id).put("currentPin", currentPin)
+                .put("newPin", newPin),
+        ) { onOk() }
+    }
+
+    /** Switch active profile; Home/providers reload for the new one. */
+    fun switchSubProfile(id: String, pin: String, onOk: () -> Unit) {
+        profileCall(
+            "profileSwitch",
+            JSONObject().put("id", id).put("pin", pin),
+        ) {
+            onProvidersRestored?.invoke()
+            onOk()
+        }
+    }
+
+    fun deleteSubProfile(id: String, pin: String, onOk: () -> Unit) {
+        profileCall(
+            "profileDelete",
+            JSONObject().put("id", id)
+                .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" }),
+        ) {
+            onProvidersRestored?.invoke()
+            onOk()
+        }
+    }
+
+    fun setDefaultSubProfile(id: String) {
+        profileCall("profileSetDefault", JSONObject().put("id", id))
+    }
+
+    fun setAskOnOpen(ask: Boolean) {
+        profileCall("profileSetAskOnOpen", JSONObject().put("ask", ask))
+    }
+
+    fun requestSubProfilePhoto() {
+        awaitingSubProfilePhoto = true
+        onNavigate(AccountNav.PickProfilePhoto)
+    }
+
+    fun stageProfilePhoto(dataUrl: String) {
+        awaitingSubProfilePhoto = false
+        _uiState.update { it.copy(profiles = it.profiles.copy(stagedPhoto = dataUrl)) }
+    }
+
+    fun clearStagedProfilePhoto() {
+        awaitingSubProfilePhoto = false
+        _uiState.update { it.copy(profiles = it.profiles.copy(stagedPhoto = null)) }
+    }
+
+    /** Forgot-PIN recovery: email OTP to the account address, then
+     * clear the PIN. The account holder proves ownership by mail —
+     * the PIN is a household lock, not a second account password. */
+    fun requestPinResetOtp(onResult: (Boolean, String) -> Unit) {
+        val email = _uiState.value.signedInEmail
+            .ifBlank { _uiState.value.profile.email }
+        if (email.isBlank()) {
+            onResult(false, "Sign in first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val params = JSONObject()
+                    .put("path", "/auth/otp/request").put("method", "POST")
+                    .put(
+                        "body",
+                        JSONObject().put("email", email).put("purpose", "login").toString(),
+                    )
+                    .put("auth", false)
+                val data = callRaw("cloudHttp", params)
+                val status = data.optInt("status", 0)
+                if (status in 200..299) {
+                    onResult(true, email)
+                } else {
+                    onResult(false, "Could not send the code — try again")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(false, "Could not reach the server — check your connection")
+            }
+        }
+    }
+
+    fun verifyPinResetOtp(profileId: String, code: String, onResult: (Boolean, String) -> Unit) {
+        val email = _uiState.value.signedInEmail
+            .ifBlank { _uiState.value.profile.email }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val params = JSONObject()
+                    .put("path", "/auth/otp/verify").put("method", "POST")
+                    .put(
+                        "body",
+                        JSONObject().put("email", email).put("code", code)
+                            .put("purpose", "login").toString(),
+                    )
+                    .put("auth", false)
+                val data = callRaw("cloudHttp", params)
+                if (data.optInt("status", 0) != 200) {
+                    onResult(false, "Wrong or expired code")
+                    return@launch
+                }
+                callData("profileClearPinAfterOtp", JSONObject().put("id", profileId))
+                loadProfiles()
+                scheduleCloudBackup()
+                onResult(true, "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(false, "Could not verify — try again")
+            }
+        }
     }
 
     // ---- profile ----
