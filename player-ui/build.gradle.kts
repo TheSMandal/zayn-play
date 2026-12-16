@@ -57,9 +57,11 @@ configurations.all {
 dependencies {
     // (Phase 5B native Player) Jetpack Compose — Player screens only.
     // BOM 2024.09.00 (Compose UI 1.7.0 / Material3 1.3.0) + compiler 1.5.14
-    // for frozen Kotlin 1.9.24. material-icons-extended (BOM-managed
-    // 1.7.0) carries the player's icon set (Replay10/Forward10, Lock,
-    // ClosedCaption, Audiotrack, AspectRatio, Toc, …). No navigation-compose
+    // for frozen Kotlin 1.9.24. Player icons are vendored in-tree
+    // (PlayerIcons.kt, the 33 outlined icons actually used) — the
+    // material-icons-extended dependency carried 11,400 icon classes
+    // in the dex, so it was dropped for size (v2.1.42) with identical
+    // artwork. No navigation-compose
     // (the player is one screen, not routes), no activity-compose
     // (MainActivity keeps setContentView + a ComposeView; PiP state is
     // pushed in from MainActivity), no Coil (no poster art is fetched in
@@ -70,7 +72,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
