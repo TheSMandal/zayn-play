@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -235,6 +236,9 @@ fun DetailsScreen(
                 // Type badge (`.dbadge`): red gradient, white, 12px/800,
                 // 1px letter-spacing, 6/12px padding, radius 8px,
                 // margin-top 16px.
+                // (v2.1.38) Reserved slots: badge/title/meta/genre
+                // heights fixed from first frame so Play never jumps.
+                if (item.type.isBlank()) Spacer(modifier = Modifier.height(44.dp))
                 if (item.type.isNotBlank()) {
                     Box(
                         modifier = Modifier
@@ -262,7 +266,7 @@ gradSelectedBrush(pal),
                     lineHeight = 31.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 12.dp),
+                    modifier = Modifier.padding(top = 12.dp).heightIn(min = 62.dp),
                 )
                 // (v2.1.34) Alternate titles (eng/jap/synonyms), small
                 // under the title — only real ones, never the main
@@ -270,6 +274,9 @@ gradSelectedBrush(pal),
                 val altTitles = details.synonyms.filter {
                     it.isNotBlank() && !it.equals("null", ignoreCase = true) &&
                         !it.equals(item.title, ignoreCase = true)
+                }
+                if (altTitles.isEmpty() && details.loading) {
+                    Box(modifier = Modifier.padding(top = 6.dp).width(180.dp).height(18.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
                 }
                 if (altTitles.isNotEmpty()) {
                     // (v2.1.34) Each alternate title is tappable:
@@ -306,6 +313,9 @@ gradSelectedBrush(pal),
                 }
                 val contentRatingText = details.contentRating
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+                if (details.loading && item.year.isBlank() && item.rating == null && runtimeText == null) {
+                    Box(modifier = Modifier.padding(top = 10.dp).width(220.dp).height(20.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
+                }
                 if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
                     contentRatingText.isNotBlank() || statusText.isNotBlank()
                 ) {
@@ -315,7 +325,7 @@ gradSelectedBrush(pal),
                     // searching them would be meaningless.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 10.dp),
+                        modifier = Modifier.padding(top = 10.dp).heightIn(min = 24.dp),
                     ) {
                         var needSep = false
                         if (item.year.isNotBlank()) {
@@ -409,13 +419,20 @@ gradSelectedBrush(pal),
                     Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = pal.ink, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 }
                 // Genre chips ABOVE Play (`.dchips`: gap 8, margin-top 14).
-                if (details.genres.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 14.dp),
-                    ) {
-                        for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
+                Box(modifier = Modifier.padding(top = 14.dp).heightIn(min = 36.dp)) {
+                    if (details.genres.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
+                        }
+                    } else if (details.loading) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            repeat(3) {
+                                Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
+                            }
+                        }
                     }
                 }
                 // Play (`.dplay`): margin-top 16, full width, padding 15,
