@@ -684,7 +684,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
      * data was already merged by the top-level import); if the local
      * document was never user-managed (fresh install) and the import
      * carries profiles, the import replaces it wholesale and the
-     * default profile becomes active — that is the reinstall+login
+     * snapshot's active profile becomes active — that is the reinstall+login
      * restore. Returns changed provider keys when the active bundle
      * was (re)applied.
      */
@@ -698,10 +698,17 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             profilesOf(doc).length() <= 1
         ) {
             // Fresh device: take the account's profiles as-is.
+            // (v2.1.39 sync audit) Land on the profile that was
+            // ACTIVE when the snapshot was taken, not the default:
+            // a repo added in a non-default profile is hidden in
+            // the default (hiddenRepos) with its providers OFF
+            // there, so adopting the default after clear+login
+            // showed no providers and forced a manual re-add —
+            // restore must come back exactly as left. The default
+            // still governs later cold boots (bootEntry).
             val adopted = JSONObject(incoming.toString())
-            val defaultId = adopted.str("defaultId", "")
-            val target = find(adopted, defaultId)
-                ?: find(adopted, adopted.str("activeId", ""))
+            val target = find(adopted, adopted.str("activeId", ""))
+                ?: find(adopted, adopted.str("defaultId", ""))
                 ?: profilesOf(adopted).optJSONObject(0)
                 ?: return emptyList()
             adopted.put("activeId", target.str("id", ""))
