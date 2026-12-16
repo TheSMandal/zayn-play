@@ -156,17 +156,32 @@ fun DetailsScreen(
         onDispose { viewModel.stopDetailsDownloadPolling() }
     }
 
+    // (v2.1.40 Design 1) Meta values computed once for the hero
+    // overlay (badge/title/meta sit ON the hero, anchored to its
+    // bottom, so late values grow upward inside the fixed-height
+    // hero and Play below it never moves).
+    val runtimeText = formatRuntimeMin(details.durationMin)
+    val statusText = when {
+        details.comingSoon -> "Coming Soon"
+        details.showStatus.isNotBlank() &&
+            !details.showStatus.equals("null", ignoreCase = true) -> details.showStatus
+        else -> ""
+    }
+    val contentRatingText = details.contentRating
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+    val metaGenres = details.genres.filter { detailsTagGroup(it) == 1 }.take(2)
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
         contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
     ) {
         item {
-            // Hero (300px, full-bleed): real poster + bottom fade +
-            // back button + watermark title over the hero bottom.
+            // Hero (Design 1: 340dp, full-bleed): backdrop +
+            // scrim + badge/title/meta on the hero + back button.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp),
+                    .height(340.dp),
             ) {
                 PosterImage(
                     // (v2.1.34) Real wide backdrop when the provider
@@ -178,36 +193,127 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
                 )
-                // Fade: bottom 110px -> rgba(10,10,15,.94) (dark) or
-                // the light bg at .94 (light).
-                val fadeTo = if (dark) Color(0xFF060607) else Color(0xFFECECF0)
+                // (v2.1.40 Design 1 "Cinematic Hero", preview
+                // zayn-play-details-page-preview) Full-hero scrim:
+                // rgba(0,0,0,.25) -> transparent 35% ->
+                // rgba(0,0,0,.55) 72% -> black (light: page bg).
+                val fadeTo = if (dark) Color.Black else Color(0xFFECECF0)
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(110.dp)
-                        .align(Alignment.BottomCenter)
+                        .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(fadeTo.copy(alpha = 0f), fadeTo.copy(alpha = 0.94f)),
+                                0f to Color.Black.copy(alpha = 0.25f),
+                                0.35f to Color.Transparent,
+                                0.72f to fadeTo.copy(alpha = 0.55f),
+                                1f to fadeTo,
                             ),
                         ),
                 )
-                // Watermark: uppercase title, white 35%, 12px, 3px
-                // letter-spacing, bottom 56px, centred (dark only —
-                // white 35% is unreadable over the light fade).
-                if (dark && item.title.isNotBlank()) {
+                // Hero text (preview `.hero-txt`): left/right 18,
+                // bottom 16 — badge, title, meta ON the backdrop.
+                // Anchored to the hero bottom inside the fixed
+                // 340dp hero: a 2-line title or late meta grows
+                // upward, so Play below never jumps.
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                ) {
+                    if (item.type.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.White, Color(0xFFC9C9D1)),
+                                    ),
+                                )
+                                .clickable { viewModel.openTypeList(item.type) }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = item.type.uppercase(),
+                                color = Color.Black, fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.2.sp,
+                            )
+                        }
+                    }
                     Text(
-                        text = item.title.uppercase(),
-                        color = Color.White.copy(alpha = 0.35f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 3.sp,
-                        maxLines = 1,
+                        text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
+                        style = gradHeadingStyle(pal, 30.sp, FontWeight.ExtraBold),
+                        lineHeight = 34.sp,
+                        letterSpacing = (-0.5).sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 56.dp, start = 16.dp, end = 16.dp),
+                        modifier = Modifier.padding(top = 10.dp),
                     )
+                    // Meta (preview `.meta`): year · star rating ·
+                    // genres, plus the real runtime / content
+                    // rating / status when present. Absent parts
+                    // hide — never "null" or a fake value.
+                    if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
+                        contentRatingText.isNotBlank() || statusText.isNotBlank() ||
+                        metaGenres.isNotEmpty()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            var needSep = false
+                            if (item.year.isNotBlank()) {
+                                Text(
+                                    text = item.year,
+                                    color = pal.ink2, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium, lineHeight = 20.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewModel.openYearSearch(item.year) }
+                                        .padding(vertical = 2.dp),
+                                )
+                                needSep = true
+                            }
+                            val rest = buildAnnotatedString {
+                                if (item.rating != null) {
+                                    if (needSep) append("  ·  ")
+                                    withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
+                                        append("★")
+                                    }
+                                    append(" %.1f".format(item.rating))
+                                    needSep = true
+                                }
+                                if (runtimeText != null) {
+                                    if (needSep) append("  ·  ")
+                                    append(runtimeText)
+                                    needSep = true
+                                }
+                                if (contentRatingText.isNotBlank()) {
+                                    if (needSep) append("  ·  ")
+                                    append(contentRatingText)
+                                    needSep = true
+                                }
+                                if (statusText.isNotBlank()) {
+                                    if (needSep) append("  ·  ")
+                                    append(statusText)
+                                    needSep = true
+                                }
+                                if (metaGenres.isNotEmpty()) {
+                                    if (needSep) append("  ·  ")
+                                    append(metaGenres.joinToString(", "))
+                                }
+                            }
+                            if (rest.isNotEmpty()) {
+                                Text(
+                                    text = rest,
+                                    color = pal.ink2, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium, lineHeight = 20.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
                 // Back button (`.dback`): 38px circle, rgba(0,0,0,.45),
                 // white 20px, 1px rgba(255,255,255,.2) border, top 10
@@ -236,160 +342,15 @@ fun DetailsScreen(
             }
         }
         item {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                // Type badge (`.dbadge`): red gradient, white, 12px/800,
-                // 1px letter-spacing, 6/12px padding, radius 8px,
-                // margin-top 16px.
-                // (v2.1.38) Reserved slots: badge/title/meta/genre
-                // heights fixed from first frame so Play never jumps.
-                if (item.type.isBlank()) Spacer(modifier = Modifier.height(42.dp))
-                if (item.type.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 14.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-gradSelectedBrush(pal),
-                            )
-                            // (v2.1.34) Type badge tap: this provider's
-                            // Movies / Series list.
-                            .clickable { viewModel.openTypeList(item.type) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = item.type.uppercase(),
-                            color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.sp,
-                        )
-                    }
-                }
-                // Title (`.dtitle`): 27px/900, line-height 1.15.
-                Text(
-                    text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
-                    style = gradHeadingStyle(pal, 27.sp, FontWeight.Black),
-                    lineHeight = 31.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 10.dp)
-                        .then(if (item.title.isBlank()) Modifier.heightIn(min = 62.dp) else Modifier),
-                )
-                // Meta (`.dmeta`): gap 14, margin-top 10, muted 14px;
-                // star #fbbf24/800. (v2.1.34) Real values only, in
-                // order: year • ★rating • runtime • content rating •
-                // Coming Soon / show status. Absent parts hide, so
-                // the line never shows "null" or a fake runtime.
-                val runtimeText = formatRuntimeMin(details.durationMin)
-                val statusText = when {
-                    details.comingSoon -> "Coming Soon"
-                    details.showStatus.isNotBlank() &&
-                        !details.showStatus.equals("null", ignoreCase = true) -> details.showStatus
-                    else -> ""
-                }
-                val contentRatingText = details.contentRating
-                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
-                if (details.loading && item.year.isBlank() && item.rating == null && runtimeText == null) {
-                    Box(modifier = Modifier.padding(top = 10.dp).width(220.dp).height(24.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
-                }
-                if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
-                    contentRatingText.isNotBlank() || statusText.isNotBlank()
-                ) {
-                    // (v2.1.34) Year is tappable (matching content
-                    // from this provider); rating / runtime /
-                    // content rating / status stay display-only —
-                    // searching them would be meaningless.
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 10.dp).heightIn(min = 24.dp),
-                    ) {
-                        var needSep = false
-                        if (item.year.isNotBlank()) {
-                            Text(
-                                text = item.year,
-                                color = pal.ink2, fontSize = 14.sp, lineHeight = 20.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { viewModel.openYearSearch(item.year) }
-                                    .padding(vertical = 2.dp),
-                            )
-                            needSep = true
-                        }
-                        val rest = buildAnnotatedString {
-                            if (item.rating != null) {
-                                if (needSep) append("  •  ")
-                                withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
-                                    append("★")
-                                }
-                                append(" %.1f".format(item.rating))
-                                needSep = true
-                            }
-                            if (runtimeText != null) {
-                                if (needSep) append("  •  ")
-                                append(runtimeText)
-                                needSep = true
-                            }
-                            if (contentRatingText.isNotBlank()) {
-                                if (needSep) append("  •  ")
-                                append(contentRatingText)
-                                needSep = true
-                            }
-                            if (statusText.isNotBlank()) {
-                                if (needSep) append("  •  ")
-                                append(statusText)
-                            }
-                        }
-                        if (rest.isNotEmpty()) {
-                            Text(
-                                text = rest,
-                                color = pal.ink2, fontSize = 14.sp, lineHeight = 20.sp,
-                            )
-                        }
-                    }
-                } else if (!details.loading) {
-                    // (v2.1.40) Meta slot stays reserved so Play never
-                    // jumps up when no year/rating/runtime ever arrives.
-                    Spacer(modifier = Modifier.height(34.dp))
-                }
-                // Provider (`.dsrc`): gap 9, margin-top 14, muted 13.5px;
-                // 26px initial tile #0ea5e9, white 14px/800.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .heightIn(min = 30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        // (v2.1.34) Provider row tap: this provider's
-                        // featured content list.
-                        .clickable { viewModel.openProviderList() }
-                        .padding(vertical = 2.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(gradTileBrush(pal)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
-                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(9.dp))
-                    Text(
-                        text = item.providerName, color = pal.ink2, fontSize = 13.5.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (item.mainUrl.isNotBlank()) {
-                        Text(text = "  •  ${item.mainUrl}", color = pal.ink2, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                // Play (`.dplay`): margin-top 16, full width, padding 15,
-                // radius 16, gradient #ff2d20 -> #ff7a18, white 16px/800.
+            // (v2.1.40 Design 1) Body (preview `.d1 .body`):
+            // padding 4px top, 18px sides; Play is the first
+            // element, directly under the hero.
+            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
+                // Play (preview `.play`): full width, 54dp, radius
+                // 16, white gradient, black 17sp ExtraBold.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(gradSelectedBrush(pal))
                         .height(54.dp)
@@ -409,14 +370,15 @@ gradSelectedBrush(pal),
                             else -> "▶ Play"
                         },
                         color = pal.onGradient,
-                        fontSize = 16.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
                 }
-                // Actions (`.dacts`): gap 12, margin-top 12.
+                // Actions (preview `.row2`): gap 10, margin-top 10,
+                // 50dp, radius 15.
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 10.dp),
                 ) {
                     // Plan to Watch (`.dact.o`): v2.1.23 — white like
                     // Download, by the user's explicit order (this
@@ -426,10 +388,10 @@ gradSelectedBrush(pal),
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(15.dp))
                             .then(
                                 if (isPtw) Modifier.background(gradSelectedBrush(pal))
-                                else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(16.dp)),
+                                else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(15.dp)),
                             )
                             .height(50.dp)
                             .clickable { viewModel.togglePlanToWatch(item) }
@@ -439,7 +401,7 @@ gradSelectedBrush(pal),
                         Text(
                             text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
                             color = if (isPtw) pal.onGradient else pal.ink,
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
                         )
                     }
                     // Download (`.dact.s`): glass card, 1px
@@ -448,9 +410,9 @@ gradSelectedBrush(pal),
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(15.dp))
                             .background(gradCardBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+                            .border(1.dp, pal.line, RoundedCornerShape(15.dp))
                             .height(50.dp)
                             .clickable { viewModel.downloadDetails() }
                             .padding(horizontal = 8.dp),
@@ -478,30 +440,93 @@ gradSelectedBrush(pal),
                                 else -> BrowseStrings.downloadMovie(bnDl)
                             }
                             Text(
-                                text = dlLabel, color = pal.ink, fontSize = 14.sp,
+                                text = dlLabel, color = pal.ink, fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
-                // (v2.1.40) Genre/tag chips BELOW Play + actions: tags arrive
-                // late and can wrap to several rows (Bad Day: 14 tags = 3
-                // rows), which used to push Play down after loading.
-                // Below the buttons their growth moves nothing above.
-                Box(modifier = Modifier.padding(top = 16.dp)) {
-                    if (details.genres.isNotEmpty()) {
+                // (v2.1.40 Design 1) Provider below the buttons
+                // (preview `.provider`, margin-top 20): 30dp tile
+                // radius 9, name 13.5 SemiBold, URL small below.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .padding(top = 20.dp)
+                        .heightIn(min = 30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { viewModel.openProviderList() }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(gradTileBrush(pal)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(9.dp))
+                    Column {
+                        Text(
+                            text = item.providerName, color = pal.ink, fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.mainUrl.isNotBlank()) {
+                            Text(
+                                text = item.mainUrl, color = pal.ink2, fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                // (v2.1.40 Design 1) Tag chips grouped exactly as
+                // the preview: Quality / Genre / Language, each
+                // with its 11sp letterspaced label. Every real tag
+                // is kept (unclassified tags land in Genre) and
+                // stays tappable. Below Play, so late multi-row
+                // tags can never push Play down.
+                if (details.genres.isNotEmpty()) {
+                    val qualityTags = details.genres.filter { detailsTagGroup(it) == 0 }
+                    val genreTags = details.genres.filter { detailsTagGroup(it) == 1 }
+                    val languageTags = details.genres.filter { detailsTagGroup(it) == 2 }
+                    val groups = listOf(
+                        Triple("Quality", qualityTags, true),
+                        Triple("Genre", genreTags, false),
+                        Triple("Language", languageTags, false),
+                    ).filter { it.second.isNotEmpty() }
+                    groups.forEachIndexed { gi, (label, tags, isQuality) ->
+                        Text(
+                            text = label.uppercase(),
+                            color = pal.ink2, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp,
+                            modifier = Modifier.padding(
+                                top = if (gi == 0) 20.dp else 16.dp, bottom = 8.dp,
+                            ),
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
-                        }
-                    } else if (details.loading) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            repeat(3) {
-                                Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
+                            for (g in tags) {
+                                GenreChip(pal, g, quality = isQuality) { viewModel.openGenreSearch(g) }
                             }
+                        }
+                    }
+                } else if (details.loading) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 20.dp),
+                    ) {
+                        repeat(3) {
+                            Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
                         }
                     }
                 }
@@ -582,8 +607,8 @@ gradSelectedBrush(pal),
                 if (shownSyn.isNotBlank()) Text(
                     text = shownSyn,
                     color = if (dark) tokens!!.desc else pal.ink,
-                    fontSize = 14.sp, lineHeight = 22.4.sp,
-                    modifier = Modifier.padding(top = 16.dp),
+                    fontSize = 14.sp, lineHeight = 23.sp,
+                    modifier = Modifier.padding(top = 20.dp),
                 )
                 if (syn.length > 220) {
                     Text(
@@ -606,14 +631,14 @@ gradSelectedBrush(pal),
             item {
                 Text(
                     text = "Cast",
-                    style = gradHeadingStyle(pal, 19.sp, FontWeight.ExtraBold),
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
+                    style = gradHeadingStyle(pal, 16.sp, FontWeight.Bold),
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 24.dp, bottom = 12.dp),
                 )
             }
             item {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp),
                 ) {
                     itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }) { _, member ->
                         CastFigure(pal, member) { viewModel.openCastSearch(member.name) }
@@ -1046,4 +1071,41 @@ gradSelectedBrush(pal),
             onRemove = null,
         )
     }
+}
+
+
+/**
+ * (v2.1.40 Design 1) Classify a provider tag for the preview's
+ * Quality / Genre / Language chip groups: 0 = Quality,
+ * 1 = Genre (default — nothing is dropped), 2 = Language.
+ */
+internal fun detailsTagGroup(tag: String): Int {
+    val t = tag.trim().lowercase()
+    if (t.isEmpty()) return 1
+    val languages = listOf(
+        "english", "hindi", "tamil", "telugu", "bengali", "bangla",
+        "urdu", "malayalam", "kannada", "marathi", "punjabi",
+        "gujarati", "odia", "oriya", "assamese", "nepali", "sinhala",
+        "korean", "japanese", "chinese", "mandarin", "cantonese",
+        "spanish", "french", "german", "italian", "portuguese",
+        "russian", "arabic", "turkish", "indonesian", "malay",
+        "thai", "vietnamese", "filipino", "tagalog", "persian",
+        "farsi", "dual audio", "multi audio", "dubbed", "subbed",
+    )
+    if (languages.any { t == it || t.startsWith("$it ") || t.endsWith(" $it") }) return 2
+    if (Regex("""\d{3,4}p""").containsMatchIn(t)) return 0
+    val quality = listOf(
+        "4k", "8k", "10bit", "8bit", "hdr", "dv", "dolby", "sdr",
+        "av1", "hevc", "h264", "h265", "x264", "x265", "bluray",
+        "blu-ray", "web-dl", "webdl", "webrip", "web rip", "hdrip",
+        "hdts", "hdtc", "camrip", "remux", "imax", "3d", "atmos",
+        "dts", "aac", "mp3", "flac", "uhd", "fhd", "hd", "sd",
+        "predvd", "dvdrip", "brrip", "bdrip",
+    )
+    // Word-level match only: "Adventure" must not match "dv",
+    // and a genre containing "hd" letters is not a quality tag.
+    if (t.contains("web-dl") || t.contains("web rip") || t.contains("blu-ray")) return 0
+    val words = t.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    if (quality.any { it in words || t == it }) return 0
+    return 1
 }
