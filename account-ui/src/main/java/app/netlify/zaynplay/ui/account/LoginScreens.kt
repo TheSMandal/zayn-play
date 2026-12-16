@@ -1,5 +1,12 @@
 package app.netlify.zaynplay.ui.account
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,14 +42,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -147,11 +157,11 @@ private fun heroPalette(dark: Boolean): HeroPalette =
     // painted surfaces use the AccountPalette gradient brushes.
     if (dark) {
         HeroPalette(
-            pageBg = Color(0xFF060607),
-            field = Color(0xFF151518),
-            fieldBd = Color.White.copy(alpha = 0.13f),
+            pageBg = Color(0xFF000000),
+            field = Color.White.copy(alpha = 0.07f),
+            fieldBd = Color.White.copy(alpha = 0.20f),
             text = Color(0xFFF5F5F7),
-            muted = Color(0xFFA7A7AE),
+            muted = Color.White.copy(alpha = 0.60f),
             redText = Color(0xFFF5F5F7),
             accent = Color(0xFFFFFFFF),
             ok = Color(0xFFF5F5F7),
@@ -161,11 +171,11 @@ private fun heroPalette(dark: Boolean): HeroPalette =
         )
     } else {
         HeroPalette(
-            pageBg = Color(0xFFECECF0),
-            field = Color(0xFFE7E7EC),
-            fieldBd = Color(0xFF101013).copy(alpha = 0.12f),
+            pageBg = Color(0xFFFFFFFF),
+            field = Color.Black.copy(alpha = 0.045f),
+            fieldBd = Color.Black.copy(alpha = 0.18f),
             text = Color(0xFF101013),
-            muted = Color(0xFF5C5C64),
+            muted = Color.Black.copy(alpha = 0.56f),
             redText = Color(0xFF101013),
             accent = Color(0xFF101013),
             ok = Color(0xFF101013),
@@ -186,66 +196,152 @@ private fun HeroPalette.accountPal(): AccountPalette =
  * logo, 26px name, 11px tagline, 14px line, same paddings. Light
  * mode keeps the gallery's red poster gradient. */
 @Composable
-private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
-    val dark = isSystemInDarkTheme()
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                if (dark) {
-                    // (Gradient look) Bg gradient base.
-                    drawRect(brush = pal.accountPal().gradientBgBrush())
-                    // Radial amber glow, 38% at 70%/15% (240x180).
-                    val amberC = Offset(size.width * 0.70f, size.height * 0.15f)
-                    val amberR = maxOf(120.dp.toPx(), 90.dp.toPx())
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFFFFFFF).copy(alpha = 0.10f), Color.Transparent),
-                            center = amberC,
-                            radius = amberR,
-                        ),
-                        topLeft = Offset(amberC.x - 120.dp.toPx(), amberC.y - 90.dp.toPx()),
-                        size = Size(240.dp.toPx(), 180.dp.toPx()),
+private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) {
+    // (Design 18 Editorial Lines) Flat bg, centred round logo with
+    // faint halo ring + animated expanding ring, tagline, thin rule.
+    val logoSize = if (compact) 36.dp else 83.dp
+    val faint = if (pal.dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.13f)
+    val transition = rememberInfiniteTransition(label = "halo")
+    val pulse by transition.animateFloat(
+        initialValue = 1f, targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
+        label = "haloScale",
+    )
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.38f, targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
+        label = "haloAlpha",
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .padding(top = if (compact) 16.dp else 27.dp, start = 29.dp, end = 29.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.size(logoSize * 1.26f)
+                    .border(1.dp, faint, CircleShape),
+            )
+            Box(
+                modifier = Modifier.size(logoSize * 1.26f).scale(pulse)
+                    .alpha(pulseAlpha)
+                    .border(1.dp, pal.text, CircleShape),
+            )
+            AccountGradientLogo(pal.accountPal(), logoSize)
+        }
+        Spacer(Modifier.height(if (compact) 6.dp else 15.dp))
+        Text(
+            "WATCH ANYWHERE. ANYTIME.",
+            color = pal.muted, fontSize = if (compact) 10.sp else 11.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = 3.5.sp, maxLines = 1,
+        )
+        Spacer(Modifier.height(if (compact) 11.dp else 22.dp))
+        Box(
+            modifier = Modifier.fillMaxWidth(0.44f).height(1.dp).background(faint),
+        )
+    }
+}
+
+/** (Design 18) Pill LOGIN / SIGN UP tabs, gradient selected. */
+@Composable
+private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (pal.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f),
+                RoundedCornerShape(999.dp),
+            )
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        listOf("login" to if (bn) "লগ ইন" else "LOGIN", "signup" to if (bn) "সাইন আপ" else "SIGN UP")
+            .forEach { (m, label) ->
+                val selected = mode == m
+                Box(
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) pal.accountPal().gradientSelectedBrush()
+                            else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)),
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { onMode(m) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) pal.onCta else pal.muted,
+                        fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp, maxLines = 1,
                     )
-                    // Radial ember glow, 55% at 20%/70% (260x220).
-                    val emberC = Offset(size.width * 0.20f, size.height * 0.70f)
-                    val emberR = maxOf(130.dp.toPx(), 110.dp.toPx())
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFFFFFFFF).copy(alpha = 0.06f), Color.Transparent),
-                            center = emberC,
-                            radius = emberR,
-                        ),
-                        topLeft = Offset(emberC.x - 130.dp.toPx(), emberC.y - 110.dp.toPx()),
-                        size = Size(260.dp.toPx(), 220.dp.toPx()),
-                    )
-                } else {
-                    drawRect(brush = pal.accountPal().gradientBgBrush())
                 }
             }
-            .padding(top = 36.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // (Gradient look) Round logo: white gradient in Dark,
-            // black gradient in Light (preview .logo).
-            AccountGradientLogo(pal.accountPal(), 112.dp)
-            // (v2.1.33) No separate "Zayn Play" text: the wordmark
-            // tile above already carries the name.
-            Spacer(Modifier.height(14.dp))
-            Text(
-                "WATCH ANYWHERE. ANYTIME.",
-                style = pal.accountPal().gradientHeadingStyle(
-                    11.sp, FontWeight.Bold, letterSpacing = 3.sp,
-                ),
-            )
-            Spacer(Modifier.height(14.dp))
-            // (v2.1.24) Brand tagline stays English by design; only the
-            // subtitle sentence follows the selected language.
-            Text(
-                if (bn) "যা ভালোবাসো, সব দেখো" else "Watch everything you love",
-                style = pal.accountPal().gradientMutedStyle(14.sp),
-            )
+    }
+}
+
+/** (Design 18) DESIGN BY SAMIM credit, capital, muted, bottom. */
+@Composable
+private fun HeroCredit(pal: HeroPalette) {
+    Text(
+        "DESIGN BY SAMIM",
+        color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+        letterSpacing = 4.sp, textAlign = TextAlign.Center, maxLines = 1,
+        modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp),
+    )
+}
+
+/** (Design 18) Leading outline field icon drawn on canvas. */
+@Composable
+private fun HeroFieldIcon(pal: HeroPalette, kind: String) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val c = pal.muted
+        val w = 1.8.dp.toPx()
+        when (kind) {
+            "mail" -> {
+                drawRect(c, Offset(size.width * 0.08f, size.height * 0.22f),
+                    Size(size.width * 0.84f, size.height * 0.56f), style = Stroke(w))
+                val path = Path().apply {
+                    moveTo(size.width * 0.08f, size.height * 0.26f)
+                    lineTo(size.width * 0.5f, size.height * 0.58f)
+                    lineTo(size.width * 0.92f, size.height * 0.26f)
+                }
+                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
+            }
+            "phone" -> {
+                val path = Path().apply {
+                    moveTo(size.width * 0.30f, size.height * 0.10f)
+                    lineTo(size.width * 0.45f, size.height * 0.10f)
+                    lineTo(size.width * 0.55f, size.height * 0.32f)
+                    lineTo(size.width * 0.42f, size.height * 0.45f)
+                    quadraticBezierTo(size.width * 0.55f, size.height * 0.62f, size.width * 0.68f, size.height * 0.72f)
+                    lineTo(size.width * 0.80f, size.height * 0.60f)
+                    lineTo(size.width * 0.95f, size.height * 0.72f)
+                    lineTo(size.width * 0.90f, size.height * 0.90f)
+                    quadraticBezierTo(size.width * 0.45f, size.height * 0.92f, size.width * 0.22f, size.height * 0.55f)
+                    quadraticBezierTo(size.width * 0.10f, size.height * 0.30f, size.width * 0.30f, size.height * 0.10f)
+                    close()
+                }
+                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
+            }
+            "calendar" -> {
+                drawRect(c, Offset(size.width * 0.10f, size.height * 0.18f),
+                    Size(size.width * 0.80f, size.height * 0.70f), style = Stroke(w))
+                drawLine(c, Offset(size.width * 0.10f, size.height * 0.38f),
+                    Offset(size.width * 0.90f, size.height * 0.38f), w)
+                drawLine(c, Offset(size.width * 0.30f, size.height * 0.08f),
+                    Offset(size.width * 0.30f, size.height * 0.26f), w, StrokeCap.Round)
+                drawLine(c, Offset(size.width * 0.70f, size.height * 0.08f),
+                    Offset(size.width * 0.70f, size.height * 0.26f), w, StrokeCap.Round)
+            }
+            else -> {
+                drawCircle(c, size.width * 0.20f, Offset(size.width * 0.5f, size.height * 0.34f), style = Stroke(w))
+                val path = Path().apply {
+                    moveTo(size.width * 0.16f, size.height * 0.90f)
+                    quadraticBezierTo(size.width * 0.5f, size.height * 0.55f, size.width * 0.84f, size.height * 0.90f)
+                }
+                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
+            }
         }
     }
 }
@@ -256,7 +352,7 @@ private fun HeroPad(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 28.dp, start = 24.dp, end = 24.dp, bottom = 28.dp),
+            .padding(top = 8.dp, start = 32.dp, end = 32.dp, bottom = 20.dp),
     ) { content() }
 }
 
@@ -265,9 +361,9 @@ private fun HeroPad(content: @Composable () -> Unit) {
 private fun HeroTitle(text: String, pal: HeroPalette) {
     Text(
         text,
-        style = pal.accountPal().gradientHeadingStyle(18.sp, FontWeight.Bold),
+        style = pal.accountPal().gradientHeadingStyle(23.sp, FontWeight.Black),
         textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 6.dp),
     )
 }
 
@@ -280,11 +376,11 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 if (enabled) pal.accountPal().gradientSelectedBrush()
                 else pal.accountPal().gradientTrackBrush(),
-                RoundedCornerShape(16.dp),
+                RoundedCornerShape(14.dp),
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
@@ -305,9 +401,9 @@ private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit)
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(12.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Transparent, RoundedCornerShape(14.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 13.dp),
         contentAlignment = Alignment.Center,
@@ -323,11 +419,13 @@ private fun HeroField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
+    icon: String = "user",
 ) {
     Text(
-        label,
-        color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp),
+        label.uppercase(),
+        color = pal.muted, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.7.sp,
+        modifier = Modifier.fillMaxWidth().padding(top = 11.dp, bottom = 5.dp),
     )
     BasicTextField(
         value = value,
@@ -338,13 +436,17 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(14.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
-            .padding(horizontal = 15.dp, vertical = 13.dp),
+            .background(pal.field, RoundedCornerShape(13.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(13.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         decorationBox = { innerTextField ->
-            Box {
-                if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
-                innerTextField()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HeroFieldIcon(pal, icon)
+                Spacer(Modifier.width(12.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
+                    innerTextField()
+                }
             }
         },
     )
@@ -402,7 +504,7 @@ private fun HeroStatusText(pal: HeroPalette, text: String) {
 @Composable
 private fun HeroSexRow(pal: HeroPalette, bn: Boolean, sex: String, onSexChange: (String) -> Unit) {
     Text(
-        if (bn) "লিঙ্গ" else "Sex",
+        if (bn) "লিঙ্গ" else "Gender",
         color = pal.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp),
     )
@@ -420,13 +522,13 @@ private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Bo
     Box(
         modifier = Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) pal.accountPal().gradientSelectedBrush()
                 else pal.accountPal().gradientChipBrush(),
-                RoundedCornerShape(10.dp),
+                RoundedCornerShape(12.dp),
             )
-            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(10.dp))
+            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
@@ -456,17 +558,17 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clickable(enabled = !hasPhoto, onClick = onAdd),
+            .clickable(onClick = onAdd),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(49.dp)
                 .clip(CircleShape)
                 .background(pal.accountPal().gradientChipBrush(), CircleShape)
                 .dashedCircleBorder(pal.fieldBd),
             contentAlignment = Alignment.Center,
         ) {
-            Text(if (hasPhoto) "✓" else "+", color = pal.muted, fontSize = 26.sp)
+            HeroFieldIcon(pal, "user")
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -527,8 +629,8 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(10.dp))
-                                .border(1.dp, pal.fieldBd, RoundedCornerShape(10.dp))
+                                .background(pal.field, RoundedCornerShape(11.dp))
+                                .border(1.dp, pal.fieldBd, RoundedCornerShape(11.dp))
                                 .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -568,7 +670,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.accountPal().gradientBgBrush())
+            .background(hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
@@ -581,7 +683,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeroPoster(hero, bn)
+            HeroPoster(hero, bn, compact = state.mode == "signup")
             when (state.mode) {
                 "signup" -> SignupForm(hero, vm)
                 "login" -> LoginForm(hero, vm)
@@ -607,6 +709,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                 color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
             )
+            HeroCredit(hero)
         }
     }
 }
@@ -617,32 +720,35 @@ private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val sending = state.busy || vm.uiState.value.otp.sending
     HeroPad {
+        HeroTabs(pal, bn, "login") { vm.setLoginField(state.copy(mode = it, error = null)) }
         HeroTitle(if (bn) "আবার স্বাগতম" else "Welcome back", pal)
+        HeroHint(pal, if (bn) "আপনার ইমেলে একবারের কোড পাঠাব" else "We will send a one-time code to your email.", top = 0.dp, bottom = 6.dp)
         HeroField(
             pal = pal,
-            label = if (bn) "ইমেল" else "Email",
+            label = if (bn) "ইমেল" else "Email address",
             value = state.email,
             onValueChange = { vm.setLoginField(state.copy(email = it)) },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
+            icon = "mail",
         )
-        HeroPrimaryButton(
+        HeroGhostButton(
             pal,
             if (sending) {
                 if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
             } else {
-                if (bn) "লগ ইন" else "Log in"
+                if (bn) "কোড পাঠান" else "SEND CODE"
             },
-            enabled = !sending,
         ) {
+            if (sending) return@HeroGhostButton
             if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
-                return@HeroPrimaryButton
+                return@HeroGhostButton
             }
             vm.setLoginField(state.copy(email = state.email.trim(), error = null))
             vm.requestOtp(state.email.trim(), "login", isSignup = false)
         }
-        HeroSwitch(pal, if (bn) "নতুন এখানে? " else "New here? ", if (bn) "সাইন আপ" else "Sign up") {
+        HeroSwitch(pal, if (bn) "Zayn Play-তে নতুন? " else "New to Zayn Play? ", if (bn) "অ্যাকাউন্ট তৈরি করুন" else "Create account") {
             vm.setLoginField(state.copy(mode = "signup", error = null))
         }
     }
@@ -654,7 +760,9 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val sending = state.busy || vm.uiState.value.otp.sending
     HeroPad {
-        HeroTitle(if (bn) "আপনার অ্যাকাউন্ট তৈরি করুন" else "Create your account", pal)
+        HeroTabs(pal, bn, "signup") { vm.setLoginField(state.copy(mode = it, error = null)) }
+        HeroTitle(if (bn) "অ্যাকাউন্ট তৈরি করুন" else "Create account", pal)
+        HeroHint(pal, if (bn) "গোলটিতে ট্যাপ করে প্রোফাইল ছবি যোগ করুন" else "Tap the circle to add your profile photo", top = 0.dp, bottom = 2.dp)
         HeroPhotoTile(
             pal = pal,
             bn = bn,
@@ -663,17 +771,18 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             onRemove = { vm.clearSignupPhoto() },
         )
         HeroField(
-            pal, if (bn) "নাম" else "Name", state.name,
+            pal, if (bn) "নাম" else "Full name", state.name,
             { vm.setLoginField(state.copy(name = it)) },
             if (bn) "আপনার নাম" else "Your name",
         )
         HeroField(
             pal = pal,
-            label = if (bn) "ইমেল" else "Email",
+            label = if (bn) "ইমেল" else "Email ID",
             value = state.email,
             onValueChange = { vm.setLoginField(state.copy(email = it)) },
             placeholder = "you@example.com",
             keyboardType = KeyboardType.Email,
+            icon = "mail",
         )
         HeroHint(pal, if (bn) "OTP দিয়ে এই ইমেল যাচাই করা হবে" else "OTP will verify this email", top = 6.dp)
         HeroField(
@@ -683,6 +792,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             onValueChange = { vm.setLoginField(state.copy(mobile = it)) },
             placeholder = "+91 98765 43210",
             keyboardType = KeyboardType.Phone,
+            icon = "phone",
         )
         HeroSexRow(pal, bn, state.sex) { vm.setLoginField(state.copy(sex = it)) }
         HeroField(
@@ -692,31 +802,32 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             onValueChange = { vm.setLoginField(state.copy(dob = it)) },
             placeholder = "DD / MM / YYYY",
             keyboardType = KeyboardType.Number,
+            icon = "calendar",
         )
-        HeroPrimaryButton(
+        HeroGhostButton(
             pal,
             if (sending) {
                 if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
             } else {
-                if (bn) "OTP পাঠান" else "Send OTP"
+                if (bn) "কোড পাঠান" else "SEND CODE"
             },
-            enabled = !sending,
         ) {
+            if (sending) return@HeroGhostButton
             if (state.name.trim().isBlank() || state.name.length > 100) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_name", "", bn)))
-                return@HeroPrimaryButton
+                return@HeroGhostButton
             }
             if (!AccountStrings.validMobile(state.mobile.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", bn)))
-                return@HeroPrimaryButton
+                return@HeroGhostButton
             }
             if (AccountStrings.dobToIso(state.dob).isBlank()) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", bn)))
-                return@HeroPrimaryButton
+                return@HeroGhostButton
             }
             if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
-                return@HeroPrimaryButton
+                return@HeroGhostButton
             }
             vm.setLoginField(
                 state.copy(
@@ -726,7 +837,8 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             )
             vm.requestOtp(state.email.trim(), "signup", isSignup = true)
         }
-        HeroSwitch(pal, if (bn) "অ্যাকাউন্ট আছে? " else "Already have an account? ", if (bn) "লগ ইন" else "Log in") {
+        HeroHint(pal, if (bn) "শর্ত ও গোপনীয়তা নীতি প্রযোজ্য।" else "Terms & Privacy Policy apply.", top = 12.dp)
+        HeroSwitch(pal, if (bn) "অ্যাকাউন্ট আছে? " else "Already have an account? ", if (bn) "লগ ইন" else "Login") {
             vm.setLoginField(state.copy(mode = "login", error = null))
         }
     }
@@ -742,7 +854,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.accountPal().gradientBgBrush())
+            .background(hero.pageBg)
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
@@ -778,7 +890,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                 if (!otp.error.isNullOrBlank()) HeroErrorText(hero, otp.error)
                 // Verify is disabled on failed (audit §3.1) — the user must request again.
                 HeroPrimaryButton(
-                    hero, if (otp.verifying) if (bn) "যাচাই করা হচ্ছে…" else "Verifying…" else if (bn) "যাচাই করুন" else "Verify",
+                    hero, if (otp.verifying) if (bn) "যাচাই করা হচ্ছে…" else "Verifying…" else if (bn) "যাচাই করে লগ ইন" else "VERIFY & LOGIN",
                     enabled = !otp.failed && !otp.verifying && otp.code.length == 6,
                 ) { vm.verifyOtp() }
                 val resendBlocked = otp.sending || otp.verifying || otp.resendCooldownSec > 0
@@ -811,6 +923,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                     color = hero.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
                 )
+                HeroCredit(hero)
             }
         }
     }
