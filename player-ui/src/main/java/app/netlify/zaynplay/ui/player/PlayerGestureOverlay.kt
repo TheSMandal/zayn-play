@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -93,8 +94,8 @@ internal fun PlayerGestureOverlay(
 ) {
     AnimatedVisibility(
         visible = currentFeedback != null,
-        enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(140)),
+        enter = fadeIn(tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
+        exit = fadeOut(tween(120, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (useLegacyLayout) {
