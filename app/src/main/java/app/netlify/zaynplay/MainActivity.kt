@@ -105,7 +105,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 import app.netlify.zaynplay.ui.home.str
@@ -166,6 +169,12 @@ class MainActivity : AppCompatActivity() {
         },
     )
 
+    // (v2.1.38 perf) Ordered off-main savedProvider writes (see the
+    // onProviderSelected wiring in onCreate).
+    private val savedProviderWriteMutex = Mutex()
+    private val savedProviderWriteSeq = AtomicLong(0)
+    private var savedProviderWrittenSeq = 0L
+
     // (v2.1.27 Fix 5) Launch auto-update popup state: shown at most
     // once per process launch. (v2.1.28) It is NOT once-per-version-
     // ever any more: the old "popup_version" pref meant one dismiss
@@ -208,6 +217,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var zaynPlayer: ZaynPlayer
     // (v1.0.10 L1) Frame-arrival probe state: see startFrameProbe().
     private var frameProbeRunning = false
+    // (stability audit) The probe runnable itself, so onDestroy /
+    // exitNativePlayer can removeCallbacks it. It was anonymous and
+    // only self-stopped when the surface went GONE — destroying the
+    // activity mid-play (theme recreate, finish from the player)
+    // left it re-posting on the main looper forever, pinning this
+    // activity and polling a dead TextureView.
+    private var frameProbe: Runnable? = null
     private var lastFrameTs = 0L
     private var frameCount = 0
     private var probedTexId = 0
@@ -672,7 +688,22 @@ class MainActivity : AppCompatActivity() {
             // (Phase 6) Native saved-provider store (was WebView localStorage
             // `zayn-provider`). A stored key survives backup/restore; a
             // missing key falls back to the first provider in Home.
-            engineStore.setSetting("savedProvider", key)
+            // (v2.1.38 perf) Write OFF the calling thread: a tab tap
+            // arrives on Main and setSetting ends in a runBlocking
+            // DataStore edit that rewrites the whole settings file
+            // (profile photo + healed titles included) — that blocked
+            // the tap's frame on every provider switch. The sequence
+            // guard keeps rapid switches ordered: only the latest
+            // key is ever written last, a stale write is dropped.
+            val seq = savedProviderWriteSeq.incrementAndGet()
+            engineScope.launch {
+                savedProviderWriteMutex.withLock {
+                    if (seq > savedProviderWrittenSeq) {
+                        engineStore.setSetting("savedProvider", key)
+                        savedProviderWrittenSeq = seq
+                    }
+                }
+            }
         }
         // (v2.1.30 provider reorder) A drag reorder in the Select
         // Provider sheet schedules the same debounced account
@@ -1200,6 +1231,11 @@ class MainActivity : AppCompatActivity() {
         if (::zaynPlayer.isInitialized) zaynPlayer.pauseForBackground()
         // (v1.0.12 §8) Activity state for the diagnostics lines.
         if (::zaynPlayer.isInitialized) zaynPlayer.activityState = "paused"
+        // (v2.1.38 perf) Land any batched healed titles before the
+        // process can be killed in the background (off-main; the
+        // 1.5 s debounce normally beat this already).
+        healedFlushHandler.removeCallbacks(healedFlushRunnable)
+        engineScope.launch { flushHealedTitles() }
     }
 
     override fun onResume() {
@@ -1245,6 +1281,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopFrameProbe()
+        // (stability audit) Do not hand plugins a destroyed activity
+        // until the next resume re-points CommonActivity.
+        if (CommonActivity.activity === this) {
+            CommonActivity.setActivityInstance(null)
+        }
         splashHandler.removeCallbacks(splashHideCheck)
         splashAnimators.forEach { it.cancel() }
         splashAnimators.clear()
@@ -1487,6 +1529,7 @@ class MainActivity : AppCompatActivity() {
         }
         requestedOrientation = formOrientation(formFactor())
         setImmersiveMode(false)
+        if (!inPip) stopFrameProbe()
         playerSurface.visibility = View.GONE
         playerViewModel?.setSourcesAvailable(false)
         playerViewModel?.setSources(emptyList())
@@ -2186,10 +2229,11 @@ class MainActivity : AppCompatActivity() {
         val probe = object : Runnable {
             override fun run() {
                 if (!frameProbeRunning) return
-                if (!::playerSurface.isInitialized ||
+                if (isDestroyed || !::playerSurface.isInitialized ||
                     playerSurface.visibility == View.GONE
                 ) {
                     frameProbeRunning = false
+                    frameProbe = null
                     return
                 }
                 val st = playerSurface.surfaceTexture
@@ -2268,7 +2312,19 @@ class MainActivity : AppCompatActivity() {
                 playerSurface.postDelayed(this, if (playingNow) 250 else 1000)
             }
         }
+        frameProbe = probe
         playerSurface.post(probe)
+    }
+
+    /** (stability audit) Stop the frame probe now (player exit /
+     * activity destroy) instead of waiting for its next poll. */
+    private fun stopFrameProbe() {
+        frameProbeRunning = false
+        val probe = frameProbe
+        frameProbe = null
+        if (probe != null && ::playerSurface.isInitialized) {
+            playerSurface.removeCallbacks(probe)
+        }
     }
 
     /**
@@ -3295,7 +3351,14 @@ class MainActivity : AppCompatActivity() {
         val key = try { engineStore.getSettingString("savedProvider", "") } catch (e: Exception) { "" }
         if (key.isBlank()) return
         val remapped = try {
-            val remap = engineStore.settingsSnapshot().optJSONObject("repoIdRemap")
+            // (v2.1.38 perf) Targeted wrapper read, not
+            // settingsSnapshot(): this runs twice on the main thread
+            // in onCreate and the snapshot re-parsed EVERY setting
+            // (profile photo + up to 2000 healed titles) just to
+            // reach repoIdRemap. Same read shape as readHealedTitles.
+            val remap = ZaynPrefsStore.get(this)
+                .getWrapper("zayn/settings/repoIdRemap")
+                ?.let { JSONObject(it).optJSONObject("v") }
             val repoId = key.substringBefore("|")
             if (remap != null && remap.has(repoId)) {
                 remap.str(repoId) + "|" + key.substringAfter("|", "")
@@ -3332,23 +3395,48 @@ class MainActivity : AppCompatActivity() {
         null
     }
 
-    private val healedTitlesBridge = object : HealedTitlesBridge {
-        override suspend fun readAll(): JSONObject? = synchronized(healedTitlesLock) {
-            readHealedTitles()
-        }
+    // (v2.1.38 perf) Heals are BATCHED before they reach disk.
+    // Whole-feed enrichment heals 100+ cards per provider, and the
+    // old write re-parsed + re-serialised the whole healedTitles
+    // map (up to 2000 entries) and rewrote the entire DataStore
+    // settings file (profile photo included) for EVERY single heal,
+    // serialised on healedTitlesLock against the 4 enrichment
+    // workers. Writes now land in this pending map (same
+    // blank-never-overwrites merge) and flush as ONE
+    // read-merge-write after 1.5 s idle, at 64 pending, or on
+    // onPause. A process death inside the window loses only those
+    // heals — they re-enrich next visit; nothing user-entered is
+    // ever held here.
+    private val healedPending = LinkedHashMap<String, JSONObject>()
+    private val healedFlushLock = Any()
+    private val healedFlushHandler = Handler(Looper.getMainLooper())
+    private val healedFlushRunnable = Runnable {
+        engineScope.launch { flushHealedTitles() }
+    }
 
-        override fun write(provider: String, url: String, title: String, syn: String, type: String) {
-            synchronized(healedTitlesLock) {
+    /** One batched healedTitles read-merge-write. Serialised on
+     *  healedFlushLock so two flushes can never read the same
+     *  stored map and overwrite each other's batch. */
+    private fun flushHealedTitles() {
+        if (!::engineStore.isInitialized) return
+        synchronized(healedFlushLock) {
+            val batch: Map<String, JSONObject> = synchronized(healedTitlesLock) {
+                if (healedPending.isEmpty()) return
+                val copy = LinkedHashMap(healedPending)
+                healedPending.clear()
+                copy
+            }
             try {
                 val m = readHealedTitles()
                     ?.let { JSONObject(it.toString()) } ?: JSONObject()
-                val k = "$provider|$url"
-                val prev = m.optJSONObject(k) ?: JSONObject()
-                val t = title.ifBlank { prev.str("t", "") }
-                val s = syn.ifBlank { prev.str("s", "") }
-                val ty = type.ifBlank { prev.str("ty", "") }
-                if (t.isBlank() && s.isBlank() && ty.isBlank()) return
-                m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", System.currentTimeMillis()))
+                for ((k, entry) in batch) {
+                    val prev = m.optJSONObject(k) ?: JSONObject()
+                    val t = entry.str("t", "").ifBlank { prev.str("t", "") }
+                    val s = entry.str("s", "").ifBlank { prev.str("s", "") }
+                    val ty = entry.str("ty", "").ifBlank { prev.str("ty", "") }
+                    if (t.isBlank() && s.isBlank() && ty.isBlank()) continue
+                    m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", entry.optLong("at", System.currentTimeMillis())))
+                }
                 val keys = m.keys().asSequence().toList()
                 // (v2.1.30) 2000, matching the ViewModels: whole-feed
                 // enrichment heals 100+ cards per provider and 500
@@ -3361,6 +3449,53 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 EngineLogger.log("store", "healedTitles write failed: ${ZaynLogRedactor.redactText(e.message)}")
             }
+        }
+    }
+
+    private val healedTitlesBridge = object : HealedTitlesBridge {
+        override suspend fun readAll(): JSONObject? {
+            // Stored map + any not-yet-flushed heals, merged with
+            // the same blank-never-overwrites rule as the flush.
+            // Null stored + nothing pending stays null, exactly as
+            // before (Home treats null as a failed read and retries
+            // on the next applyHealed).
+            val stored = readHealedTitles()
+            val pending: Map<String, JSONObject> = synchronized(healedTitlesLock) {
+                LinkedHashMap(healedPending)
+            }
+            if (stored == null && pending.isEmpty()) return null
+            val m = stored?.let { JSONObject(it.toString()) } ?: JSONObject()
+            for ((k, entry) in pending) {
+                val prev = m.optJSONObject(k) ?: JSONObject()
+                m.put(
+                    k,
+                    JSONObject()
+                        .put("t", entry.str("t", "").ifBlank { prev.str("t", "") })
+                        .put("s", entry.str("s", "").ifBlank { prev.str("s", "") })
+                        .put("ty", entry.str("ty", "").ifBlank { prev.str("ty", "") })
+                        .put("at", entry.optLong("at", 0L)),
+                )
+            }
+            return m
+        }
+
+        override fun write(provider: String, url: String, title: String, syn: String, type: String) {
+            if (title.isBlank() && syn.isBlank() && type.isBlank()) return
+            val flushNow = synchronized(healedTitlesLock) {
+                val k = "$provider|$url"
+                val prev = healedPending[k]
+                healedPending[k] = JSONObject()
+                    .put("t", title.ifBlank { prev?.str("t", "") ?: "" })
+                    .put("s", syn.ifBlank { prev?.str("s", "") ?: "" })
+                    .put("ty", type.ifBlank { prev?.str("ty", "") ?: "" })
+                    .put("at", System.currentTimeMillis())
+                healedPending.size >= 64
+            }
+            healedFlushHandler.removeCallbacks(healedFlushRunnable)
+            if (flushNow) {
+                engineScope.launch { flushHealedTitles() }
+            } else {
+                healedFlushHandler.postDelayed(healedFlushRunnable, 1500)
             }
         }
     }
