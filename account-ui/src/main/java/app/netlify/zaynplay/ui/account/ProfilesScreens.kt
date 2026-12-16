@@ -357,7 +357,10 @@ fun WhoIsWatchingScreen(
             Image(
                 painter = painterResource(R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
-                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(24.dp)),
+                // Circular with ring like the Home header logo
+                // (owner 2026-12-16).
+                modifier = Modifier.size(96.dp).clip(CircleShape)
+                    .border(1.dp, pal.border, CircleShape),
             )
             Spacer(Modifier.height(20.dp))
             Text(
