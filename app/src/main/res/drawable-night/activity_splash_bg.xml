@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (v2.1.33) Splash background: plain colour matching the window
-     background, so there is no flash or second mark. The ZAYN
-     Wordmark tile is drawn by the splash layout itself. -->
+<!-- (gradient look) Splash background, Dark: subtle charcoal-to-black
+     B&W gradient. Round logo on top is the inverse: white gradient
+     circle, black wordmark (ic_logo_splash, night variant). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#000000" />
+    <gradient
+        android:angle="270"
+        android:startColor="#1C1C20"
+        android:endColor="#000000"
+        android:type="linear" />
 </shape>
