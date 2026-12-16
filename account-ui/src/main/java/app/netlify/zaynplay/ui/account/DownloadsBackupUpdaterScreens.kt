@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -628,7 +629,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Image(
                         painter = painterResource(R.drawable.ic_logo_mark),
                         contentDescription = "Zayn Play logo",
-                        modifier = Modifier.size(80.dp).clip(RoundedCornerShape(20.dp)),
+                        // Circular with ring like the Home
+                        // header logo (owner 2026-12-16).
+                        modifier = Modifier.size(80.dp).clip(CircleShape)
+                            .border(1.dp, spal.border, CircleShape),
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
