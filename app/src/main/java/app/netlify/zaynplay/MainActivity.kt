@@ -3,6 +3,8 @@ package app.netlify.zaynplay
 import com.lagradost.cloudstream3.InternalAPI
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
@@ -22,6 +24,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.ActionMode
 import android.view.Gravity
 import android.view.TextureView
@@ -29,6 +32,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -173,7 +177,14 @@ class MainActivity : AppCompatActivity() {
     private var updatePopupShownThisLaunch = false
     private var pendingUpdatePopupVersion: String? = null
     private var pendingUpdatePopupChangelog: String = ""
+    // (v2.1.33) Full update record for the popup's Install button:
+    // download runs right in the popup, then the installer opens.
+    private var pendingUpdatePopupRecord: JSONObject? = null
     private var updatePopupDialog: AlertDialog? = null
+    private var updatePopupProgressBar: ProgressBar? = null
+    private var updatePopupProgressText: TextView? = null
+    private var updatePopupErrorText: TextView? = null
+    private var updatePopupDownloading = false
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
@@ -251,6 +262,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
     private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
 
+    // (v2.1.33) The ONE splash overlay: shown from the first frame,
+    // providers load behind it, fades out after ~3 s (capped wait
+    // for the plugin load so a slow network never hangs the splash).
+    private var splashOverlay: View? = null
+    private var splashStartMs = 0L
+    private val splashHandler = Handler(Looper.getMainLooper())
+    private val splashAnimators = mutableListOf<ObjectAnimator>()
+
     /** (v2.1.29 language-leak fix) True only when app language is
      *  Bengali — toasts must never show Bengali in English mode. */
     private fun isBengaliUi(): Boolean = try {
@@ -262,8 +281,7 @@ class MainActivity : AppCompatActivity() {
         // (v1.0.20 P21-B4) Cold-start anchor: first-feed paint (JS
         // perfFirstPaint bridge call) measures against this.
         EngineLogger.coldStartT0Ms = SystemClock.elapsedRealtime()
-        // (v1.0.28 item 8) Fatal-only crash handler (also installed
-        // from SplashActivity; idempotent).
+        // (v1.0.28 item 8) Fatal-only crash handler.
         ZaynCrashHandler.install(this)
         // FIX 5: follow the STORED app theme choice (System/Dark/Light);
         // FOLLOW_SYSTEM only when nothing is stored yet. The UI then
@@ -370,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         val form = formFactor()
         requestedOrientation = formOrientation(form)
         setContentView(R.layout.activity_main)
+        setupSplashOverlay()
 
         // (v2.1.31) Re-assert the transparent nav bar after the content
         // view is set: nothing may repaint it opaque, or the strip below
@@ -839,19 +858,24 @@ class MainActivity : AppCompatActivity() {
         // (v2.1.29) Notification permission: once, only when Home
         // is actually showing (signed-in entry — never before
         // login). showHome() covers the post-login entry.
-        if (!bootLoginActive && composeHomeView.visibility == View.VISIBLE) {
-            maybeRequestNotificationPermission()
-        }
+        // (v2.1.33) Deferred until the splash fades (hideSplashOverlay)
+        // so no system dialog pops over the splash.
 
         // (v2.1.27 Fix 5) Launch auto-update popup: runs the boot
         // update check and pops the changelog dialog when a newer
         // release exists. HomeViewModel runs its own boot check for
         // the banner; this one fetches the full record (changelog)
         // the banner check does not keep.
-        maybeShowUpdatePopup()
+        // (v2.1.33) Update popup check also deferred to splash end.
+
+        // (v2.1.33) Splash hide check: providers have been loading
+        // behind the splash since onCreate began.
+        splashHandler.postDelayed(splashHideCheck, 100)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (v2.1.33) Back does nothing while the splash shows.
+                if (splashOverlay?.visibility == View.VISIBLE) return
                 // (Phase 6) Every screen is native: Back pops the topmost
                 // panel/modal, then the module back stack. (v2.1.23) At
                 // a module root Back goes HOME first (same path as the
@@ -932,6 +956,76 @@ class MainActivity : AppCompatActivity() {
             }
         })
     }
+    // ---- (v2.1.33) The ONE splash overlay ----
+
+    private val splashHideCheck = object : Runnable {
+        override fun run() {
+            val overlay = splashOverlay ?: return
+            if (overlay.visibility != View.VISIBLE) return
+            val elapsed = SystemClock.elapsedRealtime() - splashStartMs
+            val providersReady = ::zaynEngine.isInitialized && zaynEngine.engineReady
+            // ~3 s of loading as the owner asked; if the plugin load
+            // is still running, wait for it up to a 6 s cap, then
+            // open anyway (Home keeps loading in place).
+            if (elapsed >= 3000 && (providersReady || elapsed >= 6000)) {
+                hideSplashOverlay()
+            } else {
+                splashHandler.postDelayed(this, 100)
+            }
+        }
+    }
+
+    private fun setupSplashOverlay() {
+        // The 3 s counts from when the splash is actually on screen
+        // (first frame), not from onCreate start.
+        splashStartMs = SystemClock.elapsedRealtime()
+        val overlay = findViewById<View>(R.id.splash_overlay)
+        splashOverlay = overlay
+        overlay.post { splashStartMs = SystemClock.elapsedRealtime() }
+        // Loading dots wave (same as the old splash): each dot grows
+        // and brightens in turn.
+        val dots = listOf(
+            Triple(overlay.findViewById<View>(R.id.splash_dot1), 0L, 0.20f to 0.45f),
+            Triple(overlay.findViewById<View>(R.id.splash_dot2), 160L, 0.34f to 0.75f),
+            Triple(overlay.findViewById<View>(R.id.splash_dot3), 320L, 0.45f to 1.0f),
+        )
+        for ((dot, delay, alpha) in dots) {
+            val (floor, peak) = alpha
+            for (anim in listOf(
+                ObjectAnimator.ofFloat(dot, View.SCALE_X, 1f, 1.6f, 1f),
+                ObjectAnimator.ofFloat(dot, View.SCALE_Y, 1f, 1.6f, 1f),
+                ObjectAnimator.ofFloat(dot, View.ALPHA, floor, peak, floor),
+            )) {
+                anim.duration = 1050
+                anim.interpolator = AccelerateDecelerateInterpolator()
+                anim.repeatCount = ValueAnimator.INFINITE
+                anim.startDelay = delay
+                anim.start()
+                splashAnimators.add(anim)
+            }
+        }
+    }
+
+    private fun hideSplashOverlay() {
+        val overlay = splashOverlay ?: return
+        splashAnimators.forEach { it.cancel() }
+        splashAnimators.clear()
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(200)
+            .withEndAction {
+                overlay.visibility = View.GONE
+                overlay.alpha = 1f
+                if (!bootLoginActive && ::composeHomeView.isInitialized &&
+                    composeHomeView.visibility == View.VISIBLE
+                ) {
+                    maybeRequestNotificationPermission()
+                }
+                maybeShowUpdatePopup()
+            }
+            .start()
+    }
+
     /** Persist the Compose stacks across recreation / process death.
      *  (v2.1.29 Bug 5) Only the VISIBLE module's stack is saved,
      *  with the module named: saving all three let a stale stack
@@ -1076,6 +1170,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        splashHandler.removeCallbacks(splashHideCheck)
+        splashAnimators.forEach { it.cancel() }
+        splashAnimators.clear()
         // (Phase 5B native Player) Unregister the PiP RemoteAction receiver.
         playerPipManager?.unregister()
         stopSystemVolumeObserver()
@@ -1165,9 +1262,26 @@ class MainActivity : AppCompatActivity() {
     private fun pushEngineEvent(name: String, data: JSONObject) {
         if (!data.has("v")) data.put("v", 1)
         runOnUiThread {
+            // (v2.1.33) Real update-download progress into the popup.
+            if (name == "updateDownloadProgress" && updatePopupDownloading) {
+                val pct = data.optInt("pct", -1)
+                val done = data.optLong("downloadedBytes", 0)
+                val total = data.optLong("totalBytes", -1)
+                updatePopupProgressBar?.let { bar ->
+                    if (pct >= 0) { bar.isIndeterminate = false; bar.progress = pct }
+                }
+                updatePopupProgressText?.text = when {
+                    pct >= 0 && total > 0 -> "$pct% • ${formatMb(done)} / ${formatMb(total)}"
+                    done > 0 -> formatMb(done)
+                    else -> updatePopupProgressText?.text
+                }
+            }
             playerViewModel?.onEngineEvent(name, data)
         }
     }
+
+    private fun formatMb(bytes: Long): String =
+        String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
 
     /** (repo-fix-2 stale frame) The surface may only show once the
      *  current play has rendered a frame: the TextureView keeps the
@@ -2371,6 +2485,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 pendingUpdatePopupVersion = version
                 pendingUpdatePopupChangelog = changelog
+                pendingUpdatePopupRecord = data
                 tryShowPendingUpdatePopup()
             }
         }
@@ -2383,10 +2498,11 @@ class MainActivity : AppCompatActivity() {
     private fun tryShowPendingUpdatePopup() {
         if (updatePopupShownThisLaunch) return
         val version = pendingUpdatePopupVersion ?: return
-        if (showUpdatePopup(version, pendingUpdatePopupChangelog)) {
+        if (showUpdatePopup(version, pendingUpdatePopupChangelog, pendingUpdatePopupRecord)) {
             updatePopupShownThisLaunch = true
             pendingUpdatePopupVersion = null
             pendingUpdatePopupChangelog = ""
+            pendingUpdatePopupRecord = null
         }
     }
 
@@ -2398,7 +2514,7 @@ class MainActivity : AppCompatActivity() {
      * destination as Settings → Update), which owns the
      * download/install flow — the popup itself never downloads or
      * installs. */
-    private fun showUpdatePopup(version: String, changelog: String): Boolean {
+    private fun showUpdatePopup(version: String, changelog: String, record: JSONObject?): Boolean {
         if (isFinishing || isDestroyed) return false
         if (updatePopupDialog?.isShowing == true) return false
         if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return false
@@ -2425,16 +2541,20 @@ class MainActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         content.addView(titleView)
+        // (v2.1.33) Black-and-white theme: white pill/black text in
+        // Dark, black pill/white text in Light (no red/orange).
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         val pill = TextView(this).apply {
             text = "v$version"
-            setTextColor(Color.WHITE)
+            setTextColor(if (night) Color.BLACK else Color.WHITE)
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#FF2D20"), Color.parseColor("#FF7A18")),
-            ).apply { cornerRadius = 999f }
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(if (night) Color.WHITE else Color.BLACK)
+            }
             setPadding(dip(14), dip(6), dip(14), dip(6))
         }
         content.addView(pill, LinearLayout.LayoutParams(
@@ -2473,19 +2593,120 @@ class MainActivity : AppCompatActivity() {
             }
         }
         }
+        // (v2.1.33) Owner order: TWO options — Install / Later.
+        // Install downloads right here with real progress (% + MB),
+        // then the Android install screen opens automatically.
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+        }
+        content.addView(progressBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(16) })
+        val progressText = TextView(this).apply {
+            text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+            setTextColor(textSecondary)
+            textSize = 13f
+            visibility = View.GONE
+        }
+        content.addView(progressText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(6) })
+        val errorText = TextView(this).apply {
+            setTextColor(textPrimary)
+            textSize = 13f
+            visibility = View.GONE
+        }
+        content.addView(errorText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dip(12) })
+        updatePopupProgressBar = progressBar
+        updatePopupProgressText = progressText
+        updatePopupErrorText = errorText
         val dialog = AlertDialog.Builder(this)
             .setView(content)
-            .setPositiveButton(if (isBn) "আপডেট দেখুন" else "View update") { _, _ ->
-                showAccountView(AccountDestination.Updater)
-            }
+            .setPositiveButton(if (isBn) "ইনস্টল করুন" else "Install", null)
             .setNegativeButton(if (isBn) "পরে" else "Later", null)
             .create()
         // (v2.1.28) No dismiss pref: dismissing silences the popup
         // only for this launch (updatePopupShownThisLaunch); the
         // next launch pops again while the update is uninstalled.
-        dialog.setOnDismissListener { updatePopupDialog = null }
+        dialog.setOnDismissListener {
+            updatePopupDialog = null
+            updatePopupProgressBar = null
+            updatePopupProgressText = null
+            updatePopupErrorText = null
+        }
         updatePopupDialog = dialog
         dialog.show()
+        // Override Install so the dialog stays open during download.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (updatePopupDownloading) return@setOnClickListener
+            val rec = record
+            if (rec == null || rec.str("url", "").isBlank()) {
+                dialog.dismiss()
+                showAccountView(AccountDestination.Updater)
+                return@setOnClickListener
+            }
+            updatePopupDownloading = true
+            errorText.visibility = View.GONE
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+            progressText.visibility = View.VISIBLE
+            progressText.text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
+            dialog.setCancelable(false)
+            engineScope.launch {
+                val reply = runCatching {
+                    zaynEngine.call(
+                        "appUpdateDownload",
+                        JSONObject()
+                            .put("url", rec.str("url", ""))
+                            .put("autoInstall", true)
+                            .put("size", rec.optLong("size", -1))
+                            .put("sha256", rec.str("sha256", ""))
+                            .put("apkSha256", rec.str("apkSha256", ""))
+                            .put("versionCode", rec.optLong("versionCode", -1)),
+                        null,
+                    )
+                }.getOrNull()
+                val data = reply?.optJSONObject("data")
+                runOnUiThread {
+                    updatePopupDownloading = false
+                    if (data?.optBoolean("started", false) == true) {
+                        // Installer screen already opened automatically.
+                        dialog.dismiss()
+                    } else {
+                        val err = data?.str("error", "download_failed") ?: "download_failed"
+                        progressBar.visibility = View.GONE
+                        progressText.visibility = View.GONE
+                        errorText.visibility = View.VISIBLE
+                        errorText.text = when {
+                            err == "install_permission" ->
+                                if (isBn) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার ইনস্টল করুন চাপুন।"
+                                else "Allow install permission — Settings opened; allow it, then tap Install again."
+                            data?.optBoolean("downloaded", false) == true ->
+                                if (isBn) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, আবার ইনস্টল করুন চাপুন।"
+                                else "Downloaded — install did not start, tap Install again."
+                            err.startsWith("verification_failed:") ->
+                                if (isBn) "আপডেট যাচাই হয়নি — আবার চেষ্টা করুন।"
+                                else "Update verification failed — please try again."
+                            else ->
+                                if (isBn) "ডাউনলোড হয়নি — আবার চেষ্টা করুন।"
+                                else "Download failed — please try again."
+                        }
+                        dialog.setCancelable(true)
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
+                            isEnabled = true
+                            text = if (isBn) "আবার চেষ্টা করুন" else "Retry"
+                        }
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = true
+                    }
+                }
+            }
+        }
         return true
     }
 
