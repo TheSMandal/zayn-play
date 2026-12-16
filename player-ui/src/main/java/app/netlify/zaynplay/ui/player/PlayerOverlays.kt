@@ -267,7 +267,8 @@ internal fun ErrorModal(
                     modifier = Modifier
                         .widthIn(min = 140.dp, max = 200.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(ZaynPlayerTokens.accentBrush())
+                        .background(ZaynPlayerTokens.glassBrush())
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
                         .clickable(onClick = onRetry),
                 ) {
                     Text(
@@ -276,7 +277,7 @@ internal fun ErrorModal(
                             .fillMaxWidth()
                             .padding(vertical = 12.dp),
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = Color.White,
                         textAlign = TextAlign.Center,
                     )
                 }
