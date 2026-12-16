@@ -231,6 +231,7 @@ fun BrowseContentCard(
     ) {
         PosterImage(
             url = item.poster,
+            headers = item.posterHeaders,
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
