@@ -60,8 +60,8 @@ internal fun NextEpisodeCard(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(250)),
-        exit = fadeOut(tween(200)),
+        enter = fadeIn(tween(200)),
+        exit = fadeOut(tween(160)),
         modifier = modifier,
     ) {
         Box(
