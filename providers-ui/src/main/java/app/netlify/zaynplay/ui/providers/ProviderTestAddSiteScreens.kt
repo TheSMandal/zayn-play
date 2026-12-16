@@ -61,6 +61,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     enabled = !ta.running,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                    shape = RoundedCornerShape(999.dp),
                 ) {
                     Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = if (ta.running) pal.muted else pal.onAccent)
                 }
@@ -121,6 +122,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                         readOnly = true,
                         label = { Text(ProvidersStrings.titleProviders(bn)) },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
                         // (v2.1.26 Fix 2) Explicit Smoky colours — the M3
                         // defaults were unreadable on the dark card.
@@ -182,6 +184,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 label = { Text(ProvidersStrings.siteName(bn)) },
                 placeholder = { Text("MovieBox P…", fontSize = 13.sp) },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
                 // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                 colors = OutlinedTextFieldDefaults.colors(
@@ -207,6 +210,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 label = { Text(ProvidersStrings.siteUrl(bn)) },
                 placeholder = { Text("https://example.com", fontSize = 13.sp) },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
                 // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                 colors = OutlinedTextFieldDefaults.colors(
@@ -234,6 +238,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     readOnly = true,
                     label = { Text(ProvidersStrings.language(bn)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                     // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                     colors = OutlinedTextFieldDefaults.colors(
@@ -284,6 +289,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 enabled = !state.siteBusy,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
+                shape = RoundedCornerShape(999.dp),
             ) {
                 Text(ProvidersStrings.addSite(bn), color = if (state.siteBusy) pal.muted else pal.onAccent)
             }
