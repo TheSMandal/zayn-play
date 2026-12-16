@@ -2093,8 +2093,13 @@ class ZaynEngine(
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
         val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
         val seen = mutableSetOf<String>()
+        // (v2.1.44 profile isolation) repos() already hid these;
+        // providersLocal did not, so another profile's repo
+        // providers tabbed (and filter-scanned) in this profile.
+        val hiddenRepos = store.hiddenRepoIds()
         for (repo in RepositoryManager.getRepositories()) {
             val rid = repoId(repo.url)
+            if (rid in hiddenRepos) continue
             // Last-good snapshot for this repo (or none on first launch).
             val snapshotRows: List<JSONObject> = snapshotRowsFor(repo)
             for (row in snapshotRows) {
@@ -4258,6 +4263,12 @@ class ZaynEngine(
             // fallback as the feed legs (resolveApiWithLoad): the old
             // bare resolveApi had no rescue at all, so a provider whose
             // plugin failed at boot could never be single-searched.
+            // (v2.1.44 profile isolation) A repo hidden in the
+            // active profile is not searchable here, even from a
+            // stale tab/selection.
+            if (repoId != null && repoId in store.hiddenRepoIds()) {
+                return err("provider_not_found", "Provider not found")
+            }
             val api = resolveApiWithLoad(repoId, providerName)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
