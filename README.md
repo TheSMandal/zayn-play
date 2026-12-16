@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo-black-big.png" alt="Zayn Play logo" width="128" />
+  <img src="docs/logo.png" alt="Zayn Play logo" width="128" />
 </p>
 
 <h1 align="center">Zayn Play</h1>
@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.40-E8261C.svg" alt="Version 2.1.40" />
+  <img src="https://img.shields.io/badge/version-2.1.41-E8261C.svg" alt="Version 2.1.41" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.41
+
+- **New logo everywhere** — the new TV Orbit Clean logo (black glossy tile, silver TV frame with antenna, ZAYN PLAY and orbit swoosh) is now the app icon and appears on Home, login, sign-up, Who's watching, splash, the update screen, Settings → About, the OTP email and this README, in high resolution. The old round logo is removed.
 
 ## What's new in v2.1.40
 
