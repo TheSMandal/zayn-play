@@ -138,6 +138,22 @@ class ZaynEngine(
     // transport + token storage live in ZaynCloud; the token never
     // leaves native code (see ZaynCloud.kt).
     private val cloud = ZaynCloud(store)
+    // (v2.1.36) Sub-profiles (swap model — see ZaynProfiles).
+    private val profiles = ZaynProfiles(activity, store)
+
+    /** (v2.1.36) Boot profile entry for MainActivity: "home" |
+     * "who" | "pin" (+ id). A default-profile auto-switch makes the
+     * provider plugins match the new active profile. */
+    fun profileBootEntry(): JSONObject {
+        val entry = profiles.bootEntry()
+        val changed = entry.optJSONArray("changedProviders")
+        if (changed != null && changed.length() > 0) {
+            restoreProviderPlugins(
+                (0 until changed.length()).map { changed.str(it) },
+            )
+        }
+        return entry
+    }
 
     /** (Phase 5A) Synchronous signed-in truth for the native boot login:
      * ZaynCloud.status() reads the encrypted-store token — no HTTP —
@@ -1258,7 +1274,79 @@ class ZaynEngine(
                 }
                 "cloudStatus" -> ok(cloud.status())
                 "cloudSignOut" -> ok(cloud.signOut())
-                // (v2.1.1) PIN lock REMOVED — no lock bridge case here.
+                // ---- (v2.1.36) Sub-profiles ----
+                // Replies carry {ok, state} (public state only — PIN
+                // hashes and bundles never cross into Compose). A
+                // switch/delete that changes provider ON/OFF makes
+                // the loaded plugins match the new active profile.
+                "profilesState" -> ok(JSONObject().put("state", profiles.publicState()))
+                "profileCreate" -> ok(
+                    profiles.create(
+                        params.str("name", ""),
+                        params.str("avatar", ""),
+                        params.str("photo", ""),
+                        params.str("pin", ""),
+                    ),
+                )
+                "profileUpdate" -> ok(
+                    profiles.update(
+                        params.str("id", ""),
+                        params.str("name", ""),
+                        params.str("avatar", ""),
+                        if (params.has("photo") && !params.isNull("photo")) {
+                            params.str("photo", "")
+                        } else {
+                            null
+                        },
+                        params.str("pin", ""),
+                    ),
+                )
+                "profileSetPin" -> ok(
+                    profiles.setPin(
+                        params.str("id", ""),
+                        params.str("currentPin", ""),
+                        params.str("newPin", ""),
+                    ),
+                )
+                "profileClearPinAfterOtp" -> ok(
+                    profiles.clearPinAfterOtp(params.str("id", "")),
+                )
+                "profileVerifyPin" -> ok(
+                    JSONObject().put(
+                        "valid",
+                        profiles.verifyPin(params.str("id", ""), params.str("pin", "")),
+                    ),
+                )
+                "profileSwitch" -> {
+                    val result = profiles.switchTo(
+                        params.str("id", ""),
+                        params.str("pin", ""),
+                    )
+                    val changed = result.optJSONArray("changedProviders")
+                    if (result.optBoolean("ok", false) && changed != null) {
+                        restoreProviderPlugins(
+                            (0 until changed.length()).map { changed.str(it) },
+                        )
+                    }
+                    ok(result)
+                }
+                "profileDelete" -> {
+                    val result = profiles.delete(
+                        params.str("id", ""),
+                        params.str("pin", ""),
+                    )
+                    val changed = result.optJSONArray("changedProviders")
+                    if (result.optBoolean("ok", false) && changed != null) {
+                        restoreProviderPlugins(
+                            (0 until changed.length()).map { changed.str(it) },
+                        )
+                    }
+                    ok(result)
+                }
+                "profileSetDefault" -> ok(profiles.setDefault(params.str("id", "")))
+                "profileSetAskOnOpen" -> ok(
+                    profiles.setAskOnOpen(params.optBoolean("ask", false)),
+                )
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
                 "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
@@ -6909,10 +6997,17 @@ class ZaynEngine(
         // + remembered API names.
         val customSitesMerged = mergeCustomSites(json.optJSONObject("customSites"))
         val apiNamesMerged = store.mergeProviderApiNames(json.optJSONObject("providerApiNames"))
+        // (v2.1.36 sub-profiles) Merge the profiles document (old
+        // snapshots have none — existing data stays the first
+        // profile). On a fresh device this adopts the account's
+        // profiles and applies the default profile's bundle, which
+        // supersedes the top-level merge above (same data, profile
+        // form). Changed provider keys join the restore below.
+        val profileChanged = profiles.mergeImported(json.optJSONObject("profiles"))
         // (v2.1.30 restore consistency) Make the restored ON/OFF
         // REAL on this device (install/load ON, unload applied OFF)
         // — after apiNames merge, which the load resolution needs.
-        restoreProviderPlugins(appliedDecisions)
+        restoreProviderPlugins(appliedDecisions + profileChanged)
         return ok(
             JSONObject()
                 .put("restored", true)
