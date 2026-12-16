@@ -28,6 +28,8 @@
 
 ## What's new in v2.1.41
 
+- **New player loading screen (Glass Ring)** — while a video opens you now see the title artwork full-screen in high resolution with just the title and a small glass ring below it. The ring's centre is transparent and shows the real loading percentage in the middle, based on actual loading steps (buffering, tracks, buffered ahead, playing) up to 100% when the first frame appears. The old "Building player…" text is gone.
+
 - **Seek playback error fixed** — seeking early in a video, backwards, or within 30 seconds of a previous hiccup no longer drops straight to the "Playback error" screen when earlier start-up retries were already spent. A seek now starts a fresh bounded recovery at the exact seek position (same server first, then the next server), and seek fetch failures show the real network reason instead of the generic message.
 
 - **Smoother, faster-feeling app** — screen changes, tab switches, the bottom-bar pill, posters, popups and player controls now animate on short, smooth timings, and the loading shimmer/halo/level animations no longer recompose the screen every frame. Lists reuse item layouts and gradient brushes are cached, so scrolling and switching feel quicker with no visual change.
