@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -250,12 +252,12 @@ private fun PlayerAction(
     // icon) at any size.
     val activeAnim by animateFloatAsState(
         targetValue = if (gradientActive) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "playerActionActive",
     )
     val popAnim by animateFloatAsState(
         targetValue = if (popped) 1f else 0f,
-        animationSpec = tween(160),
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 600f),
         label = "playerActionPop",
     )
     // Pop is a graphicsLayer scale: layout (centering, gaps, time
