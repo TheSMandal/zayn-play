@@ -340,12 +340,10 @@ internal fun ZaynPlayerScreen(
                     logo = null,
                     title = runtime.title,
                     onBackWithProgress = onBack,
-                    openingLoadingMessage = when {
-                        !runtime.initialLoadCompleted && snapshot.isLoading -> PlayerStrings.LOADING_STARTING
-                        !runtime.initialLoadCompleted -> PlayerStrings.LOADING_BUILDING
-                        snapshot.isLoading -> PlayerStrings.LOADING_BUFFERING
-                        else -> null
-                    },
+                    // (v2.1.41 Glass Ring) Title only on the loading
+                    // screen — no "Building player…" text; the ring
+                    // shows the real milestone percentage instead.
+                    openingProgress = runtime.openingProgress,
                     currentGestureFeedback = runtime.currentGestureFeedback,
                     renderedGestureFeedback = runtime.renderedGestureFeedback,
                     initialLoadCompleted = runtime.initialLoadCompleted,
