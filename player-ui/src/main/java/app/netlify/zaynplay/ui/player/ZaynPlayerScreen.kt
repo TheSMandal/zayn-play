@@ -261,13 +261,23 @@ internal fun ZaynPlayerScreen(
                         badges = runtime.badges,
                         onNextEpisodeClick = runtime.nextEpisodeInfo?.let { { runtime.playNextEpisode() } },
                         onInteraction = { runtime.controlsActivityTick++ },
+                        activeActionId = when {
+                            runtime.showSubtitleModal -> "subtitles"
+                            runtime.showAudioModal -> "audio"
+                            runtime.showQualityModal -> "quality"
+                            runtime.showEpisodesPanel -> "episodes"
+                            runtime.showChaptersPanel -> "chapters"
+                            runtime.showSpeedPanel -> "speed"
+                            runtime.showStreamInfo -> "info"
+                            else -> null
+                        },
                         onLockToggle = { runtime.lockPlayerControls() },
                         onBack = onBack,
                         onTogglePlayback = { runtime.togglePlayback() },
                         onSeekBack = { runtime.seekBy(-runtime.doubleTapSeekStepMs) },
                         onSeekForward = { runtime.seekBy(runtime.doubleTapSeekStepMs) },
                         onResizeModeClick = { runtime.cycleResizeMode() },
-                        onSpeedClick = { runtime.cyclePlaybackSpeed() },
+                        onSpeedClick = { runtime.showSpeedPanel = true },
                         onSubtitleClick = {
                             runtime.refreshTracks()
                             runtime.showSubtitleModal = true
@@ -482,8 +492,8 @@ internal fun ZaynPlayerScreen(
                 }
 
                 // ---- Panels / modals ----
-                // (v2.1.29, owner order 2026-12-16) Centered glass
-                // cards via PlayerOverlayScaffold + PlayerSidePanel;
+                // (v2.1.43 owner pick) Preview Design 3 bottom-right
+                // popups via PlayerOverlayScaffold + PlayerSidePanel;
                 // visible=flag (not if) so the close animation plays.
                 PlayerOverlayScaffold(
                     visible = runtime.showAudioModal,
@@ -566,6 +576,16 @@ internal fun ZaynPlayerScreen(
                         currentPositionMs = runtime.displayedPositionMs,
                         onSelect = { runtime.selectChapter(it) },
                         onDismiss = { runtime.showChaptersPanel = false },
+                    )
+                }
+                PlayerOverlayScaffold(
+                    visible = runtime.showSpeedPanel,
+                    onDismiss = { runtime.showSpeedPanel = false },
+                ) {
+                    PlayerSpeedPanel(
+                        currentSpeed = snapshot.playbackSpeed,
+                        onSelect = { runtime.selectPlaybackSpeed(it) },
+                        onDismiss = { runtime.showSpeedPanel = false },
                     )
                 }
                 PlayerOverlayScaffold(
