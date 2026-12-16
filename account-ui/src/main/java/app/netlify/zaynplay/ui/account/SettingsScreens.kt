@@ -315,8 +315,11 @@ private val OPTION_SPEC_BY_KEY = listOf(
 private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
     Box(
         modifier = Modifier.size(24.dp)
-            .background(if (selected) pal.accent else Color.Transparent, CircleShape)
-            .border(2.dp, if (selected) pal.accent else pal.faint, CircleShape),
+            .background(
+                if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
+                CircleShape,
+            )
+            .border(2.dp, if (selected) Color.Transparent else pal.faint, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
@@ -425,8 +428,8 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
 @Composable
 private fun SettingsSectionTitle(pal: AccountPalette, title: String) {
     Text(
-        title.uppercase(), color = pal.faint, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
-        letterSpacing = 1.4.sp,
+        title.uppercase(),
+        style = pal.gradientMutedStyle(12.sp, FontWeight.ExtraBold, letterSpacing = 1.4.sp),
         maxLines = 1, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 9.dp),
     )
@@ -531,8 +534,8 @@ fun SettingsScaffold(
     // pal.bg is Transparent for the smoky palette, so the mesh drawn
     // behind shows through; for the standard palette it is the usual bg.
     Box(modifier = Modifier.fillMaxSize()) {
-        if (smoky && isSmokyDark()) SmokyMeshBackground(smokyDarkTokens())
-        Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+        // (Gradient look) Bg gradient in both modes (preview .scr).
+        Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
             // (v2.1.25 Fix 8) No on-screen Back/Home buttons any more:
             // the header is the title only; system Back pops via
             // MainActivity → vm.popBack(). `onBack` stays in this
@@ -720,8 +723,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dark) SmokyMeshBackground(tokens!!)
+    Box(modifier = Modifier.fillMaxSize().background(spal.gradientBgBrush())) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
@@ -743,7 +745,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Spacer(Modifier.height(10.dp))
                     Text(
                         name,
-                        color = spal.text, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold,
+                        style = spal.gradientHeadingStyle(23.sp, FontWeight.ExtraBold),
                         textAlign = TextAlign.Center,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
@@ -764,7 +766,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(cardBg, RoundedCornerShape(999.dp))
+                        .background(spal.gradientChipBrush(), RoundedCornerShape(999.dp))
                         .border(1.dp, cardBorder, RoundedCornerShape(999.dp))
                         .padding(horizontal = 18.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -809,7 +811,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(24.dp))
-                                        .background(cardBg, RoundedCornerShape(24.dp))
+                                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
                                         .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                                         .clickable {
                                             when (result.page) {
@@ -828,8 +830,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            result.title, color = spal.text, fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            result.title,
+                                            style = spal.gradientHeadingStyle(15.sp, FontWeight.Bold),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
@@ -855,7 +857,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                     Box(
                                         modifier = Modifier.weight(1f).fillMaxHeight()
                                             .clip(RoundedCornerShape(24.dp))
-                                            .background(cardBg, RoundedCornerShape(24.dp))
+                                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
                                             .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                                             .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
                                             .defaultMinSize(minHeight = 138.dp)
@@ -865,8 +867,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                             SmokyMenuIcon(menu.icon, iconColor)
                                             Column {
                                                 Text(
-                                                    menu.title, color = spal.text, fontSize = 16.5.sp,
-                                                    fontWeight = FontWeight.Bold,
+                                                    menu.title,
+                                                    style = spal.gradientHeadingStyle(16.5.sp, FontWeight.Bold),
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
@@ -883,7 +885,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                                     fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier
-                                                        .background(spal.card2, RoundedCornerShape(99.dp))
+                                                        .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
                                                         .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
                                                         .padding(horizontal = 9.dp, vertical = 5.dp),
                                                 )
@@ -900,7 +902,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Column(
                         modifier = Modifier.padding(top = 4.dp).fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp))
-                            .background(cardBg, RoundedCornerShape(24.dp))
+                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
                             .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
@@ -916,15 +918,15 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                 Box(
                                     modifier = Modifier.size(40.dp)
                                         .clip(RoundedCornerShape(13.dp))
-                                        .background(spal.card2, RoundedCornerShape(13.dp))
+                                        .background(spal.gradientChipBrush(), RoundedCornerShape(13.dp))
                                         .border(1.dp, cardBorder, RoundedCornerShape(13.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) { SmokyIcon(menu.icon, spal.text, size = 22.dp) }
                                 Spacer(Modifier.width(13.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        menu.title, color = spal.text, fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        menu.title,
+                                        style = spal.gradientHeadingStyle(15.sp, FontWeight.SemiBold),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -1560,7 +1562,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         Spacer(Modifier.height(10.dp))
                         Text(
                             displayName,
-                            color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                            style = fpal.gradientHeadingStyle(20.sp, FontWeight.ExtraBold),
                             textAlign = TextAlign.Center,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
@@ -1603,6 +1605,9 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 disabledLabelColor = fpal.muted,
                                 disabledBorderColor = fpal.muted.copy(alpha = 0.55f),
                                 disabledPlaceholderColor = fpal.muted,
+                                focusedContainerColor = fpal.card,
+                                unfocusedContainerColor = fpal.card,
+                                disabledContainerColor = fpal.card,
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
