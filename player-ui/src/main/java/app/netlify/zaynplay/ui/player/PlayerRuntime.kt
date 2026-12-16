@@ -241,8 +241,35 @@ internal class ZaynPlayerRuntime(
     // ---- Derived ----
     val displayedPositionMs: Long get() = scrubbingPositionMs ?: snapshot.positionMs
     val currentGestureFeedback: GestureFeedbackState? get() = liveGestureFeedback ?: gestureFeedback
+    /** (v2.1.44) Lower-left badges under the title: the ACTUAL
+     *  playing quality + the ACTUAL selected audio language, both
+     *  live. Quality follows the real video height in every state
+     *  snapshot (see applyStateSnapshot), so an adaptive switch
+     *  (480p -> 720p) updates the chip by itself; audio follows
+     *  the selected track / engine-reported language and updates
+     *  the moment the user picks another audio track. Real
+     *  values only: an unknown language shows no chip, never a
+     *  guessed one. */
     val badges: List<PlayerBadge>
-        get() = if (qualityLabel.isNotBlank()) listOf(PlayerBadge(qualityLabel)) else emptyList()
+        get() {
+            val out = mutableListOf<PlayerBadge>()
+            if (qualityLabel.isNotBlank()) out += PlayerBadge(qualityLabel)
+            val track = audioTracks.firstOrNull { it.index == selectedAudioIndex }
+                ?: audioTracks.firstOrNull { it.isSelected }
+            val langRaw = track?.language?.takeIf { it.isNotBlank() } ?: audioLang
+            val langName = langRaw?.let { languageLabelForCode(it) }
+                ?.takeIf { it != PlayerStrings.UNKNOWN }
+                ?: langRaw?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals("null", true) &&
+                        !it.equals("und", true)
+                }
+            if (!langName.isNullOrBlank() &&
+                out.none { it.label.equals(langName, true) }
+            ) {
+                out += PlayerBadge(langName)
+            }
+            return out
+        }
     val activeSkipInterval: SkipInterval?
         get() {
             if (skipIntervals.isEmpty() || skipIntervalDismissed) return null
@@ -319,7 +346,18 @@ internal class ZaynPlayerRuntime(
             videoWidth = videoW,
             videoHeight = videoH,
         )
-        qualityLabel = json.str("qualityLabel", "")
+        // (v2.1.44 quality auto-update) The engine's qualityLabel
+        // is the LINK's claimed quality / last manually pinned
+        // rendition: on an adaptive stream the picture can switch
+        // 480p -> 720p by itself while that label stays stale
+        // (owner report 2026-12-16 — the chip only changed when he
+        // changed quality manually). The snapshot's videoH is the
+        // real current video height (updated by the engine on
+        // every video-size change and pushed at once), so the
+        // chip derives from it whenever it is known and updates
+        // automatically; the engine label is only the pre-first-
+        // frame fallback.
+        qualityLabel = if (videoH > 0) "${videoH}p" else json.str("qualityLabel", "")
         sourceLabel = json.str("source", "")
         audioLang = json.str("audio", "").takeIf { it.isNotBlank() }
         if (playing) isEnded = false
@@ -898,7 +936,14 @@ internal class ZaynPlayerRuntime(
             audioTracks = newAudio
             subtitleTracks = newSubs
             if (video != null) videoTracks = newVideo
-            newAudio.firstOrNull { it.isSelected }?.let { selectedAudioIndex = it.index }
+            newAudio.firstOrNull { it.isSelected }?.let {
+                selectedAudioIndex = it.index
+                // (v2.1.44) Keep the lower-left audio-language chip
+                // on the real selected track even before the next
+                // state snapshot lands.
+                (it.language ?: it.label).takeIf { l -> l.isNotBlank() }
+                    ?.let { l -> audioLang = l }
+            }
             if (!useCustomSubtitles) {
                 newSubs.firstOrNull { it.isSelected }?.let { selectedSubtitleIndex = it.index }
             }
@@ -926,6 +971,10 @@ internal class ZaynPlayerRuntime(
     fun selectAudioTrack(index: Int) {
         val track = audioTracks.firstOrNull { it.index == index } ?: return
         selectedAudioIndex = index
+        // (v2.1.44) Lower-left language chip follows the pick at
+        // once; the next snapshot/tracks refresh confirms it.
+        (track.language ?: track.label).takeIf { it.isNotBlank() }
+            ?.let { audioLang = it }
         // playerControl "setAudio" {trackId, lang} (ZaynEngine.kt:5321).
         engineCallParams("setAudio") {
             put("trackId", track.id)
