@@ -546,7 +546,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
         Tab("updater", "Update", "আপডেট", SmokyIconKind.DOWNLOADS),
         Tab("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.DOWNLOADS),
-        Tab("downloads", "Downloads", "ডাউনলোড", SmokyIconKind.DOWNLOADS),
         Tab("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO),
     )
     Row(
@@ -573,7 +572,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
                                 "profiles" -> vm.navigateTo(AccountDestination.Profiles)
                                 "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
                                 "updater" -> vm.navigateTo(AccountDestination.Updater)
-                                "downloads" -> vm.navigateAsRoot(AccountDestination.Downloads)
                                 else -> vm.navigateTo(AccountDestination.SettingsPage(tab.page))
                             }
                         }
@@ -839,7 +837,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Seek amount", "সিকের পরিমাণ", "Gestures", "জেসচার", "seek amount seconds", "play-gesture"),
         entry("Cache", "ক্যাশ", "Playback", "প্লেব্যাক", "cache clear buffer ক্যাশ", "play-cache"),
         entry("Buffering", "বাফারিং", "Cache", "ক্যাশ", "buffer buffering বাফার", "opt:buffer"),
-        entry("Downloads", "ডাউনলোড", "Downloads", "ডাউনলোড", "downloads download offline ডাউনলোড", "downloads"),
+        entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
         entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
         entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
         entry("Secure DNS", "নিরাপদ DNS", "General", "সাধারণ", "dns secure cloudflare google isp bypass", "opt:dns"),
@@ -993,7 +991,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                         .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                                         .clickable {
                                             when (result.page) {
-                                                "downloads" -> vm.navigateAsRoot(AccountDestination.Downloads)
                                                 "updater" -> vm.navigateTo(AccountDestination.Updater)
                                                 "profile" -> vm.navigateTo(
                                                     if (state.signedIn) AccountDestination.Profile else AccountDestination.Login,
@@ -1529,6 +1526,17 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
+            // (v2.1.39 owner) The Downloads menu is removed from
+            // Settings; its options live here in General instead.
+            // The Downloads page itself stays on the bottom navbar.
+            SettingsSectionTitle(pal, if (bn) "ডাউনলোড" else "Downloads")
+            AccountRow(
+                pal,
+                if (bn) "ডাউনলোড খুলুন" else "Open downloads",
+                if (bn) "ডাউনলোড করা ভিডিও দেখুন" else "See your downloaded videos",
+                onClick = { vm.navigateAsRoot(AccountDestination.Downloads) },
+            )
+            AccountDivider(pal)
             PickRow(pal, vm, OPT_DL_QUALITY)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
