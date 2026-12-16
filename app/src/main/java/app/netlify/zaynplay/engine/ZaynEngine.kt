@@ -1343,7 +1343,12 @@ class ZaynEngine(
                     }
                     ok(result)
                 }
-                "profileSetDefault" -> ok(profiles.setDefault(params.str("id", "")))
+                "profileSetDefault" -> ok(
+                    profiles.setDefault(
+                        params.str("id", ""),
+                        params.str("pin", ""),
+                    ),
+                )
                 "profileSetAskOnOpen" -> ok(
                     profiles.setAskOnOpen(params.optBoolean("ask", false)),
                 )
@@ -6947,6 +6952,15 @@ class ZaynEngine(
             }
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
+        // (profile isolation fix) A snapshot carrying a profiles
+        // document must never merge its top-level profile-scoped
+        // data (provider ON/OFF, library, progress, profile
+        // settings) into whichever profile is active here — that
+        // leaked the exporting profile's providers/library into a
+        // new empty profile. Per-profile bundles merge in
+        // mergeImported below; account-level data still merges.
+        val hasProfilesDoc =
+            (json.optJSONObject("profiles")?.optJSONArray("profiles")?.length() ?: 0) > 0
         var settingsApplied = 0
         var settingsSkippedInvalid = 0
         if (settingsObj != null) {
@@ -6969,6 +6983,7 @@ class ZaynEngine(
                 val k = keys.next()
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
+                if (hasProfilesDoc && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
@@ -6979,19 +6994,29 @@ class ZaynEngine(
         // user decision — an imported autoOff=true must never hide a
         // provider that is ON after the decision merge (both Home
         // paths skip autoOff rows, so a stale snapshot blanked Home).
-        val appliedDecisions = store.mergeProviderDecisionsApplied(
-            json.optJSONObject("provOn"),
-            json.optJSONObject("provOnAt"),
-        )
+        val appliedDecisions = if (hasProfilesDoc) {
+            emptyList()
+        } else {
+            store.mergeProviderDecisionsApplied(
+                json.optJSONObject("provOn"),
+                json.optJSONObject("provOnAt"),
+            )
+        }
         val provOnMerged = appliedDecisions.size
-        val provAutoOffMerged = mergeProviderMap(
-            "zayn/provAutoOff",
-            filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
-        )
+        val provAutoOffMerged = if (hasProfilesDoc) {
+            0
+        } else {
+            mergeProviderMap(
+                "zayn/provAutoOff",
+                filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
+            )
+        }
         val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
         val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
-        val libraryMerged = mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
-        val progressMerged = mergeRowMap(EngineStore.KEY_PROGRESS, json.optJSONObject("progress"))
+        val libraryMerged = if (hasProfilesDoc) 0 else
+            mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
+        val progressMerged = if (hasProfilesDoc) 0 else
+            mergeRowMap(EngineStore.KEY_PROGRESS, json.optJSONObject("progress"))
         val downloadsMerged = mergeRowMap(EngineStore.KEY_DOWNLOADS, json.optJSONObject("downloads"))
         // (v2.1.29 E-06) Custom sites union-merge (never delete local)
         // + remembered API names.
