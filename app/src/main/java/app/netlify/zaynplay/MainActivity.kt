@@ -332,14 +332,23 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        // Edge-to-edge for the whole app (v0.1.5): the UI lays out behind
-        // the status bar on every screen — content starts at the very top
-        // edge and the status icons float over it. The theme already makes
-        // the status bar transparent and the nav bar app_bg; this only stops
-        // the system from pushing the UI below the status bar. (The
-        // player still hides the bars entirely via setImmersiveMode.)
+        // Edge-to-edge for the whole app: the UI lays out behind BOTH
+        // system bars on every screen — content starts at the very top
+        // edge and runs to the very bottom edge, under the floating pill
+        // nav and under the system gesture/button area. Both bars are
+        // transparent; painting the nav bar the app background colour
+        // (the old behaviour) left an opaque white/black strip below the
+        // pill. Contrast enforcement is off so Android does not add its
+        // own scrim behind the transparent bars; icon contrast is set
+        // per mode in applySystemBarAppearance(). (The player still
+        // hides the bars entirely via setImmersiveMode.)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         // Fullscreen video must reach every edge, including the punch-hole
         // camera cutout (v0.1.6): Android's default cutout mode insets the
         // window on the cutout edge in landscape — a black strip on the
@@ -354,7 +363,7 @@ class MainActivity : AppCompatActivity() {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             window.attributes = attrs
         }
-        applyStatusBarIconAppearance()
+        applySystemBarAppearance()
         // (v2.1.14) Phone stays fixed portrait; tablet follows the sensor
         // through all four orientations; TV stays fixed landscape.
         // The form factor also drives the Compose layouts (tablet / TV).
@@ -362,11 +371,11 @@ class MainActivity : AppCompatActivity() {
         requestedOrientation = formOrientation(form)
         setContentView(R.layout.activity_main)
 
-        // (combined fix) The nav-bar colour comes only from the theme,
-        // applied once at window creation, and nothing ever repaints it —
-        // a light nav bar survived a flip to dark (#F2F3F7 strip). Paint
-        // it from the same resolved night/day colour as the app background.
-        window.navigationBarColor = currentBackgroundColor()
+        // (v2.1.31) Re-assert the transparent nav bar after the content
+        // view is set: nothing may repaint it opaque, or the strip below
+        // the floating pill nav comes back.
+        window.navigationBarColor = Color.TRANSPARENT
+        applySystemBarAppearance()
 
         // Engine init: the DataStore-backed EngineApp shim, the NiceHttp
         // client (Conscrypt + 50 MB cache + DNS from settings), the
@@ -983,13 +992,15 @@ class MainActivity : AppCompatActivity() {
             "player",
             "config changed orientation=${newConfig.orientation} fullscreen=$isPlayerFullscreen",
         )
-        // Night mode changed (system theme switch): repaint the nav bar
-        // with the resolved night/day colour. (Phase 6: no WebView
-        // background to repaint; Compose re-themes live.)
+        // Night mode changed (theme switch): the bars stay transparent
+        // (content runs full-bleed under them); only the system icon
+        // contrast flips with the mode.
         if (isPlayerFullscreen) {
             reassertNativeStage()
         } else {
-            window.navigationBarColor = currentBackgroundColor()
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            applySystemBarAppearance()
         }
         // The rotation re-lays the window and drops the immersive hide:
         // re-hide the bars while the player is fullscreen (posted so it
@@ -2108,14 +2119,18 @@ class MainActivity : AppCompatActivity() {
      * gesture bar, dock) is untouched outside fullscreen.
      */
     /**
-     * Status-bar icon colour for normal (non-player) screens: dark icons
-     * when the system is in light mode, white icons when dark. The app
-     * theme (System / Dark / Light) resolves against the system mode.
+     * System-bar icon colour for normal (non-player) screens: dark icons
+     * in Light mode, white icons in Dark mode — for BOTH the status bar
+     * and the (transparent) navigation bar, so the gesture pill / nav
+     * buttons stay readable over the full-bleed content. The app theme
+     * (Dark / Light) is applied as the night mode, so uiMode carries it.
      */
-    private fun applyStatusBarIconAppearance() {
+    private fun applySystemBarAppearance() {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !night
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !night
+        controller.isAppearanceLightNavigationBars = !night
     }
 
     private fun setImmersiveMode(on: Boolean) {
@@ -2132,11 +2147,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun currentBackgroundColor(): Int {
-        val night = resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        return if (night) Color.parseColor("#000000") else Color.parseColor("#FFFFFF") // (v2.1.30 B&W)
-    }
 
     /**
      * Orientation for a form factor (v2.1.14): phone stays fixed portrait,
