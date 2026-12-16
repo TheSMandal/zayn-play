@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Sensitive data is redacted with the shared ZaynLogRedactor before
  *   anything is written.
  *
- * Installed from SplashActivity.onCreate (earliest entry point) and
+ * Installed from MainActivity.onCreate (earliest entry point) and
  * again from MainActivity.onCreate (idempotent guard) so a cold start
  * that skips the splash still gets it.
  */
