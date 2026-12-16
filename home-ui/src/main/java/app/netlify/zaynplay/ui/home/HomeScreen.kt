@@ -759,9 +759,10 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     draft = draft.copy(type = if (it == "All") "" else it)
                 }
                 FilterGroup(pal, "Genre", listOf(
-                    "All", "Action", "Adventure", "Animation", "Comedy", "Crime",
-                    "Drama", "Family", "Fantasy", "Horror", "International",
-                    "Mystery", "Romance", "Sci-Fi", "Thriller",
+                    "All", "Action", "Adventure", "Animation", "Biography", "Comedy",
+                    "Crime", "Documentary", "Drama", "Family", "Fantasy", "History",
+                    "Horror", "International", "Music", "Mystery", "Romance", "Sci-Fi",
+                    "Sport", "Suspense", "Thriller", "War", "Western",
                 ), selected = draft.genre.ifBlank { "All" }) {
                     draft = draft.copy(genre = if (it == "All") "" else it)
                 }
