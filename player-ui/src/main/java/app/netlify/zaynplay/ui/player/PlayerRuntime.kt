@@ -191,6 +191,11 @@ internal class ZaynPlayerRuntime(
     // episode number (S1E1 and S2E1 share a number).
     var currentEpisodeId by mutableStateOf<String?>(null)
     var sourceLinks by mutableStateOf<List<ZaynPlayerLink>>(emptyList())
+    // (2026-12-16 Quality+Server panel) Server chosen in the panel +
+    // true while its stream loads, so the resolution column shows a
+    // loading state instead of the previous server's renditions.
+    var selectedServerUrl by mutableStateOf<String?>(null)
+    var serverSwitching by mutableStateOf(false)
     var sourcesLoading by mutableStateOf(false)
     var sourcesError by mutableStateOf<String?>(null)
     // (Phase 6) Server feed: MainActivity fills this when a play starts
@@ -336,7 +341,10 @@ internal class ZaynPlayerRuntime(
     fun onEngineEvent(type: String, data: JSONObject) {
         when (type) {
             "playerState" -> applyStateSnapshot(data)
-            "playerTracksChanged" -> refreshTracks()
+            "playerTracksChanged" -> {
+                refreshTracks()
+                serverSwitching = false
+            }
             // (v2.1.29 seek-error) The final-failure event was
             // previously IGNORED here: the overlay only appeared
             // later, when a seek/resume hit the dead-session latch
@@ -348,6 +356,7 @@ internal class ZaynPlayerRuntime(
             "playerFirstFrame" -> {
                 initialLoadCompleted = true
                 errorMessage = null
+                serverSwitching = false
             }
             "playerEnded" -> {
                 isEnded = true
@@ -667,6 +676,9 @@ internal class ZaynPlayerRuntime(
             } else {
                 controlsVisible = !controlsVisible
             }
+            // (2026-12-16 auto-hide fix) Every tap is activity:
+            // re-arm the auto-hide timer.
+            controlsActivityTick++
         }
         val onSurfaceDoubleTap = rememberUpdatedState { offset: Offset ->
             if (playerControlsLocked) {
@@ -1117,10 +1129,24 @@ internal class ZaynPlayerRuntime(
         showSourcesPanel = true
     }
 
-    /** Server tap in the Sources panel: close it, re-play from that server. */
+    /** Server tap: re-play from that server. From the combined
+     *  Quality panel it stays open and the resolution column loads
+     *  the new server's renditions (2026-12-16 owner order). */
     fun selectServer(link: ZaynPlayerLink) {
         showSourcesPanel = false
+        if (link.url == selectedServerUrl && !serverSwitching) return
+        selectedServerUrl = link.url
+        serverSwitching = true
+        selectedVideoIndex = -1
         onServerSelected?.invoke(link)
+    }
+
+    /** Quality tap: open the combined panel; fetch servers on
+     *  demand so the left column is real, never empty-faked. */
+    fun requestQualityPanel() {
+        refreshTracks()
+        if (sourceLinks.isEmpty()) onSourcesRequested?.invoke()
+        showQualityModal = true
     }
 
     // ---- Back handling: dismiss the topmost panel/modal first ----
