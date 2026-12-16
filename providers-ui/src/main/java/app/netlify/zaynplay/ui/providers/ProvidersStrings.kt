@@ -35,6 +35,34 @@ object ProvidersStrings {
         bn,
     )
     fun open(bn: Boolean) = tr("খুলুন", "Open", bn)
+    // (v2.1.39 preview) Repositories list + detail.
+    fun repositories(bn: Boolean) = tr("রিপোজিটরি", "Repositories", bn)
+    fun settingsProviders(bn: Boolean) = tr("সেটিংস · প্রোভাইডার", "Settings · Providers", bn)
+    fun reposLabel(bn: Boolean) = tr("রিপো", "REPOS", bn)
+    fun providersLabel(bn: Boolean) = tr("প্রোভাইডার", "PROVIDERS", bn)
+    fun onLabel(bn: Boolean) = tr("চালু", "ON", bn)
+    fun addedRepos(bn: Boolean) = tr("যোগ করা রিপো", "ADDED REPOS", bn)
+    fun addRepository(bn: Boolean) = tr("+ রিপো যোগ করুন", "+ Add Repository", bn)
+    fun providersCount(bn: Boolean, n: Int) =
+        if (bn) "${bnNum(n)} প্রোভাইডার" else "$n providers"
+    fun onPill(bn: Boolean, n: Int) = if (bn) "${bnNum(n)} চালু" else "$n ON"
+    fun searchProviders(bn: Boolean) = tr("প্রোভাইডার খুঁজুন", "Search providers", bn)
+    fun showing(bn: Boolean, n: Int) =
+        if (bn) "${bnNum(n)}টি প্রোভাইডার দেখাচ্ছে" else "Showing $n providers"
+    fun edit(bn: Boolean) = tr("এডিট", "Edit", bn)
+    fun save(bn: Boolean) = tr("সেভ", "Save", bn)
+    fun cancel(bn: Boolean) = tr("বাতিল", "Cancel", bn)
+    /** Pretty category label for the strip / row meta. */
+    fun categoryLabel(type: String): String = when (type) {
+        "TvSeries" -> "TV Series"
+        "AsianDrama" -> "Asian Drama"
+        "Live" -> "Live TV"
+        "Cartoon" -> "Kids"
+        "AnimeMovie" -> "Anime Movie"
+        "AudioBook" -> "Audio Book"
+        "CustomMedia" -> "Custom"
+        else -> type
+    }
     fun delete(bn: Boolean) = tr("মুছুন", "Delete", bn)
     fun deleteConfirm(bn: Boolean) = tr("আবার চাপুন — মুছে যাবে", "Tap again — it will be deleted", bn)
     fun repoDeleted(bn: Boolean) = tr("রিপো মুছে ফেলা হয়েছে", "Repo deleted", bn)
