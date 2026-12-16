@@ -114,29 +114,31 @@ data class SmokyTokens(
 )
 
 private val SMOKY_DARK_TOKENS = SmokyTokens(
-    meshBase = Color(0xFF000000),
-    blobEmber = Color(0xFF000000),
-    blobDeep = Color(0xFF000000),
-    blobDark = Color(0xFF000000),
-    ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFB5B5BC),
-    desc = Color(0xFFB5B5BC),
-    glassCard = Color(0xFF161618),
-    glassSurface = Color(0xFF161618),
-    line = Color(0xFF2A2A2F),
+    // (Gradient look) Preview dark stops as flat fallbacks; the
+    // painted surfaces use AccountPalette's gradient brushes.
+    meshBase = Color(0xFF060607),
+    blobEmber = Color(0xFF1B1B1F),
+    blobDeep = Color(0xFF111114),
+    blobDark = Color(0xFF060607),
+    ink = Color(0xFFF5F5F7),
+    muted = Color(0xFFA7A7AE),
+    desc = Color(0xFFA7A7AE),
+    glassCard = Color(0xFF19191D),
+    glassSurface = Color(0xFF19191D),
+    line = Color.White.copy(alpha = 0.13f),
     lineStrong = Color.White.copy(alpha = 0.16f),
     line20 = Color.White.copy(alpha = 0.20f),
     amber = Color(0xFFFFFFFF),
-    amber2 = Color(0xFFFFFFFF),
+    amber2 = Color(0xFFDEDEE4),
     redOrange1 = Color(0xFFFFFFFF),
-    redOrange2 = Color(0xFFFFFFFF),
-    solidRed = Color(0xFFFFFFFF),
-    badgeRed2 = Color(0xFFFFFFFF),
+    redOrange2 = Color(0xFFA9A9B3),
+    solidRed = Color(0xFFDEDEE4),
+    badgeRed2 = Color(0xFFDEDEE4),
     star = Color(0xFFFFFFFF),
-    green = Color(0xFFFFFFFF),
-    providerBlue = Color(0xFF262626),
-    avatarFrom = Color(0xFF404040),
-    avatarTo = Color(0xFF161618),
+    green = Color(0xFFF5F5F7),
+    providerBlue = Color(0xFF26262C),
+    avatarFrom = Color(0xFFFFFFFF),
+    avatarTo = Color(0xFFA9A9B3),
 )
 
 /** The preview's exact dark Smoky tokens (cached singleton — no
@@ -145,22 +147,11 @@ fun smokyDarkTokens(): SmokyTokens = SMOKY_DARK_TOKENS
 
 /** The Smoky colours as an AccountPalette (dark mode only). bg is
  * Transparent: the mesh is drawn behind the screen, never painted over. */
-private val SMOKY_ACCOUNT_PALETTE = AccountPalette(
-        bg = Color(0xFF000000),
-        card = Color(0xFF161618),
-        text = Color(0xFFFFFFFF),
-        muted = Color(0xFFB5B5BC),
-        accent = Color(0xFFFFFFFF),
-        accentText = Color(0xFFFFFFFF),
-        danger = Color(0xFFFFFFFF),
-        green = Color(0xFFFFFFFF),
-        border = Color(0xFF2A2A2F),
-        onAccent = Color(0xFF000000),
-    )
+private val SMOKY_ACCOUNT_PALETTE = AccountDarkPalette
 
 fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
     if (tokens === SMOKY_DARK_TOKENS) SMOKY_ACCOUNT_PALETTE else AccountPalette(
-        bg = Color(0xFF000000),
+        bg = Color(0xFF060607),
         card = tokens.glassCard,
         text = tokens.ink,
         muted = tokens.muted,
@@ -169,7 +160,7 @@ fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
         danger = tokens.ink,
         green = tokens.green,
         border = tokens.line,
-        onAccent = Color(0xFF000000),
+        onAccent = Color(0xFF0A0A0B),
     )
 
 /** Gradient mesh background: base #0a0a0f + the three preview radial
@@ -177,30 +168,9 @@ fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
  * dark), each fading to transparent at 70%. */
 @Composable
 fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxSize().background(tokens.meshBase)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            fun blob(cxF: Float, cyF: Float, rw: Dp, rh: Dp, color: Color) {
-                val cx = w * cxF
-                val cy = h * cyF
-                val radius = maxOf(rw.toPx(), rh.toPx())
-                val brush = Brush.radialGradient(
-                    colors = listOf(color, Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = radius,
-                )
-                drawOval(
-                    brush = brush,
-                    topLeft = Offset(cx - rw.toPx(), cy - rh.toPx()),
-                    size = Size(rw.toPx() * 2f, rh.toPx() * 2f),
-                )
-            }
-            blob(0.20f, 0.05f, 160.dp, 110.dp, tokens.blobEmber)
-            blob(0.85f, 0.30f, 150.dp, 100.dp, tokens.blobDeep)
-            blob(0.50f, 0.95f, 140.dp, 110.dp, tokens.blobDark)
-        }
-    }
+    // (Gradient look) Full-screen bg gradient #1b1b1f->#060607
+    // (preview .scr); tokens kept in the signature for call sites.
+    Box(modifier = modifier.fillMaxSize().background(AccountDarkPalette.gradientBgBrush()))
 }
 
 /** One glass container (preview rows card: radius 16px, 1px line
@@ -220,7 +190,7 @@ fun SmokySettingsCard(
             .padding(horizontal = sideMargin)
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(pal.card, RoundedCornerShape(24.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
             .border(1.dp, pal.border, RoundedCornerShape(24.dp))
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) { content() }
@@ -334,7 +304,11 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
                 .width(44.dp)
                 .height(3.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(color),
+                .background(
+                    (if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette)
+                        .gradientSelectedBrush(),
+                    RoundedCornerShape(9.dp),
+                ),
         )
     }
 }
@@ -345,18 +319,28 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
  * see file header). */
 @Composable
 fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
+    // (Gradient look) Conic gradient ring + card-gradient inner
+    // circle + gradient initial (preview .ava).
+    val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
     Box(
         modifier = modifier
             .size(92.dp)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF404040), Color(0xFF161618)),
-                ),
-                CircleShape,
-            ),
+            .clip(CircleShape)
+            .background(pal.gradientRingBrush(), CircleShape)
+            .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(initial, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .clip(CircleShape)
+                .background(pal.gradientCardBrush(), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                initial,
+                style = pal.gradientHeadingStyle(38.sp, FontWeight.ExtraBold),
+            )
+        }
     }
 }
 
@@ -390,12 +374,21 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
     }
     val bmp = bitmap
     if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.size(92.dp).clip(CircleShape),
-        )
+        // (Gradient look) Profile picture inside the conic ring.
+        val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
+        Box(
+            modifier = modifier.size(92.dp)
+                .clip(CircleShape)
+                .background(pal.gradientRingBrush(), CircleShape)
+                .padding(3.dp),
+        ) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+            )
+        }
     } else {
         SmokyAvatar(initial, modifier)
     }
@@ -519,8 +512,9 @@ fun SmokyDock(
     // (v2.1.30 B&W) Light mode: light glass pill, dark icons/labels,
     // grey active pill — same shape as dark.
     val dark = isSystemInDarkTheme()
-    val dockBg = if (dark) Color(0xFF1C1C1F).copy(alpha = 0.92f) else Color(0xFFFFFFFF).copy(alpha = 0.92f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
+    val dockPal = if (dark) AccountDarkPalette else AccountLightPalette
+    val dockBg = dockPal.card
+    val dockBorder = dockPal.border
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -532,7 +526,7 @@ fun SmokyDock(
                 .fillMaxWidth()
                 .shadow(14.dp, RoundedCornerShape(999.dp))
                 .clip(RoundedCornerShape(999.dp))
-                .background(dockBg, RoundedCornerShape(999.dp))
+                .background(dockPal.gradientCardBrush(), RoundedCornerShape(999.dp))
                 .border(1.dp, dockBorder, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -555,16 +549,25 @@ private fun androidx.compose.foundation.layout.RowScope.SmokyDockItem(
     knobBg: Color,
     onClick: () -> Unit,
 ) {
-    val fg = if (dark) { if (active) Color.White else Color(0xFF7C7C7C) } else { if (active) Color.Black else Color(0xFFA8A8A8) }
+    val pal = if (dark) AccountDarkPalette else AccountLightPalette
+    // (Gradient look) Active item = selected-gradient pill with
+    // onAccent icon/label (preview .nav button.on).
+    val fg = if (active) pal.onAccent else pal.muted
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (active) pal.gradientSelectedBrush() else Brush.linearGradient(
+                    listOf(Color.Transparent, Color.Transparent),
+                ),
+                RoundedCornerShape(999.dp),
+            )
             .clickable { onClick() }
             .padding(vertical = 7.dp),
     ) {
-        IosLineNavIcon(icon, fg, knobBg, size = 21.dp)
+        IosLineNavIcon(icon, fg, if (active) pal.onAccent else knobBg, size = 21.dp)
         Spacer(Modifier.height(3.dp))
         Text(
             label,
