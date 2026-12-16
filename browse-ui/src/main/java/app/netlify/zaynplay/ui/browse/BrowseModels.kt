@@ -166,6 +166,46 @@ data class EpisodeRow(
     val dateMs: Long? = null,
 )
 
+
+/** (v2.1.38) Live download state for one episode (or the movie,
+ * key "movie"), matched to the engine row by deterministic id. */
+data class EpisodeDownloadState(
+    val id: String,
+    val status: String, // queued|downloading|paused|done|failed
+    val pct: Int,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val error: String = "",
+)
+
+/** (v2.1.38) Whole-season queueing progress while episodes are
+ * being added one by one (each add resolves that episode's links). */
+data class SeasonDownloadUi(
+    val active: Boolean,
+    val label: String,
+    val total: Int,
+    val added: Int,
+    val skipped: Int,
+    val failed: Int,
+    val currentLabel: String,
+)
+
+/** (v2.1.38) One downloadable server/quality option (movie sheet). */
+data class DownloadLinkOption(
+    val source: String,
+    val quality: Int,
+    val qualityLabel: String,
+)
+
+data class MovieDownloadSheetUi(
+    val loading: Boolean = true,
+    val error: String? = null,
+    val options: List<DownloadLinkOption> = emptyList(),
+    val selectedSource: String = "",
+    val selectedQuality: Int = 0,
+    val starting: Boolean = false,
+)
+
 /** Parsed `details` reply for one title. */
 data class DetailsData(
     val item: HomeItem,
