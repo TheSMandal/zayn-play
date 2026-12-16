@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.player.skip
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,8 +66,8 @@ internal fun SkipIntroButton(
     val visible = interval != null && !dismissed && (controlsVisible || !controlsHiddenElapsed)
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(160)),
+        enter = fadeIn(tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
+        exit = fadeOut(tween(150, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
         modifier = modifier,
     ) {
         Row(
