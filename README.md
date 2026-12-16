@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.38
 
+- **Providers stay in their profile** — a repo added in one profile now appears only in that profile; your other profiles keep exactly their own providers.
 - **Deleting a provider stays in your profile** — deleting a repo in one profile now removes it only from that profile; your other profiles keep their providers exactly as they were. Re-adding the repo brings it back.
 
 - **Season, episode and movie downloads, clear and easy** — every episode has its own download button showing waiting/downloading %/done/failed, one tap downloads the whole season in episode order with overall progress, and movie download lets you choose the server and quality first. The Downloads page shows what is downloading now, queue positions and per-item progress bars.
