@@ -2689,11 +2689,21 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = rounded(cardColor, 28, borderColor)
         }
-        // Logo tile, centred — same wordmark tile as splash/login/
-        // Home header, rounded clip like theirs.
+        // Logo tile, centred — same wordmark tile as login/
+        // Home header, circular with a ring like theirs
+        // (owner 2026-12-16).
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_mark)
-            background = rounded(innerColor, 20)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(innerColor)
+                setStroke(dip(1), borderColor)
+            }
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
             clipToOutline = true
             contentDescription = "Zayn Play"
         }
