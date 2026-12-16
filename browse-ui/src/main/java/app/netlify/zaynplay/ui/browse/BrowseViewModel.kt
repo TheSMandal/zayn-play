@@ -4454,6 +4454,29 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
         return best
     }
 
+    /** (v2.1.40 Style A) Real watch state for one episode row:
+     * fraction watched (null = none/unknown) + finished flag, from
+     * the same progress rows resume uses. Nothing invented. */
+    fun episodeWatchState(item: HomeItem, ep: EpisodeRow): Pair<Float?, Boolean> {
+        val epKey = if (ep.episode != null) "E${ep.episode}" else return null to false
+        var fraction: Float? = null
+        var watched = false
+        for (p in progressRows) {
+            if (p.str("title", "") != item.title) continue
+            if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
+            if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
+            if (p.str("ep", "") != epKey) continue
+            val pos = p.optInt("posSec", 0)
+            val dur = p.optInt("durSec", 0)
+            if (p.optBoolean("completed", false) || (dur > 0 && pos >= dur - 30 && pos > 10)) {
+                watched = true
+            } else if (pos > 10 && dur > 0) {
+                fraction = maxOf(fraction ?: 0f, (pos.toFloat() / dur).coerceIn(0f, 1f))
+            }
+        }
+        return (if (watched) null else fraction) to watched
+    }
+
     /** JS cwEntries (HTML :10664-10693): furthest episode wins, most-recent first, finished excluded. */
     private fun buildCwEntries(rows: List<JSONObject>, includeFinished: Boolean): List<CwEntry> {
         data class Group(
