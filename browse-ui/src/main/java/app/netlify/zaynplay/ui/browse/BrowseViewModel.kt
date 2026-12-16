@@ -1742,13 +1742,6 @@ class BrowseViewModel(
                         }
                     }
                 }
-                // Deadline: enrichment must NEVER hold first paint.
-            // Engine details cap is 150s; 16 items at sem 4 could
-            // block minutes. Whatever finished is cached; the
-            // rest stay include-unknown (honest, as before).
-            withTimeoutOrNull(deadlineMs) { jobs.forEach { it.await() } }
-            jobs.forEach { if (!it.isCompleted) it.cancel() }
-            }
             if (tok == searchFilterToken.get()) publish(finished = true)
         } catch (e: CancellationException) {
             throw e
