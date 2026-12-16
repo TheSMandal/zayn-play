@@ -58,7 +58,7 @@ fun ListScreen(
                 snapshotFlow {
                     gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
                 }.collectLatest { lastIndex ->
-                    if (lastIndex != null && list.items.isNotEmpty() && lastIndex >= list.items.size - 1) {
+                    if (lastIndex != null && list.items.isNotEmpty() && lastIndex >= list.items.size - 7) {
                         viewModel.loadNextListPage()
                     }
                 }
