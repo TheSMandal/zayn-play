@@ -7130,18 +7130,50 @@ class ZaynEngine(
             EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.str(it) }}")
         }
         var restoredRepos = 0
+        var reposFailed = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
         if (reposArr != null) {
             for (i in 0 until reposArr.length()) {
                 val r = reposArr.optJSONObject(i) ?: continue
                 val url = r.str("url", "")
                 if (url.isBlank()) continue
-                if (RepositoryManager.getRepositories().any { it.url == url }) {
+                if (RepositoryManager.getRepositories().any {
+                        RepositoryManager.canonicalRepoUrl(it.url) ==
+                            RepositoryManager.canonicalRepoUrl(url)
+                    }
+                ) {
                     restoredRepos++
                     continue
                 }
-                val added = repoAdd(url, isolate = false)
-                if (added.optBoolean("ok", false)) restoredRepos++
+                // (v2.1.39 sync audit) Store the repo record
+                // DIRECTLY from the snapshot (name + url ride it) —
+                // never gate restore on a live manifest fetch.
+                // repoAdd() parseRepository()s first, so one failed
+                // fetch at login left the repo uninstalled while the
+                // import still reported ok; the debounced push-back
+                // then overwrote the account snapshot WITHOUT the
+                // repo, and every later clear+login had no repo to
+                // restore (owner: providers missing, re-add by
+                // hand). The manifest is fetched lazily by the
+                // normal provider paths. isolate=false semantics
+                // stand: bundle hiddenRepos say which profiles see
+                // this repo, so nothing is hidden here.
+                try {
+                    RepositoryManager.addRepository(
+                        RepositoryData(
+                            r.strOrNull("iconUrl"),
+                            r.str("name", ""),
+                            url,
+                            r.strOrNull("description"),
+                        ),
+                    )
+                    restoredRepos++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reposFailed++
+                    EngineLogger.log("backup", "backupImport repo store failed: ${e.javaClass.simpleName}")
+                }
             }
         }
         // Legacy 0.1.7 format: {installed, provOn, pb, theme, lang}.
@@ -7245,6 +7277,7 @@ class ZaynEngine(
             JSONObject()
                 .put("restored", true)
                 .put("reposInstalled", restoredRepos)
+                .put("reposFailed", reposFailed)
                 .put("settingsApplied", settingsApplied)
                 .put("settingsSkippedUnknown", unknownKeys)
                 .put("settingsSkippedInvalid", settingsSkippedInvalid)
