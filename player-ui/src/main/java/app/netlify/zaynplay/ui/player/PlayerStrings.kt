@@ -14,6 +14,7 @@ internal object PlayerStrings {
     const val RESIZE_FIT = "Fit"
     const val RESIZE_FILL = "Fill"
     const val RESIZE_ZOOM = "Zoom"
+    const val RESIZE_STRETCH = "Stretch"
     const val SEEK_BACK_10 = "Seek backward 10 seconds"
     const val SEEK_FORWARD_10 = "Seek forward 10 seconds"
     const val BRIGHTNESS = "Brightness"
