@@ -31,6 +31,38 @@ fun buildDefaultClient(context: Context): OkHttpClient {
     return buildDefaultClient(context, false)
 }
 
+// (cache audit) ONE process-wide http_cache Cache, reused by every
+// rebuilt client. initClient() runs on every MainActivity.onCreate
+// plus DNS-change / settings-reset rebuilds, and each rebuild used to
+// open a NEW OkHttp Cache on the same directory without closing the
+// old one — OkHttp allows only one Cache per directory; concurrent
+// instances corrupt the journal and the 50 MiB cap/eviction accounting
+// stops being reliable. The DNS/SSL options still rebuild per call;
+// only the disk cache (and its journal) is shared.
+@Volatile
+private var sharedHttpCache: Cache? = null
+
+private fun sharedHttpCacheFor(context: Context): Cache =
+    sharedHttpCache ?: synchronized(RequestsHelperLock) {
+        sharedHttpCache ?: Cache(
+            directory = File(context.applicationContext.cacheDir, "http_cache"),
+            maxSize = 50L * 1024L * 1024L, // 50 MiB
+        ).also { sharedHttpCache = it }
+    }
+
+private object RequestsHelperLock
+
+/** (cache audit) Evict every http_cache entry (Settings Clear cache).
+ * The directory/journal stay — deleting the folder under the live
+ * client is what cacheClear used to avoid by preserving http_cache,
+ * which meant Clear cache never cleared the network cache at all. */
+fun clearSharedHttpCache() {
+    try {
+        sharedHttpCache?.evictAll()
+    } catch (e: Exception) {
+    }
+}
+
 /** Only use ignoreSSL if you know what you are doing*/
 fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClient {
     safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
@@ -53,10 +85,8 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         .cache(
             // Note that you need to add a ResponseInterceptor to make this 100% active.
             // The server response dictates if and when stuff should be cached.
-            Cache(
-                directory = File(context.cacheDir, "http_cache"),
-                maxSize = 50L * 1024L * 1024L // 50 MiB
-            )
+            // (cache audit) Shared instance — see sharedHttpCacheFor above.
+            sharedHttpCacheFor(context)
         ).apply {
             when (dns) {
                 1 -> addGoogleDns()
