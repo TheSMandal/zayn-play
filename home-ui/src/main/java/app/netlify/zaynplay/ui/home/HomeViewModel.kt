@@ -1955,7 +1955,8 @@ class HomeViewModel(
      *  row and drops the card from the Home rail immediately. */
     fun lpRemoveCw(cw: CwEntry) {
         dismissItemMenu()
-        if (cw.url.isBlank()) return
+        // (v2.1.39) Blank-url legacy rows remove by title+provider.
+        if (cw.url.isBlank() && cw.title.isBlank()) return
         // Immediate UI removal; the engine clear follows on IO.
         _uiState.update { s -> s.copy(cw = s.cw.filterNot { it.base == cw.base }) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1970,26 +1971,18 @@ class HomeViewModel(
         }
     }
 
-    /** Clear every progress row for url+provider (each ep + bare key). */
+    /** (v2.1.39) Clear every progress row for this content under
+     *  every key/identity variant via the engine (tombstoned). */
     private suspend fun clearProgressRows(title: String, url: String, providerName: String) {
-        if (url.isBlank()) return
-        val rows = progressRows.filter {
-            it.str("url", "") == url && it.str("providerName", "") == providerName
-        }
-        for (row in rows) {
-            callData(
-                "clearProgress",
-                JSONObject().put("title", title).put("url", url)
-                    .put("providerName", providerName).put("ep", row.str("ep", "")),
-            )
-        }
+        if (url.isBlank() && title.isBlank()) return
         callData(
-            "clearProgress",
+            "clearProgressContent",
             JSONObject().put("title", title).put("url", url)
-                .put("providerName", providerName).put("ep", ""),
+                .put("providerName", providerName),
         )
         progressRows = progressRows.filterNot {
-            it.str("url", "") == url && it.str("providerName", "") == providerName
+            (url.isNotBlank() && it.str("url", "") == url) ||
+                (it.str("url", "").isBlank() && it.str("title", "") == title)
         }
     }
 
