@@ -86,6 +86,11 @@ fun ListScreen(
                             titleMaxChars = state.titleMaxChars,
                         )
                     }
+                    if (list.items.isEmpty() && list.loading) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            StatusLine(pal, BrowseStrings.LOADING)
+                        }
+                    }
                     if (list.items.isEmpty() && !list.loading) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                             StatusLine(pal, BrowseStrings.listNone(viewModel.isBengali()))
