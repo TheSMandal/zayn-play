@@ -50,7 +50,7 @@ fun ListScreen(
     // list load started by a fast Back. Token+identity guards in
     // the ViewModel already discard late list replies.
 
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+    Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal))) {
         BrowseHeader(pal = pal, title = list?.title ?: "", onBack = onBack)
         if (list != null) {
             // Sentinel: when the last item becomes visible, load the next page.
