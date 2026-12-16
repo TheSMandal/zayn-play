@@ -409,7 +409,7 @@ fun GenreChip(pal: BrowsePalette, text: String, onClick: (() -> Unit)? = null) {
     }
 }
 
-/** Episode row (button.ep equivalent): poster thumb + label + description + Dubbed/Subbed. */
+/** Episode row: poster thumb + label + runtime/date/score/Dubbed-Subbed/description sub-line (real values only). */
 @Composable
 fun EpisodeRowView(
     pal: BrowsePalette,
@@ -444,6 +444,15 @@ fun EpisodeRowView(
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildList {
+                // (v2.1.34) Real episode metadata first, so runtime /
+                // air date / score stay visible even when a long
+                // description truncates: "45m • 12 Jan 2027 • ★8.5".
+                // Absent parts hide — nothing invented.
+                formatRuntimeMin(ep.runTimeMin)?.let { add(it) }
+                formatAirDate(ep.dateMs)?.let { add(it) }
+                ep.score?.takeIf { it > 0.0 && !it.isNaN() }
+                    ?.let { add("★ %.1f".format(it)) }
+                if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
                 // (v2.1.29 null-fix) A literal "null" description
                 // (JSON null stringified upstream, or provider data
                 // carrying the word) is absent, never displayed —
@@ -452,7 +461,6 @@ fun EpisodeRowView(
                 val desc = ep.description.trim()
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                 if (desc != null) add(desc)
-                if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
             }.joinToString(" • ")
             if (sub.isNotBlank()) {
                 Text(text = sub, color = pal.ink2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -472,11 +480,22 @@ fun episodeLabel(ep: EpisodeRow): String {
     return label.ifBlank { "Episode" }
 }
 
-/** Cast figure: photo or initials tile + name + role. */
+/** Cast figure: photo or initials tile + name + role. (v2.1.34)
+ * Tappable when [onClick] is given — opens that actor's content
+ * from the same provider. */
 @Composable
-fun CastFigure(pal: BrowsePalette, cast: CastMember) {
+fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = null) {
     Column(
-        modifier = Modifier.width(72.dp),
+        modifier = Modifier
+            .width(72.dp)
+            .then(
+                if (onClick != null) {
+                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val initials = cast.name.trim().split(Regex("\\s+")).take(2)
