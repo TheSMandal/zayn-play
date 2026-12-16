@@ -391,11 +391,17 @@ internal object PlayerIcons {
         )
     }
     val resizeZoom by lazy {
+        // (v2.1.43 owner order) Clean corner brackets only — the old
+        // magnifier / busy diagonal-arrows glyph did not match the
+        // other stroke icons (CC / HD / External). Same 24x24 grid,
+        // round caps and stroke weight as its neighbours.
         previewVector(
             "preview-resize-zoom",
             strokePaths = listOf(
-                "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
-                "M4 4l5.5 5.5M20 4l-5.5 5.5M4 20l5.5-5.5M20 20l-5.5-5.5",
+                "M9 4.5H6.2A1.7 1.7 0 0 0 4.5 6.2V9",
+                "M15 4.5h2.8a1.7 1.7 0 0 1 1.7 1.7V9",
+                "M9 19.5H6.2a1.7 1.7 0 0 1 -1.7-1.7V15",
+                "M15 19.5h2.8a1.7 1.7 0 0 0 1.7-1.7V15",
             ),
             strokeWidth = 2.1f,
         )
