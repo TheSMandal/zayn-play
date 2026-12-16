@@ -2439,6 +2439,26 @@ class BrowseViewModel(
                     JSONObject().put("title", entry.title).put("url", entry.url)
                         .put("providerName", entry.providerName).put("ep", ""),
                 )
+                // (v2.1.33) The removed card must vanish NOW: drop it
+                // from the open CW list and the progress cache (the
+                // list was never refreshed after Remove, so the item
+                // stayed on screen — owner report).
+                progressRows = progressRows.filterNot {
+                    it.str("url", "") == entry.url &&
+                        it.str("providerName", "") == entry.providerName
+                }
+                _uiState.update { st ->
+                    val list = st.list
+                    if (list != null && list.kind == "cw") {
+                        st.copy(
+                            list = list.copy(
+                                items = list.items.filterNot { it.id == "cw-${entry.base}" },
+                            ),
+                        )
+                    } else {
+                        st
+                    }
+                }
                 loadLibrary()
             } catch (e: CancellationException) {
                 throw e
