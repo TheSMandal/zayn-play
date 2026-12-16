@@ -2662,17 +2662,36 @@ class MainActivity : AppCompatActivity() {
         // AccountDarkPalette / AccountLightPalette.
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val cardColor = if (night) Color.parseColor("#161618") else Color.WHITE
-        val innerColor = if (night) Color.BLACK else Color.parseColor("#F2F2F4")
+        // (gradient look) Subtle B&W gradients: Dark charcoal card /
+        // white accent, Light inverse (white card / black accent).
+        val cardColors = if (night) {
+            intArrayOf(Color.parseColor("#2B2B30"), Color.parseColor("#111113"))
+        } else {
+            intArrayOf(Color.WHITE, Color.parseColor("#E9E9EC"))
+        }
+        val innerColors = if (night) {
+            intArrayOf(Color.parseColor("#1E1E22"), Color.parseColor("#0A0A0B"))
+        } else {
+            intArrayOf(Color.parseColor("#F7F7F9"), Color.parseColor("#E7E7EA"))
+        }
+        val accentColors = if (night) {
+            intArrayOf(Color.WHITE, Color.parseColor("#D9D9D9"))
+        } else {
+            intArrayOf(Color.parseColor("#3A3A40"), Color.BLACK)
+        }
+        val laterColors = if (night) {
+            intArrayOf(Color.argb(28, 255, 255, 255), Color.argb(13, 255, 255, 255))
+        } else {
+            intArrayOf(Color.WHITE, Color.parseColor("#EDEDEF"))
+        }
         val textPrimary = if (night) Color.WHITE else Color.parseColor("#0A0A0B")
         val textSecondary = if (night) Color.parseColor("#D9D9DE") else Color.parseColor("#3D3D44")
         val accent = if (night) Color.WHITE else Color.BLACK
         val onAccent = if (night) Color.BLACK else Color.WHITE
         val borderColor = if (night) Color.argb(36, 255, 255, 255) else Color.parseColor("#E3E3E7")
-        fun rounded(fill: Int, radiusDp: Int, stroke: Int = 0): GradientDrawable =
-            GradientDrawable().apply {
+        fun roundedGradient(colors: IntArray, radiusDp: Int, stroke: Int = 0): GradientDrawable =
+            GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
                 cornerRadius = dip(radiusDp).toFloat()
-                setColor(fill)
                 if (stroke != 0) setStroke(dip(1), stroke)
             }
         fun centredParams(topDp: Int) = LinearLayout.LayoutParams(
@@ -2687,24 +2706,21 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dip(24), dip(28), dip(24), dip(24))
-            background = rounded(cardColor, 28, borderColor)
+            background = roundedGradient(cardColors, 28, borderColor)
         }
         // Logo tile, centred — same wordmark tile as login/
         // Home header, circular with a ring like theirs
         // (owner 2026-12-16).
         val logo = ImageView(this).apply {
-            setImageResource(R.drawable.ic_logo_mark)
+            // (gradient look) Round gradient logo, same asset as the
+            // splash: Dark = white gradient + black wordmark,
+            // Light = black gradient + white wordmark.
+            setImageResource(R.drawable.ic_logo_splash)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(innerColor)
+                setColor(Color.TRANSPARENT)
                 setStroke(dip(1), borderColor)
             }
-            outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
-                }
-            }
-            clipToOutline = true
             contentDescription = "Zayn Play"
         }
         content.addView(logo, LinearLayout.LayoutParams(dip(80), dip(80)).apply {
@@ -2746,10 +2762,9 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                cornerRadius = 999f
-                setColor(accent)
-            }
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, accentColors,
+            ).apply { cornerRadius = 999f }
             setPadding(dip(16), dip(7), dip(16), dip(7))
         }
         content.addView(pill, centredParams(14))
@@ -2761,7 +2776,7 @@ class MainActivity : AppCompatActivity() {
             val notesCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dip(16), dip(14), dip(16), dip(14))
-                background = rounded(innerColor, 16, borderColor)
+                background = roundedGradient(innerColors, 16, borderColor)
             }
             val whatsNewView = TextView(this).apply {
                 text = if (isBn) "নতুন যা আছে" else "What's new"
@@ -2799,9 +2814,9 @@ class MainActivity : AppCompatActivity() {
             max = 100
             progress = 0
             visibility = View.GONE
-            val track = rounded(borderColor, 4)
+            val track = roundedGradient(laterColors, 4, borderColor)
             val fill = ClipDrawable(
-                rounded(accent, 4), Gravity.START, ClipDrawable.HORIZONTAL,
+                roundedGradient(accentColors, 4), Gravity.START, ClipDrawable.HORIZONTAL,
             )
             progressDrawable = LayerDrawable(arrayOf(track, fill)).apply {
                 setId(0, android.R.id.background)
@@ -2837,7 +2852,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = rounded(accent, 16)
+            background = roundedGradient(accentColors, 16)
             isClickable = true
             isFocusable = true
         }
@@ -2847,7 +2862,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(textPrimary)
             textSize = 15f
             gravity = Gravity.CENTER
-            background = rounded(Color.TRANSPARENT, 16, borderColor)
+            background = roundedGradient(laterColors, 16, borderColor)
             isClickable = true
             isFocusable = true
         }
