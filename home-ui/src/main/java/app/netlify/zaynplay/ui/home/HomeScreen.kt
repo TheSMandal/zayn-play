@@ -523,7 +523,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // reverted to the original ~50% — whole wordmark, no
             // crop, same 50dp box.
             Image(
-                painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
+                painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
                     .size(50.dp)
@@ -602,7 +602,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         // 2026-12-16: logo looked too small); circular with
         // ring like the phone header (owner 2026-12-16).
         Image(
-            painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
+            painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
             modifier = Modifier
                 .size(46.dp)
