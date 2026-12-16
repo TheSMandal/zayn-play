@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.39
 
+- **Dark/Light toggle in Settings** — a Dark/Light switch now sits at the top-right of Settings, Dark by default, and syncs to your account. The Look menu is removed; its layout, poster and Home-row options moved into General, so nothing is lost.
 - **Settings redesigned** — every Settings menu now uses the new tab style: a tab strip over all menus, summary cards, and each option in its own clean card with value pills and ON/OFF switches, in both Dark and Light. All existing options remain.
 
 - **New Repositories section** — repositories list with totals, provider/ON counts, "+" and Add Repository, per-repository Edit and Delete; inside a repository: All providers ON/OFF, provider search, category list with counts including NSFW, and clean provider rows with ON/OFF switches.
