@@ -415,6 +415,11 @@ fun EpisodeRowView(
     ep: EpisodeRow,
     titlePoster: String,
     onClick: () -> Unit,
+    // (v2.1.38) Per-episode download: live state + tap handler.
+    // Null state = not downloaded; the button still shows.
+    downloadState: EpisodeDownloadState? = null,
+    bn: Boolean = false,
+    onDownloadClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -464,8 +469,85 @@ fun EpisodeRowView(
             if (sub.isNotBlank()) {
                 Text(text = sub, color = pal.ink2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+            // (v2.1.38) Download state line + thin gradient progress
+            // bar — exactly which episode is waiting/downloading/done.
+            if (downloadState != null) {
+                val dlText = when (downloadState.status) {
+                    "queued" -> BrowseStrings.dlWaiting(bn) + " • " + BrowseStrings.dlTapCancel(bn)
+                    "downloading" -> BrowseStrings.dlDownloading(downloadState.pct, bn) +
+                        " • " + BrowseStrings.dlTapPause(bn)
+                    "paused" -> BrowseStrings.dlPaused(bn)
+                    "done" -> BrowseStrings.dlDone(bn)
+                    "failed" -> BrowseStrings.dlFailed(bn)
+                    else -> downloadState.status
+                }
+                Text(
+                    text = dlText, color = pal.ink, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                if (downloadState.status == "downloading" ||
+                    downloadState.status == "queued" ||
+                    downloadState.status == "paused"
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(gradTrackBrush(pal)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(
+                                    (downloadState.pct.coerceIn(0, 100) / 100f)
+                                        .coerceAtLeast(0.02f),
+                                )
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(gradSelectedBrush(pal)),
+                        )
+                    }
+                }
+            }
         }
         Text(text = "▶", color = pal.ink, fontSize = 16.sp)
+        // (v2.1.38) Per-episode download button: ⬇ download,
+        // % downloading (tap = pause), ⏳ waiting (tap = cancel),
+        // ▶ paused (tap = resume), ✓ done, ! failed (tap = retry).
+        if (onDownloadClick != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            val glyph = when (downloadState?.status) {
+                "downloading" -> "${downloadState.pct}%"
+                "queued" -> "⏳"
+                "paused" -> "▶"
+                "done" -> "✓"
+                "failed" -> "!"
+                else -> "⬇"
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (downloadState?.status == "done") gradSelectedBrush(pal)
+                        else gradChipBrush(pal),
+                    )
+                    .border(1.dp, pal.line, CircleShape)
+                    .clickable { onDownloadClick() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = glyph,
+                    color = if (downloadState?.status == "done") pal.onGradient else pal.ink,
+                    fontSize = if (glyph.length > 2) 11.sp else 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
