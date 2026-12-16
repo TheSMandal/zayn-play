@@ -81,7 +81,11 @@ import kotlinx.coroutines.delay
  *    margin-top 10, muted 14px, star #fbbf24/800.
  *  - Provider `.dsrc` gap 9, margin-top 14, muted 13.5px, 26px initial
  *    tile #0ea5e9 white 14px/800.
- *  - Genre chips `.dchip` ABOVE Play (gap 8, margin-top 14).
+ *  - (v2.1.40) Genre/tag chips BELOW Play + actions (gap 8): late,
+ *    multi-row tags must never push Play down after loading.
+ *    Alt titles / next-airing / provider-health also sit below
+ *    the buttons for the same reason; badge/title/meta/provider
+ *    slots above Play are fixed-height from the first frame.
  *  - Play `.dplay` margin-top 16, full width, padding 15, radius 16,
  *    gradient #ff2d20 -> #ff7a18, white 16px/800, label 'Play • S1 E1'
  *    for series (first episode), 'Play' for movies, 'Resume • mm:ss'
@@ -238,11 +242,11 @@ fun DetailsScreen(
                 // margin-top 16px.
                 // (v2.1.38) Reserved slots: badge/title/meta/genre
                 // heights fixed from first frame so Play never jumps.
-                if (item.type.isBlank()) Spacer(modifier = Modifier.height(44.dp))
+                if (item.type.isBlank()) Spacer(modifier = Modifier.height(42.dp))
                 if (item.type.isNotBlank()) {
                     Box(
                         modifier = Modifier
-                            .padding(top = 16.dp)
+                            .padding(top = 14.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(
 gradSelectedBrush(pal),
@@ -266,39 +270,9 @@ gradSelectedBrush(pal),
                     lineHeight = 31.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 12.dp).heightIn(min = 62.dp),
+                    modifier = Modifier.padding(top = 10.dp)
+                        .then(if (item.title.isBlank()) Modifier.heightIn(min = 62.dp) else Modifier),
                 )
-                // (v2.1.34) Alternate titles (eng/jap/synonyms), small
-                // under the title — only real ones, never the main
-                // title repeated (parseDetails already dedupes).
-                val altTitles = details.synonyms.filter {
-                    it.isNotBlank() && !it.equals("null", ignoreCase = true) &&
-                        !it.equals(item.title, ignoreCase = true)
-                }
-                if (altTitles.isEmpty() && details.loading) {
-                    Box(modifier = Modifier.padding(top = 6.dp).width(180.dp).height(18.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
-                }
-                if (altTitles.isNotEmpty()) {
-                    // (v2.1.34) Each alternate title is tappable:
-                    // matching content from this provider.
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(top = 6.dp),
-                    ) {
-                        altTitles.forEachIndexed { index, alt ->
-                            Text(
-                                text = if (index == 0) alt else "•  $alt",
-                                color = pal.ink2, fontSize = 13.sp, lineHeight = 18.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { viewModel.openAltTitleSearch(alt) }
-                                    .padding(vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
                 // Meta (`.dmeta`): gap 14, margin-top 10, muted 14px;
                 // star #fbbf24/800. (v2.1.34) Real values only, in
                 // order: year • ★rating • runtime • content rating •
@@ -314,7 +288,7 @@ gradSelectedBrush(pal),
                 val contentRatingText = details.contentRating
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
                 if (details.loading && item.year.isBlank() && item.rating == null && runtimeText == null) {
-                    Box(modifier = Modifier.padding(top = 10.dp).width(220.dp).height(20.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
+                    Box(modifier = Modifier.padding(top = 10.dp).width(220.dp).height(24.dp).clip(RoundedCornerShape(6.dp)).background(gradChipBrush(pal)))
                 }
                 if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
                     contentRatingText.isNotBlank() || statusText.isNotBlank()
@@ -370,23 +344,18 @@ gradSelectedBrush(pal),
                             )
                         }
                     }
-                }
-                // (v2.1.34) Next airing, only when the provider gave a
-                // real episode/date (preformatted in parseDetails).
-                if (details.nextAiringText.isNotBlank()) {
-                    Text(
-                        text = details.nextAiringText,
-                        color = pal.ink, fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
+                } else if (!details.loading) {
+                    // (v2.1.40) Meta slot stays reserved so Play never
+                    // jumps up when no year/rating/runtime ever arrives.
+                    Spacer(modifier = Modifier.height(34.dp))
                 }
                 // Provider (`.dsrc`): gap 9, margin-top 14, muted 13.5px;
                 // 26px initial tile #0ea5e9, white 14px/800.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .padding(top = 14.dp)
+                        .padding(top = 12.dp)
+                        .heightIn(min = 30.dp)
                         .clip(RoundedCornerShape(8.dp))
                         // (v2.1.34) Provider row tap: this provider's
                         // featured content list.
@@ -415,26 +384,6 @@ gradSelectedBrush(pal),
                         Text(text = "  •  ${item.mainUrl}", color = pal.ink2, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (provider?.healthBad == true) {
-                    Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = pal.ink, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-                }
-                // Genre chips ABOVE Play (`.dchips`: gap 8, margin-top 14).
-                Box(modifier = Modifier.padding(top = 14.dp).heightIn(min = 36.dp)) {
-                    if (details.genres.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
-                        }
-                    } else if (details.loading) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            repeat(3) {
-                                Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
-                            }
-                        }
-                    }
-                }
                 // Play (`.dplay`): margin-top 16, full width, padding 15,
                 // radius 16, gradient #ff2d20 -> #ff7a18, white 16px/800.
                 Box(
@@ -443,8 +392,8 @@ gradSelectedBrush(pal),
                         .padding(top = 16.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(gradSelectedBrush(pal))
-                        .clickable { viewModel.playDetails() }
-                        .padding(vertical = 15.dp),
+                        .height(54.dp)
+                        .clickable { viewModel.playDetails() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -482,8 +431,9 @@ gradSelectedBrush(pal),
                                 if (isPtw) Modifier.background(gradSelectedBrush(pal))
                                 else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(16.dp)),
                             )
+                            .height(50.dp)
                             .clickable { viewModel.togglePlanToWatch(item) }
-                            .padding(vertical = 13.dp, horizontal = 8.dp),
+                            .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -501,8 +451,9 @@ gradSelectedBrush(pal),
                             .clip(RoundedCornerShape(16.dp))
                             .background(gradCardBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+                            .height(50.dp)
                             .clickable { viewModel.downloadDetails() }
-                            .padding(vertical = 13.dp, horizontal = 8.dp),
+                            .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -533,6 +484,67 @@ gradSelectedBrush(pal),
                             )
                         }
                     }
+                }
+                // (v2.1.40) Genre/tag chips BELOW Play + actions: tags arrive
+                // late and can wrap to several rows (Bad Day: 14 tags = 3
+                // rows), which used to push Play down after loading.
+                // Below the buttons their growth moves nothing above.
+                Box(modifier = Modifier.padding(top = 16.dp)) {
+                    if (details.genres.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (g in details.genres) GenreChip(pal, g) { viewModel.openGenreSearch(g) }
+                        }
+                    } else if (details.loading) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            repeat(3) {
+                                Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
+                            }
+                        }
+                    }
+                }
+                // (v2.1.34) Alternate titles (eng/jap/synonyms), small
+                // under the title — only real ones, never the main
+                // title repeated (parseDetails already dedupes).
+                val altTitles = details.synonyms.filter {
+                    it.isNotBlank() && !it.equals("null", ignoreCase = true) &&
+                        !it.equals(item.title, ignoreCase = true)
+                }
+                if (altTitles.isNotEmpty()) {
+                    // (v2.1.34) Each alternate title is tappable:
+                    // matching content from this provider.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(top = 14.dp),
+                    ) {
+                        altTitles.forEachIndexed { index, alt ->
+                            Text(
+                                text = if (index == 0) alt else "•  $alt",
+                                color = pal.ink2, fontSize = 13.sp, lineHeight = 18.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.openAltTitleSearch(alt) }
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                // (v2.1.34) Next airing, only when the provider gave a
+                // real episode/date (preformatted in parseDetails).
+                if (details.nextAiringText.isNotBlank()) {
+                    Text(
+                        text = details.nextAiringText,
+                        color = pal.ink, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 14.dp),
+                    )
+                }
+                if (provider?.healthBad == true) {
+                    Text(text = BrowseStrings.providerProblem(viewModel.isBengali()), color = pal.ink, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp))
                 }
                 // (v2.1.29 Bug 21) Fetch failure: honest error + retry,
                 // never a fake "No description".
