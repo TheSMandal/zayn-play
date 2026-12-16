@@ -2,6 +2,7 @@
 package app.netlify.zaynplay
 import com.lagradost.cloudstream3.InternalAPI
 
+import android.view.animation.DecelerateInterpolator
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
