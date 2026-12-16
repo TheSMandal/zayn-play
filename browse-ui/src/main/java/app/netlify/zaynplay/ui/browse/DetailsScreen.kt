@@ -3,6 +3,7 @@ package app.netlify.zaynplay.ui.browse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -124,6 +125,11 @@ fun DetailsScreen(
     val isPtw = viewModel.isPlanToWatch(item)
     var synExpanded by remember(details.item.id) { mutableStateOf(false) }
     var lpItem by remember { mutableStateOf<HomeItem?>(null) }
+    // (v2.1.44) Details long-press menus: Play button, season
+    // pill, episode row — external player + list options.
+    var lpPlay by remember(details.item.id) { mutableStateOf(false) }
+    var lpEpisode by remember(details.item.id) { mutableStateOf<EpisodeRow?>(null) }
+    var lpSeason by remember(details.item.id) { mutableStateOf<String?>(null) }
 
     val showEpisodes = item.type == "series" &&
         (hasRealEpisodes(details.episodes, item.title) || details.episodes.isEmpty())
@@ -394,7 +400,10 @@ fun DetailsScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(gradSelectedBrush(pal))
                         .height(54.dp)
-                        .clickable { viewModel.playDetails() },
+                        .combinedClickable(
+                            onClick = { viewModel.playDetails() },
+                            onLongClick = { lpPlay = true },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -559,7 +568,7 @@ fun DetailsScreen(
                         )
                     }
                 }
-                SeasonPills(pal, details, viewModel)
+                SeasonPills(pal, details, viewModel, onSeasonLongClick = { lpSeason = it })
                 // (v2.1.38) Season download card: overall progress,
                 // which episode is downloading now, waiting/done/
                 // failed counts, and one-tap whole-season download.
@@ -712,6 +721,7 @@ fun DetailsScreen(
                             pal, ep, item.poster,
                             posterHeaders = item.posterHeaders,
                             onClick = { viewModel.playEpisode(ep) },
+                            onLongClick = { lpEpisode = ep },
                             downloadState = epDl,
                             bn = viewModel.isBengali(),
                             selected = playTarget != null &&
@@ -1155,6 +1165,154 @@ fun DetailsScreen(
                 }
             }
         }
+    }
+
+
+    // (v2.1.44) Play-button long-press: external player + the
+    // same options as long-pressing content in a list.
+    if (lpPlay) {
+        val inLibrary = state.library.entries.any {
+            it.url == item.url && it.providerName == item.providerName
+        }
+        val seLabel = playTarget?.let { ep ->
+            listOfNotNull(ep.season?.let { "S$it" }, ep.episode?.let { "E$it" })
+                .joinToString(" ")
+        }?.ifBlank { null }
+        LongPressMenu(
+            pal = pal,
+            item = item,
+            cw = null,
+            inLibrary = inLibrary,
+            subtitle = seLabel,
+            playLabel = when {
+                resumeSec > 0 && seLabel != null -> "Continue $seLabel"
+                seLabel != null -> "Play $seLabel"
+                resumeSec > 0 -> "Resume"
+                else -> "Play"
+            },
+            onDismiss = { lpPlay = false },
+            onDetails = { lpPlay = false },
+            onPlay = { lpPlay = false; viewModel.playDetails() },
+            onPlayExternal = {
+                lpPlay = false
+                viewModel.playDetails(forceExternal = true)
+            },
+            onPlayFromBeginning = if (resumeSec > 0) {
+                { lpPlay = false; viewModel.playDetails(fromBeginning = true) }
+            } else null,
+            onDownload = { lpPlay = false; viewModel.downloadDetails() },
+            downloadLabel = if (item.type == "series" && details.episodes.isNotEmpty()) {
+                if (details.seasonSel == "all") "Download all episodes"
+                else "Download season"
+            } else "Download",
+            onMarkWatched = { lpPlay = false; viewModel.markWatchedItem(item) },
+            onLibraryToggle = {
+                lpPlay = false
+                val entry = state.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.toggleLibraryMembership(entry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = null,
+        )
+    }
+
+    // (v2.1.44) Episode long-press: that exact episode.
+    lpEpisode?.let { ep ->
+        val inLibrary = state.library.entries.any {
+            it.url == item.url && it.providerName == item.providerName
+        }
+        val epResume = viewModel.resumeSecFor(item, ep.progressKey())
+        val seLabel = listOfNotNull(
+            ep.season?.let { "S$it" }, ep.episode?.let { "E$it" },
+        ).joinToString(" ").ifBlank { episodeLabel(ep) }
+        LongPressMenu(
+            pal = pal,
+            item = item,
+            cw = null,
+            inLibrary = inLibrary,
+            subtitle = seLabel +
+                (ep.name.trim().takeIf {
+                    it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                }?.let { " — $it" } ?: ""),
+            playLabel = if (epResume > 0) "Continue $seLabel" else "Play $seLabel",
+            onDismiss = { lpEpisode = null },
+            onDetails = { lpEpisode = null },
+            onPlay = { lpEpisode = null; viewModel.playEpisode(ep) },
+            onPlayExternal = {
+                lpEpisode = null
+                viewModel.playEpisode(ep, forceExternal = true)
+            },
+            onPlayFromBeginning = if (epResume > 0) {
+                { lpEpisode = null; viewModel.playEpisode(ep, fromBeginning = true) }
+            } else null,
+            onDownload = { lpEpisode = null; viewModel.downloadEpisode(ep) },
+            downloadLabel = "Download episode",
+            onMarkWatched = { lpEpisode = null; viewModel.markEpisodeWatched(ep) },
+            markWatchedLabel = "Mark episode as watched",
+            onLibraryToggle = {
+                lpEpisode = null
+                val entry = state.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.toggleLibraryMembership(entry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = null,
+        )
+    }
+
+    // (v2.1.44) Season long-press: that season's first episode
+    // for play/external, whole season for download/watched.
+    lpSeason?.let { opt ->
+        val seasonEpisodes = viewModel.episodesForSeasonOpt(details, opt)
+        val firstEp = seasonEpisodes.firstOrNull()
+        val inLibrary = state.library.entries.any {
+            it.url == item.url && it.providerName == item.providerName
+        }
+        val seasonLabel = when (opt) {
+            "all" -> BrowseStrings.ALL_SEASONS
+            "other" -> BrowseStrings.OTHER_EPISODES
+            else -> details.seasonNames[opt.toIntOrNull() ?: -1]
+                ?.takeIf { it.isNotBlank() }
+                ?: BrowseStrings.seasonLabel(opt.toIntOrNull() ?: 1)
+        }
+        LongPressMenu(
+            pal = pal,
+            item = item,
+            cw = null,
+            inLibrary = inLibrary,
+            subtitle = "$seasonLabel · ${seasonEpisodes.size} " +
+                if (seasonEpisodes.size == 1) "Episode" else "Episodes",
+            playLabel = "Play $seasonLabel",
+            onDismiss = { lpSeason = null },
+            onDetails = { lpSeason = null },
+            onPlay = {
+                lpSeason = null
+                if (firstEp != null) viewModel.playEpisode(firstEp)
+            },
+            onPlayExternal = if (firstEp != null) {
+                {
+                    lpSeason = null
+                    viewModel.playEpisode(firstEp, forceExternal = true)
+                }
+            } else null,
+            onPlayFromBeginning = null,
+            onDownload = { lpSeason = null; viewModel.downloadSeasonOpt(opt) },
+            downloadLabel = "Download $seasonLabel",
+            onMarkWatched = { lpSeason = null; viewModel.markSeasonWatched(opt) },
+            markWatchedLabel = "Mark season as watched",
+            onLibraryToggle = {
+                lpSeason = null
+                val entry = state.library.entries.firstOrNull {
+                    it.url == item.url && it.providerName == item.providerName
+                }
+                if (entry != null) viewModel.toggleLibraryMembership(entry)
+                else viewModel.addToLibraryAsPlanToWatch(item)
+            },
+            onRemove = null,
+        )
     }
 
     lpItem?.let { rec ->
