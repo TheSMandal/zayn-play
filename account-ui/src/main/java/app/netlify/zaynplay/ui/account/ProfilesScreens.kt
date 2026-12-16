@@ -321,73 +321,81 @@ private fun BadgePill(pal: AccountPalette, text: String) {
 
 // ---- Who's watching ----
 
+/**
+ * (2026-12-16 owner redesign) Who's watching style screen — used at
+ * boot (ask-on-open) AND as the Settings > Profiles entry: back
+ * arrow top-left (Settings entry only), ZAYN PLAY logo, big circular
+ * profiles with names, lock badge, Default/Active marks, tap to
+ * switch (PIN pad when locked), Manage Profiles pill below opening
+ * the manage page (edit / make default / delete / add / PIN /
+ * ask-on-open). Own black-and-white design, Dark/Light.
+ * (2026-12-16 owner tweak) BOTH Who's watching screens (app-open
+ * and Settings > Profiles) show ONLY existing profiles to choose
+ * (+ Manage Profiles) — no plus/Add circle; creating a profile
+ * happens only inside Manage Profiles.
+ */
 @Composable
-fun WhoIsWatchingScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
+fun WhoIsWatchingScreen(
+    pal: AccountPalette,
+    vm: AccountViewModel,
+    onBack: () -> Unit,
+    fromSettings: Boolean = false,
+) {
     val state by vm.uiState.collectAsState()
     val bn = state.isBengali
     val profiles = state.profiles.profiles
     LaunchedEffect(Unit) { vm.loadProfiles() }
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .accountContentWidth(vm.formFactor)
-            .statusBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_logo_mark),
-            contentDescription = "Zayn Play logo",
-            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(20.dp)),
-        )
-        Spacer(Modifier.height(18.dp))
-        Text(
-            if (bn) "কে দেখছেন?" else "Who's watching?",
-            color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(28.dp))
-        val cells: List<SubProfile?> = profiles + listOf(null)
-        cells.chunked(3).forEach { rowCells ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                rowCells.forEach { profile ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(104.dp).clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                if (profile == null) {
-                                    vm.navigateTo(AccountDestination.ProfileEdit(""))
-                                } else if (profile.isActive) {
-                                    vm.goHome()
-                                } else if (profile.hasPin) {
-                                    vm.navigateTo(
-                                        AccountDestination.ProfilePin(profile.id, "switch"),
-                                    )
-                                } else {
-                                    vm.switchSubProfile(profile.id, "") { vm.goHome() }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .accountContentWidth(vm.formFactor)
+                .statusBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(24.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_logo_mark),
+                contentDescription = "Zayn Play logo",
+                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(24.dp)),
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                if (bn) "কে দেখছেন?" else "Who's watching?",
+                color = pal.text, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(36.dp))
+            // Existing profiles only, both entries (no Add circle);
+            // Add lives inside Manage Profiles (owner 2026-12-16).
+            val cells: List<SubProfile> = profiles
+            cells.chunked(2).forEach { rowCells ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    rowCells.forEach { profile ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(140.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable {
+                                    if (profile.isActive) {
+                                        vm.goHome()
+                                    } else if (profile.hasPin) {
+                                        vm.navigateTo(
+                                            AccountDestination.ProfilePin(profile.id, "switch"),
+                                        )
+                                    } else {
+                                        vm.switchSubProfile(profile.id, "") { vm.goHome() }
+                                    }
                                 }
-                            }
-                            .padding(vertical = 8.dp),
-                    ) {
-                        Box {
-                            if (profile == null) {
-                                Box(
-                                    modifier = Modifier.size(88.dp).clip(CircleShape)
-                                        .background(pal.card, CircleShape)
-                                        .border(1.dp, pal.border, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "+", color = pal.text, fontSize = 36.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            } else {
+                                .padding(vertical = 8.dp),
+                        ) {
+                            Box {
                                 ProfileAvatar(
                                     pal, profile.name, profile.avatar,
-                                    profile.photo, 88.dp,
+                                    profile.photo, 116.dp,
                                 )
                                 if (profile.hasPin) {
                                     Box(
@@ -396,32 +404,80 @@ fun WhoIsWatchingScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () ->
                                     ) { LockBadge(pal) }
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            profile?.name ?: if (bn) "প্রোফাইল যোগ করুন" else "Add profile",
-                            color = pal.text, fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        )
-                        if (profile?.isDefault == true) {
-                            Spacer(Modifier.height(4.dp))
-                            BadgePill(pal, if (bn) "ডিফল্ট" else "Default")
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                profile.name,
+                                color = pal.text, fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                            )
+                            val marks = mutableListOf<String>()
+                            if (profile.isActive) {
+                                marks += if (bn) "এখন ব্যবহার হচ্ছে" else "Active"
+                            }
+                            if (profile.isDefault) {
+                                marks += if (bn) "ডিফল্ট" else "Default"
+                            }
+                            if (marks.isNotEmpty()) {
+                                Spacer(Modifier.height(5.dp))
+                                BadgePill(pal, marks.joinToString(" • "))
+                            }
                         }
                     }
+                    repeat(2 - rowCells.size) { Spacer(Modifier.width(140.dp)) }
                 }
-                repeat(3 - rowCells.size) { Spacer(Modifier.width(104.dp)) }
+                Spacer(Modifier.height(20.dp))
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
+            // Manage Profiles pill (outlined, centred, own B&W design)
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(99.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(99.dp))
+                    .clickable {
+                        vm.navigateTo(AccountDestination.ManageProfiles)
+                    }
+                    .padding(horizontal = 36.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
+                    color = pal.muted, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        AccountSecondaryButton(
-            pal,
-            if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
-        ) {
-            vm.navigateTo(AccountDestination.Profiles)
+        if (fromSettings) {
+            Box(
+                modifier = Modifier.align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, top = 12.dp)
+                    .size(48.dp).clip(CircleShape)
+                    .background(pal.card, CircleShape)
+                    .border(1.dp, pal.border, CircleShape)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(22.dp)) {
+                    val fg = pal.text
+                    val w = size.width
+                    val h = size.height
+                    drawLine(
+                        fg, Offset(w * 0.82f, h * 0.5f),
+                        Offset(w * 0.22f, h * 0.5f), strokeWidth = w * 0.09f,
+                    )
+                    drawLine(
+                        fg, Offset(w * 0.22f, h * 0.5f),
+                        Offset(w * 0.48f, h * 0.24f), strokeWidth = w * 0.09f,
+                    )
+                    drawLine(
+                        fg, Offset(w * 0.22f, h * 0.5f),
+                        Offset(w * 0.48f, h * 0.76f), strokeWidth = w * 0.09f,
+                    )
+                }
+            }
         }
     }
 }
@@ -440,7 +496,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             .accountContentWidth(vm.formFactor)
             .padding(bottom = 112.dp),
     ) {
-        AccountHeader(pal, if (bn) "প্রোফাইলসমূহ" else "Profiles")
+        AccountHeader(pal, if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles")
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
                 if (bn) {
@@ -515,7 +571,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             }
                         }
                         TextButton(onClick = {
-                            if (profile.hasPin && !profile.isActive) {
+                            if (profile.hasPin) {
                                 vm.navigateTo(
                                     AccountDestination.ProfilePin(profile.id, "edit"),
                                 )
@@ -526,15 +582,43 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             Text(if (bn) "সম্পাদনা" else "Edit", color = pal.text)
                         }
                         if (!profile.isDefault) {
-                            TextButton(onClick = { vm.setDefaultSubProfile(profile.id) }) {
+                            TextButton(onClick = {
+                                if (profile.hasPin) {
+                                    vm.navigateTo(
+                                        AccountDestination.ProfilePin(profile.id, "default"),
+                                    )
+                                } else {
+                                    vm.setDefaultSubProfile(profile.id)
+                                }
+                            }) {
                                 Text(
                                     if (bn) "ডিফল্ট করুন" else "Make default",
                                     color = pal.text,
                                 )
                             }
                         }
+                        if (profile.hasPin) {
+                            TextButton(onClick = {
+                                vm.navigateTo(
+                                    AccountDestination.ProfilePin(profile.id, "removepin"),
+                                )
+                            }) {
+                                Text(
+                                    if (bn) "PIN সরান" else "Remove PIN",
+                                    color = pal.text,
+                                )
+                            }
+                        }
                         if (profiles.size > 1) {
-                            TextButton(onClick = { deleteTarget = profile }) {
+                            TextButton(onClick = {
+                                if (profile.hasPin) {
+                                    vm.navigateTo(
+                                        AccountDestination.ProfilePin(profile.id, "delete"),
+                                    )
+                                } else {
+                                    deleteTarget = profile
+                                }
+                            }) {
                                 Text(if (bn) "মুছুন" else "Delete", color = pal.danger)
                             }
                         }
@@ -591,7 +675,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             confirmButton = {
                 TextButton(onClick = {
                     deleteTarget = null
-                    if (target.hasPin && !target.isActive) {
+                    if (target.hasPin) {
                         vm.navigateTo(AccountDestination.ProfilePin(target.id, "delete"))
                     } else {
                         vm.deleteSubProfile(target.id, "") { }
@@ -875,7 +959,7 @@ fun ProfileEditScreen(
                         newPin,
                     ) { newId ->
                         if (makeDefault && newId.isNotBlank()) {
-                            vm.setDefaultSubProfile(newId)
+                            vm.setDefaultSubProfile(newId, newPin)
                         }
                         onBack()
                     }
@@ -970,6 +1054,12 @@ fun ProfilePinScreen(
                 }
             }
             "delete" -> vm.deleteSubProfile(id, pin) { onBack() }
+            "default" -> vm.setDefaultSubProfile(id, pin) { onBack() }
+            "removepin" -> vm.setSubProfilePin(id, pin, "") {
+                vm.toast(if (bn) "PIN সরানো হয়েছে" else "PIN removed")
+                vm.loadProfiles()
+                onBack()
+            }
             else -> vm.switchSubProfile(id, pin) { vm.goHome() }
         }
         pin = ""
@@ -993,8 +1083,14 @@ fun ProfilePinScreen(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            if (bn) "PIN দিন" else "Enter PIN",
-            color = pal.muted, fontSize = 15.sp,
+            when {
+                action == "delete" && bn -> "PIN দিলে এই প্রোফাইল মুছে যাবে"
+                action == "delete" -> "Enter PIN to delete this profile"
+                bn -> "PIN দিন"
+                else -> "Enter PIN"
+            },
+            color = if (action == "delete") pal.danger else pal.muted,
+            fontSize = 15.sp,
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1162,7 +1258,7 @@ private fun ForgotPinDialog(
                     } else {
                         if (bn) "যাচাই করুন" else "Verify"
                     },
-                    color = pal.accentText, fontWeight = FontWeight.Bold,
+                    color = if (!busy && (sentTo == null || code.length == 6)) pal.accentText else pal.muted, fontWeight = FontWeight.Bold,
                 )
             }
         },
