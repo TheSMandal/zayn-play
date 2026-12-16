@@ -6719,7 +6719,11 @@ class ZaynEngine(
     // still never exported. The JSON is built by ZaynBackup so the
     // manual save and the scheduled worker write the identical file.
     private fun backupExport(): JSONObject {
-        val json = ZaynBackup.exportJson(activity, store)
+        // Cloud-sync snapshot only (sole caller: AccountViewModel
+        // cloudBackupNow) — account-private, so the profile photo
+        // rides along and survives reinstall+login. The shareable
+        // file backup (backupSave) keeps it stripped.
+        val json = ZaynBackup.exportJson(activity, store, includeProfilePhoto = true)
         // (v2.1.8) Cloud auto-sync fix: compact JSON, not pretty. Pretty is
         // 1.44x compact, so a ~728 KB compact snapshot already trips the
         // Worker 1 MB cap (MAX_SNAPSHOT_BYTES) with a silent 413. The
