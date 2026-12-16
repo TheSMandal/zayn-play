@@ -401,6 +401,9 @@ class ZaynEngine(
     // than today.
     private val warmLinksActive = AtomicBoolean(false)
     private val warmLinksDone = AtomicBoolean(false)
+    // (v2.1.43) Handle so a real play can stop the background warm
+    // loadLinks instead of competing with it for the same provider.
+    @Volatile private var warmLinksJob: Job? = null
     private var lastPlayRequestId: String? = null
     private var lastPlayResult: JSONObject? = null
     // (v1.0.14 P4 rank 4) Play dedup is BOUNDED: a params hash (the same
@@ -4770,7 +4773,7 @@ class ZaynEngine(
             EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
             return ok(JSONObject().put("warming", false))
         }
-        bridgeScope.launch {
+        warmLinksJob = bridgeScope.launch {
             val warmT0 = System.currentTimeMillis()
             try {
                 // (audit P1 #15) Repo-scoped when the caller sends
@@ -4859,7 +4862,66 @@ class ZaynEngine(
         return digest.joinToString("") { "%02x".format(it) }.take(16)
     }
 
+
+    // (v2.1.43) Early-play link collection. Proven delay: resolveLinks
+    // waited for the provider's WHOLE loadLinks to finish even after
+    // playable links had already been emitted — providers that keep
+    // resolving more servers/extractors sequentially (or hang on a
+    // later stage) held the play for the full 30 s timeout, then the
+    // bounded retry repeated it, before erroring or finally playing
+    // links that were in hand seconds in. Now: once the first playable
+    // link lands, a short grace window collects the alternatives that
+    // arrive right behind it (quality/audio choice for ranking), then
+    // the remaining extractor work is cancelled and playback proceeds
+    // with what was found. If loadLinks finishes inside the grace
+    // window its real result (ok/error) is returned unchanged, so
+    // fast providers behave exactly as before.
+    private suspend fun loadLinksEarly(
+        api: MainAPI,
+        data: String,
+        foundLinks: MutableList<ExtractorLink>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): APIRepository.LoadLinksResult {
+        // Detached job: cancelling must not make the caller wait for a
+        // plugin that ignores cancellation in a blocking call.
+        val job = CoroutineScope(currentCoroutineContext() + Job()).async {
+            APIRepository(api).loadLinks(data, false, subtitleCallback, callback)
+        }
+        var firstPlayableAtMs = 0L
+        while (!job.isCompleted) {
+            val hasPlayable = synchronized(foundLinks) {
+                foundLinks.any {
+                    it.type != ExtractorLinkType.TORRENT &&
+                        it.type != ExtractorLinkType.MAGNET &&
+                        !it.url.substringBefore('?').endsWith(".txt", ignoreCase = true)
+                }
+            }
+            if (hasPlayable) {
+                val now = System.currentTimeMillis()
+                if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
+                if (now - firstPlayableAtMs >= 3_500L) {
+                    job.cancel()
+                    EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled")
+                    return APIRepository.LoadLinksResult(true, null)
+                }
+            }
+            delay(100)
+        }
+        return job.await()
+    }
+
     private suspend fun resolveLinks(params: JSONObject, repoId: String? = null): Pair<ResolvedLinks?, String?> {
+        // (v2.1.43) A real link resolution supersedes background
+        // warming: two concurrent loadLinks calls against the same
+        // provider (mirror probe / extractor stages) competed for the
+        // same server and could push the play past its timeout into
+        // the long-wait-then-error the owner reported on some
+        // providers. Stop the warm job; this call does the work once.
+        if (warmLinksActive.get()) {
+            warmLinksJob?.cancel()
+            EngineLogger.log("bridge", "warmLinks cancelled — real link resolution started")
+        }
         val resolveStartMs = System.currentTimeMillis()
         val providerName = params.str("providerName", "")
         // (audit P1 #15) Repo-scoped when the caller sends repoId
@@ -4939,7 +5001,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val linksResult = APIRepository(api).loadLinks(dataForLinks, false, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val linksResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
                     if (linksResult.ok) {
                         loadLinksOk = true
                     } else {
@@ -4977,7 +5039,7 @@ class ZaynEngine(
                 withTimeout(timeoutSec * 1000L) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val retryResult = APIRepository(api).loadLinks(dataForLinks, false, { s -> foundSubs += s }) { l -> foundLinks += l }
+                        val retryResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
                         if (retryResult.ok) {
                             loadLinksOk = true
                             linksError = null
@@ -5030,7 +5092,7 @@ class ZaynEngine(
                     try {
                         withTimeout(timeoutSec * 1000L) {
                             loadLinksAttempts++
-                            val retryResult = APIRepository(api).loadLinks(freshData, false, { s -> retrySubs += s }) { l -> retryLinks += l }
+                            val retryResult = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }) { l -> retryLinks += l }
                             if (retryResult.ok) {
                                 synchronized(foundLinks) {
                                     foundLinks.clear()
@@ -5070,7 +5132,7 @@ class ZaynEngine(
             try {
                 withTimeout(timeoutSec * 1000L) {
                     loadLinksAttempts++
-                    val rawResult = APIRepository(api).loadLinks(dataForLinks, false, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val rawResult = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
                     if (rawResult.ok) {
                         loadLinksOk = true
                     } else {
@@ -5885,7 +5947,7 @@ class ZaynEngine(
         link: ExtractorLink,
         url: String,
         headers: Map<String, String>,
-        timeoutMs: Long = 10000,
+        timeoutMs: Long = 7000,
     ): ManifestFetch {
         return withTimeout(timeoutMs) {
             val req = Request.Builder().url(url)
@@ -6117,7 +6179,7 @@ class ZaynEngine(
         val results = toCheck.map { childUrl ->
             async {
                 try {
-                    val fetch = fetchManifestText(link, childUrl, headers, timeoutMs = 5000)
+                    val fetch = fetchManifestText(link, childUrl, headers, timeoutMs = 3500)
                     // (v1.0.14 C3) A child that is itself a multivariant
                     // master declares STREAM-INF — it must reach the D-2
                     // parser branch below, not die on the segment-presence
@@ -6455,19 +6517,37 @@ class ZaynEngine(
             // reresolveAndRetry probe every untried link).
             // (v2.1.29 E-33) Probe top-N with a time budget; the retry
             // chain still walks the rest on playback error.
-            val probeDeadline = System.currentTimeMillis() + 45_000
+            val probeDeadline = System.currentTimeMillis() + 20_000
             var probes = 0
+            var firstUnprobedIdx = -1
             for (i in playRanked.indices) {
                 if (pickedIdx >= 0) break
-                if (probes >= 12 || System.currentTimeMillis() > probeDeadline) break
                 val c = playRanked[i]
                 if (c.link is DrmExtractorLink) continue
+                if (probes >= 12 || System.currentTimeMillis() > probeDeadline) {
+                    // (v2.1.43) Remember the first candidate the probe
+                    // budget never reached — it must not be reported
+                    // as "no playable links" below.
+                    if (firstUnprobedIdx < 0) firstUnprobedIdx = i
+                    break
+                }
                 probes++
                 if (probePlayable(c.link, params.str("providerName", ""))) {
                     pickedIdx = i
                     break
                 }
                 EngineLogger.log("player", "play skipped unplayable pick ${c.link.source} ${redactUrlForLog(c.link.url)}")
+            }
+            if (pickedIdx < 0 && firstUnprobedIdx >= 0) {
+                // (v2.1.43) Proven gap: the probe cap/deadline stopped
+                // the walk with untried candidates remaining, and the
+                // play then errored "No playable links found" after a
+                // long wait although a playable link sat untried.
+                // Fail open on the first untried candidate exactly
+                // like a validation-unavailable probe; the playback
+                // retry chain still walks the rest on error.
+                pickedIdx = firstUnprobedIdx
+                EngineLogger.log("player", "play probe budget spent — failing open on untried candidate ${playRanked[pickedIdx].link.source}")
             }
             if (pickedIdx < 0) {
                 // (v1.0.14 CAUSE-2) Say WHY: the validator's verdict (e.g.
