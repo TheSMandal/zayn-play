@@ -1724,7 +1724,11 @@ class AccountViewModel(
                 } catch (e: Exception) {
                     return@launch
                 }
-                delay(2_000L)
+                // (v2.1.43) 500 ms while downloading so the % / MB /
+                // bar move live instead of jumping every 2 s. The
+                // read is a local store read; polling stops by
+                // itself when nothing is active.
+                delay(500L)
             }
         }
     }
@@ -1767,6 +1771,7 @@ class AccountViewModel(
                     source = o.str("source", ""),
                     quality = o.optInt("quality", 0),
                     queueSeq = o.optLong("queueSeq", 0L),
+                    totalEstimated = o.optBoolean("totalEstimated", false),
                 ),
             )
         }
