@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -60,6 +63,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -413,7 +419,12 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
     }
 }
 
-/** Episode row: poster thumb + label + runtime/date/score/Dubbed-Subbed/description sub-line (real values only). */
+/** (v2.1.40 Episode Style A "Thumbnail List", preview
+ * zayn-play-details-page-preview `.va .ep`) Episode row: 116x66
+ * thumbnail (radius 11, play overlay, E-badge bottom-left) + title
+ * "1. Name" 14 Bold + meta "S1 · E1 · 59m" 11.5 + 2-line synopsis
+ * 12.5 + watched/progress + 38dp download circle. Real values only:
+ * absent meta/synopsis parts hide, never invented. */
 @Composable
 fun EpisodeRowView(
     pal: BrowsePalette,
@@ -425,134 +436,229 @@ fun EpisodeRowView(
     downloadState: EpisodeDownloadState? = null,
     bn: Boolean = false,
     onDownloadClick: (() -> Unit)? = null,
+    // (v2.1.40 Style A) Selected = the episode Play targets;
+    // watchFraction/watched come from real progress rows.
+    selected: Boolean = false,
+    watchFraction: Float? = null,
+    watched: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(gradCardBrush(pal))
-            .clickable { onClick() }
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PosterImage(
-            url = ep.posterUrl.ifBlank { titlePoster },
-            contentDescription = ep.name.ifBlank { "Episode" },
+    Column {
+        Row(
             modifier = Modifier
-                .size(width = 64.dp, height = 36.dp)
-                .clip(RoundedCornerShape(6.dp)),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = episodeLabel(ep),
-                color = pal.ink,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val sub = buildList {
-                // (v2.1.34) Real episode metadata first, so runtime /
-                // air date / score stay visible even when a long
-                // description truncates: "45m • 12 Jan 2027 • ★8.5".
-                // Absent parts hide — nothing invented.
-                formatRuntimeMin(ep.runTimeMin)?.let { add(it) }
-                formatAirDate(ep.dateMs)?.let { add(it) }
-                ep.score?.takeIf { it > 0.0 && !it.isNaN() }
-                    ?.let { add("★ %.1f".format(it)) }
-                if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
-                // (v2.1.29 null-fix) A literal "null" description
-                // (JSON null stringified upstream, or provider data
-                // carrying the word) is absent, never displayed —
-                // owner screenshot 2026-12-16 showed "null" under
-                // every episode title.
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .then(
+                    if (selected) Modifier.background(gradCardBrush(pal))
+                        .border(1.dp, pal.line, RoundedCornerShape(14.dp))
+                    else Modifier,
+                )
+                .clickable { onClick() }
+                .padding(horizontal = 8.dp, vertical = 13.dp),
+        ) {
+            // Thumbnail (preview `.va .thumb`): 116x66, radius 11.
+            Box(
+                modifier = Modifier
+                    .size(width = 116.dp, height = 66.dp)
+                    .clip(RoundedCornerShape(11.dp)),
+            ) {
+                PosterImage(
+                    url = ep.posterUrl.ifBlank { titlePoster },
+                    contentDescription = ep.name.ifBlank { "Episode" },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.28f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "▶", color = Color.White, fontSize = 17.sp)
+                }
+                if (ep.episode != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 6.dp, bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "E${ep.episode}", color = Color.White,
+                            fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    // Title (preview `.ep-title`): "1. Name", 14 Bold.
+                    val cleanName = ep.name.trim()
+                        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    Text(
+                        text = when {
+                            cleanName != null && ep.episode != null -> "${ep.episode}. $cleanName"
+                            cleanName != null -> cleanName
+                            else -> episodeLabel(ep)
+                        },
+                        color = pal.ink, fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold, lineHeight = 19.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // (v2.1.38) Per-episode download button (preview
+                    // `.dlbtn` 38dp circle): ⬇ download, % downloading
+                    // (tap = pause), ⏳ waiting (tap = cancel),
+                    // ▶ paused (tap = resume), ✓ done, ! failed.
+                    if (onDownloadClick != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val glyph = when (downloadState?.status) {
+                            "downloading" -> "${downloadState.pct}%"
+                            "queued" -> "⏳"
+                            "paused" -> "▶"
+                            "done" -> "✓"
+                            "failed" -> "!"
+                            else -> "⬇"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (downloadState?.status == "done") gradSelectedBrush(pal)
+                                    else gradChipBrush(pal),
+                                )
+                                .border(1.dp, pal.line, CircleShape)
+                                .clickable { onDownloadClick() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = glyph,
+                                color = if (downloadState?.status == "done") pal.onGradient else pal.ink,
+                                fontSize = if (glyph.length > 2) 11.sp else 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                // Meta (preview `.ep-meta`): S1 · E1 · 59m, plus the
+                // real air date / score / Dubbed-Subbed when given,
+                // and ✓ Watched when finished. Absent parts hide.
+                val metaParts = buildList {
+                    if (ep.season != null) add("S${ep.season}")
+                    if (ep.episode != null) add("E${ep.episode}")
+                    formatRuntimeMin(ep.runTimeMin)?.let { add(it) }
+                    formatAirDate(ep.dateMs)?.let { add(it) }
+                    ep.score?.takeIf { it > 0.0 && !it.isNaN() }
+                        ?.let { add("★ %.1f".format(it)) }
+                    if (ep.dub == "dubbed") add("Dubbed") else if (ep.dub == "subbed") add("Subbed")
+                }
+                if (metaParts.isNotEmpty() || watched) {
+                    Text(
+                        text = buildAnnotatedString {
+                            append(metaParts.joinToString(" · "))
+                            if (watched) {
+                                if (metaParts.isNotEmpty()) append("  ·  ")
+                                withStyle(
+                                    SpanStyle(
+                                        color = Color(0xFF4ADE80),
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                ) { append("✓ Watched") }
+                            }
+                        },
+                        color = pal.ink2, fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                // Synopsis (preview `.ep-syn`): 12.5, 2 lines max.
+                // A literal "null" description is absent, never shown.
                 val desc = ep.description.trim()
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                if (desc != null) add(desc)
-            }.joinToString(" • ")
-            if (sub.isNotBlank()) {
-                Text(text = sub, color = pal.ink2, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            // (v2.1.38) Download state line + thin gradient progress
-            // bar — exactly which episode is waiting/downloading/done.
-            if (downloadState != null) {
-                val dlText = when (downloadState.status) {
-                    "queued" -> BrowseStrings.dlWaiting(bn) + " • " + BrowseStrings.dlTapCancel(bn)
-                    "downloading" -> BrowseStrings.dlDownloading(downloadState.pct, bn) +
-                        " • " + BrowseStrings.dlTapPause(bn)
-                    "paused" -> BrowseStrings.dlPaused(bn)
-                    "done" -> BrowseStrings.dlDone(bn)
-                    "failed" -> BrowseStrings.dlFailed(bn)
-                    else -> downloadState.status
+                if (desc != null) {
+                    Text(
+                        text = desc, color = pal.ink2, fontSize = 12.5.sp,
+                        lineHeight = 19.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 7.dp),
+                    )
                 }
-                Text(
-                    text = dlText, color = pal.ink, fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-                if (downloadState.status == "downloading" ||
-                    downloadState.status == "queued" ||
-                    downloadState.status == "paused"
-                ) {
+                // (v2.1.40 Style A) Watch progress (preview
+                // `.ep-prog`): 3dp bar, real fraction only.
+                if (watchFraction != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .height(4.dp)
+                            .padding(top = 9.dp)
+                            .height(3.dp)
                             .clip(RoundedCornerShape(99.dp))
                             .background(gradTrackBrush(pal)),
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(
-                                    (downloadState.pct.coerceIn(0, 100) / 100f)
-                                        .coerceAtLeast(0.02f),
-                                )
-                                .height(4.dp)
+                                .fillMaxWidth(watchFraction.coerceIn(0.02f, 1f))
+                                .height(3.dp)
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(gradSelectedBrush(pal)),
                         )
                     }
                 }
-            }
-        }
-        Text(text = "▶", color = pal.ink, fontSize = 16.sp)
-        // (v2.1.38) Per-episode download button: ⬇ download,
-        // % downloading (tap = pause), ⏳ waiting (tap = cancel),
-        // ▶ paused (tap = resume), ✓ done, ! failed (tap = retry).
-        if (onDownloadClick != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            val glyph = when (downloadState?.status) {
-                "downloading" -> "${downloadState.pct}%"
-                "queued" -> "⏳"
-                "paused" -> "▶"
-                "done" -> "✓"
-                "failed" -> "!"
-                else -> "⬇"
-            }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (downloadState?.status == "done") gradSelectedBrush(pal)
-                        else gradChipBrush(pal),
+                // (v2.1.38) Download state line + thin gradient
+                // progress bar — waiting/downloading/done per episode.
+                if (downloadState != null) {
+                    val dlText = when (downloadState.status) {
+                        "queued" -> BrowseStrings.dlWaiting(bn) + " • " + BrowseStrings.dlTapCancel(bn)
+                        "downloading" -> BrowseStrings.dlDownloading(downloadState.pct, bn) +
+                            " • " + BrowseStrings.dlTapPause(bn)
+                        "paused" -> BrowseStrings.dlPaused(bn)
+                        "done" -> BrowseStrings.dlDone(bn)
+                        "failed" -> BrowseStrings.dlFailed(bn)
+                        else -> downloadState.status
+                    }
+                    Text(
+                        text = dlText, color = pal.ink, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 7.dp),
                     )
-                    .border(1.dp, pal.line, CircleShape)
-                    .clickable { onDownloadClick() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = glyph,
-                    color = if (downloadState?.status == "done") pal.onGradient else pal.ink,
-                    fontSize = if (glyph.length > 2) 11.sp else 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
+                    if (downloadState.status == "downloading" ||
+                        downloadState.status == "queued" ||
+                        downloadState.status == "paused"
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(gradTrackBrush(pal)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(
+                                        (downloadState.pct.coerceIn(0, 100) / 100f)
+                                            .coerceAtLeast(0.02f),
+                                    )
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(gradSelectedBrush(pal)),
+                            )
+                        }
+                    }
+                }
             }
         }
+        // Row divider (preview `.va .ep` border-bottom #1b1b21).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .height(1.dp)
+                .background(pal.line.copy(alpha = 0.55f)),
+        )
     }
 }
 
@@ -633,66 +739,58 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
 }
 
 /**
- * Season picker (Compose dropdown menu, Q9). Hidden entirely when ≤ 1 season
- * and no null-season episodes — no fake "Season 1" label.
+ * (v2.1.40 preview `.seasons`/`.season`) Season selector pills:
+ * gap 8, padding 9x16, radius 999, min-height 40, 13 Bold; the
+ * selected pill is white with black text, others are dark chips.
+ * One pill per real season (+ Other for null-season episodes);
+ * hidden entirely when there is only one season and no null-season
+ * rows — no fake "Season 1" label. Horizontally scrollable so many
+ * seasons stay reachable.
  */
 @Composable
-fun SeasonPicker(
+fun SeasonPills(
     pal: BrowsePalette,
     details: DetailsData,
     viewModel: BrowseViewModel,
 ) {
-    val options = viewModel.seasonOptions(details)
+    val seasons = details.episodes.mapNotNull { it.season }.distinct().sorted()
     val hasNullSeason = details.episodes.any { it.season == null }
-    val seasonCount = details.episodes.mapNotNull { it.season }.distinct().size
-    if (seasonCount <= 1 && !hasNullSeason) return
-    var expanded by remember { mutableStateOf(false) }
-    val label = when (details.seasonSel) {
-        "all" -> BrowseStrings.ALL_SEASONS
-        "other" -> BrowseStrings.OTHER_EPISODES
-        else -> BrowseStrings.seasonLabel(details.seasonSel.toIntOrNull() ?: 1)
-    }
-    Box {
-        Text(
-            text = "$label ▾",
-            color = pal.ink,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(gradChipBrush(pal))
-                .clickable { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-        // (v2.1.29 C6) Smoky menu surface + 15sp ink items (was stock
-        // M3 surface/16sp). Light mode keeps the light panel.
-        val darkMenu = isSystemInDarkTheme()
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = if (darkMenu) Color(0xFF232329) else Color(0xFFEDEDF1),
-        ) {
-            for (opt in options) {
-                val optLabel = when (opt) {
-                    "all" -> BrowseStrings.ALL_SEASONS
-                    "other" -> BrowseStrings.OTHER_EPISODES
-                    else -> {
-                        val n = opt.toIntOrNull() ?: 1
-                        val display = details.seasonNames[n]
-                        if (!display.isNullOrBlank()) display else BrowseStrings.seasonLabel(n)
-                    }
+    if (seasons.size <= 1 && !hasNullSeason) return
+    val options = seasons.map { it.toString() } +
+        if (hasNullSeason) listOf("other") else emptyList()
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp),
+        modifier = Modifier.padding(top = 12.dp),
+    ) {
+        itemsIndexed(options, key = { _, opt -> opt }) { _, opt ->
+            val selected = details.seasonSel == opt
+            val label = when (opt) {
+                "other" -> BrowseStrings.OTHER_EPISODES
+                else -> {
+                    val n = opt.toIntOrNull() ?: 1
+                    val display = details.seasonNames[n]
+                    if (!display.isNullOrBlank()) display else BrowseStrings.seasonLabel(n)
                 }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            optLabel, color = pal.ink, fontSize = 15.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    onClick = {
-                        viewModel.setDetailsSeason(opt)
-                        expanded = false
-                    },
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .then(
+                        if (selected) Modifier.background(gradSelectedBrush(pal))
+                        else Modifier.background(gradChipBrush(pal))
+                            .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
+                    )
+                    .clickable { viewModel.setDetailsSeason(opt) }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) pal.onGradient else pal.ink,
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
         }
