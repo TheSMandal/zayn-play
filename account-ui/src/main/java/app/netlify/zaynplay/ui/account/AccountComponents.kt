@@ -369,16 +369,9 @@ fun AccountHeader(
  * inset to the row title start (card padding 16 + row padding 8). */
 @Composable
 fun AccountDivider(pal: AccountPalette) {
-    Box(
-        modifier = Modifier.fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp)
-            .height(1.dp)
-            .background(
-                Brush.horizontalGradient(
-                    listOf(pal.border.copy(alpha = 0.35f), pal.border, pal.border.copy(alpha = 0.35f)),
-                ),
-            ),
-    )
+    // (Settings tabs preview) Rows are individual cards now; the
+    // divider is just the gap between cards.
+    Spacer(Modifier.height(0.dp))
 }
 
 /** (v2.1.29 item 4) Live installed version from PackageManager —
@@ -459,23 +452,23 @@ fun AccountRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(bottom = 10.dp)
+            .defaultMinSize(minHeight = 70.dp)
+            .clip(RoundedCornerShape(20.dp))
             .background(
-                if (highlight) pal.gradientChipBrush() else Brush.linearGradient(
-                    listOf(Color.Transparent, Color.Transparent),
-                ),
-                RoundedCornerShape(14.dp),
+                if (highlight) pal.gradientChipBrush() else pal.gradientCardBrush(),
+                RoundedCornerShape(20.dp),
             )
+            .border(1.dp, if (highlight) pal.accent else pal.border, RoundedCornerShape(20.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 13.dp, horizontal = 4.dp),
+            .padding(vertical = 13.dp, horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
                 style = pal.gradientHeadingStyle(
-                    15.sp, if (highlight) FontWeight.Bold else FontWeight.SemiBold,
+                    15.sp, FontWeight.ExtraBold,
                 ),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
@@ -483,7 +476,7 @@ fun AccountRow(
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle, style = pal.gradientMutedStyle(13.sp, lineHeight = 18.sp),
+                    subtitle, style = pal.gradientMutedStyle(12.sp, lineHeight = 16.sp),
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -501,6 +494,14 @@ fun AccountRow(
 @Composable
 fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     AccountRow(pal, title, subtitle) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (checked) "ON" else "OFF",
+                style = pal.gradientMutedStyle(10.5.sp, FontWeight.ExtraBold, letterSpacing = 0.8.sp),
+                modifier = Modifier.width(30.dp),
+                textAlign = TextAlign.End,
+            )
+            Spacer(Modifier.width(8.dp))
         // (v2.1.25 full-app audit) Explicit Smoky colours: the bare
         // Switch rendered the M3 default theme primary (purple — no
         // custom MaterialTheme/colorScheme exists in the app), on every
@@ -508,6 +509,7 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
         // #fb923c in dark Smoky); unchecked stays M3 default, as on
         // the Providers switches.
         AccountGradientToggle(pal, checked, onChange = onChange)
+        }
     }
 }
 
