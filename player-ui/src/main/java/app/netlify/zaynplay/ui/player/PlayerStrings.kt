@@ -72,7 +72,6 @@ internal object PlayerStrings {
     const val NEXT_EPISODE_FINDING_SOURCE = "Finding source…"
     const val NEXT_EPISODE_THUMBNAIL = "Next episode thumbnail"
     const val NEXT_EPISODE_UNAIRED = "Unaired"
-    const val LOADING_BUILDING = "Building player…"
     const val LOADING_STARTING = "Starting stream…"
     const val LOADING_BUFFERING = "Buffering…"
     const val LOADING_SUBTITLES = "Fetching subtitles…"
