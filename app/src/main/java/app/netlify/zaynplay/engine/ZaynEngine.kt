@@ -291,6 +291,8 @@ class ZaynEngine(
         // for a DECODE/UNSUPPORTED failure on the LAST ranked link —
         // a new list may carry a different encode/server.
         @Volatile var decodeReresolved: Boolean = false,
+        // (v2.1.45) One delayed fresh re-resolve spent for HTTP 429.
+        @Volatile var rateReresolved: Boolean = false,
         // (v2.1.12) Tried-URL set: every URL this session has attempted.
         // retryNextLink / reresolveAndRetry skip these, so a re-resolve
         // can never replay a dead URL.
@@ -550,6 +552,7 @@ class ZaynEngine(
                     ap.authReresolved = false
                     ap.sourceReresolved = false
                     ap.decodeReresolved = false
+                    ap.rateReresolved = false
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
                     val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
@@ -568,7 +571,24 @@ class ZaynEngine(
                 EngineLogger.log("player", "retry resume position posSec=${ap.safeStartSec} session=${ap.session}")
             }
             val errorClass = player.classifyPlaybackError(error)
-            lastPlaybackErrorClass = errorClass.name
+            // (v2.1.45 MovieBoxIN 429) HTTP 429 is rate limiting, not
+            // a transient segment failure: same-source retries and
+            // same-host quality hops only burn more quota (log:
+            // probe ok, play 429, two same-source 429s, then every
+            // quality 429). Route it separately below.
+            var httpStatus: Int? = null
+            var causeChain: Throwable? = error.cause
+            var causeDepth = 0
+            while (causeChain != null && causeDepth < 10) {
+                if (causeChain is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    httpStatus = causeChain.responseCode
+                    break
+                }
+                causeChain = causeChain.cause
+                causeDepth++
+            }
+            val rateLimited = httpStatus == 429
+            lastPlaybackErrorClass = if (rateLimited) "RATE_LIMITED" else errorClass.name
             // (v2.1.29 seek-error) A failure after sustained successful
             // playback is a NEW incident, not a continuation of the
             // start-up link hunt: the attempt budget used to be
@@ -584,6 +604,7 @@ class ZaynEngine(
                 ap.authReresolved = false
                 ap.sourceReresolved = false
                 ap.decodeReresolved = false
+                ap.rateReresolved = false
                 ap.sameSourceRetries = 0
                 val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
                 ap.triedUrls.retainAll(setOfNotNull(currentUrl))
@@ -605,12 +626,12 @@ class ZaynEngine(
             // failed URL is deliberately NOT recorded yet — recording
             // it here poisoned the fresh re-resolve and the manual
             // Retry for 10 minutes.
-            val transientClass = errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK ||
+            val transientClass = !rateLimited && (errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_HTTP ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.PLAYBACK_INTERRUPTED ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.STALLED ||
-                errorClass == ZaynPlayer.PlaybackErrorClass.OTHER
+                errorClass == ZaynPlayer.PlaybackErrorClass.OTHER)
             val sameSourceSpent = if (ap != null) ap.sameSourceRetries else noSessionSameSourceRetries
             if (transientClass && sameSourceSpent < 2 && player.currentLink() != null) {
                 val attemptNo = sameSourceSpent + 1
@@ -677,7 +698,35 @@ class ZaynEngine(
                 "player",
                 "playback error ${error.errorCodeName} message=${redactUrlForLog(error.message)} cause=${causeChainForLog(error)} uri=${redactUrlForLog(failingUri)} errorClass=$errorClass",
             )
-            if (ap == null || ap.attempts >= maxPlayAttemptsFor(ap)) {
+            if (rateLimited && ap != null) {
+                val currentHost = try { java.net.URI(ap.ranked.getOrNull(ap.index)?.link?.url ?: "").host } catch (e: Exception) { null }
+                val otherHost = (ap.index + 1 until ap.ranked.size).any { i ->
+                    val h = try { java.net.URI(ap.ranked[i].link.url).host } catch (e: Exception) { null }
+                    h != null && !h.equals(currentHost, ignoreCase = true) && ap.ranked[i].link.url !in ap.triedUrls
+                }
+                when {
+                    otherHost && ap.attempts < maxPlayAttemptsFor(ap) -> {
+                        EngineLogger.log("player", "recovery errorClass=RATE_LIMITED action=next-host attempts=${ap.attempts} session=${ap.session}")
+                        launchRetry(ap) { retryNextLink(ap, skipHost = currentHost) }
+                        true
+                    }
+                    !ap.rateReresolved -> {
+                        ap.rateReresolved = true
+                        EngineLogger.log("player", "recovery errorClass=RATE_LIMITED action=delayed-fresh-resolve attempts=${ap.attempts} session=${ap.session}")
+                        launchRetry(ap) {
+                            delay(10_000)
+                            if (activePlay === ap) reresolveAndRetry(ap)
+                        }
+                        true
+                    }
+                    else -> {
+                        if (activePlay === ap) activePlay = null
+                        playbackFailed = true
+                        EngineLogger.log("player", "recovery errorClass=RATE_LIMITED action=fail attempts=${ap.attempts} session=${ap.session}")
+                        false
+                    }
+                }
+            } else if (ap == null || ap.attempts >= maxPlayAttemptsFor(ap)) {
                 // (v1.0.13 P6-B/C) Attempts exhausted: end the session here.
                 // Before P6 only failPlaySession cleared activePlay, and this
                 // path never took it — the dead session stayed armed and its
@@ -1033,7 +1082,7 @@ class ZaynEngine(
      * no candidate is left, the withheld playerError event is finally
      * fired so the user sees the failure instead of silence.
      */
-    private suspend fun retryNextLink(ap: ActivePlay) {
+    private suspend fun retryNextLink(ap: ActivePlay, skipHost: String? = null) {
         // A newer play() replaces the session — a late error must not
         // restart an old title.
         if (activePlay !== ap) return
@@ -1048,6 +1097,13 @@ class ZaynEngine(
             if (c.link.url in ap.triedUrls) {
                 next++
                 continue
+            }
+            if (skipHost != null) {
+                val h = try { java.net.URI(c.link.url).host } catch (e: Exception) { null }
+                if (h.equals(skipHost, ignoreCase = true)) {
+                    next++
+                    continue
+                }
             }
             if (!probePlayable(c.link, ap.params.str("providerName", ""))) {
                 next++
