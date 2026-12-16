@@ -2157,6 +2157,26 @@ class HomeViewModel(
     }
 
     /** Called when returning to Home — refresh providers (first-sight flips) + progress. */
+    /** (profile isolation fix) Profile switched: the old profile's
+     * tabs/feed/CW must never paint under the new profile — clear
+     * first (a zero-provider profile is a real empty state, not a
+     * flicker to confirm away), then reload from live ON state. */
+    fun onProfileSwitched() {
+        emptyConfirmPending = false
+        savedProviderKey = null
+        _uiState.update {
+            it.copy(
+                providers = emptyList(), selectedKey = null, feedKey = null,
+                providersLoading = true, emptyNoProvider = false,
+                dynamicSections = emptyList(), trending = emptyList(),
+                series = emptyList(), movies = emptyList(),
+                heroItems = emptyList(), cw = emptyList(), byw = emptyList(),
+                appliedFilter = HomeFilter(), showFilter = false,
+            )
+        }
+        onReturnedToHome()
+    }
+
     fun onReturnedToHome() {
         refreshDisplaySettings()
         // (v2.1.28 Fix 1) Instant tabs from live local ON state
