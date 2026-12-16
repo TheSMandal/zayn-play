@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.40
 
+- **Details page stays put while loading** — the Play button no longer jumps down when loading finishes. Genre/tag chips, alternate titles and next-airing info now sit below Play and the Plan to Watch / Download buttons, and the badge, title, year/rating and provider rows above Play keep a fixed height from the first frame, so the page is neatly arranged and nothing moves.
 - **Year filter is exact** — picking a year (for example 2026) in the Home Filter, Search Filter or a details year page now shows only proven content from that year, first. Other years and unknown-year titles no longer mix in before it.
 - **Update and Test all repos** — the Providers page now has an Update button that manually refreshes every repository and downloads newer plugins right away (even while automatic updates stay on), and a Test all repos button that tests every provider and shows the results.
 - **General Settings cleaned up** — the "Open downloads" row is removed from General Settings. General now opens with Secure DNS, then Battery settings, Clear watch history and Reset settings, then the full Home & posters section, then Downloads, with Cache as the very last section. Download quality and Wi-Fi only downloads stay in General, and the Downloads page itself stays on the bottom navbar.
