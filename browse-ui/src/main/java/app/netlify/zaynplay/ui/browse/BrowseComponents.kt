@@ -444,6 +444,9 @@ fun EpisodeRowView(
     selected: Boolean = false,
     watchFraction: Float? = null,
     watched: Boolean = false,
+    // (v2.1.44) Long-press opens the Details options menu
+    // (external player / download / library / watched).
+    onLongClick: (() -> Unit)? = null,
 ) {
     Column {
         Row(
@@ -455,7 +458,10 @@ fun EpisodeRowView(
                         .border(1.dp, pal.line, RoundedCornerShape(14.dp))
                     else Modifier,
                 )
-                .clickable { onClick() }
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
                 .padding(horizontal = 8.dp, vertical = 13.dp),
         ) {
             // Thumbnail (preview `.va .thumb`): 116x66, radius 11.
@@ -756,6 +762,9 @@ fun SeasonPills(
     pal: BrowsePalette,
     details: DetailsData,
     viewModel: BrowseViewModel,
+    // (v2.1.44) Long-press a season pill: options menu for that
+    // season (play / external / download season / watched).
+    onSeasonLongClick: ((String) -> Unit)? = null,
 ) {
     val seasons = details.episodes.mapNotNull { it.season }.distinct().sorted()
     val hasNullSeason = details.episodes.any { it.season == null }
@@ -786,7 +795,10 @@ fun SeasonPills(
                         else Modifier.background(gradChipBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
                     )
-                    .clickable { viewModel.setDetailsSeason(opt) }
+                    .combinedClickable(
+                        onClick = { viewModel.setDetailsSeason(opt) },
+                        onLongClick = onSeasonLongClick?.let { cb -> { cb(opt) } },
+                    )
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -892,6 +904,15 @@ fun LongPressMenu(
     onMarkWatched: () -> Unit,
     onLibraryToggle: () -> Unit,
     onRemove: (() -> Unit)?,
+    // (v2.1.44) Details long-press (Play button / season /
+    // episode): the full list-content options. All null at the
+    // old call sites, which keep their exact previous rows.
+    subtitle: String? = null,
+    playLabel: String? = null,
+    onPlayExternal: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
+    downloadLabel: String? = null,
+    markWatchedLabel: String? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -976,7 +997,15 @@ fun LongPressMenu(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
                             )
-                            if (item.year.isNotBlank()) {
+                            if (!subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    color = Color(0xFFA3A3A3),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            } else if (item.year.isNotBlank()) {
                                 Text(
                                     text = item.year,
                                     color = Color(0xFFA3A3A3),
@@ -1018,6 +1047,44 @@ fun LongPressMenu(
                                 MenuSheetDivider()
                                 MenuSheetRow("Remove", MenuSheetIconKind.TRASH, true, onRemove)
                             }
+                        } else if (playLabel != null || onPlayExternal != null || onDownload != null) {
+                            // (v2.1.44) Details long-press: same
+                            // options as long-pressing content in
+                            // a list, plus external player.
+                            MenuSheetRow(playLabel ?: "Play", MenuSheetIconKind.PLAY, false, onPlay)
+                            if (onPlayExternal != null) {
+                                MenuSheetDivider()
+                                MenuSheetRow(
+                                    "Play in external player",
+                                    MenuSheetIconKind.EXTERNAL, false, onPlayExternal,
+                                )
+                            }
+                            if (onPlayFromBeginning != null) {
+                                MenuSheetDivider()
+                                MenuSheetRow(
+                                    "Start from beginning",
+                                    MenuSheetIconKind.RESTART, false, onPlayFromBeginning,
+                                )
+                            }
+                            if (onDownload != null) {
+                                MenuSheetDivider()
+                                MenuSheetRow(
+                                    downloadLabel ?: "Download",
+                                    MenuSheetIconKind.DOWNLOAD, false, onDownload,
+                                )
+                            }
+                            MenuSheetDivider()
+                            MenuSheetRow(
+                                if (inLibrary) "Remove from library" else "Add to library",
+                                if (inLibrary) MenuSheetIconKind.MINUS else MenuSheetIconKind.PLUS,
+                                false,
+                                onLibraryToggle,
+                            )
+                            MenuSheetDivider()
+                            MenuSheetRow(
+                                markWatchedLabel ?: "Mark as watched",
+                                MenuSheetIconKind.CHECK, false, onMarkWatched,
+                            )
                         } else {
                             MenuSheetRow(
                                 if (inLibrary) "Remove from library" else "Add to library",
@@ -1147,7 +1214,7 @@ private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean
     }
 }
 
-private enum class MenuSheetIconKind { INFO, PLAY, RESTART, CHECK, TRASH, PLUS, MINUS }
+private enum class MenuSheetIconKind { INFO, PLAY, RESTART, CHECK, TRASH, PLUS, MINUS, EXTERNAL, DOWNLOAD }
 
 /** Preview SVG path data, same Feather idiom as SmokyBrowseIcon (24x24, stroke 2, round caps/joins; circles as two-arc paths; PLAY is a filled triangle). */
 private const val MENU_ICON_INFO = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 16v-4 M12 8h.01"
@@ -1157,6 +1224,9 @@ private const val MENU_ICON_CHECK = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M8.5 1
 private const val MENU_ICON_TRASH = "M4 7h16 M9 7V5h6v2 M6.5 7l1 13h9l1-13 M10 11v6 M14 11v6"
 private const val MENU_ICON_PLUS = "M12 5v14 M5 12h14"
 private const val MENU_ICON_MINUS = "M5 12h14"
+// Feather external-link / download, same idiom as above.
+private const val MENU_ICON_EXTERNAL = "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14L21 3"
+private const val MENU_ICON_DOWNLOAD = "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"
 
 @Composable
 private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.dp) {
@@ -1168,6 +1238,8 @@ private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.d
         MenuSheetIconKind.TRASH -> MENU_ICON_TRASH
         MenuSheetIconKind.PLUS -> MENU_ICON_PLUS
         MenuSheetIconKind.MINUS -> MENU_ICON_MINUS
+        MenuSheetIconKind.EXTERNAL -> MENU_ICON_EXTERNAL
+        MenuSheetIconKind.DOWNLOAD -> MENU_ICON_DOWNLOAD
     }
     val filled = kind == MenuSheetIconKind.PLAY
     val vector = remember(kind, color) {
