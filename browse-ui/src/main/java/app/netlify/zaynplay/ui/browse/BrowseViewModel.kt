@@ -134,8 +134,11 @@ class BrowseViewModel(
         // skeletons while per-section 150 s caps stack.
         private const val FEED_TIMEOUT_MS = 60_000L
         private const val SEARCH_DEBOUNCE_MS = 300L
-        private const val MAX_LIST_PAGES = 10
-        private const val MAX_LIST_ITEMS = 500
+        // (v2.1.34) Safety bounds only — the old 10-page/500-item
+        // caps stopped categories mid-content (owner report).
+        // Real stop = provider hasNext=false / zero-new page.
+        private const val MAX_LIST_PAGES = 200
+        private const val MAX_LIST_ITEMS = 10000
         private const val MAX_BACK_STACK = 50
         private const val TITLES_MAX = 800
         // (v2.1.30) 2000: whole-feed enrichment heals 100+ cards per
@@ -665,7 +668,10 @@ class BrowseViewModel(
         }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
-        val byIndex = mutableMapOf<Int, HomeSection>()
+        // (v2.1.34) A section response can carry SEVERAL lists
+        // (categories); the old single-value map kept only the
+        // last list per index and silently dropped the rest.
+        val byIndex = mutableMapOf<Int, List<HomeSection>>()
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -674,7 +680,7 @@ class BrowseViewModel(
                         "homeFeedSection",
                         JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
-                    parseFeedSections(data, provider).forEach { byIndex[i] = it }
+                    byIndex[i] = parseFeedSections(data, provider)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -703,11 +709,33 @@ class BrowseViewModel(
                 }
                 for (job in jobs) {
                     val (i, secs) = job.await()
-                    secs.forEach { byIndex[i] = it }
+                    byIndex[i] = secs
                 }
             }
         }
-        return (0 until sectionCount).mapNotNull { byIndex[it] }
+        // (v2.1.34) One retry for sections that failed or came back
+        // empty: a transient provider error must not permanently
+        // hide a whole category (owner: not all categories show).
+        val missing = (0 until sectionCount).filter { i ->
+            byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
+        }
+        for (i in missing) {
+            if (sequential && delayMs > 0) delay(delayMs)
+            try {
+                val data = callData(
+                    "homeFeedSection",
+                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
+                )
+                val secs = parseFeedSections(data, provider)
+                if (secs.any { it.items.isNotEmpty() }) byIndex[i] = secs
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Still failing: category stays absent this load,
+                // next refresh retries. Never kills the feed.
+            }
+        }
+        return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
     }
 
     private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
@@ -722,8 +750,28 @@ class BrowseViewModel(
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
             // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
-            out.add(HomeSection(name, items.distinctBy { it.id }))
+            out.add(
+                HomeSection(
+                    name, items.distinctBy { it.id },
+                    index = sec.optInt("sectionIndex", -1),
+                    hasNext = sec.optBoolean("hasNext", true),
+                ),
+            )
 
+        }
+        return out
+    }
+
+
+    /** (v2.1.34) Provider poster headers object -> map (empty when absent). */
+    private fun parsePosterHeaders(o: JSONObject): Map<String, String> {
+        val h = o.optJSONObject("posterHeaders") ?: return emptyMap()
+        val out = mutableMapOf<String, String>()
+        val keys = h.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = h.optString(k, "")
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
         }
         return out
     }
@@ -752,6 +800,7 @@ class BrowseViewModel(
             apiName = apiName,
             providerName = provider.name,
             mainUrl = provider.mainUrl,
+            posterHeaders = parsePosterHeaders(o),
         )
         return applyHealed(item)
     }
@@ -2324,7 +2373,7 @@ class BrowseViewModel(
                     // (homeFeedSection needs the raw index; the name
                     // is the identity, the index is only transport).
                     if (secName.isNotBlank()) {
-                        val rawIdx = sections.indexOfFirst { it.name == secName }
+                        val rawIdx = sections.firstOrNull { it.name == secName }?.index ?: -1
                         _uiState.update {
                             it.copy(
                                 list = it.list?.copy(
@@ -2505,8 +2554,8 @@ class BrowseViewModel(
                     try {
                         data = callData(
                             "homeFeedSection",
-                            JSONObject().put("providerName", provider.name).put("page", nextPage)
-                                .put("sectionIndex", state.sectionIndex),
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage).put("sectionIndex", state.sectionIndex),
                         )
                     } catch (e: EngineError) {
                         if (e.code != "invalid_input") throw e
@@ -2514,13 +2563,15 @@ class BrowseViewModel(
                         usedWholeFallback = true
                         data = callData(
                             "homeFeed",
-                            JSONObject().put("providerName", provider.name).put("page", nextPage),
+                            JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                                .put("page", nextPage),
                         )
                     }
                 } else {
                     data = callData(
                         "homeFeed",
-                        JSONObject().put("providerName", provider.name).put("page", nextPage),
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                            .put("page", nextPage),
                     )
                 }
                 // (v2.1.29 Bug 24) Token + full identity guard (kind +
