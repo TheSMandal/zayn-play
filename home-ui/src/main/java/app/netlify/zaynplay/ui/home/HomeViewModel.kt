@@ -297,15 +297,7 @@ class HomeViewModel(
         scope = viewModelScope,
         fetchTitle = { item ->
             val fromStore = applyHealed(item).title
-            if (fromStore.isNotBlank()) {
-                fromStore
-            } else {
-                val d = callData(
-                    "details",
-                    JSONObject().put("url", item.url).put("providerName", item.providerName),
-                )
-                d.str("title", "")
-            }
+            if (fromStore.isNotBlank()) fromStore else fetchDetailsTitle(item)
         },
         onHealed = { healedItem ->
             saveHealed(healedItem)
@@ -318,6 +310,58 @@ class HomeViewModel(
             applyTitleToState(healedItem)
         },
     )
+
+    /** (v2.1.34) Literal "null" from a provider is absent, never a
+     * title (Browse had this guard; Home parse/enrichment did not). */
+    private fun cleanNull(v: String): String =
+        if (v.trim().equals("null", ignoreCase = true)) "" else v
+
+    /** Real title from a `details` reply: title first, then the
+     * alternate-name fields the engine now carries. */
+    private fun titleFromDetailsJson(d: JSONObject): String {
+        for (key in listOf("title", "name", "originalTitle", "engName", "japName", "otherName")) {
+            val t = cleanNull(d.str(key, "")).trim()
+            if (t.isNotBlank()) return t
+        }
+        val synonyms = d.optJSONArray("synonyms")
+        if (synonyms != null) {
+            for (i in 0 until synonyms.length()) {
+                val t = cleanNull(synonyms.str(i, "")).trim()
+                if (t.isNotBlank()) return t
+            }
+        }
+        return ""
+    }
+
+    private suspend fun detailsTitleFor(item: HomeItem, providerName: String): String {
+        val d = try {
+            callData(
+                "details",
+                JSONObject().put("url", item.url).put("providerName", providerName),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ""
+        }
+        return titleFromDetailsJson(d)
+    }
+
+    /**
+     * (v2.1.34) Enrichment fetch: `details` under the tab/provider
+     * name first; when that fails or returns a blank title and the
+     * item's apiName differs (multi-API plugin: tab name ≠ the
+     * MainAPI name the engine resolves/loads under), retry ONCE
+     * under apiName before giving the queue a blank to retry.
+     */
+    private suspend fun fetchDetailsTitle(item: HomeItem): String {
+        val first = detailsTitleFor(item, item.providerName)
+        if (first.isNotBlank()) return first
+        if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
+            return detailsTitleFor(item, item.apiName)
+        }
+        return ""
+    }
 
     private fun loadHealedIfNeeded() {
         if (healedLoaded || healedRead == null) return
@@ -369,6 +413,9 @@ class HomeViewModel(
                 movies = healList(s.movies),
                 dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
                 byw = healList(s.byw),
+                // (v2.1.34) CW-adjacent: the long-press popup item
+                // paints from its own copy — heal it too.
+                lpItem = s.lpItem?.let { applyHealed(it) },
             )
         }
     }
@@ -1189,13 +1236,21 @@ class HomeViewModel(
         val apiName = o.str("apiName", provider.name)
         val id = o.str("id", "").ifBlank { "$apiName|$url" }
         val rawType = if (o.isNull("type")) "" else o.str("type", "")
+        // (v2.1.34) cleanNull + alternate-name fallback (Browse
+        // parity): a literal "null" title is blank (so the healed
+        // store / enrichment can fill it), and a real name carried
+        // in name/originalTitle/engName/otherName is used at parse
+        // instead of waiting for a per-card details load.
+        val title = listOf("title", "name", "originalTitle", "engName", "otherName")
+            .firstNotNullOfOrNull { cleanNull(o.str(it, "")).trim().takeIf { t -> t.isNotBlank() } }
+            ?: ""
         // (v2.1.23 Fix 11) Fill blank titles from the healed store at parse.
         return applyHealed(HomeItem(
             id = id,
-            title = o.str("title", ""),
+            title = title,
             type = mapType(rawType),
-            poster = if (o.isNull("poster")) "" else o.str("poster", ""),
-            year = if (o.isNull("year")) "" else o.str("year", ""),
+            poster = if (o.isNull("poster")) "" else cleanNull(o.str("poster", "")),
+            year = if (o.isNull("year")) "" else cleanNull(o.str("year", "")),
             rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
             url = url,
             apiName = apiName,
@@ -1304,12 +1359,28 @@ class HomeViewModel(
         )
     }
 
+    /**
+     * (v2.1.34) Same item, possibly under a different id form: the
+     * feed id is "apiName|url", a search/recommendation copy can
+     * carry "providerName|url" (or the reverse), so id-only matching
+     * left those copies "Untitled" after a heal. Match by id, or by
+     * url + provider/api name cross-match. Url alone never matches:
+     * the same url string from two providers is two titles.
+     */
+    private fun sameItem(a: HomeItem, b: HomeItem): Boolean {
+        if (a.id.isNotBlank() && a.id == b.id) return true
+        if (a.url.isBlank() || a.url != b.url) return false
+        val aNames = listOf(a.providerName, a.apiName).filter { it.isNotBlank() }
+        val bNames = listOf(b.providerName, b.apiName).filter { it.isNotBlank() }
+        return aNames.any { it in bNames }
+    }
+
     /** Fill one item's title in every list that shows it (title only —
      * a stale candidate copy must never overwrite fresher fields). */
     private fun applyTitleToState(item: HomeItem) {
         _uiState.update { s ->
             fun healList(list: List<HomeItem>) = list.map {
-                if (it.id == item.id && it.title.isBlank()) it.copy(title = item.title) else it
+                if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
             }
             s.copy(
                 heroItems = healList(s.heroItems),
@@ -1320,6 +1391,22 @@ class HomeViewModel(
                 // (v2.1.30) BYW copies were missed: enriched titles
                 // never reached the Because You Watched rail.
                 byw = healList(s.byw),
+                // (v2.1.34) CW rail + long-press popup copies: CW
+                // rows are built only from titled progress today,
+                // but a blank CW title must still paint on heal
+                // instead of sitting on "Untitled".
+                cw = s.cw.map {
+                    if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                        (it.providerName == item.providerName || it.providerName == item.apiName)
+                    ) {
+                        it.copy(title = item.title)
+                    } else {
+                        it
+                    }
+                },
+                lpItem = s.lpItem?.let {
+                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                },
             )
         }
     }
@@ -1356,7 +1443,8 @@ class HomeViewModel(
         )
         val groups = linkedMapOf<String, Group>()
         for (p in rows) {
-            val title = p.str("title", "")
+            // (v2.1.34) A stored literal "null" title is blank.
+            val title = cleanNull(p.str("title", ""))
             if (title.isBlank()) continue
             val pos = p.optInt("posSec", 0)
             if (pos <= 0) continue
