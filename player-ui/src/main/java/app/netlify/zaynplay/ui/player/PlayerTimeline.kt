@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
@@ -156,13 +157,26 @@ internal fun PlayerTimeline(
                             val trackOrigin = Offset(0f, 35.dp.toPx() - trackHeight / 2)
                             val radius = CornerRadius(trackHeight / 2)
                             drawRoundRect(
-                                color = Color.White.copy(alpha = 0.3f),
+                                // (gradient look) Seekbar track/buffered
+                                // are faint B&W gradients; the active
+                                // track below is the white accent gradient.
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.38f),
+                                        Color.White.copy(alpha = 0.20f),
+                                    ),
+                                ),
                                 topLeft = trackOrigin,
                                 size = Size(size.width, trackHeight),
                                 cornerRadius = radius,
                             )
                             drawRoundRect(
-                                color = accent.copy(alpha = 0.35f),
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        accent.copy(alpha = 0.45f),
+                                        accent.copy(alpha = 0.28f),
+                                    ),
+                                ),
                                 topLeft = trackOrigin,
                                 size = Size(size.width * bufferedFraction, trackHeight),
                                 cornerRadius = radius,
