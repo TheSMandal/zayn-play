@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.38-E8261C.svg" alt="Version 2.1.38" />
+  <img src="https://img.shields.io/badge/version-2.1.39-E8261C.svg" alt="Version 2.1.39" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.39
+
+- **Equal header boxes** — the Home profile picture box is now the same size as the logo box.
+- **Bigger logo wordmark** — the ZAYN PLAY wordmark inside the round logo is now larger and easier to read on Home, login, Who's watching, the update screen and splash, in both Dark (white circle) and Light (black circle). The logo circle size itself is unchanged.
 
 ## What's new in v2.1.38
 
