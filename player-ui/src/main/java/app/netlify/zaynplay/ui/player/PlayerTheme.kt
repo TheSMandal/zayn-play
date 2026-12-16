@@ -23,7 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
@@ -115,9 +114,31 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     )
 }
 
-/** Nuvio's accentBrush(): a brush of the theme accent (its palettes use a
- *  gradient; Zayn's single brand colour renders as a solid brush). */
-internal fun PlayerTokens.accentBrush(): Brush = SolidColor(accent)
+/** (gradient look) Accent brush: subtle white -> light-grey B&W
+ *  gradient (dark player, black text/icons on top). Used by the
+ *  seekbar active track, selected chips/buttons and level bars. */
+internal fun PlayerTokens.accentBrush(): Brush = Brush.linearGradient(
+    colors = listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)),
+)
+
+/** (gradient look) Panel/popup surface: subtle charcoal gradient,
+ *  white text stays fully readable over video. */
+internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFF2B2B30).copy(alpha = alpha),
+        Color(0xFF111113).copy(alpha = alpha),
+    ),
+)
+
+/** (gradient look) Unselected chip/button glass: faint white gradient. */
+internal fun PlayerTokens.glassBrush(): Brush = Brush.linearGradient(
+    colors = listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f)),
+)
+
+/** (gradient look) Selected row/chip wash inside a panel. */
+internal fun PlayerTokens.selectedBrush(): Brush = Brush.linearGradient(
+    colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.10f)),
+)
 
 /**
  * Nuvio's gradientMask (core/ui/Gradients.kt): draws the content, then
@@ -154,7 +175,15 @@ internal fun PlayerBackButton(
         modifier = modifier
             .size(buttonSize)
             .clip(CircleShape)
-            .background(containerColor)
+            // (gradient look) Charcoal gradient circle; a fully
+            // transparent container stays transparent (toolbar).
+            .background(
+                if (containerColor == Color.Transparent) {
+                    Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                } else {
+                    ZaynPlayerTokens.panelBrush(alpha = 0.82f)
+                },
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
