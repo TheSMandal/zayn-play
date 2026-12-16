@@ -214,6 +214,15 @@ class BrowseViewModel(
     @Volatile
     private var healedLoaded = false
     private val healedLoadLock = Any()
+    // (v2.1.43) Cross-ViewModel healed visibility (Home twin): the
+    // store was read ONCE per VM, so titles Home healed stayed
+    // invisible here — duplicate probes + "Untitled". Re-read when
+    // the last attempt is >30 s old (applyHealed/enqueue check);
+    // attempt stamped synchronously so per-item calls can't fan out.
+    @Volatile
+    private var healedLoadAttemptAtMs = 0L
+    @Volatile
+    private var healedLoadInFlight = false
     // (v2.1.24 B7) ConcurrentHashMap: read by applyHealed during derivation,
     // written by the healed-store load — both on Dispatchers.IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
@@ -856,21 +865,29 @@ class BrowseViewModel(
     // ---- healed titles (Q4(i): bridged localStorage store) ----
 
     private fun loadHealedIfNeeded() {
-        if (healedLoaded) return
         // (v2.1.30) Only latch once the bridge is actually wired: the
         // old shape set healedLoaded=true before checking the bridge,
         // so a first applyHealed before MainActivity wired it disabled
-        // store healing for the whole ViewModel lifetime.
+        // store healing for the whole ViewModel lifetime. Returning
+        // before the attempt stamp keeps that property.
         val bridge = healedBridge ?: return
+        val now = System.currentTimeMillis()
         synchronized(healedLoadLock) {
-            if (healedLoaded) return
-            healedLoaded = true
+            if (healedLoadInFlight) return
+            // First load always; after that re-read only when stale
+            // (>30 s) so Home's heals become visible here.
+            if (healedLoadAttemptAtMs != 0L &&
+                now - healedLoadAttemptAtMs < 30_000L
+            ) return
+            healedLoadInFlight = true
+            healedLoadAttemptAtMs = now
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val all = bridge.readAll()
                 if (all == null) {
-                    healedLoaded = false
+                    // Failed read: healedLoaded unchanged, retry
+                    // bounded by the 30 s attempt throttle.
                     return@launch
                 }
                 val keys = all.keys()
@@ -881,13 +898,18 @@ class BrowseViewModel(
                     if (cleanNull(v.str("t", "")).isBlank() &&
                         v.str("s", "").isBlank() && v.str("ty", "").isBlank()
                     ) continue
-                    healed[k] = HealedEntry(
+                    val entry = HealedEntry(
                         cleanNull(v.str("t", "")),
                         v.str("s", ""),
                         v.str("ty", ""),
                         v.optLong("at", 0),
                     )
+                    // Merge (same store format): never clobber a
+                    // fresher in-memory heal with an older row.
+                    val prev = healed[k]
+                    if (prev == null || entry.at >= prev.at) healed[k] = entry
                 }
+                healedLoaded = true
                 if (healed.size > HEALED_MAX) {
                     healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
                         .forEach { healed.remove(it.key) }
@@ -897,13 +919,14 @@ class BrowseViewModel(
                 // rest — Browse never did this, so cards painted
                 // before the store loaded sat on "Untitled" until
                 // a details fetch happened to succeed. Home parity.
+                // Same on stale re-reads: new heals paint at once.
                 healStateFromStore()
             } catch (e: CancellationException) {
-                healedLoaded = false
                 throw e
             } catch (e: Exception) {
-                // (v2.1.30) A failed read retries on the next applyHealed.
-                healedLoaded = false
+                // Failed read retries after the 30 s throttle.
+            } finally {
+                healedLoadInFlight = false
             }
         }
     }
@@ -994,13 +1017,19 @@ class BrowseViewModel(
     /**
      * (v2.1.30) Queue every blank card for enrichment (shared queue,
      * see TitleEnrichment.kt): one cheap `details` call per blank,
-     * concurrency 8, failures retried with backoff, no per-pass cap.
+     * global concurrency 4 shared with Home, failures retried with
+     * backoff, no per-pass cap.
      * The real title is saved to the healed store and applied to
      * every Browse surface showing the item. A card whose provider
      * genuinely supplies no name stays blank ("Untitled" is then
      * honest) — never invented.
      */
     private fun scheduleTitleEnrichment(candidates: List<HomeItem>) {
+        // Enqueue re-read trigger (stale >30 s): pull in heals the
+        // other VM wrote before probing blanks. Async — fetchTitle
+        // re-checks the store at attempt time, and the re-read's
+        // healStateFromStore repaints what it healed.
+        loadHealedIfNeeded()
         titleEnricher.enqueue(candidates)
     }
 
@@ -1917,6 +1946,12 @@ class BrowseViewModel(
     // ---- details (movie + series in one screen) ----
 
     private fun openDetailsData(item: HomeItem) {
+        // Foreground priority: title enrichment parks while this
+        // details fetch (or the play that follows) is in flight —
+        // its flood previously starved details/loadLinks outright.
+        // Cleared on settle below (owner-token checked, so a
+        // superseded fetch cannot lift a newer open's gate).
+        val fgToken = TitleEnricher.noteForegroundActivity()
         val cached = detailsCache[item.id]
         if (cached != null) {
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
@@ -1925,16 +1960,25 @@ class BrowseViewModel(
             // (same fire-and-forget launch as the uncached path).
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
             val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
-            if (age < 10 * 60_000L || item.url.isBlank()) return
+            if (age < 10 * 60_000L || item.url.isBlank()) {
+                // Nothing fetching: don't hold enrichment parked.
+                TitleEnricher.clearForegroundActivity(fgToken)
+                return
+            }
             // Stale: refresh behind the instant paint (fall through
             // to the fetch below without blanking the screen).
             detailsJob?.cancel()
             detailsJob = viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    val data = callData(
-                        "details",
-                        JSONObject().put("url", item.url).put("providerName", item.providerName),
-                    )
+                    // UI timeout: a hung provider load() must not
+                    // hold the gate/screen forever (cached paint
+                    // stays either way on this path).
+                    val data = withTimeoutOrNull(45_000L) {
+                        callData(
+                            "details",
+                            JSONObject().put("url", item.url).put("providerName", item.providerName),
+                        )
+                    } ?: return@launch
                     val cur = _uiState.value.details
                     if (cur?.item?.id != item.id) return@launch
                     val parsed = parseDetails(applyHealed(item), data)
@@ -1949,6 +1993,8 @@ class BrowseViewModel(
                     throw e
                 } catch (e: Exception) {
                     // Keep the cached details on screen.
+                } finally {
+                    TitleEnricher.clearForegroundActivity(fgToken)
                 }
             }
             return
@@ -1965,21 +2011,43 @@ class BrowseViewModel(
             genres = emptyList(),
             trailer = null,
             data = "",
-            // Loading label only when title or synopsis is still blank (HTML :4653-4726).
-            loading = healedItem.title.isBlank(),
-            fingerprint = fingerprintFor(healedItem, "", emptyList(), emptyList(), emptyList(), null, false),
+            // (v2.1.43) loading=true until the fetch settles, even
+            // when the title is already known: DetailsScreen keys
+            // its "No episodes / No cast / Loading description"
+            // states off details.loading (it never reads
+            // detailsLoading), so title-present used to paint a
+            // blank-looking details page for the whole fetch.
+            // Instant paint is kept: known title/poster render as
+            // before (the screen only swaps a BLANK title for the
+            // loading label), skeletons fill the rest. No url = no
+            // fetch coming, so loading stays honestly false.
+            loading = healedItem.url.isNotBlank(),
+            fingerprint = fingerprintFor(
+                healedItem, "", emptyList(), emptyList(), emptyList(), null,
+                healedItem.url.isNotBlank(),
+            ),
         )
         _uiState.update { it.copy(details = initial, detailsLoading = healedItem.url.isNotBlank()) }
-        if (healedItem.url.isBlank()) return
+        if (healedItem.url.isBlank()) {
+            TitleEnricher.clearForegroundActivity(fgToken)
+            return
+        }
         // Resume labels need the progress rows; load them best-effort.
         viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val data = callData(
-                    "details",
-                    JSONObject().put("url", healedItem.url).put("providerName", healedItem.providerName),
-                )
+                // (v2.1.43) 45 s UI timeout: previously a hung
+                // provider load() left details loading forever
+                // with no error/retry. On timeout the instant
+                // paint stays and the existing error+retry state
+                // below takes over (same as a fetch failure).
+                val data = withTimeoutOrNull(45_000L) {
+                    callData(
+                        "details",
+                        JSONObject().put("url", healedItem.url).put("providerName", healedItem.providerName),
+                    )
+                } ?: throw EngineError("details_timeout", "Details timed out")
                 if (_uiState.value.details?.item?.id != healedItem.id) return@launch
                 val parsedRaw = parseDetails(healedItem, data)
                 val parsed = parsedRaw.copy(
@@ -1987,7 +2055,13 @@ class BrowseViewModel(
                 )
                 // Fingerprint-skip equivalent (v1.0.28 C-F14): identical data = no re-render.
                 val prev = detailsCache[healedItem.id]
-                if (prev != null && prev.fingerprint == parsed.fingerprint) return@launch
+                if (prev != null && prev.fingerprint == parsed.fingerprint) {
+                    // Still settle the loading state: the cache was
+                    // populated while we fetched, and returning
+                    // bare left details.loading=true forever.
+                    _uiState.update { it.copy(details = parsed, detailsLoading = false) }
+                    return@launch
+                }
                 detailsCache[healedItem.id] = parsed
                 detailsCacheAt[healedItem.id] = System.currentTimeMillis()
                 while (detailsCache.size > 64) {
@@ -2026,6 +2100,8 @@ class BrowseViewModel(
                         )
                     }
                 }
+            } finally {
+                TitleEnricher.clearForegroundActivity(fgToken)
             }
         }
     }
@@ -2097,7 +2173,18 @@ class BrowseViewModel(
         // (v2.1.34) Details poster is real metadata too: fill a blank
         // feed poster from it (never overwrite a real feed poster).
         val poster = item.poster.ifBlank { cleanField(d, "poster") }
-        item = item.copy(title = title, rating = rating, year = year, poster = poster)
+        // (v2.1.43) Merge posterHeaders from the reply: parseDetails
+        // discarded them, so a hotlink-protected details poster
+        // (Referer-gated CDN) painted blank even though the engine
+        // sent the headers. Reply headers win per-key; feed headers
+        // the reply omits are kept.
+        val replyHeaders = parsePosterHeaders(d)
+        val posterHeaders = if (replyHeaders.isEmpty()) item.posterHeaders
+            else item.posterHeaders + replyHeaders
+        item = item.copy(
+            title = title, rating = rating, year = year, poster = poster,
+            posterHeaders = posterHeaders,
+        )
         val episodes = mutableListOf<EpisodeRow>()
         val epArr = d.optJSONArray("episodes")
         if (epArr != null) {
@@ -2301,6 +2388,7 @@ class BrowseViewModel(
 
     /** Trailer → synthetic title via the native Play path (progress never pollutes the real title). */
     fun playTrailer() {
+        TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
         val trailer = details.trailer ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -2384,6 +2472,8 @@ class BrowseViewModel(
     /** Details Play: plays exactly the labelled episode (Bug 12) and
      * passes the full episode list + index through the seam. */
     fun playDetails() {
+        // Foreground priority: enrichment parks while links load.
+        TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
         val item = details.item
         val target = playTargetEpisode(details)
@@ -2823,6 +2913,7 @@ class BrowseViewModel(
     }
 
     fun playEpisode(ep: EpisodeRow) {
+        TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
         val epKey = if (ep.episode != null) "E${ep.episode}" else ""
         onNavigate(
@@ -2835,14 +2926,17 @@ class BrowseViewModel(
     }
 
     fun playItem(item: HomeItem) {
+        TitleEnricher.noteForegroundActivity()
         onNavigate(BrowseNav.Play(item, resumeSecFor(item, "")))
     }
 
     fun playCw(entry: CwEntry) {
+        TitleEnricher.noteForegroundActivity()
         onNavigate(BrowseNav.PlayCw(entry))
     }
 
     fun playHistory(entry: HistoryEntry) {
+        TitleEnricher.noteForegroundActivity()
         val item = HomeItem(
             id = "cw-${entry.base}",
             title = entry.title,
@@ -4503,6 +4597,7 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
 
     /** Start from beginning: awaits the clear first, then plays at 0 (HTML :11676-11700). */
     fun playFromBeginning(entry: HistoryEntry) {
+        TitleEnricher.noteForegroundActivity()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // (v2.1.29 Bug 29) Blank url: clear nothing, still play.
