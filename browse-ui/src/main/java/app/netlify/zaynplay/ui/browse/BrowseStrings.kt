@@ -82,6 +82,20 @@ object BrowseStrings {
     const val HOME = "Home"
     const val LIBRARY_TAB = "Library"
 
+
+    // (v2.1.37) Search-tab Filter (all providers).
+    fun filterLabel(bn: Boolean) = if (bn) "ফিল্টার" else "Filter"
+    fun filterAllProviders(bn: Boolean) = if (bn) "সব প্রোভাইডারের সব কনটেন্টে খুঁজুন" else "Search all content in all providers"
+    fun clearAll(bn: Boolean) = if (bn) "সব মুছুন" else "Clear all"
+    fun showResults(bn: Boolean) = if (bn) "ফলাফল দেখুন" else "Show results"
+    fun scanningProviders(done: Int, total: Int, bn: Boolean) =
+        if (bn) "সব প্রোভাইডারে খোঁজা হচ্ছে… $done/$total শেষ" else "Searching all providers… $done/$total done"
+    fun filterDone(n: Int, bn: Boolean) =
+        if (bn) "খোঁজা শেষ — $nটি ফলাফল" else "Search complete — $n results"
+    fun filterNone(bn: Boolean) =
+        if (bn) "কোনো প্রোভাইডারেই মিল পাওয়া যায়নি — ফিল্টার বদলে দেখুন।"
+        else "No match in any provider — try changing the filter."
+
     fun seasonLabel(n: Int) = "Season $n"
     fun endOfList(n: Int) = "End of list — $n items"
     fun stoppedAtLimit(n: Int) = "Stopped at the limit — $n items shown"
