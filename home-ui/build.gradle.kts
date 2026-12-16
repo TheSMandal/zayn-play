@@ -87,6 +87,9 @@ dependencies {
     // OkHttp 4.12.0 for the poster loader (PosterImage.kt builds its own
     // client with its own disk cache; no shared cache, no engine type).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // (v2.1.43) Same pinned DoH artifact :app already ships, so
+    // posters resolve through Secure DNS like provider traffic.
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.json:json:20251224")
 }
 
