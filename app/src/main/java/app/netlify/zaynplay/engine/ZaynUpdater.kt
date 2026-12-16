@@ -837,6 +837,19 @@ class ZaynUpdater(
     // (v2.1.29 E-22) One update download at a time.
     private val downloadMutex = Mutex()
 
+    // (v2.1.33) Last real download progress, polled by the Update
+    // screen (appUpdateProgress arm) so the in-app bar shows the
+    // true percentage + bytes, not an indeterminate spinner.
+    @Volatile private var lastDownloadedBytes: Long = 0
+    @Volatile private var lastTotalBytes: Long = -1
+    @Volatile private var downloadActive: Boolean = false
+
+    fun downloadProgress(): JSONObject = JSONObject()
+        .put("active", downloadActive)
+        .put("downloadedBytes", lastDownloadedBytes)
+        .put("totalBytes", lastTotalBytes)
+        .put("pct", if (lastTotalBytes > 0) ((lastDownloadedBytes * 100) / lastTotalBytes).toInt().coerceIn(0, 100) else -1)
+
     suspend fun downloadUpdate(
         url: String,
         autoInstall: Boolean = true,
@@ -845,7 +858,11 @@ class ZaynUpdater(
         expectedVersionCode: Long = -1,
         expectedApkSha256: String? = null,
     ): JSONObject = downloadMutex.withLock {
-        downloadUpdateLocked(url, autoInstall, expectedSize, expectedSha256, expectedVersionCode, expectedApkSha256)
+        try {
+            downloadUpdateLocked(url, autoInstall, expectedSize, expectedSha256, expectedVersionCode, expectedApkSha256)
+        } finally {
+            downloadActive = false
+        }
     }
 
     private suspend fun downloadUpdateLocked(
@@ -934,6 +951,9 @@ class ZaynUpdater(
                 ?.forEach { it.delete() }
             // (v2.1.28) Progress visible from the first moment, not
             // only after the first 500 ms chunk report.
+            downloadActive = true
+            lastDownloadedBytes = 0
+            lastTotalBytes = expSize
             notifyDownloadProgress(0, expSize)
             val resp = app.get(url)
             try {
@@ -959,6 +979,8 @@ class ZaynUpdater(
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 500) {
                             lastReport = now
+                            lastDownloadedBytes = written
+                            lastTotalBytes = total
                             try { onProgress(written, total) } catch (e: Exception) { }
                             // (v2.1.28) Same 500 ms cadence drives the
                             // visible progress notification.
@@ -967,6 +989,8 @@ class ZaynUpdater(
                     }
                 }
             }
+            lastDownloadedBytes = written
+            lastTotalBytes = total
             try { onProgress(written, total) } catch (e: Exception) { }
             notifyDownloadProgress(written, total)
             // (v1.0.20 P20-B11) A truncated non-empty download must fail
