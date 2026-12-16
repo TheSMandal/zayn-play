@@ -1,6 +1,5 @@
 package app.netlify.zaynplay.ui.player
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -32,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -87,7 +85,6 @@ internal fun PlayerToolbar(
             iconSize = 25.dp,
             buttonSize = 46.dp,
             glassCircle = true,
-            gradientActive = isLocked,
         )
         PlayerBackButton(
             onClick = onBack,
@@ -147,10 +144,10 @@ internal fun PlayerControlActions(
     // sides. 48dp buttons whenever they fit (landscape phone, typical
     // 8 actions = 384dp); shrinks toward 36dp only on narrow widths
     // with many actions (11 max). No scrolling.
-    // (v2.1.43 owner pick, preview Design 3) Only the button whose
-    // popup is open wears the white active fill (preview .on); Resize
-    // and Speed never stay white after a tap, and there is no
-    // last-tapped pop. Press feedback is the preview scale(.88).
+    // (v2.1.43 owner order) No button ever turns white on tap or
+    // while its popup is open — every button stays smoked glass
+    // like the others. Press feedback is the preview scale(.88).
+    // activeActionId is kept for call-site compatibility.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerTimelineContentInset),
@@ -185,7 +182,6 @@ internal fun PlayerControlActions(
                         iconSize = buttonSize * 0.55f,
                         buttonSize = buttonSize,
                         glassCircle = true,
-                        gradientActive = action.id == activeActionId,
                     )
                 }
             }
@@ -220,21 +216,16 @@ private fun PlayerAction(
     iconSize: Dp = 24.dp,
     buttonSize: Dp = 48.dp,
     tint: Color = Color.White,
-    // Preview #4 styling, options row only; toolbar buttons keep the
-    // plain look. glassCircle = circular glass button; gradientActive
-    // = gradient fill + glow; popped = 1.14× scale (last-tapped).
+    // glassCircle = circular smoked-glass button (options row +
+    // toolbar lock). (v2.1.43 owner order) There is no white
+    // active/selected fill any more: tapped or popup-open, the
+    // button stays transparent smoked glass like every other.
     glassCircle: Boolean = false,
-    gradientActive: Boolean = false,
 ) {
     // Box + clickable, not IconButton: M3 IconButton enforces a 48dp
     // minimum interactive size in layout, which would defeat the
     // adaptive buttonSize above. Same look (circular ripple, centered
     // icon) at any size.
-    val activeAnim by animateFloatAsState(
-        targetValue = if (gradientActive) 1f else 0f,
-        animationSpec = tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
-        label = "playerActionActive",
-    )
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressAnim by animateFloatAsState(
@@ -255,37 +246,21 @@ private fun PlayerAction(
             .then(
                 if (glassCircle) {
                     Modifier
-                        .shadow(
-                            elevation = (10f * activeAnim).dp,
-                            shape = CircleShape,
-                            ambientColor = Color(0xFFFFFFFF).copy(alpha = 0.55f * activeAnim),
-                            spotColor = Color(0xFFFFFFFF).copy(alpha = 0.55f * activeAnim),
-                        )
                         .clip(CircleShape)
                         .background(
-                            // (v2.1.42 Smoked Black) inactive = black
-                            // 48% smoked glass; fades out as the white
-                            // active fill fades in.
+                            // (v2.1.42 Smoked Black) black 48% smoked
+                            // glass, always — no white fill on tap.
                             Brush.linearGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.48f * (1f - activeAnim)),
-                                    Color.Black.copy(alpha = 0.42f * (1f - activeAnim)),
-                                ),
-                            ),
-                            CircleShape,
-                        )
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFFFFFFFF).copy(alpha = activeAnim),
-                                    Color(0xFFD9D9D9).copy(alpha = activeAnim),
+                                    Color.Black.copy(alpha = 0.48f),
+                                    Color.Black.copy(alpha = 0.42f),
                                 ),
                             ),
                             CircleShape,
                         )
                         .border(
                             1.dp,
-                            Color.White.copy(alpha = 0.24f * (1f - activeAnim)),
+                            Color.White.copy(alpha = 0.24f),
                             CircleShape,
                         )
                 } else {
@@ -300,13 +275,10 @@ private fun PlayerAction(
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        // (v2.1.30 B&W) Selected button is a white fill — its icon
-        // fades white -> black with the same animation.
-        val iconTint = if (glassCircle) androidx.compose.ui.graphics.lerp(tint, Color.Black, activeAnim) else tint
         if (painter != null) {
-            Icon(painter, description, tint = iconTint, modifier = Modifier.size(iconSize))
+            Icon(painter, description, tint = tint, modifier = Modifier.size(iconSize))
         } else if (icon != null) {
-            Icon(icon, description, tint = iconTint, modifier = Modifier.size(iconSize))
+            Icon(icon, description, tint = tint, modifier = Modifier.size(iconSize))
         }
     }
 }
