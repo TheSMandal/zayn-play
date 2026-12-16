@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.SkipInterval
+import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
+import app.netlify.zaynplay.ui.player.panelBrush
 import kotlinx.coroutines.delay
 
 /**
@@ -70,7 +72,7 @@ internal fun SkipIntroButton(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.72f))
+                .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
                 .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onSkip)
                 .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
