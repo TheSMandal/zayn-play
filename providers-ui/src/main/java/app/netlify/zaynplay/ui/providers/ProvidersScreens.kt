@@ -321,6 +321,36 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     }
                 }
             } else {
+                // (v2.1.39 owner ask) All providers ON / OFF for this
+                // whole repo, at the top above the category strip.
+                // The strip below only filters what is shown; these
+                // two always cover every provider in the repo.
+                if (rows.isNotEmpty()) {
+                    item(key = "all-toggle") {
+                        val bulkOn = state.bulkToggleByRepo[repoId]
+                        val bulkBusy = bulkOn != null
+                        val anyOff = rows.any { !(it.on && !it.autoOff) }
+                        val anyOn = rows.any { it.on }
+                        ProvidersCard(pal) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ProvidersPrimaryButton(
+                                    pal,
+                                    if (bulkOn == true) ProvidersStrings.turningAllOn(bn)
+                                    else ProvidersStrings.allProvidersOn(bn),
+                                    enabled = !bulkBusy && anyOff,
+                                    modifier = Modifier.weight(1f),
+                                ) { vm.setAllProviders(repoId, true) }
+                                ProvidersSecondaryButton(
+                                    pal,
+                                    if (bulkOn == false) ProvidersStrings.turningAllOff(bn)
+                                    else ProvidersStrings.allProvidersOff(bn),
+                                    enabled = !bulkBusy && anyOn,
+                                    modifier = Modifier.weight(1f),
+                                ) { vm.setAllProviders(repoId, false) }
+                            }
+                        }
+                    }
+                }
                 // Category strip (all + MEDIA_RAW types with counts,
                 // HTML:13252-13262) + provider rows in orderedNames
                 // order, filtered by the strip — both remembered
@@ -368,7 +398,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 }
                 itemsIndexed(shown, key = { _, row -> row.key }) { index, row ->
                     val res = state.testResults[row.key]
-                    val toggling = row.key in state.togglingKeys
+                    val toggling = row.key in state.togglingKeys || repoId in state.bulkToggleByRepo
                     val testing = row.key in state.testingKeys
                     ProvidersCard(pal) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
