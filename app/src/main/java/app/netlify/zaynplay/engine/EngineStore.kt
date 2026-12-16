@@ -33,7 +33,14 @@ import org.json.JSONObject
  *   Providers of a newly installed repo default OFF — the absence of a
  *   key means OFF.
  */
-class EngineStore(private val context: Context) : HomeSettings {
+class EngineStore(context: Context) : HomeSettings {
+
+    // (stability audit) Application context only: EngineApp (a static
+    // object) retains this store, and MainActivity constructs it with
+    // `this` — the Activity was pinned across every recreate (theme /
+    // layout) until the next init replaced the store. Every use below
+    // is prefs/DataStore/Room/theme-mirror, all application-scoped.
+    private val context: Context = context.applicationContext
 
     companion object {
         /** Phase A prefs file — read once for migration, never written. */
@@ -201,6 +208,11 @@ class EngineStore(private val context: Context) : HomeSettings {
             "cloudLastBackup" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
+            // (v2.1.38 profile provider delete) Repo ids deleted
+            // (hidden) in the ACTIVE profile only. Profile-scoped:
+            // swapped with the profile bundle, so deleting a repo
+            // in one profile never removes it from another.
+            "hiddenRepos" to emptyList<String>(),
             // (v2.1.30 provider reorder) Epoch-ms of the last explicit
             // reorder (Select Provider drag / Providers ↑↓). Rides in
             // the account snapshot next to providerOrder so a stale
@@ -360,6 +372,9 @@ class EngineStore(private val context: Context) : HomeSettings {
             "providerOrder" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
+            "hiddenRepos" to { v ->
+                v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
+            },
             "providerOrderAt" to { v -> v is Number && v.toLong() >= 0L },
             "providerPin" to { v -> v is JSONObject },
             // (repo-fix-2 §9) repoIdRemap is an object of old→new id strings.
@@ -429,13 +444,20 @@ class EngineStore(private val context: Context) : HomeSettings {
     // ---- settings ----
 
     /** All settings: stored values overlaid on the schema defaults.
-     * (v2.1.29 E-56) [includeHeavy]=false skips profilePhoto/healedTitles
-     * (backup export strips them anyway); settingsGet keeps them because
-     * the profile/healed UI reads them from the snapshot. */
+     * (v2.1.29 E-56) [includeHeavy]=false skips profilePhoto
+     * (backup export strips it anyway); settingsGet keeps it because
+     * the profile UI reads it from the snapshot.
+     * (v2.1.38 perf) healedTitles is NEVER in the snapshot: no
+     * consumer reads it from here (the healed bridge reads its own
+     * wrapper directly; backup/profile bundles exclude it), yet
+     * every settingsGet re-parsed up to 2000 entries and every
+     * Settings toggle re-serialised + re-parsed them in the
+     * optimistic-copy on the main thread. */
     fun settingsSnapshot(includeHeavy: Boolean = true): JSONObject {
         val out = JSONObject()
         for ((key, def) in SETTING_DEFAULTS) {
-            if (!includeHeavy && (key == "profilePhoto" || key == "healedTitles")) continue
+            if (key == "healedTitles") continue
+            if (!includeHeavy && key == "profilePhoto") continue
             out.put(key, storedOrDefault(key, def))
         }
         return out
@@ -527,7 +549,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup",
-            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme",
+            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme", "hiddenRepos",
             "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
         )
         val entries = LinkedHashMap<String, String>()
@@ -757,6 +779,39 @@ class EngineStore(private val context: Context) : HomeSettings {
     fun providerOnCount(repoId: String): Int =
         room.providerRows().count { it.on && it.key.startsWith("$repoId|") }
 
+    /** (v2.1.38 profile provider delete) Turn every ON provider of
+     * one repo OFF in the live (active profile) rows, stamping the
+     * decision time so the OFF syncs as this profile's decision.
+     * Rows are kept (not deleted): the other profiles' bundles hold
+     * their own ON state and restore it on switch. Returns changed
+     * keys so the caller can unload the plugins. */
+    fun turnOffRepoProviders(repoId: String): List<String> {
+        val changed = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                if (!row.on || !row.key.startsWith("$repoId|")) continue
+                room.upsertProvider(row.copy(on = false, updatedAt = now))
+                changed += row.key
+            }
+        }
+        return changed
+    }
+
+    /** (v2.1.38 perf) ON counts for EVERY repo in one Room scan.
+     *  repos() called providerOnCount(repoId) per repo, and each
+     *  call re-queried the whole providers table. */
+    fun providerOnCountsByRepo(): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        for (row in room.providerRows()) {
+            if (!row.on) continue
+            val repoId = row.key.substringBefore("|", "")
+            if (repoId.isBlank() || !row.key.contains("|")) continue
+            out[repoId] = (out[repoId] ?: 0) + 1
+        }
+        return out
+    }
+
     fun isProviderAutoOff(repoId: String, providerName: String): Boolean =
         providerRow(repoId, providerName)?.autoOff ?: false
 
@@ -934,6 +989,26 @@ class EngineStore(private val context: Context) : HomeSettings {
     /** Drop all provider state for one repo (called on repoRemove). */
     fun clearRepoState(repoId: String) {
         room.deleteProvidersForRepo(repoId)
+        // (cache audit) The remembered API-names map kept this repo's
+        // entries forever (and they ride every backup/cloud snapshot
+        // via providerApiNamesMap). They are re-remembered on the
+        // next load if the repo is ever re-added, so drop them with
+        // the rest of the repo state.
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_PROVIDER_API_NAMES) ?: return
+            val obj = try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                return
+            }
+            val prefix = "$repoId|"
+            val doomed = obj.keys().asSequence().filter { it.startsWith(prefix) }.toList()
+            if (doomed.isEmpty()) return
+            doomed.forEach { obj.remove(it) }
+            prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+            apiNamesCacheRaw = null
+            apiNamesCacheObj = null
+        }
     }
 
     /** (repo fix §4) Re-key every provider row of one repo id onto
