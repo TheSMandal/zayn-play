@@ -30,6 +30,8 @@
 
 - **Bigger logo wordmark** — the ZAYN PLAY wordmark inside its tile is now larger and easier to read on Home, login, Who's watching, the update screen and splash, in both Dark and Light. The tile size itself is unchanged.
 - **Round logo** — the ZAYN PLAY logo is now a circle with a thin ring on Home, login, Who's watching and the update screen/popup, in both Dark and Light.
+- **Gradient look** — a subtle black-and-white gradient now runs through the whole app: backgrounds, cards, buttons, chips, toggles, the navbar, headings, profile pictures and the round logo, in both Dark and Light modes.
+- **Gradient app icon** — the launcher icon and the logo above now use a subtle charcoal-to-black gradient behind the white ZAYN PLAY wordmark.
 - **Splash logo blends in** — the splash wordmark now sits directly on the background with no tile edge: white on black in Dark, black on white in Light.
 
 - **Settings redesigned** — every Settings page now matches the Home design: black-and-white Dark and Light themes, rounded cards, clean rows with clear readable text, pill buttons, grouped menu cards and a circular back button with a centred title on every page.
