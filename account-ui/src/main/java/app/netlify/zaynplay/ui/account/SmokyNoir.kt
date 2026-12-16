@@ -21,8 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -564,7 +564,7 @@ private fun androidx.compose.foundation.layout.RowScope.SmokyDockItem(
     val fg = if (active) pal.onAccent else pal.muted
     // (v2.1.41 smooth) Active pill fades in the draw phase only.
     val pillAlpha = androidx.compose.animation.core.animateFloatAsState(
-        if (active) 1f else 0f, tween(180), label = "dockPill",
+        if (active) 1f else 0f, spring(dampingRatio = 0.85f, stiffness = 500f), label = "dockPill",
     )
     val pillBrush = pal.gradientSelectedBrush()
     Column(
