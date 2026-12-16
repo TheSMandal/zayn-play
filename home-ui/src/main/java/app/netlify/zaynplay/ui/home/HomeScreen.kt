@@ -32,6 +32,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -306,6 +310,10 @@ fun HomeScreen(viewModel: HomeViewModel) {
             item {
                 ProviderTabs(pal, state, viewModel, isTv)
             }
+            // (v2.1.35) Active filter chips (✕ clears one facet).
+            if (state.appliedFilter.isActive) {
+                item { ActiveFilterChips(pal, state, viewModel) }
+            }
             // L6: update banner (arm `appUpdateCheck`) above the hero.
             if (state.updateAvailable) {
                 item {
@@ -423,6 +431,11 @@ fun HomeScreen(viewModel: HomeViewModel) {
             ProviderPickerSheet(pal, state, viewModel)
         }
 
+        // (v2.1.35) Home Filter panel.
+        if (state.showFilter) {
+            HomeFilterPanel(pal, state, viewModel)
+        }
+
         // (v2.1.33) Home long-press popup — compact, ON Home.
         state.lpItem?.let { item ->
             HomeLongPressPopup(pal, item, state.lpCw, viewModel)
@@ -500,17 +513,18 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         Row(verticalAlignment = Alignment.CenterVertically) {
             // (v2.1.33) ZAYN Wordmark tile (ic_logo_mark — same
             // artwork as the launcher icon, login and splash),
-            // owner pick 2026-12-16, mode-adaptive. Same 40dp box
-            // and position as before; the ZAYN PLAY text beside it
-            // stays as the header wordmark.
+            // owner pick 2026-12-16, mode-adaptive. Enlarged
+            // 40dp -> 50dp (owner 2026-12-16: logo looked too
+            // small); the ZAYN PLAY text beside it stays as the
+            // header wordmark.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(12.dp)),
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = "ZAYN ",
                 color = pal.ink,
@@ -571,12 +585,14 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // (v2.1.33) Same ZAYN Wordmark tile as the phone AppBar.
+        // Enlarged 38dp -> 46dp with the header logo (owner
+        // 2026-12-16: logo looked too small).
         Image(
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
             contentDescription = "Zayn Play logo",
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(9.dp)),
+                .size(46.dp)
+                .clip(RoundedCornerShape(11.dp)),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
@@ -607,20 +623,231 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
     // (v2.1.22) Preview `.sch`: margin-top 14px, padding 11/14px,
     // radius 999px, card bg, border rgba(255,255,255,.18), muted 14px,
     // 18px magnifier (exact Feather icon, not the '⌕' glyph).
-    Box(
+    // (v2.1.35) Filter button beside the search bar (owner preview);
+    // a dot marks an active filter.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(pal.panel)
-            .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
-            .clickable { viewModel.openSearch() }
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 18.dp)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = label, color = pal.ink2, fontSize = 14.sp)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(999.dp))
+                .background(pal.panel)
+                .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
+                .clickable { viewModel.openSearch() }
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 18.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label, color = pal.ink2, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (state.appliedFilter.isActive) pal.gradient1 else pal.panel)
+                .border(
+                    1.dp,
+                    if (state.appliedFilter.isActive) Color.Transparent else pal.lineStrong,
+                    RoundedCornerShape(999.dp),
+                )
+                .clickable { viewModel.setFilterVisible(true) }
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Filter",
+                    color = if (state.appliedFilter.isActive) pal.onGradient else pal.ink,
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                )
+                if (state.appliedFilter.isActive) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(pal.onGradient),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** (v2.1.35) Active filter chips under the provider tabs. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for ((facet, label) in state.appliedFilter.activeLabels()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pal.gradient1)
+                    .clickable { viewModel.clearFilterFacet(facet) }
+                    .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            ) {
+                Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            text = "Clear all",
+            color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                .clickable { viewModel.clearFilter() }
+                .padding(horizontal = 13.dp, vertical = 7.dp),
+        )
+    }
+}
+
+/** (v2.1.35) Home Filter panel — owner preview: Type / Genre /
+ * Year / Language / Quality / Rating / Sort chips, Clear all +
+ * Show results, search inside the selected provider only. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
+    var draft by remember(state.appliedFilter) { mutableStateOf(state.appliedFilter) }
+    val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name ?: ""
+    Dialog(
+        onDismissRequest = { viewModel.setFilterVisible(false) },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 24.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(pal.sheetBg)
+                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+            ) {
+                Text(text = "Filter", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                if (providerName.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Search inside $providerName only",
+                        color = pal.ink2, fontSize = 13.sp,
+                    )
+                }
+                FilterGroup(pal, "Type", listOf("All", "Movie", "Web Series", "Video", "Anime", "Live TV", "18+"),
+                    selected = draft.type.ifBlank { "All" }) {
+                    draft = draft.copy(type = if (it == "All") "" else it)
+                }
+                FilterGroup(pal, "Genre", listOf(
+                    "All", "Action", "Adventure", "Animation", "Comedy", "Crime",
+                    "Drama", "Family", "Fantasy", "Horror", "International",
+                    "Mystery", "Romance", "Sci-Fi", "Thriller",
+                ), selected = draft.genre.ifBlank { "All" }) {
+                    draft = draft.copy(genre = if (it == "All") "" else it)
+                }
+                FilterGroup(pal, "Year", listOf("All", "2026", "2025", "2024", "2023", "2022", "Older"),
+                    selected = draft.year.ifBlank { "All" }) {
+                    draft = draft.copy(year = if (it == "All") "" else it)
+                }
+                FilterGroup(pal, "Language", listOf(
+                    "All", "Hindi", "Bengali", "English", "Tamil", "Telugu",
+                    "Malayalam", "Kannada", "Punjabi", "Korean", "Japanese",
+                ), selected = draft.language.ifBlank { "All" }) {
+                    draft = draft.copy(language = if (it == "All") "" else it)
+                }
+                FilterGroup(pal, "Quality", listOf("All", "4K", "1080p", "720p"),
+                    selected = draft.quality.ifBlank { "All" }) {
+                    draft = draft.copy(quality = if (it == "All") "" else it)
+                }
+                FilterGroup(pal, "Rating", listOf("All", "6+", "7+", "8+", "9+"),
+                    selected = if (draft.ratingMin.isBlank()) "All" else draft.ratingMin + "+") {
+                    draft = draft.copy(ratingMin = if (it == "All") "" else it.removeSuffix("+"))
+                }
+                FilterGroup(pal, "Sort", listOf("Latest", "Rating", "A-Z"),
+                    selected = draft.sort) {
+                    draft = draft.copy(sort = it)
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                            .clickable { draft = HomeFilter() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = "Clear all", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(pal.gradient1)
+                            .clickable { viewModel.applyFilter(draft) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = "Show results", color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterGroup(
+    pal: HomePalette,
+    title: String,
+    options: List<String>,
+    selected: String,
+    onPick: (String) -> Unit,
+) {
+    Spacer(modifier = Modifier.height(16.dp))
+    Text(text = title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(9.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (option in options) {
+            val on = option == selected
+            Text(
+                text = option,
+                color = if (on) pal.onGradient else pal.ink2,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (on) pal.gradient1 else pal.panel)
+                    .border(1.dp, if (on) Color.Transparent else pal.line, RoundedCornerShape(999.dp))
+                    .clickable { onPick(option) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
         }
     }
 }
