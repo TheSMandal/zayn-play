@@ -527,20 +527,19 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Logo Design 40 "TV Orbit Clean" (owner pick
-            // 2026-12-16, with text), padded profile-logo
-            // version: the artwork sits smaller inside the tile
-            // with wide inner padding, so the CIRCLE clip the
-            // owner asked for (2026-12-16) cuts nothing — the
-            // antenna, TV frame, ZAYN PLAY and orbit all stay
-            // well inside the circle. Dark mode shows the WHITE
-            // tile, Light mode the BLACK tile. Size is exactly
+            // 2026-12-16, with text), TRANSPARENT version
+            // (owner pick 2026-12-16, preview section 3): no
+            // tile, no circle — the artwork blends straight
+            // into the screen background. Dark mode shows the
+            // WHITE artwork, Light mode the BLACK artwork,
+            // with 11% padding inside the box. Size is exactly
             // 50dp — the same as the profile icon on the right,
             // never bigger; ZAYN PLAY text stays beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(50.dp).clip(CircleShape),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(50.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -610,14 +609,14 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Same padded Logo Design 40 circle as the phone
-        // AppBar: white tile in Dark, black tile in Light,
-        // circle-clipped with the artwork well inside.
+        // Same transparent Logo Design 40 as the phone
+        // AppBar: white artwork in Dark, black in Light,
+        // no tile and no circle.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(46.dp).clip(CircleShape),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(46.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
