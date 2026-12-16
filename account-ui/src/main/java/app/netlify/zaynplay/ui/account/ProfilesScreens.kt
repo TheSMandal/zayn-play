@@ -361,8 +361,7 @@ fun WhoIsWatchingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(24.dp))
-            // (Gradient look) Round logo: white gradient in Dark,
-            // black gradient in Light (preview .logo).
+            // Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16).
             AccountGradientLogo(pal, 96.dp)
             Spacer(Modifier.height(20.dp))
             Text(
