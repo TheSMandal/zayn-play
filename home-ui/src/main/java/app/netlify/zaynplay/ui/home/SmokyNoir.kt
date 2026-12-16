@@ -186,6 +186,93 @@ fun SmokyHomeIcon(kind: SmokyHomeIconKind, color: Color, size: Dp = 21.dp, modif
     )
 }
 
+// ---- (v2.1.37) Navbar icon style No.14 "iOS Line" (owner pick
+// 2026-12-16, preview zayn-play-20-navbar-icons) ----
+// Outline only, no fill; 1.65 stroke on the 24 grid, round
+// caps/joins, detail strokes 1.4025, ~21dp in the dock. Selected
+// state is brightness only (see dock item) — no dot, underline,
+// indicator pill or fill swap. Settings knob fill = pill bg so
+// the slider line breaks behind each knob, as previewed.
+private fun iosLineNavPaths(kind: SmokyHomeIconKind): Triple<String, String, String?> = when (kind) {
+    SmokyHomeIconKind.HOME -> Triple(
+        "M4.5 10.8 L12 4 L19.5 10.8 V18.5 a1.5 1.5 0 0 1-1.5 1.5 H6 a1.5 1.5 0 0 1-1.5-1.5 Z",
+        "M9.8 20 V14.2 a2.2 2.2 0 0 1 4.4 0 V20",
+        null,
+    )
+    SmokyHomeIconKind.SEARCH -> Triple(
+        "M4.4 10.8a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0-12.8 0z M15.6 15.6 L20.5 20.5",
+        "",
+        null,
+    )
+    SmokyHomeIconKind.DOWNLOADS -> Triple(
+        "M3.4 12a8.6 8.6 0 1 0 17.2 0a8.6 8.6 0 1 0-17.2 0z",
+        "M12 7.2 V15.2 M8.6 11.8 L12 15.4 L15.4 11.8",
+        null,
+    )
+    SmokyHomeIconKind.LIBRARY -> Triple(
+        "M12 6.2 C10 4.6 7 4.2 4.2 4.8 V18.6 C7 18 10 18.4 12 20 C14 18.4 17 18 19.8 18.6 V4.8 C17 4.2 14 4.6 12 6.2 Z",
+        "M12 6.2 V20",
+        null,
+    )
+    SmokyHomeIconKind.SETTINGS -> Triple(
+        "M4.5 7 H19.5 M4.5 12 H19.5 M4.5 17 H19.5",
+        "",
+        "M12.7 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
+            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
+            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
+    )
+    else -> Triple("", "", null)
+}
+
+@Composable
+private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color, size: Dp = 21.dp) {
+    val vector = remember(kind, color, knobBg) {
+        val (main, detail, knobs) = iosLineNavPaths(kind)
+        val builder = ImageVector.Builder(
+            name = "ios-line-${kind.name.lowercase()}",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(main).toNodes(),
+            pathFillType = PathFillType.NonZero,
+            stroke = SolidColor(color),
+            strokeLineWidth = 1.65f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+        if (detail.isNotEmpty()) {
+            builder.addPath(
+                pathData = PathParser().parsePathString(detail).toNodes(),
+                pathFillType = PathFillType.NonZero,
+                stroke = SolidColor(color),
+                strokeLineWidth = 1.4025f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+        if (knobs != null) {
+            builder.addPath(
+                pathData = PathParser().parsePathString(knobs).toNodes(),
+                pathFillType = PathFillType.NonZero,
+                fill = SolidColor(knobBg),
+                stroke = SolidColor(color),
+                strokeLineWidth = 1.65f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+        builder.build()
+    }
+    Icon(
+        painter = rememberVectorPainter(image = vector),
+        contentDescription = null,
+        tint = Color.Unspecified,
+        modifier = Modifier.size(size),
+    )
+}
+
 /** (v2.1.30) Bottom navigation — owner's reference design,
  * same-to-same on every screen (supersedes the earlier Column-flow
  * double-layer structure): a FLOATING rounded-full pill with 16dp
@@ -205,7 +292,6 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
     val dark = isSystemInDarkTheme()
     val dockBg = if (dark) Color(0xFF1C1C1F).copy(alpha = 0.92f) else Color(0xFFFFFFFF).copy(alpha = 0.92f)
     val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
-    val activePill = if (dark) Color(0xFF3D3D42) else Color(0xFFE4E4E8)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -225,33 +311,27 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
             for ((label, kind, route) in listOf(
                 Triple("Home", SmokyHomeIconKind.HOME, "home"),
                 Triple("Search", SmokyHomeIconKind.SEARCH, "search"),
-                Triple("Library", SmokyHomeIconKind.LIBRARY, "library"),
                 Triple("Downloads", SmokyHomeIconKind.DOWNLOADS, "downloads"),
+                Triple("Library", SmokyHomeIconKind.LIBRARY, "library"),
                 Triple("Settings", SmokyHomeIconKind.SETTINGS, "settings"),
             )) {
                 val on = route == "home"
-                val pillBg by animateColorAsState(
-                    targetValue = if (on) activePill else Color.Transparent,
-                    animationSpec = tween(220),
-                    label = "dockPill",
-                )
-                val fg = if (dark) { if (on) Color.White else Color.White.copy(alpha = 0.82f) } else { if (on) Color.Black else Color.Black.copy(alpha = 0.75f) }
+                val fg = if (dark) { if (on) Color.White else Color(0xFF7C7C7C) } else { if (on) Color.Black else Color(0xFFA8A8A8) }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(pillBg, RoundedCornerShape(999.dp))
                         .clickable { if (route != "home") viewModel.openDock(route) }
                         .padding(vertical = 7.dp),
                 ) {
-                    SmokyHomeIcon(kind, fg, size = 22.dp)
+                    IosLineNavIcon(kind, fg, dockBg, size = 21.dp)
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = label,
                         color = fg,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Normal,
+                        fontWeight = if (on) FontWeight.ExtraBold else FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
                     )
