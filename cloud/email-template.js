@@ -58,24 +58,25 @@ export function otpEmailHtml(code, logoUrl) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="light dark">
-<meta name="supported-color-schemes" content="light dark">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light">
+<style>:root{color-scheme:light only;}</style>
 <title>Your ${name} verification code</title>
 </head>
-<body style="margin:0;padding:0;background-color:#e8e8ec;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+<body bgcolor="#e8e8ec" style="margin:0;padding:0;background-color:#e8e8ec;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#e8e8ec" style="background-color:#e8e8ec;">
 <tr>
 <td align="center" style="padding:22px 14px 24px 14px;">
 <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:560px;background-color:#ffffff;border-radius:22px;overflow:hidden;">
 <tr>
 <td align="center" bgcolor="#000000" style="background-color:#000000;padding:40px 24px 16px 24px;text-align:center;">
-<img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;">
+<img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;background-color:#000000;">
 <div style="padding:18px 0 0 0;font-family:${font};font-size:26px;line-height:29px;font-weight:900;letter-spacing:0.26em;color:#ffffff;">ZAYN PLAY</div>
 <div style="padding:10px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.34em;color:#9e9e9e;">WATCH ANYWHERE. ANYTIME.</div>
 </td>
 </tr>
 <tr>
-<td style="padding:0;font-size:0;line-height:0;background-color:#ffffff;">
+<td bgcolor="#ffffff" style="padding:0;font-size:0;line-height:0;background-color:#ffffff;">
 <div style="height:49px;background-color:#ffffff;background-image:linear-gradient(to top right,#000000 49.5%,#ffffff 50.5%);"><img src="cid:zaynplay-diagonal" width="560" height="49" alt="" style="display:block;width:100%;height:49px;border:0;"></div>
 </td>
 </tr>
