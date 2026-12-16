@@ -19,7 +19,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Toc
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
@@ -278,10 +280,13 @@ private fun PlayerAction(
                         )
                         .clip(CircleShape)
                         .background(
+                            // (v2.1.42 Smoked Black) inactive = black
+                            // 48% smoked glass; fades out as the white
+                            // active fill fades in.
                             Brush.linearGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.16f * (1f - activeAnim)),
-                                    Color.White.copy(alpha = 0.05f * (1f - activeAnim)),
+                                    Color.Black.copy(alpha = 0.48f * (1f - activeAnim)),
+                                    Color.Black.copy(alpha = 0.42f * (1f - activeAnim)),
                                 ),
                             ),
                             CircleShape,
@@ -297,15 +302,16 @@ private fun PlayerAction(
                         )
                         .border(
                             1.dp,
-                            Color.White.copy(alpha = 0.12f * (1f - activeAnim)),
+                            Color.White.copy(alpha = 0.24f * (1f - activeAnim)),
                             CircleShape,
                         )
                 } else {
-                    // (gradient look) Toolbar buttons: subtle
-                    // charcoal gradient circle, white icon.
+                    // (v2.1.42 Smoked Black) Toolbar buttons: black
+                    // 48% smoked glass circle, white 24% border.
                     Modifier
                         .clip(CircleShape)
-                        .background(ZaynPlayerTokens.panelBrush(alpha = 0.55f), CircleShape)
+                        .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                 },
             )
             .clickable(role = Role.Button, onClick = onClick),
@@ -380,9 +386,17 @@ internal fun playerControlActions(
             "${PlayerStrings.SPEED} ${formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed)}",
             onSpeedClick, icon = Icons.Outlined.Speed, id = "speed",
         ),
+        // (v2.1.42 owner order) Resize never opens a popup: each tap
+        // cycles Fit -> Fill -> Zoom exactly as before, and the icon
+        // itself changes to show the current mode.
         PlayerControlAction(
             resizeMode.label, onResizeModeClick,
-            icon = PlayerIcons.aspectRatio, id = "resize",
+            icon = when (resizeMode) {
+                PlayerResizeMode.Fit -> PlayerIcons.aspectRatio
+                PlayerResizeMode.Fill -> Icons.Outlined.Crop
+                PlayerResizeMode.Zoom -> Icons.Outlined.ZoomIn
+            },
+            id = "resize",
         ),
         // (2026-12-16 owner order) External + Info back in the
         // bottom options row, like before.
