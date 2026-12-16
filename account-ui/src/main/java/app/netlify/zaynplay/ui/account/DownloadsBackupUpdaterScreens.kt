@@ -80,16 +80,18 @@ private fun DownloadProviderRow(name: String, muted: Color) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val tilePal = if (isSmokyDark()) AccountDarkPalette else AccountLightPalette
         Box(
             modifier = Modifier
                 .size(24.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(downloadProviderTileColor(name)),
+                .background(tilePal.gradientChipBrush(), RoundedCornerShape(7.dp))
+                .border(1.dp, tilePal.border, RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.first().uppercaseChar().toString(),
-                color = Color.White,
+                style = tilePal.gradientHeadingStyle(13.sp, FontWeight.ExtraBold),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
@@ -136,8 +138,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
         vm.startDownloadsPolling()
         onDispose { vm.stopDownloadsPolling() }
     }
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (dark) SmokyMeshBackground(tokens!!)
+    Box(modifier = Modifier.fillMaxSize().background(spal.gradientBgBrush())) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
@@ -154,7 +155,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
             ) {
                 Text(
                     if (bn) "ডাউনলোড" else "Downloads",
-                    color = spal.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+                    style = spal.gradientHeadingStyle(22.sp, FontWeight.ExtraBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 6.dp),
                 )
@@ -193,21 +194,14 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 .padding(top = 10.dp)
                                 .height(12.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(if (dark) Color.White.copy(alpha = 0.12f) else spal.border),
+                                .background(spal.gradientTrackBrush(), RoundedCornerShape(99.dp)),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .fillMaxWidth(usedFrac)
                                     .clip(RoundedCornerShape(99.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                if (dark) tokens!!.redOrange1 else Color(0xFF000000),
-                                                if (dark) tokens!!.redOrange2 else Color(0xFF333333),
-                                            ),
-                                        ),
-                                    ),
+                                    .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
                             )
                         }
                         Row(
@@ -288,7 +282,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         modifier = Modifier.fillMaxWidth()
                             .padding(vertical = 5.dp)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(spal.card, RoundedCornerShape(24.dp))
+                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
                             .border(1.dp, spal.border, RoundedCornerShape(24.dp))
                             .padding(12.dp),
                     ) {
@@ -328,7 +322,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         if (bn) "✓ ডাউনলোড হয়েছে" else "✓ Downloaded",
                                         color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         modifier = Modifier
-                                            .border(1.dp, green, RoundedCornerShape(99.dp))
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
+                                            .border(1.dp, spal.border, RoundedCornerShape(99.dp))
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
@@ -626,14 +622,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_logo_mark),
-                        contentDescription = "Zayn Play logo",
-                        // Circular with ring like the Home
-                        // header logo (owner 2026-12-16).
-                        modifier = Modifier.size(80.dp).clip(CircleShape)
-                            .border(1.dp, spal.border, CircleShape),
-                    )
+                    // (Gradient look) Round logo: white gradient
+                    // in Dark, black gradient in Light.
+                    AccountGradientLogo(spal, 80.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (record != null && record.updateAvailable) {
@@ -641,7 +632,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         } else {
                             "Zayn Play"
                         },
-                        color = spal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        style = spal.gradientHeadingStyle(20.sp, FontWeight.Bold),
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(6.dp))
@@ -667,7 +658,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(spal.accent)
+                                .background(spal.gradientSelectedBrush(), RoundedCornerShape(999.dp))
                                 .padding(horizontal = 16.dp, vertical = 7.dp),
                         ) {
                             Text(
@@ -697,7 +688,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         Column(
                             modifier = Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (dark) Color.Black else Color(0xFFF2F2F4))
+                                .background(spal.gradientChipBrush(), RoundedCornerShape(16.dp))
                                 .border(1.dp, spal.border, RoundedCornerShape(16.dp))
                                 .padding(16.dp),
                         ) {
@@ -794,14 +785,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     // label inherits the dimmed disabled content
                     // colour (no explicit colour, so it greys out).
                     if (update.downloading || update.installing) {
-                        OutlinedButton(
-                            onClick = {},
-                            enabled = false,
-                            border = BorderStroke(1.dp, spal.muted.copy(alpha = 0.35f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = spal.text, disabledContentColor = spal.muted),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) { Text(if (bn) "আবার বসান" else "Reinstall", color = spal.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        AccountSecondaryButton(
+                            spal, if (bn) "আবার বসান" else "Reinstall", enabled = false,
+                        ) { }
                     } else {
                         AccountSecondaryButton(spal, if (bn) "আবার বসান" else "Reinstall") { vm.installUpdate() }
                     }
@@ -813,24 +799,15 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     // pattern as Reinstall above.
                     Spacer(Modifier.height(10.dp))
                     if (update.downloading || update.installing || update.checking) {
-                        OutlinedButton(
-                            onClick = {},
+                        AccountSecondaryButton(
+                            spal,
+                            if (update.checking) {
+                                if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
+                            } else {
+                                if (bn) "আপডেট দেখুন" else "Check for updates"
+                            },
                             enabled = false,
-                            border = BorderStroke(1.dp, spal.muted.copy(alpha = 0.35f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = spal.text, disabledContentColor = spal.muted),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(16.dp),
-                        ) {
-                            Text(
-                                if (update.checking) {
-                                    if (bn) "আপডেট দেখা হচ্ছে…" else "Checking for updates…"
-                                } else {
-                                    if (bn) "আপডেট দেখুন" else "Check for updates"
-                                },
-                                color = spal.muted,
-                                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        ) { }
                     } else {
                         AccountSecondaryButton(spal, if (bn) "আপডেট দেখুন" else "Check for updates") { vm.checkUpdate(manual = true) }
                     }
