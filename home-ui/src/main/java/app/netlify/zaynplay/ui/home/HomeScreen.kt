@@ -145,47 +145,46 @@ data class HomePalette(
 // rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
 // is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
 private val DarkPalette = HomePalette(
-    bg = Color(0xFF000000),
-    panel = Color(0xFF161618),
-    panel2 = Color(0xFF222226),
-    line = Color(0xFF2B2B30),
+    bg = Color(0xFF060607),
+    panel = Color(0xFF232329),
+    panel2 = Color(0xFF26262C),
+    line = Color(0xFF34343B),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFD9D9DE),
-    cardBorder = Color(0xFF2B2B30),
-    dockBg = Color(0xFF141414),
-    sheetBg = Color(0xF0161618),
+    ink2 = Color(0xFFC9C9CF),
+    cardBorder = Color(0xFF34343B),
+    dockBg = Color(0xFF232329),
+    sheetBg = Color(0xF7232329),
     gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFFFFFFF),
+    gradient2 = Color(0xFFA9A9B3),
     amber = Color(0xFFFFFFFF),
     seeAll = Color(0xFFFFFFFF),
-    lineStrong = Color(0xFF2B2B30),
+    lineStrong = Color(0xFF3A3A41),
     dotInactive = Color.White.copy(alpha = 0.35f),
-    onGradient = Color(0xFF000000),
+    onGradient = Color(0xFF0A0A0B),
 )
 
 private val LightPalette = HomePalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF2F2F4),
-    panel2 = Color(0xFFE7E7EA),
-    line = Color(0xFFE3E3E7),
-    ink = Color(0xFF0A0A0B),
-    ink2 = Color(0xFF3D3D44),
-    cardBorder = Color(0xFFE3E3E7),
+    bg = Color(0xFFECECF0),
+    panel = Color(0xFFF7F7FA),
+    panel2 = Color(0xFFE7E7EC),
+    line = Color(0xFFD9D9DF),
+    ink = Color(0xFF101013),
+    ink2 = Color(0xFF4A4A52),
+    cardBorder = Color(0xFFD9D9DF),
     dockBg = Color.White,
-    sheetBg = Color(0xF2FFFFFF),
-    gradient1 = Color(0xFF0A0A0B),
+    sheetBg = Color(0xF7FFFFFF),
+    gradient1 = Color(0xFF3A3A41),
     gradient2 = Color(0xFF0A0A0B),
     amber = Color(0xFF000000),
     seeAll = Color(0xFF000000),
-    lineStrong = Color(0xFFE3E3E7),
+    lineStrong = Color(0xFFC9C9D1),
     dotInactive = Color(0xFFBFBFBF),
     onGradient = Color(0xFFFFFFFF),
 )
 
 private val Accent = Color(0xFFFFFFFF) // (v2.1.30 B&W) white badge/check over posters
-private val Accent2 = Color(0xFFD9D9D9)
-private val LogoFrom = Color(0xFF404040) // (v2.1.30 B&W) provider tile grey
-private val LogoTo = Color(0xFF161618)
+private val Accent2 = Color(0xFFDEDEE4)
+// (Gradient Look) Provider tiles use gradTileBrush(pal).
 private val Gold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
 
 private fun mmss(totalSec: Int): String {
@@ -281,9 +280,9 @@ fun HomeScreen(viewModel: HomeViewModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(pal.bg),
+            .background(gradBgBrush(pal)),
     ) {
-        if (dark) SmokyHomeMeshBackground(smokyHomeTokens())
+        SmokyHomeMeshBackground(dark)
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16,
         // supersedes the Column-flow double-layer structure): the
         // feed fills the WHOLE screen and scrolls behind/under the
@@ -453,7 +452,7 @@ private fun BoxScope.PtrIndicator(pullPx: State<Float>, refreshing: Boolean, pal
                 .align(Alignment.TopCenter)
                 .padding(top = 10.dp)
                 .clip(RoundedCornerShape(28.dp))
-                .background(pal.panel2)
+                .background(gradChipBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(28.dp))
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
@@ -475,7 +474,7 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
             .fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 10.dp)
             .clip(RoundedCornerShape(13.dp))
-            .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+            .background(gradSelectedBrush(pal))
             .clickable { viewModel.openUpdater() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -516,14 +515,13 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // owner pick 2026-12-16, mode-adaptive. Enlarged
             // 40dp -> 50dp (owner 2026-12-16: logo looked too
             // small); the ZAYN PLAY text beside it stays as the
-            // header wordmark. Inner glyph then cropped bigger
-            // inside the same 50dp box (owner 2026-12-16: box
-            // size OK, wordmark inside too small — asset glyph
-            // 50% -> 75% of tile width, all ic_logo_mark copies
-            // + splash scaled alike; launcher icon untouched).
-            // Circular tile with a B&W ring (owner 2026-12-16:
-            // "gol kore debe"); glyph max radius is 85% of the
-            // tile radius, so nothing clips inside the circle.
+            // header wordmark. (Gradient Look, owner 2026-12-16)
+            // Round gradient logo: Dark white-gradient circle +
+            // black wordmark, Light black-gradient circle + white
+            // wordmark, baked into ic_logo_mark (transparent
+            // corners). The earlier 75%-of-tile cropped glyph is
+            // reverted to the original ~50% — whole wordmark, no
+            // crop, same 50dp box.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
@@ -535,15 +533,11 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = "ZAYN ",
-                color = pal.ink,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Black,
+                style = gradHeadingStyle(pal, 21.sp, FontWeight.Black),
             )
             Text(
                 text = "PLAY",
-                color = pal.ink2,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Black,
+                style = gradMutedStyle(pal, 21.sp, FontWeight.Black),
             )
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
@@ -561,24 +555,35 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
             PosterLoader.decodeDataUrlImage(photoData)
         }
     }
+    // (Gradient Look) Conic gradient ring (preview .ava): outer
+    // size stays 40dp, 3dp ring, gradient tile / photo inside.
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(Color(0xFF404040), Color(0xFF161618))))
-            .clickable { viewModel.openProfile() },
+            .background(gradAvatarRingBrush(pal))
+            .clickable { viewModel.openProfile() }
+            .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = avatarBitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize().clip(CircleShape),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            Text(text = state.avatarLetter, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(gradTileBrush(pal)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = avatarBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Text(text = state.avatarLetter, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+            }
         }
     }
 }
@@ -605,7 +610,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
                 .border(1.dp, pal.cardBorder, CircleShape),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text(text = "ZAYN PLAY", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
@@ -617,7 +622,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (on) gradSelectedBrush(pal) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
                     .focusable()
                     .clickable { if (route != "home") viewModel.openDock(route) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -645,7 +650,7 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(999.dp))
-                .background(pal.panel)
+                .background(gradCardBrush(pal))
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
                 .clickable { viewModel.openSearch() }
                 .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -663,7 +668,7 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (state.appliedFilter.isActive) pal.gradient1 else pal.panel)
+                .background(if (state.appliedFilter.isActive) gradSelectedBrush(pal) else gradChipBrush(pal))
                 .border(
                     1.dp,
                     if (state.appliedFilter.isActive) Color.Transparent else pal.lineStrong,
@@ -708,7 +713,7 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(pal.gradient1)
+                    .background(gradSelectedBrush(pal))
                     .clickable { viewModel.clearFilterFacet(facet) }
                     .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
             ) {
@@ -722,6 +727,7 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
             color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
+                .background(gradChipBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                 .clickable { viewModel.clearFilter() }
                 .padding(horizontal = 13.dp, vertical = 7.dp),
@@ -746,7 +752,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .background(pal.sheetBg)
+                .background(gradSheetBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
         ) {
             Column(
@@ -756,7 +762,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 18.dp),
             ) {
-                Text(text = "Filter", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Filter", style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
                 if (providerName.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -805,6 +811,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                             .weight(1f)
                             .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
+                            .background(gradChipBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                             .clickable { draft = HomeFilter() },
                         contentAlignment = Alignment.Center,
@@ -817,7 +824,7 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                             .weight(1.4f)
                             .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(pal.gradient1)
+                            .background(gradSelectedBrush(pal))
                             .clickable { viewModel.applyFilter(draft) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -839,7 +846,7 @@ private fun FilterGroup(
     onPick: (String) -> Unit,
 ) {
     Spacer(modifier = Modifier.height(16.dp))
-    Text(text = title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
     Spacer(modifier = Modifier.height(9.dp))
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -854,7 +861,7 @@ private fun FilterGroup(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) pal.gradient1 else pal.panel)
+                    .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
                     .border(1.dp, if (on) Color.Transparent else pal.line, RoundedCornerShape(999.dp))
                     .clickable { onPick(option) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -923,7 +930,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(
-                            if (selected) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)) else Brush.linearGradient(listOf(pal.panel, pal.panel)),
+                            if (selected) gradSelectedBrush(pal) else gradChipBrush(pal),
                         )
                         .border(
                             1.dp,
@@ -965,7 +972,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .padding(end = 14.dp)
                 .size(38.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(pal.panel)
+                .background(gradCardBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                 .focusable(enabled = isTv)
                 .clickable { viewModel.setPickerVisible(true) },
@@ -1037,13 +1044,13 @@ private fun Hero(
                 if (tagH.isNotBlank()) {
                     Text(
                         text = tagH,
-                        color = Color.Black,
+                        color = pal.onGradient,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 1.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(7.dp))
-                            .background(Accent)
+                            .background(gradSelectedBrush(pal))
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1076,7 +1083,7 @@ private fun Hero(
                             .weight(1f)
                             .height(46.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                            .background(gradSelectedBrush(pal))
                             .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { playFocused = it.isFocused }
                             .focusRequester(focusRequester)
@@ -1100,7 +1107,7 @@ private fun Hero(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .background(if (added) Accent else Color.White.copy(alpha = 0.16f))
+                            .background(if (added) gradSelectedBrush(pal) else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.08f))))
                             .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
                             .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { ghostFocused = it.isFocused }
@@ -1108,7 +1115,7 @@ private fun Hero(
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = if (added) Color.Black else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(text = if (added) "✓" else "+", color = if (added) pal.onGradient else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1146,9 +1153,7 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
     ) {
         Text(
             text = title,
-            color = pal.ink,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
+            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1316,13 +1321,13 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .height(4.dp)
-                            .background(Color(0x47FFFFFF)),
+                            .background(gradTrackBrush(pal)),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(frac)
                                 .height(4.dp)
-                                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))),
+                                .background(gradSelectedBrush(pal)),
                         )
                     }
                 }
@@ -1373,7 +1378,7 @@ private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
             .height(sizes.heroH)
             .alpha(skeletonAlpha())
             .clip(RoundedCornerShape(20.dp))
-            .background(pal.panel2),
+            .background(gradChipBrush(pal)),
     )
 }
 
@@ -1383,10 +1388,8 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
     Column(modifier = Modifier.padding(top = 16.dp)) {
         Text(
             text = title,
-            color = pal.ink2,
             // (v2.1.29 C7) 18sp like the real RailHead (was 17, titles jumped).
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
+            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
             modifier = Modifier.padding(start = sizes.sidePad + 2.dp, bottom = 10.dp),
         )
         LazyRow(
@@ -1400,7 +1403,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                             .size(width = sizes.cardW, height = sizes.posterH)
                             .alpha(shimmer)
                             .clip(RoundedCornerShape(13.dp))
-                            .background(pal.panel2),
+                            .background(gradChipBrush(pal)),
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Box(
@@ -1409,7 +1412,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                             .height(12.dp)
                             .alpha(shimmer)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(pal.panel2),
+                            .background(gradChipBrush(pal)),
                     )
                 }
             }
@@ -1429,13 +1432,13 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
             modifier = Modifier
                 .size(64.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(pal.panel2),
+                .background(gradChipBrush(pal)),
             contentAlignment = Alignment.Center,
         ) {
             Text(text = "!", color = pal.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "No provider selected", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(text = "No provider selected", style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Turn a provider on from Settings → Provider — its content will appear here.",
@@ -1447,7 +1450,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                .background(gradSelectedBrush(pal))
                 .clickable { viewModel.openProviders() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
@@ -1482,7 +1485,7 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
             .padding(horizontal = sizes.sidePad, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp))
             .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-            .background(pal.panel)
+            .background(gradCardBrush(pal))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1496,7 +1499,7 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                .background(gradSelectedBrush(pal))
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
@@ -1518,7 +1521,7 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                .background(gradSelectedBrush(pal))
                 .clickable { viewModel.retryFeed() }
                 .padding(horizontal = 22.dp, vertical = 13.dp),
         ) {
@@ -1561,7 +1564,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 // 6%-white glass — posters and text showed straight
                 // through the provider names, unreadable). sheetBg
                 // keeps a hint of glass at ~94% opacity.
-                .background(pal.sheetBg)
+                .background(gradSheetBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 // Consume taps on the sheet so they do not dismiss via the scrim.
                 .clickable { }
@@ -1584,7 +1587,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text(text = "Select Provider", color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(text = "Select Provider", style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
                     Text(
                         text = "Long-press and drag to arrange your order",
                         color = pal.ink2,
@@ -1620,7 +1623,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                                 }
                             }
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected || dragging) pal.panel2 else Color.Transparent)
+                            .background(if (selected || dragging) gradCardBrush(pal) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
                             .pointerInput(provider.key) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
@@ -1670,7 +1673,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(Brush.linearGradient(listOf(LogoFrom, LogoTo))),
+                                .background(gradTileBrush(pal)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -1759,7 +1762,7 @@ private fun HomeLongPressPopup(
                     .widthIn(max = 320.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
-                    .background(pal.sheetBg)
+                    .background(gradSheetBrush(pal))
                     .border(1.dp, pal.line, RoundedCornerShape(20.dp))
                     .clickable { }
                     .padding(vertical = 14.dp),
@@ -1779,9 +1782,7 @@ private fun HomeLongPressPopup(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.title.ifBlank { "Untitled" },
-                            color = pal.ink,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+                            style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 18.sp,
