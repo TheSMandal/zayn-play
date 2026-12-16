@@ -70,7 +70,7 @@ export function otpEmailHtml(code, logoUrl) {
 <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:560px;background-color:#ffffff;border-radius:22px;overflow:hidden;">
 <tr>
 <td align="center" bgcolor="#000000" style="background-color:#000000;padding:40px 24px 16px 24px;text-align:center;">
-<img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;background-color:#000000;">
+<img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:22px;background-color:#000000;">
 <div style="padding:18px 0 0 0;font-family:${font};font-size:26px;line-height:29px;font-weight:900;letter-spacing:0.26em;color:#ffffff;">ZAYN PLAY</div>
 <div style="padding:10px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.34em;color:#9e9e9e;">WATCH ANYWHERE. ANYTIME.</div>
 </td>
