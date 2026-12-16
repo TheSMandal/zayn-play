@@ -496,7 +496,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             .accountContentWidth(vm.formFactor)
             .padding(bottom = 112.dp),
     ) {
-        AccountHeader(pal, if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles")
+        AccountHeader(pal, if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles", onBack = onBack, subtitle = if (bn) "প্রোফাইল আপনার অ্যাকাউন্টে সিঙ্ক হয়" else "Profiles sync to your account")
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
                 if (bn) {
@@ -509,9 +509,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             Spacer(Modifier.height(14.dp))
             profiles.forEach { profile ->
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                        .background(pal.card, RoundedCornerShape(16.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(16.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                        .background(pal.card, RoundedCornerShape(24.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                         .padding(12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -634,9 +634,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             }
             Spacer(Modifier.height(16.dp))
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(pal.card, RoundedCornerShape(16.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(16.dp))
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                    .background(pal.card, RoundedCornerShape(24.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 AccountToggleRow(
