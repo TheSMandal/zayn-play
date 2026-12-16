@@ -277,7 +277,59 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         )
                     }
                 }
-                dl.items.forEach { row ->
+                // (v2.1.38) Overall summary: what is downloading now,
+                // how many wait in queue, done/failed counts — then
+                // rows sorted downloading → waiting (queue order) →
+                // paused → failed → done, so the queue reads clearly.
+                val sortedItems = dl.items.sortedWith(
+                    compareBy(
+                        { row ->
+                            when (row.status) {
+                                "downloading" -> 0
+                                "queued" -> 1
+                                "paused" -> 2
+                                "failed" -> 3
+                                "done" -> 4
+                                else -> 5
+                            }
+                        },
+                        { it.queueSeq },
+                    ),
+                )
+                val queuedIds = sortedItems.filter { it.status == "queued" }.map { it.id }
+                if (dl.items.isNotEmpty()) {
+                    val dlNow = dl.items.filter { it.status == "downloading" }
+                    val waitN = dl.items.count { it.status == "queued" }
+                    val doneN = dl.items.count { it.status == "done" }
+                    val failN = dl.items.count { it.status == "failed" }
+                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                            Text(
+                                when {
+                                    dlNow.isNotEmpty() -> (if (bn) "ডাউনলোড হচ্ছে: " else "Downloading: ") +
+                                        dlNow.joinToString(", ") { "${it.title} ${it.progressPct}%" }
+                                    waitN > 0 -> if (bn) "অপেক্ষায় আছে: ${waitN}টি" else "Waiting: $waitN"
+                                    else -> if (bn) "কোনো ডাউনলোড চলছে না" else "No active downloads"
+                                },
+                                color = spal.text, fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (bn) {
+                                    "চলছে ${dlNow.size} • অপেক্ষা $waitN • হয়েছে $doneN" +
+                                        if (failN > 0) " • ব্যর্থ $failN" else ""
+                                } else {
+                                    "Downloading ${dlNow.size} • Waiting $waitN • Done $doneN" +
+                                        if (failN > 0) " • Failed $failN" else ""
+                                },
+                                color = spal.muted, fontSize = 12.5.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+                sortedItems.forEach { row ->
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .padding(vertical = 5.dp)
@@ -308,6 +360,36 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
+                                    // (v2.1.38) Exactly what this row is:
+                                    // S/E + episode name, server, quality,
+                                    // and queue position while waiting.
+                                    val epLine = buildList {
+                                        val se = listOfNotNull(
+                                            row.season?.let { "S$it" },
+                                            row.episode?.let { "E$it" },
+                                        ).joinToString(" ")
+                                        if (se.isNotBlank()) add(se)
+                                        if (row.episodeName.isNotBlank() &&
+                                            !row.episodeName.equals("null", ignoreCase = true)
+                                        ) add(row.episodeName)
+                                        if (row.source.isNotBlank()) add(row.source)
+                                        if (row.quality > 0) add("${row.quality}p")
+                                        if (row.status == "queued") {
+                                            val pos = queuedIds.indexOf(row.id) + 1
+                                            if (pos > 0) {
+                                                add(
+                                                    if (bn) "লাইনে #$pos" else "Queue #$pos",
+                                                )
+                                            }
+                                        }
+                                    }.joinToString(" • ")
+                                    if (epLine.isNotBlank()) {
+                                        Text(
+                                            epLine, color = spal.muted, fontSize = 12.sp,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 1.dp),
+                                        )
+                                    }
                                     if (row.status == "failed" && row.error.isNotBlank()) {
                                         Text(
                                             (if (bn) "সমস্যা: " else "Error: ") + row.error,
@@ -331,6 +413,30 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             }
                             if (row.providerName.isNotBlank()) {
                                 DownloadProviderRow(row.providerName, spal.muted)
+                            }
+                            // (v2.1.38) Per-row gradient progress bar.
+                            if (row.status == "downloading" || row.status == "queued" ||
+                                row.status == "paused"
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(spal.gradientTrackBrush(), RoundedCornerShape(99.dp)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(
+                                                (row.progressPct.coerceIn(0, 100) / 100f)
+                                                    .coerceAtLeast(0.02f),
+                                            )
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
+                                    )
+                                }
                             }
                             Row {
                                 fun armKey(action: String) = row.id + ":" + action
