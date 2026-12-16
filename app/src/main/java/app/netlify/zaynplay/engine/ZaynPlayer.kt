@@ -625,6 +625,33 @@ class ZaynPlayer(
         // (v1.0.22 B) Track inventory: ExoPlayer reports the manifest's real audio/text tracks here. Cached (never invented) for the bridge's playerTracks reply.
         override fun onTracksChanged(tracks: Tracks) {
             lastTracksJson = tracksSnapshotFrom(tracks)
+            // (v2.1.38 original values) Report the ACTUAL selected
+            // tracks, not the link's claimed audio/quality: a
+            // multi-audio manifest or adaptive rendition can differ
+            // from what the extractor name promised. Selected audio
+            // language (label fallback) + selected video height
+            // become the snapshot's audio/qualityLabel at once.
+            for (g in 0 until tracks.groups.size) {
+                val group = tracks.groups[g]
+                for (t in 0 until group.length) {
+                    if (!group.isTrackSelected(t)) continue
+                    val f = group.getTrackFormat(t)
+                    when (group.type) {
+                        C.TRACK_TYPE_AUDIO -> {
+                            val lang = f.language?.takeIf {
+                                it.isNotBlank() && !it.equals("und", true)
+                            } ?: f.label?.takeIf { it.isNotBlank() }
+                            if (lang != null) lastAudio = lang
+                        }
+                        C.TRACK_TYPE_VIDEO -> if (f.height > 0) {
+                            lastQuality = "${f.height}p"
+                            if (f.width > 0) lastVideoW = f.width
+                            lastVideoH = f.height
+                        }
+                    }
+                }
+            }
+            pushState()
             // (v2.1.12) Late-inventory re-sync: push an event so the JS
             // Audio pill follows the real track whenever the inventory
             // lands, not only at play start / the +600 ms one-shot.
@@ -708,6 +735,9 @@ class ZaynPlayer(
             lastVideoW = videoSize.width
             lastVideoH = videoSize.height
             applyAspectTransform()
+            // Original resolution reaches Stream Info immediately,
+            // not at the next 1 s ticker push.
+            pushState()
         }
 
         // (v1.0.9) Media3 reports the output-surface size here whenever the
