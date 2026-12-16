@@ -1667,7 +1667,18 @@ class MainActivity : AppCompatActivity() {
         val token = ++starterToken
         starterInFlightKey = playKey
         val isSeries = item.type.equals("series", ignoreCase = true)
-        val releaseInfo = if (item.year.isNotBlank()) "${if (isSeries) "Series" else "Movie"} • ${item.year}" else null
+        // (v2.1.43 season fix) Player year = the played episode's
+        // real air year, else its season's earliest dated episode,
+        // else the series year — playing season 4 no longer shows
+        // season 1's year.
+        val playRow = episodes.getOrNull(episodeIndex)
+        val playYear = playRow?.airYear()?.toString()
+            ?: playRow?.season?.let { s ->
+                episodes.filter { it.season == s }
+                    .mapNotNull { it.airYear() }.minOrNull()?.toString()
+            }
+            ?: item.year
+        val releaseInfo = if (playYear.isNotBlank()) "${if (isSeries) "Series" else "Movie"} • $playYear" else null
         val play = CurrentPlay(
             title = item.title,
             url = item.url,
@@ -1681,7 +1692,7 @@ class MainActivity : AppCompatActivity() {
             episodeIndex = episodeIndex,
         )
         currentPlay = play
-        lastPlayParams = buildPlayParams(item, episodeData, episodeKey, resumeSec)
+        lastPlayParams = buildPlayParams(item, episodeData, episodeKey, resumeSec, playRow)
         starterJob = engineScope.launch {
             try {
                 val params = lastPlayParams ?: return@launch
@@ -1807,7 +1818,10 @@ class MainActivity : AppCompatActivity() {
      * 300 s, else the stored seconds); startAtSec is authoritative
      * (explicit 0 when the title identity is known, like JS).
      */
-    private fun buildPlayParams(item: HomeItem, episodeData: String?, episodeKey: String, resumeSec: Int): JSONObject {
+    private fun buildPlayParams(
+        item: HomeItem, episodeData: String?, episodeKey: String, resumeSec: Int,
+        row: EpisodeRow? = null,
+    ): JSONObject {
         val p = JSONObject()
             .put("title", item.title)
             .put("providerName", item.providerName)
@@ -1820,6 +1834,11 @@ class MainActivity : AppCompatActivity() {
                 ?.firstOrNull { it.name == item.providerName }?.repoId
         if (!repoId.isNullOrBlank()) p.put("repoId", repoId)
         if (episodeData != null) p.put("episodeData", episodeData)
+        // (v2.1.43 season fix) The exact season/episode ride along so
+        // the engine's fresh-load fallback can pick THIS episode —
+        // it used to take the first episode of season 1.
+        row?.season?.let { p.put("season", it) }
+        row?.episode?.let { p.put("episode", it) }
         val timeout = engineStore.getSettingString("timeout", "30s")
         p.put(
             "timeoutSec",
@@ -1987,8 +2006,8 @@ class MainActivity : AppCompatActivity() {
      * (v2.1.29) Episodes-panel tap / Next-episode: save the current
      * episode's progress first (same as the exit path), then run
      * the ordinary starter for the chosen row — same item, the
-     * row's opaque episodeData, the existing "E<n>" progress key
-     * format (unchanged), resume from progressGet with the usual
+     * row's opaque episodeData, the season-aware "S<s>E<n>"
+     * progress key, resume from progressGet with the usual
      * resume sanity (<=10 s or finished starts over). The starter
      * token supersede machinery makes the switch just a new play.
      */
@@ -1999,7 +2018,7 @@ class MainActivity : AppCompatActivity() {
         val row = play.episodes.getOrNull(index) ?: return
         if (index == play.episodeIndex) return
         saveCurrentProgress()
-        val epKey = if (row.episode != null) "E${row.episode}" else ""
+        val epKey = row.progressKey()
         engineScope.launch {
             val data = runCatching {
                 zaynEngine.call(
