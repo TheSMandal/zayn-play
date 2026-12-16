@@ -111,7 +111,7 @@ internal fun PlayerToolbar(
         }
         PlayerBackButton(
             onClick = onBack,
-            containerColor = Color.Transparent,
+            containerColor = Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
             buttonSize = 48.dp,
             iconSize = 24.dp,
@@ -289,7 +289,15 @@ private fun PlayerAction(
                             spotColor = Color(0xFFFFFFFF).copy(alpha = 0.55f * activeAnim),
                         )
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.09f * (1f - activeAnim)), CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.16f * (1f - activeAnim)),
+                                    Color.White.copy(alpha = 0.05f * (1f - activeAnim)),
+                                ),
+                            ),
+                            CircleShape,
+                        )
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(
@@ -305,7 +313,11 @@ private fun PlayerAction(
                             CircleShape,
                         )
                 } else {
-                    Modifier.clip(CircleShape)
+                    // (gradient look) Toolbar buttons: subtle
+                    // charcoal gradient circle, white icon.
+                    Modifier
+                        .clip(CircleShape)
+                        .background(ZaynPlayerTokens.panelBrush(alpha = 0.55f), CircleShape)
                 },
             )
             .clickable(role = Role.Button, onClick = onClick),
