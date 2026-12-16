@@ -81,6 +81,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -419,6 +421,11 @@ fun HomeScreen(viewModel: HomeViewModel) {
 
         if (state.showPicker) {
             ProviderPickerSheet(pal, state, viewModel)
+        }
+
+        // (v2.1.33) Home long-press popup — compact, ON Home.
+        state.lpItem?.let { item ->
+            HomeLongPressPopup(pal, item, state.lpCw, viewModel)
         }
     }
 }
@@ -939,6 +946,7 @@ private fun ContentRail(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContentCard(
     pal: HomePalette,
@@ -968,7 +976,12 @@ private fun ContentCard(
             )
             .onFocusChanged { focused = it.isFocused }
             .focusable(enabled = isTv)
-            .clickable { viewModel.openDetails(item) },
+            // (v2.1.33) Long-press opens the options popup on Home
+            // (was plain clickable — no menu at all, owner report).
+            .combinedClickable(
+                onClick = { viewModel.openDetails(item) },
+                onLongClick = { viewModel.showItemMenu(item) },
+            ),
     ) {
         PosterImage(
             url = item.poster,
@@ -1453,5 +1466,130 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 }
             }
         }
+    }
+}
+
+/**
+ * (v2.1.33) Compact Home long-press popup — opens ON Home for any
+ * content card and Continue Watching card (owner: never navigate to
+ * another page; small, neat, black-and-white, fits the app). Every
+ * row is a real action in HomeViewModel (same engine arms as the
+ * Browse long-press menu): details, play, start from beginning (CW),
+ * library add/remove, mark as watched, remove from CW.
+ */
+@Composable
+private fun HomeLongPressPopup(
+    pal: HomePalette,
+    item: HomeItem,
+    cw: CwEntry?,
+    viewModel: HomeViewModel,
+) {
+    Dialog(
+        onDismissRequest = { viewModel.dismissItemMenu() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x73000000))
+                .clickable { viewModel.dismissItemMenu() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 28.dp)
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(pal.sheetBg)
+                    .border(1.dp, pal.line, RoundedCornerShape(20.dp))
+                    .clickable { }
+                    .padding(vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PosterImage(
+                        url = item.poster,
+                        contentDescription = item.title,
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 62.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.title.ifBlank { "Untitled" },
+                            color = pal.ink,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 18.sp,
+                        )
+                        val sub = buildList {
+                            if (cw != null && cw.ep.isNotBlank()) add(cw.ep)
+                            if (item.year.isNotBlank()) add(item.year)
+                            if (cw != null && cw.durSec > 0) {
+                                add("${mmss(cw.posSec)} / ${mmss(cw.durSec)}")
+                            }
+                        }.joinToString("  •  ")
+                        if (sub.isNotBlank()) {
+                            Text(
+                                text = sub,
+                                color = pal.ink2,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                HomeLpRow(pal, "Go to details") { viewModel.lpDetails(item) }
+                HomeLpRow(pal, "Play") { viewModel.lpPlay(item, cw) }
+                if (cw != null) {
+                    HomeLpRow(pal, "Start from beginning") {
+                        viewModel.lpPlayFromBeginning(item, cw)
+                    }
+                }
+                HomeLpRow(
+                    pal,
+                    if (viewModel.lpInLibrary(item)) "Remove from library" else "Add to library",
+                ) { viewModel.lpLibraryToggle(item) }
+                HomeLpRow(pal, "Mark as watched") { viewModel.lpMarkWatched(item) }
+                if (cw != null) {
+                    HomeLpRow(pal, "Remove from Continue Watching") {
+                        viewModel.lpRemoveCw(cw)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeLpRow(pal: HomePalette, label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(pal.line),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = pal.ink,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
