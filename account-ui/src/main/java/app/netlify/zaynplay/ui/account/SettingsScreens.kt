@@ -210,7 +210,7 @@ private val OPT_SUB_POS_H = OptionSpec(
     listOf("left", "center", "right"),
     listOf("Left", "Center", "Right"), listOf("বামে", "মাঝে", "ডানে"), default = "center",
 )
-// Cache page (rCache).
+// Cache options (in General).
 private val OPT_BUFFER = OptionSpec(
     "buffer", "Buffering", "বাফারিং", listOf("verylow", "low", "normal", "high", "veryhigh"),
     listOf("Very low", "Low", "Normal", "High", "Very high"),
@@ -539,7 +539,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS),
         Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID),
         Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE),
-        Tab("play-cache", "Cache", "ক্যাশ", SmokyIconKind.DOWNLOADS),
         Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM),
         Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
         Tab("updater", "Update", "আপডেট", SmokyIconKind.DOWNLOADS),
@@ -766,7 +765,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val tiles = listOf(
         HubMenu(
             if (bn) "সাধারণ" else "General",
-            if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history",
+            if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history",
             "g-gen", SmokyIconKind.SLIDERS,
         ),
         HubMenu(
@@ -777,7 +776,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         ),
         HubMenu(
             if (bn) "প্লেব্যাক" else "Playback",
-            if (bn) "প্লেব্যাক, সাবটাইটেল, জেসচার, ক্যাশ" else "Playback, subtitles, gestures, cache",
+            if (bn) "প্লেব্যাক, সাবটাইটেল, জেসচার" else "Playback, subtitles, gestures",
             "g-play", SmokyIconKind.PLAY_CIRCLE,
         ),
         HubMenu(
@@ -833,8 +832,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Subtitle position", "সাবটাইটেলের অবস্থান", "Subtitles", "সাবটাইটেল", "subtitle position অবস্থান", "opt:subPosV"),
         entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "g-play"),
         entry("Seek amount", "সিকের পরিমাণ", "Playback", "প্লেব্যাক", "seek amount seconds", "g-play"),
-        entry("Cache", "ক্যাশ", "Playback", "প্লেব্যাক", "cache clear buffer ক্যাশ", "play-cache"),
-        entry("Buffering", "বাফারিং", "Cache", "ক্যাশ", "buffer buffering বাফার", "opt:buffer"),
+        entry("Cache", "ক্যাশ", "General", "সাধারণ", "cache clear buffer ক্যাশ", "g-gen"),
+        entry("Buffering", "বাফারিং", "General", "সাধারণ", "buffer buffering বাফার", "opt:buffer"),
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
         entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
         entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
@@ -1150,7 +1149,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "g-play" -> if (bn) "প্লেব্যাক" else "Playback"
         "play-subs" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Subtitles link lands on Playback
         "play-gesture" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Gestures link lands on Playback
-        "play-cache" -> if (bn) "ক্যাশ" else "Cache"
+        "play-cache" -> if (bn) "সাধারণ" else "General" // legacy Cache link lands on General
         "g-look" -> if (bn) "সাধারণ" else "General" // legacy Look link lands on General
         "g-lang" -> if (bn) "ভাষা" else "Language"
         "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
@@ -1165,10 +1164,10 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val subtitle = when (page) {
         "g-play" -> if (bn) "প্লেয়ার, সাবটাইটেল, জেসচার" else "Player, subtitles, gestures"
-        "g-look" -> if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history"
+        "g-look" -> if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history"
         "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
         "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
-        "g-gen" -> if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history"
+        "g-gen" -> if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history"
         "g-media" -> if (bn) "অগ্রাধিকার ঠিক করুন" else "Set your priority order"
         "g-about" -> "Zayn Play"
         else -> null
@@ -1178,7 +1177,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-play" -> PlaybackPage(fpal, vm)
             "play-subs" -> PlaybackPage(fpal, vm) // options moved into Playback
             "play-gesture" -> PlaybackPage(fpal, vm) // options moved into Playback
-            "play-cache" -> CachePage(fpal, vm)
+            "play-cache" -> GeneralPage(fpal, vm) // options moved into General
             "g-look" -> GeneralPage(fpal, vm) // legacy Look link; options moved here
             "g-lang" -> LanguagePage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
@@ -1236,13 +1235,12 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountToggleRow(pal, if (bn) "লিংক আবার ব্যবহার" else "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
             AccountDivider(pal)
             // (v2.1.37 owner: no intermediate pages) Subtitles /
-            // Gestures / Cache options live directly on this page.
+            // Gestures options live directly on this page.
+            // (v2.1.39 owner) Cache options moved into General.
             SettingsSectionTitle(pal, if (bn) "সাবটাইটেল" else "Subtitles")
             SubtitlesContent(pal, vm)
             SettingsSectionTitle(pal, if (bn) "জেসচার" else "Gestures")
             GestureContent(pal, vm)
-            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
-            CacheContent(pal, vm)
         }
     }
 }
@@ -1306,12 +1304,6 @@ private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
     }
-}
-
-@Composable
-private fun CachePage(pal: AccountPalette, vm: AccountViewModel) {
-    // Direct-options alias for settings-search deep links.
-    SmokySettingsCard(pal) { CacheContent(pal, vm) }
 }
 
 @Composable
@@ -1526,6 +1518,10 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             PickRow(pal, vm, OPT_DL_QUALITY)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
+            // (v2.1.39 owner) The Cache menu is removed from
+            // Settings; its options live here in General instead.
+            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
+            CacheContent(pal, vm)
             AccountDivider(pal)
             AccountRow(
                 pal,
