@@ -142,7 +142,7 @@ fun DetailsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(pal.bg),
+        modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
         contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
     ) {
         item {
@@ -165,7 +165,7 @@ fun DetailsScreen(
                 )
                 // Fade: bottom 110px -> rgba(10,10,15,.94) (dark) or
                 // the light bg at .94 (light).
-                val fadeTo = if (dark) Color(0xFF000000) else pal.bg
+                val fadeTo = if (dark) Color(0xFF060607) else Color(0xFFECECF0)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -211,7 +211,7 @@ fun DetailsScreen(
                         .padding(top = 10.dp, start = 14.dp)
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
@@ -231,9 +231,7 @@ fun DetailsScreen(
                             .padding(top = 16.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(
-                                Brush.horizontalGradient(
-                                    listOf(pal.gradient1, tokens?.badgeRed2 ?: pal.gradient2),
-                                ),
+gradSelectedBrush(pal),
                             )
                             // (v2.1.34) Type badge tap: this provider's
                             // Movies / Series list.
@@ -250,9 +248,7 @@ fun DetailsScreen(
                 // Title (`.dtitle`): 27px/900, line-height 1.15.
                 Text(
                     text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
-                    color = pal.ink,
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Black,
+                    style = gradHeadingStyle(pal, 27.sp, FontWeight.Black),
                     lineHeight = 31.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -381,7 +377,7 @@ fun DetailsScreen(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(tokens?.providerBlue ?: Color(0xFF262626)),
+                            .background(gradTileBrush(pal)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -419,7 +415,7 @@ fun DetailsScreen(
                         .fillMaxWidth()
                         .padding(top = 16.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
+                        .background(gradSelectedBrush(pal))
                         .clickable { viewModel.playDetails() }
                         .padding(vertical = 15.dp),
                     contentAlignment = Alignment.Center,
@@ -456,8 +452,8 @@ fun DetailsScreen(
                             .weight(1f)
                             .clip(RoundedCornerShape(16.dp))
                             .then(
-                                if (isPtw) Modifier.background(Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2)))
-                                else Modifier.background(pal.panel).border(1.dp, pal.line, RoundedCornerShape(16.dp)),
+                                if (isPtw) Modifier.background(gradSelectedBrush(pal))
+                                else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(16.dp)),
                             )
                             .clickable { viewModel.togglePlanToWatch(item) }
                             .padding(vertical = 13.dp, horizontal = 8.dp),
@@ -476,7 +472,7 @@ fun DetailsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(pal.panel)
+                            .background(gradCardBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(16.dp))
                             .clickable { viewModel.downloadDetails() }
                             .padding(vertical = 13.dp, horizontal = 8.dp),
@@ -549,9 +545,7 @@ fun DetailsScreen(
             item {
                 Text(
                     text = "Cast",
-                    color = pal.ink,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    style = gradHeadingStyle(pal, 19.sp, FontWeight.ExtraBold),
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
                 )
             }
@@ -585,7 +579,7 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = BrowseStrings.EPISODES, color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(text = BrowseStrings.EPISODES, style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
                     SeasonPicker(pal, details, viewModel)
                 }
             }
@@ -622,9 +616,7 @@ fun DetailsScreen(
             item {
                 Text(
                     text = BrowseStrings.MORE_LIKE_THIS,
-                    color = pal.ink,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
                     modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
                 )
             }
