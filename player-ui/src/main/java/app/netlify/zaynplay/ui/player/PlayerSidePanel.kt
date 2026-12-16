@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 internal fun PlayerSidePanel(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    // (2026-12-16) Two-column Quality+Server panel needs more width.
+    wide: Boolean = false,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -56,8 +58,14 @@ internal fun PlayerSidePanel(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .widthIn(max = 440.dp)
-                .fillMaxWidth(if (maxWidth > 500.dp) 0.52f else 0.92f)
+                .widthIn(max = if (wide) 680.dp else 440.dp)
+                .fillMaxWidth(
+                    if (maxWidth > 500.dp) {
+                        if (wide) 0.74f else 0.52f
+                    } else {
+                        0.92f
+                    },
+                )
                 .heightIn(max = maxHeight * 0.88f)
                 .fillMaxHeight(0.88f)
                 .shadow(24.dp, cardShape)
