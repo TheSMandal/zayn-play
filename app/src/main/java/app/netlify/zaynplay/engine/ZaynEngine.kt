@@ -2253,9 +2253,41 @@ class ZaynEngine(
                 )
             }
         }
+        // (v2.1.46 duplicate providers) Two plugins of one family
+        // (MovieBoxProvider + MovieBoxProviderIN, both ON) tabbed as
+        // TWO Home providers here while CloudStream shows one: their
+        // MainAPI names differ only by the region suffix
+        // (MovieBox / MovieBoxIN), so the exact-name dedupe above
+        // never merged them, and both tabs loaded the same catalogue
+        // (and both were searched). Collapse one family per repo to
+        // ONE tab — the region (IN) variant wins, then the higher
+        // plugin version — without touching either ON row: turning
+        // the winner OFF in the repo list brings the other back.
+        // Families whose known mainUrl hosts genuinely differ are
+        // different sites and are never merged.
+        val deduped = run {
+            val all = (0 until out.length()).map { out.optJSONObject(it) }
+            val groups = all.groupBy { it.str("repoId", "") + "|" + duplicateProviderStem(it.str("name", "")) }
+            val keep = mutableSetOf<JSONObject>()
+            for ((_, group) in groups) {
+                if (group.size == 1) { keep += group[0]; continue }
+                val hosts = group.mapNotNull { row ->
+                    val u = row.str("mainUrl", "")
+                    if (u.isBlank()) null else try { java.net.URI(u).host?.lowercase() } catch (e: Exception) { null }
+                }.toSet()
+                if (hosts.size > 1) { keep += group; continue }
+                keep += group.sortedWith(
+                    compareByDescending<JSONObject> {
+                        val n = normaliseName(it.str("name", ""))
+                        if (n.endsWith("in") && n.length > duplicateProviderStem(it.str("name", "")).length) 1 else 0
+                    }.thenByDescending { it.optInt("version", 0) },
+                ).first()
+            }
+            all.filter { it in keep }
+        }
         // Same order as fetchProviders: stored providerOrder, then A–Z.
         val order = try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
-        val rows = (0 until out.length()).map { out.optJSONObject(it) }
+        val rows = deduped
         val sorted = rows.sortedWith(
             compareBy<JSONObject> { order.indexOf(it.str("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
                 .thenBy { it.str("name", "").lowercase() },
@@ -2377,6 +2409,7 @@ class ZaynEngine(
             .put("on", true)
             .put("autoOff", row?.autoOff ?: false)
             .put("health", row?.health ?: JSONObject.NULL)
+            .put("version", snapshotRow.optInt("version", 0))
             .put("notLoaded", snapshotRow.optBoolean("notLoaded", true))
             .put("noApi", false)
     }
@@ -5031,6 +5064,7 @@ class ZaynEngine(
         data: String,
         foundLinks: MutableList<ExtractorLink>,
         subtitleCallback: (SubtitleFile) -> Unit,
+        graceMs: Long = 1_500L,
         callback: (ExtractorLink) -> Unit,
     ): EarlyLoadLinksResult {
         // Callback gate: closed before EVERY return path, so a late
@@ -5058,13 +5092,21 @@ class ZaynEngine(
         try {
             var firstPlayableAtMs = 0L
             while (!job.isCompleted) {
-                val hasPlayable = synchronized(foundLinks) {
-                    foundLinks.any { isPlausiblyPlayable(it) }
+                val playableCount = synchronized(foundLinks) {
+                    foundLinks.count { isPlausiblyPlayable(it) }
                 }
-                if (hasPlayable) {
+                if (playableCount > 0) {
                     val now = System.currentTimeMillis()
                     if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
-                    if (now - firstPlayableAtMs >= 3_500L) {
+                    // (v2.1.46 fast play) The fixed 3.5 s grace was
+                    // paid on EVERY play whose provider kept working
+                    // after emitting links — click, wait, wait, play.
+                    // Alternatives that arrive in the first burst are
+                    // enough for ranking: 3+ playable links after
+                    // 600 ms, or 1.5 s at most (manual server list /
+                    // download keep the long grace via graceMs).
+                    val elapsed = now - firstPlayableAtMs
+                    if (elapsed >= graceMs || (playableCount >= 3 && elapsed >= 600L)) {
                         closeGate()
                         job.cancel()
                         // Bounded join: give the extractor a moment to
@@ -5072,7 +5114,7 @@ class ZaynEngine(
                         // but never hang the play on a plugin stuck in
                         // a blocking call — the gate already makes its
                         // late callbacks harmless.
-                        val joined = withTimeoutOrNull(1_500L) { job.join() } != null
+                        val joined = withTimeoutOrNull(700L) { job.join() } != null
                         EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined")
                         return EarlyLoadLinksResult(
                             APIRepository.LoadLinksResult(true, null),
@@ -5093,7 +5135,7 @@ class ZaynEngine(
         }
     }
 
-    private suspend fun resolveLinks(params: JSONObject, repoId: String? = null): Pair<ResolvedLinks?, String?> {
+    private suspend fun resolveLinks(params: JSONObject, repoId: String? = null, graceMs: Long = 1_500L): Pair<ResolvedLinks?, String?> {
         // (v2.1.43) A real link resolution supersedes background
         // warming: two concurrent loadLinks calls against the same
         // provider (mirror probe / extractor stages) competed for the
@@ -5196,7 +5238,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                     val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
@@ -5238,7 +5280,7 @@ class ZaynEngine(
                 withTimeout(timeoutSec * 1000L) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                         val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
@@ -5295,7 +5337,7 @@ class ZaynEngine(
                     try {
                         withTimeout(timeoutSec * 1000L) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs) { l -> retryLinks += l }
                             val retryResult = early.result
                             if (retryResult.ok) {
                                 synchronized(foundLinks) {
@@ -5337,7 +5379,7 @@ class ZaynEngine(
             try {
                 withTimeout(timeoutSec * 1000L) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
@@ -5894,7 +5936,12 @@ class ZaynEngine(
                         link to null
                     } else {
                         val ms = try {
-                            withTimeout(3000) {
+                            // (v2.1.46 fast play) awaitAll waited for
+                            // the SLOWEST of the top 8 (3 s cap) on
+                            // every play before ranking could finish.
+                            // 900 ms is plenty to tell fast from slow;
+                            // slower servers rank as unmeasured.
+                            withTimeout(900) {
                                 val probeHeaders = ZaynHeaderManager.headersFor(link)
                                 val req = Request.Builder().url(link.url)
                                     .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
@@ -6519,7 +6566,7 @@ class ZaynEngine(
     private suspend fun links(params: JSONObject): JSONObject {
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
         // blank keeps the global fallback for old callers.
-        val (resolved, reason) = resolveLinks(params, params.str("repoId", "").takeIf { it.isNotBlank() })
+        val (resolved, reason) = resolveLinks(params, params.str("repoId", "").takeIf { it.isNotBlank() }, graceMs = 3_500L)
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
@@ -6739,8 +6786,35 @@ class ZaynEngine(
             val probeDeadline = System.currentTimeMillis() + 20_000
             var probes = 0
             var firstUnprobedIdx = -1
+            // (v2.1.46 fast play) Probe the top candidates in
+            // PARALLEL (each capped, fail-open): sequential probing
+            // paid every dead/slow server's full manifest fetch
+            // (up to 7 s) before trying the next, so play started
+            // seconds after the click. Highest-ranked playable
+            // still wins; the walk below covers the rest.
+            val probedHead = mutableSetOf<Int>()
+            if (pickedIdx < 0) {
+                val headIdx = playRanked.indices
+                    .filter { playRanked[it].link !is DrmExtractorLink }
+                    .take(4)
+                if (headIdx.isNotEmpty()) {
+                    probedHead += headIdx
+                    probes += headIdx.size
+                    val verdicts = coroutineScope {
+                        headIdx.map { i ->
+                            async {
+                                i to (withTimeoutOrNull(3_000L) {
+                                    probePlayable(playRanked[i].link, params.str("providerName", ""))
+                                } ?: true)
+                            }
+                        }.awaitAll()
+                    }
+                    pickedIdx = verdicts.firstOrNull { it.second }?.first ?: -1
+                }
+            }
             for (i in playRanked.indices) {
                 if (pickedIdx >= 0) break
+                if (i in probedHead) continue // already probed in parallel above
                 val c = playRanked[i]
                 if (c.link is DrmExtractorLink) continue
                 if (probes >= 12 || System.currentTimeMillis() > probeDeadline) {
@@ -7287,7 +7361,7 @@ class ZaynEngine(
         val title = params.str("title", "")
         val url = params.str("url", "")
         if (title.isBlank() || url.isBlank()) return err("invalid_input", "Missing title or link")
-        val (resolved, reason) = resolveLinks(params)
+        val (resolved, reason) = resolveLinks(params, graceMs = 3_500L)
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
@@ -8681,6 +8755,26 @@ class ZaynEngine(
     private fun normaliseName(s: String): String =
         s.lowercase().replace(Regex("[\\s+\\-.]"), "")
 
+    /** (v2.1.46) Family stem for duplicate-provider collapse:
+     * normalised name minus trailing region/plugin suffixes, so
+     * MovieBox, MovieBoxIN and MovieBoxProviderIN share one stem.
+     * Only ever used to merge rows when BOTH variants are ON in
+     * the same repo — a lone provider is never renamed or hidden. */
+    private fun duplicateProviderStem(name: String): String {
+        var stem = normaliseName(name)
+        var changed = true
+        while (changed) {
+            changed = false
+            for (suffix in listOf("provider", "india", "in")) {
+                if (stem.length > suffix.length + 2 && stem.endsWith(suffix)) {
+                    stem = stem.dropLast(suffix.length)
+                    changed = true
+                }
+            }
+        }
+        return stem
+    }
+
     /**
      * (v2.1.25 Fix 6b / Fix 7) Load one ON provider's stored .cs3 when
      * resolveApi cannot see it yet, so a global search (or a Home
@@ -8936,7 +9030,24 @@ class ZaynEngine(
             pairs.firstOrNull { keyOf(it) == e } ?: pairs.firstOrNull { it.second == e }
         }.distinct()
         val rest = (pairs - ordered.toSet()).sortedBy { it.second }
-        return ordered + rest
+        // (v2.1.46 duplicate providers) Same family collapse as
+        // Home tabs: searching both MovieBox and MovieBoxIN ran
+        // the same catalogue twice and doubled every result.
+        // Region (IN) variant wins; ON rows are untouched.
+        val seenStems = mutableSetOf<String>()
+        val winners = mutableSetOf<Pair<String, String>>()
+        for ((rid, name) in ordered + rest) {
+            val stemKey = rid + "|" + duplicateProviderStem(name)
+            if (!seenStems.add(stemKey)) continue
+            val family = (ordered + rest).filter {
+                it.first == rid && duplicateProviderStem(it.second) == duplicateProviderStem(name)
+            }
+            winners += family.firstOrNull {
+                val n = normaliseName(it.second)
+                n.endsWith("in") && n.length > duplicateProviderStem(it.second).length
+            } ?: family.first()
+        }
+        return (ordered + rest).filter { it in winners }
     }
 
     companion object {
