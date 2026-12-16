@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -62,9 +63,13 @@ import java.util.concurrent.TimeUnit
  */
 object PosterLoader {
 
-    private const val MAX_MEM_BYTES = 32L * 1024L * 1024L
+    // (v2.1.42 perf) 64 MB: at 32 MB only ~40 card posters stayed
+    // resident, so scrolling back re-decoded from disk constantly.
+    private const val MAX_MEM_BYTES = 64L * 1024L * 1024L
     private const val MAX_POSTER_BYTES = 5L * 1024L * 1024L
-    private const val MAX_DIMENSION_PX = 1200
+    // (v2.1.42 perf) 1920: the player opening overlay asks for a
+    // 1920px backdrop, but the old 1200 cap silently downscaled it.
+    private const val MAX_DIMENSION_PX = 1920
     /** (v2.1.29 P5) Card decode target: a 112dp card is ~336px @3x;
      * decoding 1200px for it held ~12x the bytes in the LRU. */
     const val CARD_MAX_PX = 512
@@ -193,11 +198,19 @@ object PosterLoader {
     /** (v2.1.38 perf) Warm memory+disk cache for upcoming posters
      * (hero + first rails) before their cards compose, so scrolling
      * paints instantly. Deduped by load(); bounded by caller. */
-    fun prefetch(context: Context, urls: List<String>, maxPx: Int = CARD_MAX_PX) {
+    fun prefetch(
+        context: Context,
+        entries: List<Pair<String, Map<String, String>>>,
+        maxPx: Int = CARD_MAX_PX,
+    ) {
         val appContext = context.applicationContext
-        for (u in urls) {
+        for ((u, headers) in entries) {
             if (peek(u, maxPx) != null) continue
-            fetchScope.async { load(appContext, u, maxPx) }
+            // (v2.1.42 perf) Headers ride along: a headerless
+            // prefetch of a hotlink-protected poster 403'd, wasted
+            // the slot, and (via in-flight dedupe) could poison the
+            // real card load that carried the Referer.
+            fetchScope.async { load(appContext, u, maxPx, headers) }
         }
     }
 
@@ -225,20 +238,25 @@ object PosterLoader {
         ensureTrimHook(context.applicationContext)
         val key = cacheKey(url, maxPx)
         synchronized(memCache) { memCache[key]?.image }?.let { return it }
+        // (v2.1.42 perf) In-flight dedupe must not merge a
+        // headerless fetch with a headered one (hotlink CDNs answer
+        // them differently); the memory key stays URL+size.
+        val flightKey = key + "|" + headers.entries
+            .sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }.hashCode()
         val deferred: Deferred<ImageBitmap?>
         synchronized(inFlight) {
-            val existing = inFlight[key]
+            val existing = inFlight[flightKey]
             if (existing != null) {
                 deferred = existing
             } else {
                 deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx, headers) }
-                inFlight[key] = deferred
+                inFlight[flightKey] = deferred
             }
         }
         return try {
             deferred.await()
         } finally {
-            synchronized(inFlight) { if (inFlight[key] === deferred) inFlight.remove(key) }
+            synchronized(inFlight) { if (inFlight[flightKey] === deferred) inFlight.remove(flightKey) }
         }
     }
 
@@ -246,6 +264,17 @@ object PosterLoader {
     private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>): ImageBitmap? {
         return try {
             withContext(Dispatchers.IO) {
+                // (v2.1.42 perf) data: posters decode locally —
+                // OkHttp cannot fetch them, so they always failed
+                // (plus a pointless retry) before.
+                if (url.startsWith("data:")) {
+                    val comma = url.indexOf(',')
+                    if (comma < 0) return@withContext null
+                    val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
+                    val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
+                    memPut(cacheKey(url, maxPx), image)
+                    return@withContext image
+                }
                 // (v2.1.34) Browser UA + Accept + provider poster
                 // headers (Referer): hotlink-protected poster CDNs
                 // 403'd the bare OkHttp request. http posters retry
@@ -373,7 +402,8 @@ fun PosterImage(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var bitmap by remember(url, targetMaxPx) { mutableStateOf(PosterLoader.peek(url, targetMaxPx)) }
-    // D10: one retry after ~3 s (transient network/CDN hiccup).
+    // D10: one retry after ~0.7 s (transient network/CDN hiccup;
+    // the old 3 s wait left a grey card long after the CDN healed).
     var retryTick by remember(url) { mutableStateOf(0) }
     LaunchedEffect(url, retryTick) {
         // (v2.1.28 Fix 3) No bitmap=null reset: a cached poster stays
@@ -382,7 +412,7 @@ fun PosterImage(
         if (url.isNotBlank()) {
             val loaded = PosterLoader.load(context, url, targetMaxPx, headers)
             if (loaded == null && retryTick == 0) {
-                delay(3000)
+                delay(700)
                 retryTick = 1
             } else {
                 bitmap = loaded
@@ -396,7 +426,7 @@ fun PosterImage(
     val current = bitmap
     val imageAlpha by animateFloatAsState(
         targetValue = if (current != null) 1f else 0f,
-        animationSpec = tween(150),
+        animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "posterFade",
     )
     val dark = isSystemInDarkTheme()
