@@ -71,7 +71,7 @@ internal fun PlayerSidePanel(
                 .fillMaxHeight(0.88f)
                 .shadow(24.dp, cardShape)
                 .clip(cardShape)
-                .background(ZaynPlayerTokens.panelBrush(alpha = 0.96f))
+                .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
                 .border(1.dp, ZaynPlayerTokens.borderDefault, cardShape)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
