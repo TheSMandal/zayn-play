@@ -368,7 +368,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                             key = { index, section -> "${section.name}|$index" },
                         ) { _, section ->
                             RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll("section|" + section.name) })
-                            ContentRail(pal, sizes, section.items, state, viewModel, isTv)
+                            ContentRail(pal, sizes, section.items, state, viewModel, isTv, section = section)
                         }
                     } else {
                         // Fixed shells (only when there are no named sections).
@@ -935,8 +935,27 @@ private fun ContentRail(
     state: HomeUiState,
     viewModel: HomeViewModel,
     isTv: Boolean,
+    // (v2.1.34) Category section for rail paging; null = fixed rail.
+    section: HomeSection? = null,
 ) {
+    val railState = rememberLazyListState()
+    if (section != null) {
+        // End sentinel: near the rail end, load the next provider
+        // page for this category (VM guards duplicates/exhaustion).
+        LaunchedEffect(railState, items.size, section.page, section.hasNext) {
+            androidx.compose.runtime.snapshotFlow {
+                railState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            }.collect { lastIndex ->
+                if (lastIndex != null && items.isNotEmpty() &&
+                    lastIndex >= items.size - 4 && section.hasNext && !section.loadingMore
+                ) {
+                    viewModel.loadMoreRail(section)
+                }
+            }
+        }
+    }
     LazyRow(
+        state = railState,
         contentPadding = PaddingValues(start = sizes.sidePad, end = sizes.sidePad, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(sizes.railGap),
     ) {
@@ -985,6 +1004,7 @@ private fun ContentCard(
     ) {
         PosterImage(
             url = item.poster,
+            headers = item.posterHeaders,
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
