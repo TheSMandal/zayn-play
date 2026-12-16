@@ -620,12 +620,26 @@ class EngineStore(context: Context) : HomeSettings {
             // API row could delete a pending plugin OFF row and
             // resurrect an explicit OFF to ON.
             val row = mutate(cur)
+            // (v2.1.44 repo ON auto-OFF fix) A tolerant match must
+            // RE-KEY the row to the exact name being written, never
+            // keep the old key. Plugin name and MainAPI name often
+            // differ only by spacing/case/punctuation ("4KHDHub" vs
+            // "4K HDHUB"): ON-expansion wrote the API name onto the
+            // plugin-name row (same key), then deleted the
+            // plugin-name row — deleting the only ON row, so the
+            // switch flipped itself OFF and no Home tab appeared,
+            // while the same repo worked in CloudStream. Re-keying
+            // makes the API row real and the plugin-row delete a
+            // no-op for it.
+            if (cur.key != key) {
+                ZaynDatabase.get(context).providerDao().delete(cur.key)
+            }
             room.upsertProvider(
-                if (stampUpdatedAt) {
+                (if (stampUpdatedAt) {
                     row.copy(updatedAt = System.currentTimeMillis())
                 } else {
                     row
-                },
+                }).copy(key = key),
             )
         }
     }
@@ -661,21 +675,43 @@ class EngineStore(context: Context) : HomeSettings {
 
     /** (v0.2.11) C-10: ON providers as (repoId, name) pairs. Keys are
         "<repoId>|<name>"; a name alone cannot tell two repos apart. */
+    /** (v2.1.44 profile isolation) Repos hidden in the ACTIVE
+     * profile (added in another profile, or deleted here). Their
+     * providers must never count as ON for this profile — search
+     * fan-out, tabs and counts all read through here, and none
+     * of them filtered hiddenRepos, so another profile's repo
+     * was searched from this profile. */
+    fun hiddenRepoIds(): Set<String> =
+        getSettingStringList("hiddenRepos", emptyList()).toSet()
+
     fun providerOnPairs(): List<Pair<String, String>> {
+        val hidden = hiddenRepoIds()
         return room.providerRows()
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
+            .filter { it.first !in hidden }
     }
 
     /** Names of all providers currently ON, across all repos. */
     fun providerOnNames(): Set<String> {
+        val hidden = hiddenRepoIds()
         return room.providerRows()
             .filter { it.on }
+            .filter {
+                !it.key.contains("|") ||
+                    it.key.substringBefore("|") !in hidden
+            }
             .map { it.key.substringAfter("|", it.key) }
             .toSet()
     }
 
-    fun providerOnCount(): Int = room.providerRows().count { it.on }
+    fun providerOnCount(): Int {
+        val hidden = hiddenRepoIds()
+        return room.providerRows().count {
+            it.on && (!it.key.contains("|") ||
+                it.key.substringBefore("|") !in hidden)
+        }
+    }
 
     /** (v2.1.29 account provider state) Decision timestamps for the
      * backup/cloud snapshot: key -> updatedAt (the moment of the
@@ -785,13 +821,22 @@ class EngineStore(context: Context) : HomeSettings {
      * Rows are kept (not deleted): the other profiles' bundles hold
      * their own ON state and restore it on switch. Returns changed
      * keys so the caller can unload the plugins. */
-    fun turnOffRepoProviders(repoId: String): List<String> {
+    fun turnOffRepoProviders(
+        repoId: String,
+        // (v2.1.44) Profile-bundle repair is not a user toggle:
+        // it must not stamp a fresh decision time that could
+        // outrank the owning profile's real ON decision.
+        stampDecision: Boolean = true,
+    ): List<String> {
         val changed = mutableListOf<String>()
         val now = System.currentTimeMillis()
         synchronized(mapLock) {
             for (row in room.providerRows()) {
                 if (!row.on || !row.key.startsWith("$repoId|")) continue
-                room.upsertProvider(row.copy(on = false, updatedAt = now))
+                room.upsertProvider(
+                    if (stampDecision) row.copy(on = false, updatedAt = now)
+                    else row.copy(on = false),
+                )
                 changed += row.key
             }
         }
@@ -837,10 +882,17 @@ class EngineStore(context: Context) : HomeSettings {
         (ProviderDao.delete); this only exposes it through the store. */
     fun deleteProviderRow(repoId: String, providerName: String) {
         synchronized(mapLock) {
-            // (v2.1.23 Fix 20) Resolve tolerantly, so deleting the
-            // manifest name also clears a stale differently-cased row.
-            val row = providerRow(repoId, providerName) ?: return
-            ZaynDatabase.get(context).providerDao().delete(row.key)
+            // (v2.1.44 repo ON auto-OFF fix) EXACT key only. The
+            // tolerant resolve deleted a differently-spelled row
+            // that was not this name's row at all: after ON
+            // expansion re-keyed the plugin row to its MainAPI
+            // name ("4KHDHub" -> "4K HDHUB", same normalised
+            // form), deleting the plugin-name row tolerantly
+            // found and deleted the API's ON row. A stale
+            // differently-cased plugin row is re-keyed by the
+            // next write for that provider (upsertProviderField),
+            // so exact delete loses nothing.
+            ZaynDatabase.get(context).providerDao().delete("$repoId|$providerName")
         }
     }
 
