@@ -28,7 +28,7 @@
 
 ## What's new in v2.1.41
 
-- **New logo everywhere** — the new TV Orbit Clean logo (glossy tile, TV frame with antenna, ZAYN PLAY and orbit swoosh) is now the app icon and appears on Home, login, sign-up, Who's watching, splash, the update screen, Settings → About, the OTP email and this README, in high resolution. On Home and the splash (and login/About) Dark mode shows the white logo and Light mode the black logo, shown whole with no round crop cutting its sides. The old round logo is removed.
+- **New logo everywhere** — the new TV Orbit Clean logo (glossy tile, TV frame with antenna, ZAYN PLAY and orbit swoosh) is now the app icon and appears on Home, login, sign-up, Who's watching, splash, the update screen and popup, the OTP email and this README, in high resolution. On Home and the splash (and login/update) Dark mode shows the white logo and Light mode the black logo, shown whole with no round crop cutting its sides. Settings → About shows no logo. The old round logo is removed.
 
 ## What's new in v2.1.40
 
