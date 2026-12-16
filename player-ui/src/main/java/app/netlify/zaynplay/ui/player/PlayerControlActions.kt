@@ -185,7 +185,11 @@ internal fun PlayerControlActions(
             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerTimelineContentInset),
         ) {
             val timeReserve = 124.dp
-            val buttonGap = 8.dp
+            // (v2.1.38 owner) Comfortable gaps between the bottom
+            // buttons — 8dp felt cramped; 16dp reads professional.
+            // Adaptive buttonSize below still shrinks on narrow
+            // widths so the centred row never reaches the time.
+            val buttonGap = 16.dp
             val availableForRow = (maxWidth - timeReserve * 2).coerceAtLeast(0.dp)
             val buttonSize = if (actions.isEmpty()) {
                 48.dp
