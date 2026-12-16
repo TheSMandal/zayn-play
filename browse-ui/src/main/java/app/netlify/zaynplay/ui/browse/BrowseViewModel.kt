@@ -61,6 +61,16 @@ data class SearchUiState(
     val noResult: Boolean = false,
     /** First 4 provider names — Popular Searches is NOT history (audit §3.2). */
     val popular: List<String> = emptyList(),
+    /** (v2.1.37) Search-tab Filter — GLOBAL scope only (all ON
+     * providers, exhaustive). Provider scope never uses it: Home
+     * top search / provider search stay selected-provider only. */
+    val filter: HomeFilter = HomeFilter(),
+    val showFilter: Boolean = false,
+    /** True while the all-provider catalogue scan is still running
+     * (results stream in; not exhausted until every provider done). */
+    val filterScanning: Boolean = false,
+    val filterDoneProviders: Int = 0,
+    val filterTotalProviders: Int = 0,
 )
 
 data class ListUiState(
@@ -157,6 +167,8 @@ class BrowseViewModel(
     private var feedJob: Job? = null
     private var searchJob: Job? = null
     private var psearchJob: Job? = null
+    // (v2.1.37) Search-tab all-provider filter scan job + token.
+    private var searchFilterJob: Job? = null
     // (v2.1.24 P2-20) The 300 ms debounce wait lives in its own job: the
     // old code stored it in searchJob/psearchJob, and runSearch then
     // cancelled that same job from inside itself — it worked only because
@@ -180,6 +192,7 @@ class BrowseViewModel(
     // share a token and let the stale query's results paint.
     private val searchToken = AtomicLong(0)
     private val psearchToken = AtomicLong(0)
+    private val searchFilterToken = AtomicLong(0)
     private val listToken = AtomicLong(0)
 
     /** MainActivity sets this (native healed-titles store); null = healing unavailable. */
@@ -1151,7 +1164,12 @@ class BrowseViewModel(
         }
         val job = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
-            runSearch(query, providerScope)
+            // (v2.1.37) Global scope + active filter: exhaustive
+            // all-provider scan (text + facets combine). Provider
+            // scope is untouched (selected provider only).
+            val f = _uiState.value.search.filter
+            if (!providerScope && f.isActive) runGlobalFilterSearch(query, f)
+            else runSearch(query, providerScope)
         }
         // (v2.1.24 P2-20) Debounce job in its own field (see declaration).
         // The previous real search is cancelled here too — the old code
@@ -1164,6 +1182,7 @@ class BrowseViewModel(
             searchDebounceJob?.cancel()
             searchDebounceJob = job
             searchJob?.cancel()
+            searchFilterJob?.cancel()
         }
     }
 
@@ -1203,7 +1222,11 @@ class BrowseViewModel(
         val pNoProvider = selectedProvider() == null
         _uiState.update {
             it.copy(
-                search = it.search.copy(results = mergeSearchResults(globalLocal, it.search.results, globalQ, false)),
+                // (v2.1.37) Active Search filter owns the global
+                // grid (streaming scan) — local merge must not
+                // overwrite/reorder its results.
+                search = if (it.search.filter.isActive) it.search
+                else it.search.copy(results = mergeSearchResults(globalLocal, it.search.results, globalQ, false)),
                 psearch = it.psearch.copy(
                     results = if (pNoProvider) emptyList()
                     else mergeSearchResults(pLocal, it.psearch.results, psearchQ, true),
@@ -1420,6 +1443,191 @@ class BrowseViewModel(
     fun openPopularSearch(name: String) {
         onSearchQueryChanged(name, providerScope = false)
         navigateTo(BrowseDestination.Search)
+    }
+
+    // ---- (v2.1.37) Search-tab Filter: ALL ON providers ----
+    // Same panel/options as Home Filter, but the scan is exhaustive
+    // across EVERY ON provider's entire catalogue (not 5-7 hits):
+    // each provider is walked section by section + its search,
+    // paging until truly exhausted, results streaming in as they
+    // are found. Home Filter stays selected-provider only; provider
+    // search is untouched. Dedupe keeps per-provider entries (the
+    // same title from two providers is two real results, each card
+    // shows its provider). Priority: latest first, then match
+    // quality (proven genre/year/text over unknown).
+
+    fun setSearchFilterVisible(visible: Boolean) {
+        _uiState.update { it.copy(search = it.search.copy(showFilter = visible)) }
+    }
+
+    fun applySearchFilter(filter: HomeFilter) {
+        _uiState.update {
+            it.copy(search = it.search.copy(filter = filter, showFilter = false))
+        }
+        val q = _uiState.value.search.query
+        searchJob?.cancel()
+        searchFilterJob?.cancel()
+        if (filter.isActive) runGlobalFilterSearch(q, filter)
+        else runSearch(q, providerScope = false)
+    }
+
+    fun clearSearchFilterFacet(facet: String) {
+        applySearchFilter(_uiState.value.search.filter.without(facet))
+    }
+
+    fun clearSearchFilter() = applySearchFilter(HomeFilter())
+
+    private fun sortGlobalFiltered(
+        filter: HomeFilter,
+        items: List<HomeItem>,
+        scores: Map<String, Int>,
+    ): List<HomeItem> = when (filter.sort) {
+        "Rating" -> items.sortedWith(
+            compareByDescending<HomeItem> { it.rating ?: -1.0 }
+                .thenByDescending { scores[it.id] ?: 0 },
+        )
+        "A-Z" -> items.sortedWith(
+            compareBy<HomeItem> { it.title.lowercase() }
+                .thenByDescending { scores[it.id] ?: 0 },
+        )
+        // Latest first (real year; unknown year last, never faked),
+        // then content/year match quality, then rating.
+        else -> items.sortedWith(
+            compareByDescending<HomeItem> {
+                it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
+            }.thenByDescending { scores[it.id] ?: 0 }
+                .thenByDescending { it.rating ?: -1.0 },
+        )
+    }
+
+    private fun runGlobalFilterSearch(query: String, filter: HomeFilter) {
+        searchFilterJob = viewModelScope.launch(Dispatchers.IO) {
+            runGlobalFilterSearchInner(query, filter)
+        }
+    }
+
+    private suspend fun runGlobalFilterSearchInner(query: String, filter: HomeFilter) {
+        val tok = searchFilterToken.incrementAndGet()
+        val providers = _uiState.value.providers
+        if (providers.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    search = it.search.copy(
+                        results = emptyList(), loading = false,
+                        filterScanning = false, noResult = false,
+                        status = BrowseStrings.noProviderSelected(isBengali()),
+                    ),
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                search = it.search.copy(
+                    results = emptyList(), loading = true, status = null,
+                    noResult = false, filterScanning = true,
+                    filterDoneProviders = 0,
+                    filterTotalProviders = providers.size,
+                ),
+            )
+        }
+        val key = "global|" + query.trim().lowercase() + "|" + filter.encode()
+        val seenKeys = Collections.synchronizedSet(mutableSetOf<String>())
+        val usedIds = Collections.synchronizedSet(mutableSetOf<String>())
+        val scores = ConcurrentHashMap<String, Int>()
+        val all = Collections.synchronizedList(mutableListOf<HomeItem>())
+        val publishMutex = Mutex()
+        var doneProviders = 0
+
+        suspend fun publish(finished: Boolean) {
+            if (tok != searchFilterToken.get()) return
+            val snapshot = synchronized(all) { all.toList() }
+            val sorted = sortGlobalFiltered(filter, snapshot, scores)
+            val done = synchronized(seenKeys) { doneProviders }
+            _uiState.update {
+                if (tok != searchFilterToken.get()) it else it.copy(
+                    search = it.search.copy(
+                        results = sorted,
+                        loading = !finished,
+                        filterScanning = !finished,
+                        filterDoneProviders = done,
+                        filterTotalProviders = providers.size,
+                        noResult = finished && sorted.isEmpty(),
+                        status = if (finished) {
+                            if (sorted.isEmpty()) BrowseStrings.filterNone(isBengali())
+                            else BrowseStrings.filterDone(sorted.size, isBengali())
+                        } else {
+                            BrowseStrings.scanningProviders(done, providers.size, isBengali())
+                        },
+                    ),
+                )
+            }
+        }
+
+        try {
+            coroutineScope {
+                // Bounded fan-out: 3 providers scan at once; inside a
+                // provider its sequential delay is respected by
+                // fetchFilterSourcePage, exactly like Home Filter.
+                val sem = Semaphore(3)
+                val jobs = providers.map { provider ->
+                    async {
+                        sem.withPermit {
+                            val scan = FilterScan(key + "|" + provider.key)
+                            var guard = 0
+                            while (!scan.done && guard++ < 10000) {
+                                if (tok != searchFilterToken.get()) break
+                                if (synchronized(all) { all.size } >= MAX_LIST_ITEMS) break
+                                val batch = try {
+                                    pullFilterMatches(
+                                        filter, provider, scan,
+                                        query = query, target = 30, maxSourcePages = 12,
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    // One provider failing never kills
+                                    // the all-provider scan.
+                                    break
+                                }
+                                if (batch.isEmpty()) {
+                                    if (scan.done) break else continue
+                                }
+                                val fresh = mutableListOf<HomeItem>()
+                                for ((item, score) in batch) {
+                                    // Per-provider entries kept: dedupe
+                                    // is provider+id, not title.
+                                    val dk = item.providerName + "|" +
+                                        item.id.ifBlank { item.url }
+                                    if (!seenKeys.add(dk)) continue
+                                    // Grid keys are item.id: make a
+                                    // cross-provider id collision unique
+                                    // without losing the entry.
+                                    val unique = if (usedIds.add(item.id)) item
+                                        else item.copy(id = dk).also { usedIds.add(it.id) }
+                                    scores[unique.id] = score
+                                    fresh.add(unique)
+                                }
+                                if (fresh.isNotEmpty()) {
+                                    synchronized(all) { all.addAll(fresh) }
+                                    registerItems(fresh)
+                                    scheduleTitleEnrichment(fresh)
+                                    publishMutex.withLock { publish(finished = false) }
+                                }
+                            }
+                            synchronized(seenKeys) { doneProviders++ }
+                            publishMutex.withLock { publish(finished = false) }
+                        }
+                    }
+                }
+                jobs.forEach { it.await() }
+            }
+            if (tok == searchFilterToken.get()) publish(finished = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (tok == searchFilterToken.get()) publish(finished = true)
+        }
     }
 
     // ---- recent searches (v2.1.29; `searchHistory` setting) ----
@@ -2211,91 +2419,64 @@ class BrowseViewModel(
                 ?.let { HomeProvider(it, "", it, "", "", "", false) }
             ?: selectedProvider()
 
-    /** (v2.1.34) One topic page from the details provider only.
-     * Genre first tries the provider's own category section (a
-     * mainPage section named for the genre = true category listing
-     * with paging); otherwise, and for cast/year/title, it is a
-     * provider-scoped search by that name. Real results only. */
+    /** (v2.1.34, exhaustive v2.1.37) One topic page from the
+     * details provider only. PROVEN old causes of "only some":
+     * genre stopped at the FIRST category section whose name
+     * matched (break) and never scanned the rest of the catalogue;
+     * with no matching section, and for cast/year/title always, it
+     * was provider-search hits only; paging followed that single
+     * source's hasNext and the 200-page cap. Now every topic runs
+     * the exhaustive filter scan over the provider's ENTIRE
+     * catalogue (all sections, genre-matching first, + provider
+     * search as an extra source, paging until truly exhausted,
+     * include-unknown for genre/year). Cast/title include only
+     * proven matches (details cast/synonyms enrichment, or engine
+     * search hits) — unknown cast never floods the list. */
     private suspend fun fetchTopicPage(
         dest: BrowseDestination.List,
         provider: HomeProvider,
         page: Int,
         knownSectionIndex: Int,
     ): Triple<List<HomeItem>, Boolean, Int> {
-        if (dest.kind == "genre" && page == 1 && knownSectionIndex < 0) {
-            try {
-                val params = JSONObject().put("providerName", provider.name)
-                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-                val sectionsData = callData("homeFeedSections", params)
-                val arr = sectionsData.optJSONArray("sections")
-                val genre = dest.sectionName.trim()
-                var matchIndex = -1
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val sec = arr.optJSONObject(i) ?: continue
-                        val name = sec.str("name", "").trim()
-                        if (name.equals(genre, ignoreCase = true) ||
-                            name.contains(genre, ignoreCase = true)
-                        ) {
-                            matchIndex = sec.optInt("index", i)
-                            break
-                        }
-                    }
-                }
-                if (matchIndex >= 0) {
-                    val data = callData(
-                        "homeFeedSection",
-                        JSONObject().put("providerName", provider.name)
-                            .put("repoId", provider.repoId)
-                            .put("page", 1).put("sectionIndex", matchIndex),
-                    )
-                    val items = parseFeedSections(data, provider)
-                        .flatMap { it.items }.distinctBy { it.id }
-                    if (items.isNotEmpty()) {
-                        return Triple(items, data.optBoolean("hasNext", false), matchIndex)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // No usable category section: fall through to search.
-            }
+        val q = dest.sectionName.trim()
+        val filter = when (dest.kind) {
+            "genre" -> HomeFilter(genre = q)
+            "year" -> HomeFilter(year = q)
+            else -> HomeFilter()
         }
-        if (dest.kind == "genre" && knownSectionIndex >= 0) {
-            val data = callData(
-                "homeFeedSection",
-                JSONObject().put("providerName", provider.name)
-                    .put("repoId", provider.repoId)
-                    .put("page", page).put("sectionIndex", knownSectionIndex),
-            )
-            val items = parseFeedSections(data, provider)
-                .flatMap { it.items }.distinctBy { it.id }
-            return Triple(items, data.optBoolean("hasNext", false), knownSectionIndex)
+        // Search source terms: genre/year via filter facets;
+        // cast/title search the name itself (text-proven hits).
+        val query = if (dest.kind == "cast" || dest.kind == "title") q else ""
+        val key = "topic|" + dest.providerKey + "|" + dest.kind + "|" + q
+        val scan = if (page <= 1) {
+            FilterScan(key).also { filterScans[key] = it }
+        } else {
+            filterScans.getOrPut(key) { FilterScan(key) }
         }
-        val params = JSONObject().put("query", dest.sectionName).put("page", page)
-            .put("providerName", provider.name)
-        if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-        val data = callData("search", params)
-        val items = mutableListOf<HomeItem>()
-        val arr = data.optJSONArray("results")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val prov = selectedProviderFor(o, provider) ?: provider
-                parseItem(o, prov)?.let { items.add(it) }
-            }
+        val collected = pullFilterMatches(
+            filter, provider, scan, query = query,
+            topicKind = dest.kind, topicQuery = q,
+        ).map { it.first }
+        val sorted = collected.distinctBy { it.id }.sortedByDescending {
+            it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
         }
-        return Triple(items.distinctBy { it.id }, data.optBoolean("hasNext", false), -1)
+        return Triple(sorted, !scan.done, -1)
     }
 
     // ---- (v2.1.35) Home Filter results ----
-    // Scoped to ONE provider (the selected one), like Home top
-    // search. Source order: genre category section when the
-    // provider has one; else provider search with the combined
-    // terms (genre + language + type/quality words); else the
-    // provider feed. Type / year / rating / quality then match
-    // client-side on real item metadata — an item missing the
-    // metadata does not pass that facet (never invented).
+    // (v2.1.37 owner fix) EXHAUSTIVE within the selected provider:
+    // the old source was ONE genre section (first name match) or
+    // provider-search hits only, and year/rating/quality dropped
+    // every item missing that metadata — so most matching content
+    // never appeared. Now the scan walks the provider's ENTIRE
+    // catalogue: every category section (genre-matching sections
+    // first), then provider search as an extra source, paging each
+    // source until it is truly exhausted. A facet only excludes an
+    // item when the provider's real metadata DISPROVES it: missing
+    // year/rating/genre is first enriched from `details` (bounded,
+    // cached); still-unknown stays included (never invented, never
+    // silently dropped). Type stays strict for Video/Anime/Live/18+
+    // (identity facets; unknown raw type is not evidence).
 
     private fun filterTypeMatches(filter: HomeFilter, item: HomeItem): Boolean {
         if (filter.type.isBlank()) return true
@@ -2313,31 +2494,62 @@ class BrowseViewModel(
         }
     }
 
-    private fun filterMatches(filter: HomeFilter, item: HomeItem): Boolean {
-        if (!filterTypeMatches(filter, item)) return false
+    /** Known-metadata verdict: false only on a proven mismatch.
+     * [genreProven] = item came from a genre-matching section. */
+    private fun filterKnownMismatch(
+        filter: HomeFilter,
+        item: HomeItem,
+        genreProven: Boolean,
+        enriched: FilterMeta?,
+    ): Boolean {
+        if (!filterTypeMatches(filter, item)) return true
+        if (filter.genre.isNotBlank() && !genreProven) {
+            val tags = enriched?.tags
+            if (!tags.isNullOrEmpty() &&
+                tags.none { it.contains(filter.genre, true) || filter.genre.contains(it, true) }
+            ) return true
+        }
         if (filter.year.isNotBlank()) {
-            val y = item.year.filter { it.isDigit() }.take(4).toIntOrNull() ?: return false
-            if (filter.year == "Older") {
-                if (y > 2021) return false
-            } else if (y != filter.year.toIntOrNull()) return false
+            val y = (enriched?.year ?: item.year).filter { it.isDigit() }
+                .take(4).toIntOrNull()
+            if (y != null) {
+                if (filter.year == "Older") {
+                    if (y > 2021) return true
+                } else if (y != filter.year.toIntOrNull()) return true
+            }
         }
         if (filter.ratingMin.isNotBlank()) {
-            val min = filter.ratingMin.toDoubleOrNull() ?: return false
-            val r = item.rating ?: return false
-            if (r < min) return false
+            val min = filter.ratingMin.toDoubleOrNull()
+            val r = enriched?.rating ?: item.rating
+            if (min != null && r != null && r < min) return true
         }
-        if (filter.quality.isNotBlank()) {
-            val q = item.quality
+        if (filter.quality.isNotBlank() && item.quality.isNotBlank()) {
             val ok = when (filter.quality) {
-                "4K" -> q in setOf("FourK", "UHD")
-                "1080p" -> q in setOf("HD", "HQ", "BlueRay", "WebRip", "HDR", "SDR")
-                "720p" -> q in setOf("SD", "DVD", "HD", "HQ", "WebRip")
+                "4K" -> item.quality in setOf("FourK", "UHD")
+                "1080p" -> item.quality in setOf("HD", "HQ", "BlueRay", "WebRip", "HDR", "SDR")
+                "720p" -> item.quality in setOf("SD", "DVD", "HD", "HQ", "WebRip")
                 else -> true
             }
-            if (!ok) return false
+            if (!ok) return true
         }
-        return true
+        return false
     }
+
+    /** True when a facet needs details enrichment to be proven. */
+    private fun filterNeedsMeta(filter: HomeFilter, item: HomeItem, genreProven: Boolean): Boolean {
+        if (item.url.isBlank()) return false
+        if (filter.genre.isNotBlank() && !genreProven) return true
+        if (filter.year.isNotBlank() &&
+            item.year.filter { it.isDigit() }.take(4).toIntOrNull() == null
+        ) return true
+        if (filter.ratingMin.isNotBlank() && item.rating == null) return true
+        return false
+    }
+
+    private data class FilterMeta(
+        val year: String, val rating: Double?, val tags: List<String>,
+        val cast: List<String> = emptyList(), val synonyms: List<String> = emptyList(),
+    )
 
     private fun sortFiltered(filter: HomeFilter, items: List<HomeItem>): List<HomeItem> =
         when (filter.sort) {
@@ -2348,66 +2560,83 @@ class BrowseViewModel(
             }
         }
 
-    /** One raw source page for the filter (unfiltered items). */
-    private suspend fun fetchFilterSourcePage(
+    /** One catalogue source: a section (index>=0), the whole feed
+     * (index=-2) or provider search (index=-3). */
+    private class FilterSource(
+        val index: Int,
+        val genreProven: Boolean,
+        /** Search source with a text query: engine already matched
+         * the title, so the client text check is skipped. */
+        val textProven: Boolean = false,
+    ) {
+        var page = 1
+        var done = false
+        var emptyStreak = 0
+    }
+
+    private class FilterScan(val key: String) {
+        var sources: List<FilterSource>? = null
+        var sequential = false
+        var delayMs = 0L
+        var scans = 0
+        val seen = mutableSetOf<String>()
+        val meta = ConcurrentHashMap<String, FilterMeta>()
+        var searchTerms = ""
+        val done: Boolean get() = sources?.all { it.done } == true
+    }
+
+    private val filterScans = ConcurrentHashMap<String, FilterScan>()
+
+    private suspend fun buildFilterSources(
         filter: HomeFilter,
         provider: HomeProvider,
-        page: Int,
-        knownSectionIndex: Int,
-    ): Triple<List<HomeItem>, Boolean, Int> {
-        // Genre category section (true category listing + paging).
-        if (filter.genre.isNotBlank() && page == 1 && knownSectionIndex < 0) {
-            try {
-                val params = JSONObject().put("providerName", provider.name)
-                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-                val sectionsData = callData("homeFeedSections", params)
-                val arr = sectionsData.optJSONArray("sections")
-                var matchIndex = -1
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val sec = arr.optJSONObject(i) ?: continue
-                        val name = sec.str("name", "").trim()
-                        if (name.equals(filter.genre, ignoreCase = true) ||
-                            name.contains(filter.genre, ignoreCase = true)
-                        ) {
-                            matchIndex = sec.optInt("index", i)
-                            break
-                        }
-                    }
+        scan: FilterScan,
+        query: String = "",
+    ): List<FilterSource> {
+        val sources = mutableListOf<FilterSource>()
+        try {
+            val params = JSONObject().put("providerName", provider.name)
+            if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+            val data = callData("homeFeedSections", params)
+            scan.sequential = data.optBoolean("sequential", false)
+            scan.delayMs = data.optLong("sequentialDelayMs", 0L)
+            val arr = data.optJSONArray("sections")
+            val matching = mutableListOf<FilterSource>()
+            val rest = mutableListOf<FilterSource>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val sec = arr.optJSONObject(i) ?: continue
+                    val name = sec.str("name", "").trim()
+                    val idx = sec.optInt("index", i)
+                    val isGenre = filter.genre.isNotBlank() && name.isNotBlank() &&
+                        (name.equals(filter.genre, true) || name.contains(filter.genre, true))
+                    // A section NAMED for the selected year/language/
+                    // type is also proven-order first (still scanned
+                    // fully either way — order only).
+                    val namedFacet = listOf(filter.year, filter.language, filter.type)
+                        .any { it.isNotBlank() && name.contains(it, true) }
+                    if (isGenre) matching.add(FilterSource(idx, true))
+                    else if (namedFacet) matching.add(FilterSource(idx, false))
+                    else rest.add(FilterSource(idx, false))
                 }
-                if (matchIndex >= 0) {
-                    val data = callData(
-                        "homeFeedSection",
-                        JSONObject().put("providerName", provider.name)
-                            .put("repoId", provider.repoId)
-                            .put("page", 1).put("sectionIndex", matchIndex),
-                    )
-                    val items = parseFeedSections(data, provider)
-                        .flatMap { it.items }.distinctBy { it.id }
-                    if (items.isNotEmpty()) {
-                        return Triple(items, data.optBoolean("hasNext", false), matchIndex)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // No usable category section: fall through to search.
             }
+            sources.addAll(matching)
+            sources.addAll(rest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // No section list: whole-feed source below covers it.
         }
-        if (knownSectionIndex >= 0) {
-            val data = callData(
-                "homeFeedSection",
-                JSONObject().put("providerName", provider.name)
-                    .put("repoId", provider.repoId)
-                    .put("page", page).put("sectionIndex", knownSectionIndex),
-            )
-            val items = parseFeedSections(data, provider)
-                .flatMap { it.items }.distinctBy { it.id }
-            return Triple(items, data.optBoolean("hasNext", false), knownSectionIndex)
-        }
-        val terms = buildList {
+        if (sources.isEmpty()) sources.add(FilterSource(-2, false))
+        // Provider search as an EXTRA source (never the only one):
+        // it reaches titles the sections may not list.
+        // With a text query the search source searches the TEXT
+        // only (facets are matched client-side over the whole
+        // catalogue); facet terms would narrow engine hits wrongly.
+        val terms = if (query.isNotBlank()) listOf(query.trim()) else buildList {
             if (filter.genre.isNotBlank()) add(filter.genre)
             if (filter.language.isNotBlank()) add(filter.language)
+            if (filter.year.isNotBlank() && filter.year != "Older") add(filter.year)
             when (filter.type) {
                 "Anime" -> add("anime")
                 "Live TV" -> add("live")
@@ -2416,35 +2645,278 @@ class BrowseViewModel(
             }
             if (filter.quality.isNotBlank()) add(filter.quality)
         }
-        if (terms.isEmpty()) {
-            // No searchable facet: page the provider feed itself.
-            val params = JSONObject().put("providerName", provider.name).put("page", page)
-            if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-            val data = callData("homeFeed", params)
-            val items = parseFeedSections(data, provider)
-                .flatMap { it.items }.distinctBy { it.id }
-            return Triple(items, data.optBoolean("hasNext", false), -1)
+        if (terms.isNotEmpty()) {
+            sources.add(FilterSource(-3, false, textProven = query.isNotBlank()))
         }
-        val params = JSONObject().put("query", terms.joinToString(" ")).put("page", page)
-            .put("providerName", provider.name)
-        if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-        val data = callData("search", params)
-        val items = mutableListOf<HomeItem>()
-        val arr = data.optJSONArray("results")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val prov = selectedProviderFor(o, provider) ?: provider
-                parseItem(o, prov)?.let { items.add(it) }
-            }
-        }
-        return Triple(items.distinctBy { it.id }, data.optBoolean("hasNext", false), -1)
+        scan.searchTerms = terms.joinToString(" ")
+        return sources
     }
 
-    /** Filtered page: scans up to 5 source pages so a strict facet
-     * (year/rating/quality) does not return an empty first screen
-     * while more source pages exist. Returns items, hasNext,
-     * sectionIndex, last source page consumed. */
+    /** One raw page from one source. Returns items + hasNext. */
+    private suspend fun fetchFilterSourcePage(
+        scan: FilterScan,
+        source: FilterSource,
+        provider: HomeProvider,
+    ): Pair<List<HomeItem>, Boolean> {
+        if (scan.sequential && scan.delayMs > 0 && scan.scans > 0) delay(scan.delayMs)
+        return when {
+            source.index >= 0 -> {
+                val data = callData(
+                    "homeFeedSection",
+                    JSONObject().put("providerName", provider.name)
+                        .put("repoId", provider.repoId)
+                        .put("page", source.page).put("sectionIndex", source.index),
+                )
+                val items = parseFeedSections(data, provider)
+                    .flatMap { it.items }.distinctBy { it.id }
+                items to data.optBoolean("hasNext", false)
+            }
+            source.index == -2 -> {
+                val params = JSONObject().put("providerName", provider.name)
+                    .put("page", source.page)
+                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+                val data = callData("homeFeed", params)
+                val items = parseFeedSections(data, provider)
+                    .flatMap { it.items }.distinctBy { it.id }
+                items to data.optBoolean("hasNext", false)
+            }
+            else -> {
+                val params = JSONObject().put("query", scan.searchTerms)
+                    .put("page", source.page).put("providerName", provider.name)
+                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+                val data = callData("search", params)
+                val items = mutableListOf<HomeItem>()
+                val arr = data.optJSONArray("results")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val prov = selectedProviderFor(o, provider) ?: provider
+                        parseItem(o, prov)?.let { items.add(it) }
+                    }
+                }
+                items.distinctBy { it.id } to data.optBoolean("hasNext", false)
+            }
+        }
+    }
+
+    /** Bounded details enrichment (year/rating/tags), cached per scan. */
+    private suspend fun enrichFilterMeta(scan: FilterScan, items: List<HomeItem>) {
+        val todo = items.filter { it.url.isNotBlank() && !scan.meta.containsKey(it.id) }
+        if (todo.isEmpty()) return
+        coroutineScope {
+            val sem = Semaphore(4)
+            val jobs = todo.map { item ->
+                async {
+                    sem.withPermit {
+                        try {
+                            val d = callData(
+                                "details",
+                                JSONObject().put("url", item.url)
+                                    .put("providerName", item.providerName),
+                            )
+                            val tags = mutableListOf<String>()
+                            val tagArr = d.optJSONArray("tags")
+                            if (tagArr != null) {
+                                for (i in 0 until tagArr.length()) {
+                                    val g = cleanNull(tagArr.str(i, "")).trim()
+                                    if (g.isNotBlank()) tags.add(g)
+                                }
+                            }
+                            val castNames = mutableListOf<String>()
+                            val castArr = d.optJSONArray("cast")
+                            if (castArr != null) {
+                                for (i in 0 until castArr.length()) {
+                                    val c = castArr.optJSONObject(i) ?: continue
+                                    val n = cleanNull(c.str("name", "")).trim()
+                                    if (n.isNotBlank()) castNames.add(n)
+                                }
+                            }
+                            val syns = mutableListOf<String>()
+                            val synArr = d.optJSONArray("synonyms")
+                            if (synArr != null) {
+                                for (i in 0 until synArr.length()) {
+                                    val t = cleanNull(synArr.str(i, "")).trim()
+                                    if (t.isNotBlank()) syns.add(t)
+                                }
+                            }
+                            scan.meta[item.id] = FilterMeta(
+                                year = if (d.isNull("year")) item.year
+                                    else cleanNull(d.str("year", item.year)),
+                                rating = if (d.isNull("rating")) item.rating
+                                    else d.optDouble("rating").takeIf { !it.isNaN() } ?: item.rating,
+                                tags = tags,
+                                cast = castNames,
+                                synonyms = syns,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Unknown stays unknown (included, honest).
+                            scan.meta[item.id] = FilterMeta(item.year, item.rating, emptyList())
+                        }
+                    }
+                }
+            }
+            jobs.forEach { it.await() }
+        }
+    }
+
+    /** Match-quality score (owner priority: latest first, then how
+     * well the content/year truly matches). Proven facet = high,
+     * unknown (included honestly) = low, never invented. */
+    private fun filterMatchScore(
+        filter: HomeFilter,
+        item: HomeItem,
+        genreProven: Boolean,
+        meta: FilterMeta?,
+        query: String,
+        textProven: Boolean,
+    ): Int {
+        var score = 0
+        if (filter.genre.isNotBlank()) {
+            val tags = meta?.tags ?: emptyList()
+            if (genreProven || tags.any {
+                    it.contains(filter.genre, true) || filter.genre.contains(it, true)
+                }
+            ) score += 3
+        }
+        if (filter.year.isNotBlank()) {
+            val y = (meta?.year ?: item.year).filter { it.isDigit() }
+                .take(4).toIntOrNull()
+            if (y != null) score += 3
+        }
+        if (filter.ratingMin.isNotBlank() && (meta?.rating ?: item.rating) != null) score += 1
+        if (filter.quality.isNotBlank() && item.quality.isNotBlank()) score += 1
+        if (filter.type.isNotBlank() && item.rawType.isNotBlank()) score += 1
+        if (query.isNotBlank()) {
+            score += when {
+                item.title.contains(query.trim(), true) -> 3
+                searchMatch(query, item.title) -> 2
+                textProven -> 1
+                else -> 0
+            }
+        }
+        return score
+    }
+
+    /** Pull matches from one provider's exhaustive scan until
+     * [target] matches, the work budget, or the whole catalogue is
+     * exhausted. Returns items with match scores. Shared by the
+     * Home Filter (selected provider) and the Search-tab Filter
+     * (every ON provider). */
+    private suspend fun pullFilterMatches(
+        filter: HomeFilter,
+        provider: HomeProvider,
+        scan: FilterScan,
+        query: String = "",
+        target: Int = 40,
+        maxSourcePages: Int = 16,
+        topicKind: String = "",
+        topicQuery: String = "",
+    ): List<Pair<HomeItem, Int>> {
+        if (scan.sources == null) {
+            scan.sources = buildFilterSources(filter, provider, scan, query)
+        }
+        val sources = scan.sources!!
+        val collected = mutableListOf<Pair<HomeItem, Int>>()
+        var sourcePages = 0
+        var metaBudget = if (topicKind == "cast" || topicKind == "title") {
+            Int.MAX_VALUE
+        } else {
+            80
+        }
+        while (!scan.done && collected.size < target &&
+            (sourcePages < maxSourcePages ||
+                (collected.isEmpty() && sourcePages < maxSourcePages * 3))
+        ) {
+            val source = sources.firstOrNull { !it.done } ?: break
+            val (raw, hasNext) = try {
+                fetchFilterSourcePage(scan, source, provider)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // One failing source must not kill the catalogue scan.
+                source.done = true
+                continue
+            }
+            scan.scans++
+            sourcePages++
+            // Advance / finish this source. An empty page with
+            // hasNext (provider filtering) no longer ends the scan.
+            if (!hasNext) source.done = true else source.page++
+            if (raw.isEmpty()) {
+                source.emptyStreak++
+                if (source.emptyStreak >= 3) source.done = true
+                continue
+            }
+            source.emptyStreak = 0
+            val fresh = raw.filter { item ->
+                val k = item.id.ifBlank { item.url }
+                k.isNotBlank() && scan.seen.add(k)
+            }
+            // Text + facets combine: catalogue items must match the
+            // text (smart match); engine search hits are proven.
+            val textOk = when {
+                // Cast: title text proves nothing — every catalogue
+                // item goes to cast enrichment below; only proven
+                // cast matches (or engine search hits) are included.
+                topicKind == "cast" -> fresh
+                query.isBlank() || source.textProven -> fresh
+                // Alternate title: synonyms enrich below, so keep
+                // title matches now and synonym matches after meta.
+                topicKind == "title" -> fresh
+                else -> fresh.filter { searchMatch(query, it.title) }
+            }
+            // Cheap known-mismatch pass first, then enrich the
+            // survivors that still need proof (bounded per page;
+            // un-enriched unknowns are included, not dropped).
+            val candidates = textOk.filter {
+                !filterKnownMismatch(filter, it, source.genreProven, scan.meta[it.id])
+            }
+            val needMeta = candidates.filter {
+                (topicKind == "cast" || topicKind == "title" ||
+                    filterNeedsMeta(filter, it, source.genreProven)) &&
+                    !scan.meta.containsKey(it.id)
+            }.take(metaBudget)
+            if (needMeta.isNotEmpty()) {
+                metaBudget -= needMeta.size
+                enrichFilterMeta(scan, needMeta)
+            }
+            for (item in candidates) {
+                val meta = scan.meta[item.id]
+                if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
+                if (topicKind == "cast" && !source.textProven) {
+                    val cast = meta?.cast ?: emptyList()
+                    val hit = cast.any {
+                        it.contains(topicQuery, true) || topicQuery.contains(it, true)
+                    }
+                    if (!hit) continue
+                }
+                if (topicKind == "title" && !source.textProven) {
+                    val syns = meta?.synonyms ?: emptyList()
+                    val hit = searchMatch(topicQuery, item.title) ||
+                        syns.any { searchMatch(topicQuery, it) }
+                    if (!hit) continue
+                }
+                // Fill real enriched year/rating onto the card.
+                val filled = if (meta != null && (meta.year.isNotBlank() || meta.rating != null)) {
+                    item.copy(
+                        year = meta.year.ifBlank { item.year },
+                        rating = meta.rating ?: item.rating,
+                    )
+                } else item
+                collected.add(
+                    filled to filterMatchScore(
+                        filter, filled, source.genreProven, meta, query, source.textProven,
+                    ),
+                )
+            }
+        }
+        return collected
+    }
+
+    /** One UI page of the exhaustive Home Filter scan. hasNext
+     * stays true until every source is done. */
     private suspend fun fetchFilterPage(
         dest: BrowseDestination.List,
         provider: HomeProvider,
@@ -2452,24 +2924,18 @@ class BrowseViewModel(
         knownSectionIndex: Int,
     ): FilterPageResult {
         val filter = HomeFilter.decode(dest.sectionName)
-        val collected = mutableListOf<HomeItem>()
-        var page = startPage
-        var sectionIndex = knownSectionIndex
-        var hasNext = true
-        var scanned = 0
-        while (hasNext && scanned < 5 && collected.size < 30) {
-            val (raw, next, idx) = fetchFilterSourcePage(filter, provider, page, sectionIndex)
-            if (idx >= 0) sectionIndex = idx
-            hasNext = next && raw.isNotEmpty()
-            collected.addAll(raw.filter { filterMatches(filter, it) })
-            scanned++
-            if (hasNext) page++
+        val key = dest.providerKey + "|" + dest.sectionName
+        val scan = if (startPage <= 1) {
+            FilterScan(key).also { filterScans[key] = it }
+        } else {
+            filterScans.getOrPut(key) { FilterScan(key) }
         }
+        val collected = pullFilterMatches(filter, provider, scan).map { it.first }
         return FilterPageResult(
             items = sortFiltered(filter, collected.distinctBy { it.id }),
-            hasNext = hasNext,
-            sectionIndex = sectionIndex,
-            lastPage = page,
+            hasNext = !scan.done,
+            sectionIndex = -1,
+            lastPage = scan.scans.coerceAtLeast(1),
         )
     }
 
@@ -2541,7 +3007,7 @@ class BrowseViewModel(
                                 list = it.list?.copy(
                                     items = items, page = 1, loading = false,
                                     sectionIndex = sectionIndex,
-                                    exhausted = !hasNext || items.isEmpty(),
+                                    exhausted = !hasNext,
                                     endReason = if (!hasNext) "done" else "",
                                     hasNext = hasNext,
                                 ),
@@ -2663,7 +3129,7 @@ class BrowseViewModel(
         if (state.loading || state.loadingMore || state.exhausted) return
         if (state.kind == "series" || state.kind == "movies" || state.kind == "cw") return
         val nextPage = state.page + 1
-        if (nextPage > MAX_LIST_PAGES) {
+        if (nextPage > MAX_LIST_PAGES && state.kind != "filter" && !isTopicKind(state.kind)) {
             _uiState.update {
                 if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
                     it.copy(list = it.list?.copy(exhausted = true, endReason = "cap-pages"))
@@ -3365,6 +3831,7 @@ class BrowseViewModel(
         feedJob?.cancel()
         searchJob?.cancel()
         psearchJob?.cancel()
+        searchFilterJob?.cancel()
         searchDebounceJob?.cancel()
         psearchDebounceJob?.cancel()
         detailsJob?.cancel()
