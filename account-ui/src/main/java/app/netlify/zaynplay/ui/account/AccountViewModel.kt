@@ -960,6 +960,10 @@ class AccountViewModel(
                 _uiState.update { it.copy(settings = snap) }
                 applyProfileFromSettings(snap)
                 toast("Profile saved")
+                // (v2.1.31) Push the photo/name to the account now
+                // (debounced) so a reinstall+login restores them
+                // without waiting for sign-out/manual sync.
+                scheduleCloudBackup()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1182,7 +1186,14 @@ class AccountViewModel(
             // signup photo.
             loadSettingsAwait()
             val settings = stripped.optJSONObject("settings")
-            if (settings != null && settingString("profilePhotoSource", "") == "manual") {
+            // (v2.1.31) Guard only a REAL local manual photo: a
+            // photo-less restore used to leave source='manual' with
+            // photo='' behind, and this guard then stripped the
+            // account photo from every later restore too — the
+            // initial could never heal.
+            if (settings != null && settingString("profilePhotoSource", "") == "manual" &&
+                settingString("profilePhoto", "").isNotBlank()
+            ) {
                 settings.remove("profilePhoto")
                 settings.remove("profilePhotoSource")
                 stripped.put("settings", settings)
