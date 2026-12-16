@@ -703,7 +703,7 @@ fun LongPressMenu(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onDismiss() },
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = Alignment.Center,
         ) {
             AnimatedVisibility(
                 visible = visible,
@@ -714,6 +714,8 @@ fun LongPressMenu(
             ) {
                 Column(
                     modifier = Modifier
+                        .padding(horizontal = 28.dp)
+                        .widthIn(max = 340.dp)
                         .fillMaxWidth()
                         // Consume taps on the sheet so they do not
                         // dismiss via the scrim (rows still click).
@@ -721,7 +723,7 @@ fun LongPressMenu(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { }
-                        .padding(start = 16.dp, end = 16.dp, top = 44.dp, bottom = 22.dp),
+                        .padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 14.dp),
                 ) {
                     if (cw != null) {
                         CwMenuCard(item, cw)
@@ -755,7 +757,7 @@ fun LongPressMenu(
                                 url = item.poster,
                                 contentDescription = item.title,
                                 modifier = Modifier
-                                    .width(198.dp)
+                                    .width(120.dp)
                                     .aspectRatio(2f / 3f)
                                     .shadow(18.dp, RoundedCornerShape(24.dp))
                                     .clip(RoundedCornerShape(24.dp)),
