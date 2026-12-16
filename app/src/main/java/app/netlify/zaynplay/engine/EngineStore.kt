@@ -717,6 +717,43 @@ class EngineStore(private val context: Context) : HomeSettings {
         return applied
     }
 
+    /** (v2.1.36 sub-profiles) Apply one profile's provider ON/OFF
+     * bundle as the live state: rows in the bundle take its value +
+     * decision time; rows absent from the bundle go OFF but keep
+     * their decision time (that time belongs to the other profile's
+     * bundle and is restored when switching back). Health/autoOff
+     * are device bookkeeping and are never touched. Returns keys
+     * whose ON/OFF actually changed. */
+    fun applyProfileProviderState(on: JSONObject, at: JSONObject): List<String> {
+        val changed = mutableListOf<String>()
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                val wantOn = on.optBoolean(row.key, false)
+                val wantAt = if (at.has(row.key)) at.optLong(row.key, row.updatedAt)
+                else row.updatedAt
+                if (row.on != wantOn || row.updatedAt != wantAt) {
+                    room.upsertProvider(row.copy(on = wantOn, updatedAt = wantAt))
+                    if (row.on != wantOn) changed += row.key
+                }
+            }
+            val keys = on.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.contains("|")) continue
+                if (room.providerRow(k) == null) {
+                    room.upsertProvider(
+                        ProviderRow(
+                            k, on.optBoolean(k, false), false, null, "",
+                            at.optLong(k, 0L),
+                        ),
+                    )
+                    if (on.optBoolean(k, false)) changed += k
+                }
+            }
+        }
+        return changed
+    }
+
     fun providerOnCount(repoId: String): Int =
         room.providerRows().count { it.on && it.key.startsWith("$repoId|") }
 
