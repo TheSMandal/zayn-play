@@ -1582,23 +1582,29 @@ class BrowseViewModel(
         filter: HomeFilter,
         items: List<HomeItem>,
         scores: Map<String, Int>,
-    ): List<HomeItem> = when (filter.sort) {
-        "Rating" -> items.sortedWith(
-            compareByDescending<HomeItem> { it.rating ?: -1.0 }
-                .thenByDescending { scores[it.id] ?: 0 },
-        )
-        "A-Z" -> items.sortedWith(
-            compareBy<HomeItem> { it.title.lowercase() }
-                .thenByDescending { scores[it.id] ?: 0 },
-        )
-        // Latest first (real year; unknown year last, never faked),
-        // then content/year match quality, then rating.
-        else -> items.sortedWith(
-            compareByDescending<HomeItem> {
-                it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
-            }.thenByDescending { scores[it.id] ?: 0 }
-                .thenByDescending { it.rating ?: -1.0 },
-        )
+    ): List<HomeItem> {
+        // (v2.1.40) Proven selected-year tier first, always.
+        val tier: (HomeItem) -> Int = { if (yearVerdict(filter, it, null) == true) 1 else 0 }
+        return when (filter.sort) {
+            "Rating" -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenByDescending { it.rating ?: -1.0 }
+                    .thenByDescending { scores[it.id] ?: 0 },
+            )
+            "A-Z" -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenBy { it.title.lowercase() }
+                    .thenByDescending { scores[it.id] ?: 0 },
+            )
+            // Latest first (real year; unknown year last, never
+            // faked), then match quality, then rating.
+            else -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenByDescending { provenYear(it.year, it.title) ?: 0 }
+                    .thenByDescending { scores[it.id] ?: 0 }
+                    .thenByDescending { it.rating ?: -1.0 },
+            )
+        }
     }
 
     private fun runGlobalFilterSearch(query: String, filter: HomeFilter) {
@@ -2931,7 +2937,8 @@ class BrowseViewModel(
      * the exhaustive filter scan over the provider's ENTIRE
      * catalogue (all sections, genre-matching first, + provider
      * search as an extra source, paging until truly exhausted,
-     * include-unknown for genre/year). Cast/title include only
+     * include-unknown for genre; year is exact-only since
+     * v2.1.40). Cast/title include only
      * proven matches (details cast/synonyms enrichment, or engine
      * search hits) — unknown cast never floods the list. */
     private suspend fun fetchTopicPage(
@@ -2944,7 +2951,8 @@ class BrowseViewModel(
         val q = dest.sectionName.trim()
         val filter = when (dest.kind) {
             "genre" -> HomeFilter(genre = q)
-            "year" -> HomeFilter(year = q)
+            // Normalize "2025-01-01"-style years to the plain year.
+            "year" -> HomeFilter(year = provenYear(q, "")?.toString() ?: q)
             else -> HomeFilter()
         }
         // Search source terms: genre/year via filter facets;
@@ -2961,9 +2969,7 @@ class BrowseViewModel(
             topicKind = dest.kind, topicQuery = q,
             onBatch = onBatch?.let { cb -> { batch -> cb(batch.map { it.first }) } },
         ).map { it.first }
-        val sorted = collected.distinctBy { it.id }.sortedByDescending {
-            it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
-        }
+        val sorted = sortFiltered(filter, collected.distinctBy { it.id })
         return Triple(sorted, !scan.done, -1)
     }
 
@@ -2978,8 +2984,10 @@ class BrowseViewModel(
     // source until it is truly exhausted. A facet only excludes an
     // item when the provider's real metadata DISPROVES it: missing
     // year/rating/genre is first enriched from `details` (bounded,
-    // cached); still-unknown stays included (never invented, never
-    // silently dropped). Type stays strict for Video/Anime/Live/18+
+    // cached); still-unknown stays included for genre/rating
+    // (never invented, never silently dropped). Year is the
+    // exception since v2.1.40: exact proven year only.
+    // Type stays strict for Video/Anime/Live/18+
     // (identity facets; unknown raw type is not evidence).
 
     private fun filterTypeMatches(filter: HomeFilter, item: HomeItem): Boolean {
@@ -2998,6 +3006,31 @@ class BrowseViewModel(
         }
     }
 
+    /** (v2.1.40 year-filter fix) Proven release year of an item:
+     * the year field first (first real 19xx/20xx group, so
+     * "2025-01-01" reads 2025), else a bracketed year in the
+     * title — many providers list "Title (2025)" with a blank
+     * year field, and those items used to slip into a 2026
+     * filter as "unknown year" and paint before real 2026
+     * content. Null = genuinely unknown, never invented. */
+    private fun provenYear(yearText: String, title: String): Int? =
+        Regex("""(?:19|20)\d{2}""").find(yearText)?.value?.toIntOrNull()
+            ?: Regex("""[\(\[]((?:19|20)\d{2})[\)\]]""")
+                .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    private fun itemYear(item: HomeItem, meta: FilterMeta?): Int? =
+        provenYear(meta?.year?.takeIf { it.isNotBlank() } ?: item.year, item.title)
+
+    /** Year verdict: true = proven exact match ("Older" =
+     * proven 2021 or earlier), false = proven other year,
+     * null = unknown. */
+    private fun yearVerdict(filter: HomeFilter, item: HomeItem, meta: FilterMeta?): Boolean? {
+        if (filter.year.isBlank()) return true
+        val y = itemYear(item, meta) ?: return null
+        return if (filter.year == "Older") y <= 2021
+        else y == filter.year.toIntOrNull()
+    }
+
     /** Known-metadata verdict: false only on a proven mismatch.
      * [genreProven] = item came from a genre-matching section. */
     private fun filterKnownMismatch(
@@ -3013,15 +3046,7 @@ class BrowseViewModel(
                 tags.none { it.contains(filter.genre, true) || filter.genre.contains(it, true) }
             ) return true
         }
-        if (filter.year.isNotBlank()) {
-            val y = (enriched?.year ?: item.year).filter { it.isDigit() }
-                .take(4).toIntOrNull()
-            if (y != null) {
-                if (filter.year == "Older") {
-                    if (y > 2021) return true
-                } else if (y != filter.year.toIntOrNull()) return true
-            }
-        }
+        if (yearVerdict(filter, item, enriched) == false) return true
         if (filter.ratingMin.isNotBlank()) {
             val min = filter.ratingMin.toDoubleOrNull()
             val r = enriched?.rating ?: item.rating
@@ -3043,9 +3068,7 @@ class BrowseViewModel(
     private fun filterNeedsMeta(filter: HomeFilter, item: HomeItem, genreProven: Boolean): Boolean {
         if (item.url.isBlank()) return false
         if (filter.genre.isNotBlank() && !genreProven) return true
-        if (filter.year.isNotBlank() &&
-            item.year.filter { it.isDigit() }.take(4).toIntOrNull() == null
-        ) return true
+        if (filter.year.isNotBlank() && itemYear(item, null) == null) return true
         if (filter.ratingMin.isNotBlank() && item.rating == null) return true
         return false
     }
@@ -3055,14 +3078,27 @@ class BrowseViewModel(
         val cast: List<String> = emptyList(), val synonyms: List<String> = emptyList(),
     )
 
-    private fun sortFiltered(filter: HomeFilter, items: List<HomeItem>): List<HomeItem> =
-        when (filter.sort) {
-            "Rating" -> items.sortedByDescending { it.rating ?: -1.0 }
-            "A-Z" -> items.sortedBy { it.title.lowercase() }
-            else -> items.sortedByDescending {
-                it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
-            }
+    /** (v2.1.40) Proven selected-year items always rank before
+     * anything else, whatever Sort is chosen; the chosen sort
+     * orders within that tier. */
+    private fun sortFiltered(filter: HomeFilter, items: List<HomeItem>): List<HomeItem> {
+        val tier: (HomeItem) -> Int = { if (yearVerdict(filter, it, null) == true) 1 else 0 }
+        return when (filter.sort) {
+            "Rating" -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenByDescending { it.rating ?: -1.0 },
+            )
+            "A-Z" -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenBy { it.title.lowercase() },
+            )
+            else -> items.sortedWith(
+                compareByDescending<HomeItem> { tier(it) }
+                    .thenByDescending { provenYear(it.year, it.title) ?: 0 }
+                    .thenByDescending { it.rating ?: -1.0 },
+            )
         }
+    }
 
     /** One catalogue source: a section (index>=0), the whole feed
      * (index=-2) or provider search (index=-3). */
@@ -3302,11 +3338,7 @@ class BrowseViewModel(
                 }
             ) score += 3
         }
-        if (filter.year.isNotBlank()) {
-            val y = (meta?.year ?: item.year).filter { it.isDigit() }
-                .take(4).toIntOrNull()
-            if (y != null) score += 3
-        }
+        if (yearVerdict(filter, item, meta) == true && filter.year.isNotBlank()) score += 6
         if (filter.ratingMin.isNotBlank() && (meta?.rating ?: item.rating) != null) score += 1
         if (filter.quality.isNotBlank() && item.quality.isNotBlank()) score += 1
         if (filter.type.isNotBlank() && item.rawType.isNotBlank()) score += 1
@@ -3347,8 +3379,13 @@ class BrowseViewModel(
         val sources = scan.sources!!
         val collected = mutableListOf<Pair<HomeItem, Int>>()
         var sourcePages = 0
+        // (v2.1.40) A year filter is exact-only (below), so
+        // unknown-year items need details proof to appear at
+        // all — give that proof a bigger budget.
         var metaBudget = if (topicKind == "cast" || topicKind == "title") {
             Int.MAX_VALUE
+        } else if (filter.year.isNotBlank()) {
+            240
         } else {
             80
         }
@@ -3425,6 +3462,8 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             // batch no longer waits on a whole page of details calls.
             val pageMetaCap = if (topicKind == "cast" || topicKind == "title") {
                 metaBudget
+            } else if (filter.year.isNotBlank()) {
+                minOf(metaBudget, 24)
             } else {
                 minOf(metaBudget, 16)
             }
@@ -3444,6 +3483,19 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             for (item in candidates) {
                 val meta = scan.meta[item.id]
                 if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
+                // (v2.1.40 owner report) Year filter is EXACT:
+                // 2026 selected means only proven-2026 content.
+                // Unknown-year items used to be included
+                // (include-unknown) and painted first while the
+                // scan was still running, so 2025/2024/2023
+                // content appeared before/instead of 2026.
+                // Unknowns get details enrichment above; still
+                // unproven after that = not shown for this year.
+                // Applies to Home Filter, Search Filter and the
+                // details year page (all share this scan).
+                if (filter.year.isNotBlank() &&
+                    yearVerdict(filter, item, meta) != true
+                ) continue
                 if (topicKind == "cast" && !source.textProven) {
                     val cast = meta?.cast ?: emptyList()
                     val hit = cast.any {
@@ -3457,12 +3509,15 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                         syns.any { searchMatch(topicQuery, it) }
                     if (!hit) continue
                 }
-                // Fill real enriched year/rating onto the card.
+                // Fill real enriched/proven year/rating onto the card.
+                val proven = itemYear(item, meta)
                 val filled = if (meta != null && (meta.year.isNotBlank() || meta.rating != null)) {
                     item.copy(
-                        year = meta.year.ifBlank { item.year },
+                        year = meta.year.ifBlank { proven?.toString() ?: item.year },
                         rating = meta.rating ?: item.rating,
                     )
+                } else if (item.year.isBlank() && proven != null) {
+                    item.copy(year = proven.toString())
                 } else item
                 collected.add(
                     filled to filterMatchScore(
@@ -3543,6 +3598,16 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                     // keeps appending in the background until done —
                     // no "Loading..." wait, no manual Load More taps.
                     listSeen.clear()
+                    // (v2.1.40) Re-sort the WHOLE list on every
+                    // streamed batch (filter + year/genre topic):
+                    // appending batches as they arrived let early
+                    // batches paint above later exact matches.
+                    val listFilter = when (dest.kind) {
+                        "filter" -> HomeFilter.decode(dest.sectionName)
+                        "year" -> HomeFilter(year = provenYear(dest.sectionName, "")?.toString() ?: dest.sectionName.trim())
+                        "genre" -> HomeFilter(genre = dest.sectionName.trim())
+                        else -> null
+                    }
                     suspend fun publishBatch(batch: List<HomeItem>) {
                         if (!stillCurrent() || batch.isEmpty()) return
                         registerItems(batch)
@@ -3553,10 +3618,13 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                             if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
                                 it
                             } else {
+                                val merged = (now.items + batch)
+                                    .distinctBy { item -> item.id }
                                 it.copy(
                                     list = now.copy(
-                                        items = (now.items + batch).distinctBy { item -> item.id }
-                                            .take(MAX_LIST_ITEMS),
+                                        items = (if (listFilter != null) {
+                                            sortFiltered(listFilter, merged)
+                                        } else merged).take(MAX_LIST_ITEMS),
                                         loading = false, hasNext = true,
                                     ),
                                 )
@@ -3754,6 +3822,14 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                     val pageItems: List<HomeItem>
                     val hasNext: Boolean
                     var consumedPage = nextPage
+                    // (v2.1.40) Whole-list re-sort per batch, as
+                    // in openListData — exact year stays on top.
+                    val moreFilter = when (state.kind) {
+                        "filter" -> HomeFilter.decode(state.sectionName)
+                        "year" -> HomeFilter(year = provenYear(state.sectionName, "")?.toString() ?: state.sectionName.trim())
+                        "genre" -> HomeFilter(genre = state.sectionName.trim())
+                        else -> null
+                    }
                     // (v2.1.38 perf) Stream Load-More batches too.
                     suspend fun publishMore(batch: List<HomeItem>) {
                         if (!stillCurrent() || batch.isEmpty()) return
@@ -3767,10 +3843,13 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                             if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
                                 it
                             } else {
+                                val merged = (now.items + fresh)
+                                    .distinctBy { item -> item.id }
                                 it.copy(
                                     list = now.copy(
-                                        items = (now.items + fresh).distinctBy { item -> item.id }
-                                            .take(MAX_LIST_ITEMS),
+                                        items = (if (moreFilter != null) {
+                                            sortFiltered(moreFilter, merged)
+                                        } else merged).take(MAX_LIST_ITEMS),
                                         loading = false, hasNext = true,
                                     ),
                                 )
@@ -3813,8 +3892,8 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                         } else {
                             val mergedRaw = (now.items + newItems).distinctBy { item -> item.id }
                                 .take(MAX_LIST_ITEMS)
-                            val merged = if (state.kind == "filter") {
-                                sortFiltered(HomeFilter.decode(state.sectionName), mergedRaw)
+                            val merged = if (moreFilter != null) {
+                                sortFiltered(moreFilter, mergedRaw)
                             } else {
                                 mergedRaw
                             }
