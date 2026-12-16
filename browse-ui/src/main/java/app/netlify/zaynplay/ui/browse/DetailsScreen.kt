@@ -913,7 +913,7 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(horizontal = 18.dp),
                 ) {
-                    itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }) { _, member ->
+                    itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }, contentType = { _, _ -> "cast" }) { _, member ->
                         CastFigure(pal, member) { viewModel.openCastSearch(member.name) }
                     }
                 }
@@ -942,7 +942,7 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
-                    items(details.recommendations, key = { it.id }) { rec ->
+                    items(details.recommendations, key = { it.id }, contentType = { "poster" }) { rec ->
                         BrowseContentCard(
                             pal = pal, sizes = sizes, item = rec,
                             showTitle = state.bottomTitles, isTv = isTv,
