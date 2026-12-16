@@ -56,12 +56,12 @@ internal fun GestureFeedbackPill(
         ),
     )
     val icon = when (feedback.icon) {
-        GestureFeedbackIcon.Speed -> Icons.Outlined.Speed
-        GestureFeedbackIcon.Brightness -> Icons.Outlined.Brightness6
-        GestureFeedbackIcon.Volume -> Icons.AutoMirrored.Outlined.VolumeUp
-        GestureFeedbackIcon.VolumeMuted -> Icons.AutoMirrored.Outlined.VolumeOff
-        GestureFeedbackIcon.SeekForward -> Icons.Outlined.FastForward
-        GestureFeedbackIcon.SeekBackward -> Icons.Outlined.FastRewind
+        GestureFeedbackIcon.Speed -> PlayerIcons.speed
+        GestureFeedbackIcon.Brightness -> PlayerIcons.sun
+        GestureFeedbackIcon.Volume -> PlayerIcons.volume
+        GestureFeedbackIcon.VolumeMuted -> PlayerIcons.volumeMuted
+        GestureFeedbackIcon.SeekForward -> PlayerIcons.fwd10
+        GestureFeedbackIcon.SeekBackward -> PlayerIcons.rew10
     }
     val iconTint = Color.White
     val messageText = feedback.message.orEmpty()
