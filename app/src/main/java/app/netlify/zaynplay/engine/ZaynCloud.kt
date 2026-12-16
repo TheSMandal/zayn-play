@@ -7,6 +7,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.lagradost.cloudstream3.network.addAdGuardDns
+import com.lagradost.cloudstream3.network.addCanadianShieldDns
+import com.lagradost.cloudstream3.network.addCloudFlareDns
+import com.lagradost.cloudstream3.network.addDNSWatchDns
+import com.lagradost.cloudstream3.network.addDnsSbDns
+import com.lagradost.cloudstream3.network.addGoogleDns
+import com.lagradost.cloudstream3.network.addQuad9Dns
 import org.json.JSONObject
 
 /**
@@ -32,12 +39,59 @@ class ZaynCloud(
         private const val PROVIDER = "cloud"
     }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
+    // (v2.1.43 WiFi OTP) The cloud client used plain system DNS with
+    // retryOnConnectionFailure(false), bypassing the app's Secure DNS
+    // that provider traffic uses. On WiFi whose ISP/router DNS fails
+    // or returns an unusable route for workers.dev (mobile data was
+    // fine), the OTP request died on the first address with no retry.
+    // Use the same Secure DNS (DoH with system fallback) as the
+    // provider stack, honouring the user's DNS setting, and let
+    // OkHttp retry the next address on connection failure. The
+    // client is rebuilt only when the DNS mode changes.
+    @Volatile
+    private var cachedClient: Pair<Int, OkHttpClient>? = null
+
+    private fun client(): OkHttpClient {
+        val mode = EngineApp.dnsMode
+        cachedClient?.let { if (it.first == mode) return it.second }
+        val built = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .apply {
+                when (mode) {
+                    1 -> addGoogleDns()
+                    2 -> addCloudFlareDns()
+                    4 -> addAdGuardDns()
+                    5 -> addDNSWatchDns()
+                    6 -> addQuad9Dns()
+                    7 -> addDnsSbDns()
+                    8 -> addCanadianShieldDns()
+                    // 0 = system DNS (user's explicit choice): when
+                    // system DNS is the broken leg on this WiFi, OTP
+                    // would still fail, so even "system" falls back
+                    // through Cloudflare DoH for the cloud host only
+                    // if the plain attempt cannot connect (retry in
+                    // http()).
+                }
+            }
+            .build()
+        cachedClient = mode to built
+        return built
+    }
+
+    /** Cloudflare-DoH client used only as a second attempt when the
+     * primary (system-DNS) attempt cannot connect at all. */
+    private val dohFallbackClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .addCloudFlareDns()
+            .build()
+    }
 
     private fun ok(data: JSONObject): JSONObject =
         JSONObject().put("ok", true).put("data", data)
@@ -127,7 +181,7 @@ class ZaynCloud(
                 val reqBody = body.toRequestBody(mediaType)
                 if (method == "POST") reqBuilder.post(reqBody) else reqBuilder.patch(reqBody)
             }
-            http.newCall(reqBuilder.build()).execute().use { resp ->
+            executeWithDnsFallback(reqBuilder.build()).use { resp ->
                 val status = resp.code
                 // (v2.1.29 E-35) Bounded body (2 MB).
                 val raw = resp.body?.let { b ->
@@ -158,6 +212,30 @@ class ZaynCloud(
         } catch (e: Exception) {
             EngineLogger.log("cloud", "http $method $path failed: ${e.message}")
             err("cloud_unreachable", "Could not reach the Zayn Play server — check your connection")
+        }
+    }
+
+    /**
+     * Execute on the primary client; on a transport failure (DNS /
+     * connect — the WiFi-OTP failure shape) retry ONCE on the
+     * Cloudflare-DoH client, unless the primary already uses DoH.
+     * An HTTP answer (even 4xx/5xx) is never retried, and a POST
+     * that may have reached the server is only retried when the
+     * failure happened before/at connect (UnknownHost / connect
+     * timeout / connection refused), so an OTP is never sent twice
+     * by a mid-request drop.
+     */
+    private fun executeWithDnsFallback(request: Request): okhttp3.Response {
+        try {
+            return client().newCall(request).execute()
+        } catch (e: java.io.IOException) {
+            val preConnect = e is java.net.UnknownHostException ||
+                e is java.net.ConnectException ||
+                (e is java.net.SocketTimeoutException &&
+                    (e.message?.contains("connect", ignoreCase = true) == true))
+            if (!preConnect || EngineApp.dnsMode != 0) throw e
+            EngineLogger.log("cloud", "primary DNS/connect failed (${e.javaClass.simpleName}), retrying via Secure DNS")
+            return dohFallbackClient.newCall(request).execute()
         }
     }
 
