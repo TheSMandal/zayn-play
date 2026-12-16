@@ -216,10 +216,11 @@ private val OPT_BUFFER = OptionSpec(
 )
 private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", "ডিস্ক বাফারের আকার", listOf("100 MB", "250 MB", "500 MB", "1 GB"), default = "100 MB")
 // Look page (rLook).
-// (v2.1.30 B&W) Two modes only: Dark (black) / Light (white).
+// (v2.1.30 B&W + v2.1.33 System) Three modes: Dark (black) /
+// Light (white) / System (follows the phone, the default).
 private val OPT_THEME = OptionSpec(
-    "theme", "Theme", "থিম", listOf("dark", "light"),
-    listOf("Dark", "Light"), listOf("ডার্ক", "লাইট"), default = "dark",
+    "theme", "Theme", "থিম", listOf("dark", "light", "system"),
+    listOf("Dark", "Light", "System"), listOf("ডার্ক", "লাইট", "সিস্টেম"), default = "system",
 )
 private val OPT_LAYOUT = OptionSpec(
     "layout", "App layout", "অ্যাপের লেআউট", listOf("auto", "phone", "tablet", "tv"),
@@ -349,9 +350,7 @@ private fun currentPickValue(vm: AccountViewModel, spec: OptionSpec): String {
     } else {
         spec.default
     }
-    // (v2.1.30 B&W) Legacy stored "system" means Dark (the app was
-    // forced dark before the two-mode choice existed).
-    return if (spec.key == "theme" && value == "system") "dark" else value
+    return value
 }
 
 private fun currentMultiValue(vm: AccountViewModel, spec: OptionSpec): List<String> {
