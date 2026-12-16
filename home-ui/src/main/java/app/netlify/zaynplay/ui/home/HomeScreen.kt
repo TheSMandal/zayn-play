@@ -525,25 +525,18 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.33) ZAYN Wordmark tile (ic_logo_mark — same
-            // artwork as the launcher icon, login and splash),
-            // owner pick 2026-12-16, mode-adaptive. Enlarged
-            // 40dp -> 50dp (owner 2026-12-16: logo looked too
-            // small); the ZAYN PLAY text beside it stays as the
-            // header wordmark. (Gradient Look, owner 2026-12-16)
-            // Round gradient logo: Dark white-gradient circle +
-            // black wordmark, Light black-gradient circle + white
-            // wordmark, baked into ic_logo_mark (transparent
-            // corners). The earlier 75%-of-tile cropped glyph is
-            // reverted to the original ~50% — whole wordmark, no
-            // crop, same 50dp box.
+            // Logo Design 40 "TV Orbit Clean" (owner pick
+            // 2026-12-16, Dark, with text) — same HD tile as the
+            // launcher icon, login, splash and email, 50dp box
+            // (equal to the profile box); the ZAYN PLAY text
+            // beside it stays as the header wordmark.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
                     .size(50.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, pal.cardBorder, CircleShape),
+                    .clip(RoundedCornerShape(11.dp))
+                    .border(1.dp, pal.cardBorder, RoundedCornerShape(11.dp)),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -622,8 +615,8 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             contentDescription = "Zayn Play logo",
             modifier = Modifier
                 .size(46.dp)
-                .clip(CircleShape)
-                .border(1.dp, pal.cardBorder, CircleShape),
+                .clip(RoundedCornerShape(10.dp))
+                .border(1.dp, pal.cardBorder, RoundedCornerShape(10.dp)),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
