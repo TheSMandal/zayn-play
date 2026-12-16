@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.PosterLoader
@@ -139,6 +143,12 @@ fun DetailsScreen(
         for (rec in details.recommendations.take(8)) {
             if (rec.poster.isNotBlank()) PosterLoader.load(appContext, rec.poster)
         }
+    }
+
+    // (v2.1.38) Live per-episode/movie download states while visible.
+    DisposableEffect(details.item.id) {
+        viewModel.startDetailsDownloadPolling()
+        onDispose { viewModel.stopDetailsDownloadPolling() }
     }
 
     LazyColumn(
@@ -481,7 +491,29 @@ gradSelectedBrush(pal),
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             SmokyBrowseIcon(SmokyBrowseIconKind.DOWNLOADS, pal.ink, size = 16.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Download", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            // (v2.1.38) Series = whole visible season;
+                            // movie = server/quality sheet + live state.
+                            val bnDl = viewModel.isBengali()
+                            val movieDl = state.episodeDownloads["movie"]
+                            val dlLabel = when {
+                                item.type == "series" && details.episodes.isNotEmpty() ->
+                                    if (details.seasonSel == "all") {
+                                        BrowseStrings.downloadAll(bnDl)
+                                    } else {
+                                        BrowseStrings.downloadSeason(bnDl)
+                                    }
+                                movieDl?.status == "downloading" ->
+                                    BrowseStrings.dlDownloading(movieDl.pct, bnDl)
+                                movieDl?.status == "queued" -> BrowseStrings.dlWaiting(bnDl)
+                                movieDl?.status == "done" -> BrowseStrings.dlDone(bnDl)
+                                movieDl?.status == "failed" -> BrowseStrings.retry(bnDl)
+                                else -> BrowseStrings.downloadMovie(bnDl)
+                            }
+                            Text(
+                                text = dlLabel, color = pal.ink, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -582,6 +614,128 @@ gradSelectedBrush(pal),
                     Text(text = BrowseStrings.EPISODES, style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
                     SeasonPicker(pal, details, viewModel)
                 }
+                // (v2.1.38) Season download card: overall progress,
+                // which episode is downloading now, waiting/done/
+                // failed counts, and one-tap whole-season download.
+                if (visibleEpisodes.isNotEmpty()) {
+                    val bnDl = viewModel.isBengali()
+                    val states = visibleEpisodes.map {
+                        state.episodeDownloads[viewModel.episodeDownloadKey(it)]
+                    }
+                    val doneN = states.count { it?.status == "done" }
+                    val dlN = states.count { it?.status == "downloading" }
+                    val waitN = states.count { it?.status == "queued" }
+                    val failN = states.count { it?.status == "failed" }
+                    val currentIdx = states.indexOfFirst { it?.status == "downloading" }
+                    val seasonUi = state.seasonDownload
+                    val overall = if (visibleEpisodes.isEmpty()) 0f else {
+                        (states.sumOf {
+                            when (it?.status) {
+                                "done" -> 100
+                                "downloading", "paused" -> it.pct.coerceIn(0, 100)
+                                else -> 0
+                            }
+                        }.toFloat() / (visibleEpisodes.size * 100f)).coerceIn(0f, 1f)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(gradCardBrush(pal))
+                            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        seasonUi?.active == true -> BrowseStrings.seasonAdding(
+                                            seasonUi.added + seasonUi.skipped + seasonUi.failed,
+                                            seasonUi.total, seasonUi.currentLabel, bnDl,
+                                        )
+                                        doneN == visibleEpisodes.size && doneN > 0 ->
+                                            if (bnDl) "সব এপিসোড ডাউনলোড হয়েছে ✓"
+                                            else "All episodes downloaded ✓"
+                                        currentIdx >= 0 -> {
+                                            val ep = visibleEpisodes[currentIdx]
+                                            val se = listOfNotNull(
+                                                ep.season?.let { "S$it" },
+                                                ep.episode?.let { "E$it" },
+                                            ).joinToString(" ")
+                                            BrowseStrings.dlDownloading(
+                                                states[currentIdx]?.pct ?: 0, bnDl,
+                                            ) + if (se.isNotBlank()) " • $se" else ""
+                                        }
+                                        else -> if (bnDl) {
+                                            "এক ট্যাপে পুরো সিজন ডাউনলোড করুন"
+                                        } else {
+                                            "Download the whole season in one tap"
+                                        }
+                                    },
+                                    color = pal.ink, fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (bnDl) {
+                                        "হয়েছে $doneN/${visibleEpisodes.size} • চলছে $dlN • অপেক্ষা $waitN" +
+                                            if (failN > 0) " • ব্যর্থ $failN" else ""
+                                    } else {
+                                        "Done $doneN/${visibleEpisodes.size} • Downloading $dlN • Waiting $waitN" +
+                                            if (failN > 0) " • Failed $failN" else ""
+                                    },
+                                    color = pal.ink2, fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (seasonUi?.active == true) {
+                                Text(
+                                    text = if (bnDl) "থামান" else "Stop",
+                                    color = pal.ink, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(gradChipBrush(pal))
+                                        .border(1.dp, pal.line, RoundedCornerShape(99.dp))
+                                        .clickable { viewModel.cancelSeasonDownload() }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            } else if (doneN < visibleEpisodes.size) {
+                                Text(
+                                    text = "⬇ " + if (details.seasonSel == "all") {
+                                        BrowseStrings.downloadAll(bnDl)
+                                    } else {
+                                        BrowseStrings.downloadSeason(bnDl)
+                                    },
+                                    color = pal.onGradient, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(gradSelectedBrush(pal))
+                                        .clickable { viewModel.downloadSeason() }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(gradTrackBrush(pal)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(overall.coerceAtLeast(0.01f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(gradSelectedBrush(pal)),
+                            )
+                        }
+                    }
+                }
             }
             if (details.episodes.isEmpty() && !details.loading && details.error == null) {
                 item {
@@ -606,7 +760,23 @@ gradSelectedBrush(pal),
                             .clip(RoundedCornerShape(10.dp))
                             .border(1.dp, pal.line, RoundedCornerShape(10.dp)),
                     ) {
-                        EpisodeRowView(pal, ep, item.poster) { viewModel.playEpisode(ep) }
+                        val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
+                        EpisodeRowView(
+                            pal, ep, item.poster,
+                            onClick = { viewModel.playEpisode(ep) },
+                            downloadState = epDl,
+                            bn = viewModel.isBengali(),
+                            onDownloadClick = {
+                                when (epDl?.status) {
+                                    "downloading" -> viewModel.controlEpisodeDownload(ep, "pause")
+                                    "queued" -> viewModel.controlEpisodeDownload(ep, "cancel")
+                                    "paused" -> viewModel.controlEpisodeDownload(ep, "resume")
+                                    "failed" -> viewModel.downloadEpisode(ep)
+                                    "done" -> viewModel.goDownloads()
+                                    else -> viewModel.downloadEpisode(ep)
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -636,6 +806,185 @@ gradSelectedBrush(pal),
                             showRating = state.posterShowRating,
                             titleMaxChars = state.titleMaxChars,
                         )
+                    }
+                }
+            }
+        }
+    }
+
+
+    // (v2.1.38) Movie download sheet: server list beside that
+    // server's qualities (same clear layout as the player), then
+    // one Start button. B&W gradient, centred.
+    state.movieDownloadSheet?.let { sheet ->
+        val bnDl = viewModel.isBengali()
+        Dialog(onDismissRequest = { viewModel.closeMovieDownloadSheet() }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(gradSheetBrush(pal))
+                    .border(1.dp, pal.line, RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    style = gradHeadingStyle(pal, 18.sp, FontWeight.ExtraBold),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = BrowseStrings.dlChoose(bnDl),
+                    color = pal.ink2, fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+                )
+                when {
+                    sheet.loading -> Text(
+                        text = BrowseStrings.dlLoadingLinks(bnDl),
+                        color = pal.ink, fontSize = 14.sp,
+                        modifier = Modifier.padding(vertical = 18.dp),
+                    )
+                    sheet.options.isEmpty() -> {
+                        Text(
+                            text = sheet.error ?: BrowseStrings.dlNoLinks(bnDl),
+                            color = pal.ink, fontSize = 14.sp,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = BrowseStrings.retry(bnDl),
+                                color = pal.onGradient, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(gradSelectedBrush(pal))
+                                    .clickable { viewModel.openMovieDownloadSheet() }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                            Text(
+                                text = if (bnDl) "বন্ধ করুন" else "Close",
+                                color = pal.ink, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(gradChipBrush(pal))
+                                    .border(1.dp, pal.line, RoundedCornerShape(99.dp))
+                                    .clickable { viewModel.closeMovieDownloadSheet() }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                    else -> {
+                        val sources = sheet.options.map { it.source }.distinct()
+                        val qualities = sheet.options
+                            .filter { it.source == sheet.selectedSource }
+                            .distinctBy { it.quality }
+                            .sortedByDescending { it.quality }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = BrowseStrings.dlServer(bnDl),
+                                    color = pal.ink2, fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                                for (src in sources) {
+                                    val sel = src == sheet.selectedSource
+                                    Text(
+                                        text = src,
+                                        color = if (sel) pal.onGradient else pal.ink,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 6.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (sel) gradSelectedBrush(pal)
+                                                else gradChipBrush(pal),
+                                            )
+                                            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                                            .clickable { viewModel.selectMovieDownloadSource(src) }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = BrowseStrings.dlQuality(bnDl),
+                                    color = pal.ink2, fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                )
+                                for (q in qualities) {
+                                    val sel = q.quality == sheet.selectedQuality
+                                    Text(
+                                        text = q.qualityLabel,
+                                        color = if (sel) pal.onGradient else pal.ink,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 6.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (sel) gradSelectedBrush(pal)
+                                                else gradChipBrush(pal),
+                                            )
+                                            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                                            .clickable { viewModel.selectMovieDownloadQuality(q.quality) }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (sheet.error != null) {
+                            Text(
+                                text = sheet.error, color = pal.ink,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(gradSelectedBrush(pal))
+                                .clickable(enabled = !sheet.starting) {
+                                    viewModel.confirmMovieDownload()
+                                }
+                                .padding(vertical = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (sheet.starting) {
+                                    BrowseStrings.dlLoadingLinks(bnDl)
+                                } else {
+                                    "⬇ " + BrowseStrings.dlStart(bnDl) +
+                                        " • ${sheet.selectedSource}" +
+                                        (qualities.firstOrNull {
+                                            it.quality == sheet.selectedQuality
+                                        }?.let { " • ${it.qualityLabel}" } ?: "")
+                                },
+                                color = pal.onGradient, fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                            )
+                        }
                     }
                 }
             }
