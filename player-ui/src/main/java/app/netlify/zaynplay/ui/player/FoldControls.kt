@@ -132,7 +132,7 @@ internal fun FoldControls(
     val currentOnWake by rememberUpdatedState(onWake)
     val contentAlpha by animateFloatAsState(
         targetValue = if (dimmed) DimmedAlpha else 1f,
-        animationSpec = tween(durationMillis = if (dimmed) 700 else 150),
+        animationSpec = tween(durationMillis = if (dimmed) 700 else 120),
         label = "foldControlsAlpha",
     )
     val actions = playerControlActions(
