@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -315,7 +316,7 @@ private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
     Box(
         modifier = Modifier.size(24.dp)
             .background(if (selected) pal.accent else Color.Transparent, CircleShape)
-            .border(2.dp, if (selected) pal.accent else pal.muted, CircleShape),
+            .border(2.dp, if (selected) pal.accent else pal.faint, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
@@ -379,7 +380,7 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
         AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    spec.displayLabel(current, bn), color = pal.accentText, fontSize = 14.sp,
+                    spec.displayLabel(current, bn), color = pal.muted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 140.dp),
                 )
@@ -424,9 +425,10 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
 @Composable
 private fun SettingsSectionTitle(pal: AccountPalette, title: String) {
     Text(
-        title, color = pal.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+        title.uppercase(), color = pal.faint, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.4.sp,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 9.dp),
     )
 }
 
@@ -523,6 +525,7 @@ fun SettingsScaffold(
     // light mode keeps the standard light palette — no light Smoky
     // tokens are invented).
     smoky: Boolean = false,
+    subtitle: String? = null,
     content: @Composable () -> Unit,
 ) {
     // pal.bg is Transparent for the smoky palette, so the mesh drawn
@@ -535,7 +538,7 @@ fun SettingsScaffold(
             // MainActivity → vm.popBack(). `onBack` stays in this
             // scaffold's signature (5 call sites) but is no longer
             // forwarded to the header.
-            AccountHeader(pal, title)
+            AccountHeader(pal, title, onBack = onBack, subtitle = subtitle)
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
@@ -729,7 +732,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable {
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable {
                         if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
                         else vm.navigateTo(AccountDestination.Login)
                     },
@@ -740,7 +743,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Spacer(Modifier.height(10.dp))
                     Text(
                         name,
-                        color = spal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                        color = spal.text, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
@@ -750,7 +753,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Text(
                         if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
                         // (E2) desc token over the ember blob.
-                        color = if (dark) Color(0xFFD4D4D4) else spal.muted, fontSize = 12.5.sp,
+                        color = spal.muted, fontSize = 13.5.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
@@ -763,7 +766,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         .clip(RoundedCornerShape(999.dp))
                         .background(cardBg, RoundedCornerShape(999.dp))
                         .border(1.dp, cardBorder, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .padding(horizontal = 18.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp)
@@ -805,9 +808,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             searchResults.forEach { result ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(cardBg, RoundedCornerShape(16.dp))
-                                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(cardBg, RoundedCornerShape(24.dp))
+                                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                                         .clickable {
                                             when (result.page) {
                                                 "downloads" -> vm.navigateAsRoot(AccountDestination.Downloads)
@@ -845,29 +848,30 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     Column(modifier = Modifier.padding(top = 14.dp)) {
                         tiles.chunked(2).forEach { pair ->
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(bottom = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 pair.forEach { menu ->
                                     Box(
                                         modifier = Modifier.weight(1f).fillMaxHeight()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(cardBg, RoundedCornerShape(16.dp))
-                                            .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                            .clip(RoundedCornerShape(24.dp))
+                                            .background(cardBg, RoundedCornerShape(24.dp))
+                                            .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                                             .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                            .padding(14.dp),
+                                            .defaultMinSize(minHeight = 138.dp)
+                                            .padding(horizontal = 16.dp, vertical = 17.dp),
                                     ) {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             SmokyMenuIcon(menu.icon, iconColor)
                                             Column {
                                                 Text(
-                                                    menu.title, color = spal.text, fontSize = 14.sp,
+                                                    menu.title, color = spal.text, fontSize = 16.5.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    menu.subtitle, color = spal.muted, fontSize = 11.5.sp,
-                                                    lineHeight = 15.5.sp,
+                                                    menu.subtitle, color = spal.muted, fontSize = 12.8.sp,
+                                                    lineHeight = 18.sp,
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(top = 2.dp),
                                                 )
@@ -875,11 +879,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                             if (menu.badge != null) {
                                                 Text(
                                                     menu.badge,
-                                                    color = if (dark) tokens!!.amber else spal.accentText,
+                                                    color = spal.text,
                                                     fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier
-                                                        .background(cardBg, RoundedCornerShape(99.dp))
+                                                        .background(spal.card2, RoundedCornerShape(99.dp))
                                                         .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
                                                         .padding(horizontal = 9.dp, vertical = 5.dp),
                                                 )
@@ -891,36 +895,46 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             }
                         }
                     }
+                    // (Settings redesign preview) Menu rows grouped in
+                    // ONE rounded card with dividers + icon tiles.
                     Column(
-                        modifier = Modifier.padding(top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(top = 4.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(cardBg, RoundedCornerShape(24.dp))
+                            .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        rows.forEach { menu ->
+                        rows.forEachIndexed { idx, menu ->
+                            if (idx > 0) AccountDivider(spal)
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(cardBg, RoundedCornerShape(16.dp))
-                                    .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                    .padding(12.dp),
+                                    .padding(vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                SmokyMenuIcon(menu.icon, iconColor)
-                                Spacer(Modifier.width(12.dp))
+                                Box(
+                                    modifier = Modifier.size(40.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(spal.card2, RoundedCornerShape(13.dp))
+                                        .border(1.dp, cardBorder, RoundedCornerShape(13.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) { SmokyIcon(menu.icon, spal.text, size = 22.dp) }
+                                Spacer(Modifier.width(13.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         menu.title, color = spal.text, fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        menu.subtitle, color = spal.muted, fontSize = 12.sp,
-                                        lineHeight = 16.sp,
+                                        menu.subtitle, color = spal.muted, fontSize = 13.sp,
+                                        lineHeight = 18.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
-                                Text("›", color = spal.muted, fontSize = 19.sp)
+                                Text("\u203a", color = spal.faint, fontSize = 19.sp)
                             }
                         }
                     }
@@ -976,7 +990,17 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     }
     val dark = isSmokyDark()
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
-    SettingsScaffold(fpal, vm, title, onBack, smoky = true) {
+    val subtitle = when (page) {
+        "g-play" -> if (bn) "প্লেয়ার, সাবটাইটেল, জেসচার" else "Player, subtitles, gestures"
+        "g-look" -> if (bn) "লেআউট, পোস্টার, হোম সারি" else "Layout, posters, home rows"
+        "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
+        "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
+        "g-gen" -> if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history"
+        "g-media" -> if (bn) "অগ্রাধিকার ঠিক করুন" else "Set your priority order"
+        "g-about" -> "Zayn Play"
+        else -> null
+    }
+    SettingsScaffold(fpal, vm, title, onBack, smoky = true, subtitle = subtitle) {
         when (page) {
             "g-play" -> PlaybackPage(fpal, vm)
             "play-subs" -> SubtitlesPage(fpal, vm)
