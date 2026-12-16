@@ -44,7 +44,7 @@ private fun PlayerBadgeChip(badge: PlayerBadge) {
     Box(
         modifier = Modifier
             .background(ZaynPlayerTokens.glassBrush(), RoundedCornerShape(6.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 3.dp),
     ) {
         Text(
