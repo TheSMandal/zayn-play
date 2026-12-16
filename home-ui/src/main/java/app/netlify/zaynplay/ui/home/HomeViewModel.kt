@@ -67,6 +67,9 @@ data class HomeItem(
     val apiName: String,
     val providerName: String,
     val mainUrl: String,
+    /** (v2.1.34) Provider poster headers (Referer etc.) for
+     * hotlink-protected poster CDNs; empty for most providers. */
+    val posterHeaders: Map<String, String> = emptyMap(),
 )
 
 @Immutable
@@ -84,7 +87,17 @@ data class HomeProvider(
 )
 
 @Immutable
-data class HomeSection(val name: String, val items: List<HomeItem>)
+data class HomeSection(
+    val name: String,
+    val items: List<HomeItem>,
+    /** (v2.1.34) Raw provider mainPage index (-1 = whole-feed
+     * section, page via homeFeed) + paging state so rails load
+     * more pages as the user scrolls to the end. */
+    val index: Int = -1,
+    val page: Int = 1,
+    val hasNext: Boolean = true,
+    val loadingMore: Boolean = false,
+)
 
 data class CwEntry(
     val base: String,
@@ -1153,7 +1166,10 @@ class HomeViewModel(
         }
         val sequential = listData.optBoolean("sequential", false)
         val delayMs = listData.optLong("sequentialDelayMs", 0L)
-        val byIndex = mutableMapOf<Int, HomeSection>()
+        // (v2.1.34) A section response can carry SEVERAL lists
+        // (categories); the old single-value map kept only the
+        // last list per index and silently dropped the rest.
+        val byIndex = mutableMapOf<Int, List<HomeSection>>()
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -1163,7 +1179,7 @@ class HomeViewModel(
                         JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
                     verifyFeedProvider(data, provider)
-                    parseFeedSections(data, provider).forEach { byIndex[i] = it }
+                    byIndex[i] = parseFeedSections(data, provider)
                     publishPartialSections(byIndex, sectionCount, provider)
                 } catch (e: CancellationException) {
                     throw e
@@ -1189,7 +1205,7 @@ class HomeViewModel(
                                 // slow section 0 no longer blocks
                                 // already-arrived sections.
                                 synchronized(byIndex) {
-                                    secs.forEach { byIndex[i] = it }
+                                    byIndex[i] = secs
                                     publishPartialSections(byIndex, sectionCount, provider)
                                 }
                                 i to secs
@@ -1204,12 +1220,35 @@ class HomeViewModel(
                 for (job in jobs) { job.await() }
             }
         }
-        return (0 until sectionCount).mapNotNull { byIndex[it] }
+        // (v2.1.34) One retry for sections that failed or came back
+        // empty: a transient provider error must not permanently
+        // hide a whole category (owner: not all categories show).
+        val missing = (0 until sectionCount).filter { i ->
+            byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
+        }
+        for (i in missing) {
+            if (sequential && delayMs > 0) delay(delayMs)
+            try {
+                val data = callData(
+                    "homeFeedSection",
+                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
+                )
+                verifyFeedProvider(data, provider)
+                val secs = parseFeedSections(data, provider)
+                if (secs.any { it.items.isNotEmpty() }) byIndex[i] = secs
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Still failing: category stays absent this load,
+                // next refresh retries. Never kills the feed.
+            }
+        }
+        return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
     }
 
     /** Progressive paint: publish arrived sections in canonical index order. */
-    private fun publishPartialSections(byIndex: Map<Int, HomeSection>, sectionCount: Int, provider: HomeProvider) {
-        val arrived = (0 until sectionCount).mapNotNull { byIndex[it] }
+    private fun publishPartialSections(byIndex: Map<Int, List<HomeSection>>, sectionCount: Int, provider: HomeProvider) {
+        val arrived = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
         if (arrived.isNotEmpty()) deriveFromSections(arrived, provider.key, partial = true)
     }
 
@@ -1225,7 +1264,27 @@ class HomeViewModel(
                 parseItem(itemsArr.optJSONObject(j), provider)?.let { items.add(it) }
             }
             // (v2.1.29 Bug 1) One id per section — duplicate Lazy keys crash.
-            out.add(HomeSection(name, items.distinctBy { it.id }))
+            out.add(
+                HomeSection(
+                    name, items.distinctBy { it.id },
+                    index = sec.optInt("sectionIndex", -1),
+                    hasNext = sec.optBoolean("hasNext", true),
+                ),
+            )
+        }
+        return out
+    }
+
+
+    /** (v2.1.34) Provider poster headers object -> map (empty when absent). */
+    private fun parsePosterHeaders(o: JSONObject): Map<String, String> {
+        val h = o.optJSONObject("posterHeaders") ?: return emptyMap()
+        val out = mutableMapOf<String, String>()
+        val keys = h.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = h.optString(k, "")
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
         }
         return out
     }
@@ -1256,6 +1315,7 @@ class HomeViewModel(
             apiName = apiName,
             providerName = provider.name,
             mainUrl = provider.mainUrl,
+            posterHeaders = parsePosterHeaders(o),
         ))
     }
 
@@ -1803,6 +1863,90 @@ class HomeViewModel(
         )
         progressRows = progressRows.filterNot {
             it.str("url", "") == url && it.str("providerName", "") == providerName
+        }
+    }
+
+    /** (v2.1.34) Rail paging: scrolling a category rail to its end
+     * loads the provider's next page for THAT section and appends
+     * (dedupe by id). Stops honestly when the provider says no next
+     * page or a page adds nothing new. Whole-feed sections
+     * (index -1) page via homeFeed filtered by section name. */
+    private val railPaging = mutableSetOf<String>()
+
+    fun loadMoreRail(section: HomeSection) {
+        val state = _uiState.value
+        val provider = state.providers.firstOrNull { it.key == state.selectedKey } ?: return
+        if (state.feedKey != provider.key) return
+        val guardKey = "${provider.key}|${section.index}|${section.name}"
+        synchronized(railPaging) {
+            if (!railPaging.add(guardKey)) return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cur = _uiState.value.dynamicSections
+                    .firstOrNull { it.index == section.index && it.name == section.name } ?: return@launch
+                if (!cur.hasNext || cur.loadingMore) return@launch
+                _uiState.update { st ->
+                    st.copy(dynamicSections = st.dynamicSections.map {
+                        if (it.index == cur.index && it.name == cur.name) it.copy(loadingMore = true) else it
+                    })
+                }
+                val nextPage = cur.page + 1
+                val data = if (cur.index >= 0) {
+                    callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                            .put("page", nextPage).put("sectionIndex", cur.index),
+                    )
+                } else {
+                    callData(
+                        "homeFeed",
+                        JSONObject().put("providerName", provider.name).put("repoId", provider.repoId)
+                            .put("page", nextPage),
+                    )
+                }
+                verifyFeedProvider(data, provider)
+                val pageSections = parseFeedSections(data, provider)
+                    .filter { it.name == cur.name }
+                val newItems = pageSections.flatMap { it.items }
+                    .distinctBy { it.id }
+                    .filter { item -> cur.items.none { it.id == item.id } }
+                val providerHasNext = pageSections.any { it.hasNext } ||
+                    data.optBoolean("hasNext", false)
+                if (_uiState.value.selectedKey != provider.key) return@launch
+                _uiState.update { st ->
+                    st.copy(dynamicSections = st.dynamicSections.map {
+                        if (it.index == cur.index && it.name == cur.name) {
+                            it.copy(
+                                items = (it.items + newItems).distinctBy { item -> item.id },
+                                page = nextPage,
+                                hasNext = providerHasNext && newItems.isNotEmpty(),
+                                loadingMore = false,
+                            )
+                        } else {
+                            it
+                        }
+                    })
+                }
+                if (newItems.isNotEmpty()) scheduleEnrichment()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Honest stop for this scroll; a later scroll retries
+                // (loadingMore cleared, hasNext kept unless no_content).
+                val noMore = (e as? EngineError)?.code == "no_content"
+                _uiState.update { st ->
+                    st.copy(dynamicSections = st.dynamicSections.map {
+                        if (it.index == section.index && it.name == section.name) {
+                            it.copy(loadingMore = false, hasNext = it.hasNext && !noMore)
+                        } else {
+                            it
+                        }
+                    })
+                }
+            } finally {
+                synchronized(railPaging) { railPaging.remove(guardKey) }
+            }
         }
     }
 
