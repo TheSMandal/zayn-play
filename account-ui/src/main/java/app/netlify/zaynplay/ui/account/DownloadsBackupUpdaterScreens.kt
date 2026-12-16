@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -745,13 +746,13 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 progress = { update.downloadPct / 100f },
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                                 color = spal.accent,
-                                trackColor = spal.border,
+                                trackColor = spal.muted.copy(alpha = 0.35f),
                             )
                         } else {
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                                 color = spal.accent,
-                                trackColor = spal.border,
+                                trackColor = spal.muted.copy(alpha = 0.35f),
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -792,10 +793,11 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedButton(
                             onClick = {},
                             enabled = false,
-                            border = BorderStroke(1.dp, spal.border),
+                            border = BorderStroke(1.dp, spal.muted.copy(alpha = 0.35f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = spal.text, disabledContentColor = spal.muted),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(16.dp),
-                        ) { Text(if (bn) "আবার বসান" else "Reinstall", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        ) { Text(if (bn) "আবার বসান" else "Reinstall", color = spal.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     } else {
                         AccountSecondaryButton(spal, if (bn) "আবার বসান" else "Reinstall") { vm.installUpdate() }
                     }
@@ -810,7 +812,8 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedButton(
                             onClick = {},
                             enabled = false,
-                            border = BorderStroke(1.dp, spal.border),
+                            border = BorderStroke(1.dp, spal.muted.copy(alpha = 0.35f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = spal.text, disabledContentColor = spal.muted),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(16.dp),
                         ) {
@@ -820,6 +823,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 } else {
                                     if (bn) "আপডেট দেখুন" else "Check for updates"
                                 },
+                                color = spal.muted,
                                 fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
