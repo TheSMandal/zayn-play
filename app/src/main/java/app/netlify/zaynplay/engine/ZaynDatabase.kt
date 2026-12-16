@@ -205,6 +205,17 @@ interface LastLinkDao {
 
     @Query("DELETE FROM lastlink WHERE key = :key")
     fun delete(key: String)
+
+    @Query("SELECT COUNT(*) FROM lastlink")
+    fun count(): Int
+
+    /** (cache audit) Keep only the N most-recent rows. */
+    @Query("DELETE FROM lastlink WHERE key NOT IN (SELECT key FROM lastlink ORDER BY updatedAt DESC LIMIT :keep)")
+    fun pruneToNewest(keep: Int)
+
+    /** (cache audit) Drop rows older than the reuse window. */
+    @Query("DELETE FROM lastlink WHERE updatedAt < :cutoffMs")
+    fun deleteOlderThan(cutoffMs: Long)
 }
 
 @Dao
@@ -311,6 +322,15 @@ class ZaynRoomStore(context: Context) {
         renders a handful) and bounds the table forever. */
     companion object {
         const val PROGRESS_CAP = 500
+
+        /** (cache audit) lastLink bounds: the table had NO cap — one
+         * row per title/episode ever played, forever, although the
+         * reuse window that reads it maxes out at 7 days
+         * (reuseDur picks 1h/6h/24h/7d). Rows older than 7 days are
+         * dead by construction; 500 newest is the same bound as
+         * progress. */
+        const val LAST_LINK_CAP = 500
+        const val LAST_LINK_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     }
 
     private fun updatedAtOf(entry: JSONObject): Long {
@@ -418,7 +438,15 @@ class ZaynRoomStore(context: Context) {
                 }
                 db.downloadDao().upsert(DownloadRow(entryId, entry.toString(), at, addedAt))
             }
-            EngineStore.KEY_LAST_LINK -> db.lastLinkDao().upsert(LastLinkRow(entryId, entry.toString(), at))
+            EngineStore.KEY_LAST_LINK -> {
+                db.lastLinkDao().upsert(LastLinkRow(entryId, entry.toString(), at))
+                // (cache audit) Bound the table on every write, like
+                // progress: expired rows first, then the count cap.
+                db.lastLinkDao().deleteOlderThan(now - LAST_LINK_MAX_AGE_MS)
+                if (db.lastLinkDao().count() > LAST_LINK_CAP) {
+                    db.lastLinkDao().pruneToNewest(LAST_LINK_CAP)
+                }
+            }
             else -> {
                 EngineLogger.log("store", "room: putMapEntry unknown key $key")
                 return
@@ -439,7 +467,7 @@ class ZaynRoomStore(context: Context) {
         EngineStore.KEY_LIBRARY -> db.libraryDao().count()
         EngineStore.KEY_PROGRESS -> db.progressDao().count()
         EngineStore.KEY_DOWNLOADS -> db.downloadDao().count()
-        EngineStore.KEY_LAST_LINK -> db.lastLinkDao().getAll().size
+        EngineStore.KEY_LAST_LINK -> db.lastLinkDao().count()
         else -> 0
     }
 
