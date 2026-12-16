@@ -136,6 +136,12 @@ class ZaynDownloads(
     )
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    // (v2.1.38) Monotonic queue order: season episodes queued in the
+    // same millisecond must still download E1, E2, E3… in order
+    // (addedAt ties made pump order arbitrary).
+    private val queueSeqCounter =
+        java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+
     /** (v1.0.16 P10-15) In-flight OkHttp calls per download, so a pause /
         cancel can interrupt blocking I/O immediately instead of waiting
         for the current chunk/segment to finish. */
@@ -259,6 +265,15 @@ class ZaynDownloads(
             .put("fileMissing", fileMissing)
             .put("updatedAt", entry.optLong("updatedAt", 0L))
             .put("addedAt", entry.optLong("addedAt", 0L))
+            // (v2.1.38) Episode/season grouping + chosen server/quality,
+            // so Downloads can say exactly what each row is.
+            .put("groupTitle", entry.str("groupTitle", ""))
+            .put("season", if (entry.has("season") && !entry.isNull("season")) entry.optInt("season") else JSONObject.NULL)
+            .put("episode", if (entry.has("episode") && !entry.isNull("episode")) entry.optInt("episode") else JSONObject.NULL)
+            .put("episodeName", entry.str("episodeName", ""))
+            .put("source", entry.str("source", ""))
+            .put("quality", entry.optInt("quality", 0))
+            .put("queueSeq", entry.optLong("queueSeq", entry.optLong("addedAt", 0L)))
     }
 
     /** (v1.0.16 P10-07) Content URI for a downloaded file, via the
@@ -359,12 +374,21 @@ class ZaynDownloads(
 
     fun downloads(): JSONObject {
         val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
-        val arr = JSONArray()
+        val entries = mutableListOf<JSONObject>()
         val keys = map.keys()
         while (keys.hasNext()) {
             val entry = map.optJSONObject(keys.next()) ?: continue
-            arr.put(downloadItem(entry))
+            entries.add(entry)
         }
+        // (v2.1.38) Queue order first (season episodes in order).
+        entries.sortWith(
+            compareBy(
+                { it.optLong("queueSeq", it.optLong("addedAt", 0L)) },
+                { it.optLong("addedAt", 0L) },
+            ),
+        )
+        val arr = JSONArray()
+        entries.forEach { arr.put(downloadItem(it)) }
         return JSONObject().put("items", arr)
     }
 
@@ -574,6 +598,11 @@ class ZaynDownloads(
         poster: String,
         providerName: String,
         episodeUrl: String?,
+        // (v2.1.38) Season/episode grouping metadata (optional).
+        groupTitle: String = "",
+        season: Int? = null,
+        episode: Int? = null,
+        episodeName: String = "",
     ): String? {
         if (store.getSettingBoolean("wifiOnly", false) && !isWifi()) return null
         val existing = store.mapEntry(EngineStore.KEY_DOWNLOADS, id)
@@ -630,6 +659,21 @@ class ZaynDownloads(
             .put("headers", JSONObject(link.headers))
             .put("addedAt", existing?.optLong("addedAt", now) ?: now)
             .put("updatedAt", now)
+            // (v2.1.38) Keep original queue place on resume/retry;
+            // new rows take the next sequence (season order).
+            .put(
+                "queueSeq",
+                existing?.optLong("queueSeq", 0L)?.takeIf { it > 0L }
+                    ?: queueSeqCounter.incrementAndGet(),
+            )
+            .put("groupTitle", groupTitle.ifBlank { existing?.str("groupTitle", "") ?: "" })
+            .put("season", season ?: existing?.let {
+                if (it.has("season") && !it.isNull("season")) it.optInt("season") else null
+            } ?: JSONObject.NULL)
+            .put("episode", episode ?: existing?.let {
+                if (it.has("episode") && !it.isNull("episode")) it.optInt("episode") else null
+            } ?: JSONObject.NULL)
+            .put("episodeName", episodeName.ifBlank { existing?.str("episodeName", "") ?: "" })
         store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, entry)
         progressStates[id] = DlProgress(
             downloadedBytes = entry.optLong("downloadedBytes", 0L),
@@ -693,7 +737,10 @@ class ZaynDownloads(
             val id = keys.next()
             val entry = map.optJSONObject(id) ?: continue
             if (entry.str("status") == "queued" && jobs[id] == null) {
-                queued += entry.optLong("addedAt", 0L) to id
+                // (v2.1.38) Queue sequence, not addedAt ties.
+                queued += entry.optLong(
+                    "queueSeq", entry.optLong("addedAt", 0L),
+                ) to id
             }
         }
         queued.sortedBy { it.first }.forEach { (_, id) ->
