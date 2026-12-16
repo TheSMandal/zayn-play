@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
@@ -131,7 +132,8 @@ private fun PlayerGestureFeedback(
                     val isBrightness = feedback.icon == GestureFeedbackIcon.Brightness
                     val description = if (isBrightness) PlayerStrings.BRIGHTNESS else PlayerStrings.VOLUME
                     val level = feedback.level?.coerceIn(0f, 1f) ?: 0f
-                    val trackHeight = minOf(maxHeight / 4, 104.dp)
+                    val trackHeight = 86.dp
+                    val hudCenterX = if (isBrightness) maxWidth * 0.15f else maxWidth * 0.85f
                     // (v2.1.42) Smooth HUD: the bar AND the percent
                     // follow the same short animation, so brightness /
                     // volume drags glide instead of jumping in steps.
@@ -141,41 +143,29 @@ private fun PlayerGestureFeedback(
                         modifier = Modifier
                             // SAME side as the swipe (Nuvio verbatim):
                             // brightness LEFT, volume RIGHT.
-                            .align(if (isBrightness) Alignment.CenterStart else Alignment.CenterEnd)
-                            .padding(horizontal = horizontalSafePadding + 8.dp)
+                            .align(Alignment.CenterStart)
+                            .padding(start = (hudCenterX - 27.dp).coerceAtLeast(8.dp))
                             // (v2.1.42 Smoked Black) HUD pill: black
                             // 48% glass, white 24% border, icon + %
                             // above the level bar, like the preview.
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(ZaynPlayerTokens.glassBrush())
-                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .width(28.dp),
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                            .padding(horizontal = 14.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
                             imageVector = when {
-                                isBrightness -> Icons.Outlined.Brightness6
+                                isBrightness -> PlayerIcons.sun
                                 feedback.icon == GestureFeedbackIcon.VolumeMuted ->
-                                    Icons.AutoMirrored.Outlined.VolumeOff
-                                else -> Icons.AutoMirrored.Outlined.VolumeUp
+                                    PlayerIcons.volumeMuted
+                                else -> PlayerIcons.volume
                             },
                             contentDescription = description,
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(26.dp),
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = percent.toString(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f),
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Box(
                             modifier = Modifier
                                 .semantics {
@@ -185,7 +175,7 @@ private fun PlayerGestureFeedback(
                                 .width(6.dp)
                                 .height(trackHeight)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = 0.18f)),
+                                .background(Color.White.copy(alpha = 0.28f)),
                         ) {
                             Box(
                                 Modifier
@@ -199,6 +189,18 @@ private fun PlayerGestureFeedback(
                                     .background(ZaynPlayerTokens.accentBrush()),
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "$percent%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f),
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
                 GestureFeedbackIcon.Speed, GestureFeedbackIcon.SeekForward, GestureFeedbackIcon.SeekBackward -> {
@@ -210,19 +212,20 @@ private fun PlayerGestureFeedback(
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
                             .padding(horizontal = horizontalSafePadding + horizontalPadding)
-                            .padding(top = 40.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .padding(top = 16.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .background(ZaynPlayerTokens.glassBrush())
-                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = message,
                             color = Color.White,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
                                 shadow = shadow,
                             ),
                         )
