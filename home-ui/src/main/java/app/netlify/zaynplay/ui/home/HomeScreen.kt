@@ -620,6 +620,33 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
 
 @Composable
 private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel, isTv: Boolean) {
+    // (v2.1.33) Keep the SELECTED provider tab in view: the row used to
+    // always start at the first tab, so a selected provider far to the
+    // right was off-screen on app open. Scroll to it on first show
+    // (instant) and on every selection change (animated), including the
+    // boot restore. Manual scrolling is never fought: this runs only
+    // when the selection or the provider set changes, and does nothing
+    // when the selected tab is already fully visible.
+    val tabsState = rememberLazyListState()
+    val selectedIndex = state.providers.indexOfFirst { it.key == state.selectedKey }
+    val providerKeys = state.providers.joinToString(",") { it.key }
+    var firstTabScrollDone by remember { mutableStateOf(false) }
+    LaunchedEffect(state.selectedKey, providerKeys) {
+        if (selectedIndex < 0) return@LaunchedEffect
+        val layout = tabsState.layoutInfo
+        val visible = layout.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+        val fullyVisible = visible != null &&
+            visible.offset >= layout.viewportStartOffset &&
+            visible.offset + visible.size <= layout.viewportEndOffset
+        if (!fullyVisible) {
+            if (firstTabScrollDone) {
+                tabsState.animateScrollToItem(selectedIndex)
+            } else {
+                tabsState.scrollToItem(selectedIndex)
+            }
+        }
+        firstTabScrollDone = true
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -627,6 +654,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LazyRow(
+            state = tabsState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
