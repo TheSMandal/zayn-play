@@ -81,8 +81,19 @@ class ZaynLibrary(private val store: EngineStore) {
                     val curAt = cur.first.optLong("updatedAt", 0L)
                     val candPos = cand.optInt("posSec", 0)
                     val curPos = cur.first.optInt("posSec", 0)
-                    val candNum = ep.removePrefix("E").toIntOrNull() ?: 0
-                    val curNum = cur.second.removePrefix("E").toIntOrNull() ?: 0
+                    // (v2.1.43 season fix) Order by season then
+                    // episode ("S4E1" > "S1E9"); legacy "E<n>" is
+                    // season-less and sorts as season 0.
+                    fun epOrder(k: String): Int {
+                        val m = Regex("^S(\\d+)E(\\d+)$").matchEntire(k)
+                        if (m != null) {
+                            return (m.groupValues[1].toIntOrNull() ?: 0) * 10000 +
+                                (m.groupValues[2].toIntOrNull() ?: 0)
+                        }
+                        return k.removePrefix("E").toIntOrNull() ?: 0
+                    }
+                    val candNum = epOrder(ep)
+                    val curNum = epOrder(cur.second)
                     if (candAt > curAt ||
                         (candAt == curAt && (candPos > curPos || (candPos == curPos && candNum > curNum)))
                     ) {
@@ -289,6 +300,23 @@ class ZaynLibrary(private val store: EngineStore) {
                 // (v2.1.29 E-10) Legacy-id row: adopt + migrate on read.
                 val legacyKey = legacyProgressKey(url, providerName, ep)
                 if (legacyKey.isNotBlank() && legacyKey != key) {
+                    val legacy = store.mapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+                    if (legacy != null) {
+                        store.putMapEntry(EngineStore.KEY_PROGRESS, key, legacy)
+                        store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
+                        prog = legacy
+                    }
+                }
+            }
+            if (prog == null) {
+                // (v2.1.43 season fix) Legacy season-less "E<n>"
+                // progress is adopted by season 1 only — a later
+                // season asking for "S4E1" must never receive
+                // season 1's position.
+                val legacyEp = Regex("^S1E(\\d+)$").matchEntire(ep)
+                    ?.let { "E${it.groupValues[1]}" }
+                if (legacyEp != null) {
+                    val legacyKey = progressKey(url, providerName, legacyEp)
                     val legacy = store.mapEntry(EngineStore.KEY_PROGRESS, legacyKey)
                     if (legacy != null) {
                         store.putMapEntry(EngineStore.KEY_PROGRESS, key, legacy)
