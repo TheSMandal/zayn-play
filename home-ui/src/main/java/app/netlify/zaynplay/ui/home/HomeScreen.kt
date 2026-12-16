@@ -526,17 +526,18 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Logo Design 40 "TV Orbit Clean" (owner pick
-            // 2026-12-16, Dark, with text) — same HD tile as the
-            // launcher icon, login, splash and email, 50dp box
-            // (equal to the profile box); the ZAYN PLAY text
-            // beside it stays as the header wordmark.
+            // 2026-12-16, with text): Dark mode shows the WHITE
+            // tile, Light mode the BLACK tile. NO clip/border —
+            // the asset already carries its rounded corners, and
+            // clipping it (round/rounded) cut the orbit swoosh
+            // at the sides (owner report 2026-12-16). Fit shows
+            // the whole logo inside the 50dp box (equal to the
+            // profile box); ZAYN PLAY text stays beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .border(1.dp, pal.cardBorder, RoundedCornerShape(11.dp)),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(50.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
@@ -606,17 +607,14 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.33) Same ZAYN Wordmark tile as the phone AppBar.
-        // Enlarged 38dp -> 46dp with the header logo (owner
-        // 2026-12-16: logo looked too small); circular with
-        // ring like the phone header (owner 2026-12-16).
+        // Same Logo Design 40 tile as the phone AppBar: white
+        // tile in Dark, black tile in Light, no clip/border so
+        // the orbit swoosh is never cut at the sides.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
-            modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .border(1.dp, pal.cardBorder, RoundedCornerShape(10.dp)),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(46.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
