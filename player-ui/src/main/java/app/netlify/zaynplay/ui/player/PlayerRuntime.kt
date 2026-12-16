@@ -61,6 +61,13 @@ internal class ZaynPlayerRuntime(
     var sourceLabel by mutableStateOf("")
     var audioLang by mutableStateOf<String?>(null)
     var errorMessage by mutableStateOf<String?>(null)
+    // (v2.1.43 audit) True only after the engine's real final-failure
+    // event (playerError) for THIS play. A control reply / snapshot
+    // carrying an error marker is NOT by itself proof of a dead
+    // session: seek/resume tapped while a play is still resolving
+    // (no media loaded yet) used to come back as playback_error and
+    // paint the "Playback error" overlay over the loading screen.
+    private var deadSessionLatched = false
     // (v2.1.29 seek-error) App language for the error reason text,
     // loaded with the other player settings (loadPlayerSettings).
     var isBengaliUi by mutableStateOf(false)
@@ -278,7 +285,7 @@ internal class ZaynPlayerRuntime(
     private fun applyControlReply(reply: JSONObject) {
         if (!reply.optBoolean("ok", false)) {
             if (reply.str("code") == "playback_error") {
-                showPlaybackError(reply.str("detail", ""))
+                showControlPlaybackError(reply.str("detail", ""))
             }
             return
         }
@@ -298,7 +305,7 @@ internal class ZaynPlayerRuntime(
         val videoW = json.optInt("videoW", 0)
         val videoH = json.optInt("videoH", 0)
         if (json.has("error") && !json.isNull("error")) {
-            showPlaybackError(json.str("errorClass", ""))
+            showControlPlaybackError(json.str("errorClass", ""))
         }
         snapshot = PlayerPlaybackSnapshot(
             isLoading = buffering,
@@ -346,11 +353,26 @@ internal class ZaynPlayerRuntime(
         controlsVisible = true
     }
 
+    /** (v2.1.43 audit) Error marker arriving on a CONTROL reply or a
+     *  state snapshot (seek/resume refused), as opposed to the real
+     *  playerError event. Show the overlay only when a dead session
+     *  is actually latched for this play, or media had already
+     *  started (first frame seen — a refused control then really is
+     *  the dead-session latch, e.g. the event raced this reply).
+     *  While still resolving / with no media, the refusal is a
+     *  harmless no-op and must never paint the error overlay. */
+    private fun showControlPlaybackError(errorClass: String?) {
+        if (deadSessionLatched || initialLoadCompleted) {
+            showPlaybackError(errorClass)
+        }
+    }
+
     /** (v2.1.29 seek-error) Error-overlay Retry at the same
      *  position. The overlay clears at once; if the retry also
      *  fails, a fresh overlay with its reason replaces it. */
     fun retryPlayback() {
         errorMessage = null
+        deadSessionLatched = false
         isEnded = false
         initialLoadCompleted = false
         openingProgress = 0.10f
@@ -375,12 +397,19 @@ internal class ZaynPlayerRuntime(
             // (owner: "when I seek, this shows"). Show it when it
             // happens, with its reason; a retry starting or a first
             // frame clears it.
-            "playerError" -> showPlaybackError(data.str("errorClass", ""))
-            "playerRetry" -> errorMessage = null
+            "playerError" -> {
+                deadSessionLatched = true
+                showPlaybackError(data.str("errorClass", ""))
+            }
+            "playerRetry" -> {
+                errorMessage = null
+                deadSessionLatched = false
+            }
             "playerFirstFrame" -> {
                 openingProgress = 1f
                 initialLoadCompleted = true
                 errorMessage = null
+                deadSessionLatched = false
                 serverSwitching = false
             }
             "playerEnded" -> {
@@ -1229,6 +1258,7 @@ internal class ZaynPlayerRuntime(
             openingProgress = 0.05f
         }
         errorMessage = null
+        deadSessionLatched = false
         isEnded = false
         // (v2.1.29) A new play mount re-arms the next-episode card.
         nextEpisodeDismissed = false
