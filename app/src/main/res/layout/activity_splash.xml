@@ -39,8 +39,8 @@
                 android:background="@drawable/splash_halo_pulse" />
 
             <ImageView
-                android:layout_width="200dp"
-                android:layout_height="200dp"
+                android:layout_width="176dp"
+                android:layout_height="176dp"
                 android:layout_gravity="center"
                 android:contentDescription="@string/app_name"
                 android:src="@drawable/ic_logo_splash" />
