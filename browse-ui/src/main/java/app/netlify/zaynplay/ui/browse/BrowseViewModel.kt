@@ -3108,7 +3108,8 @@ class BrowseViewModel(
         try {
             val params = JSONObject().put("providerName", provider.name)
             if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-            val data = callData("homeFeedSections", params)
+            val data = withTimeoutOrNull(8_000) { callData("homeFeedSections", params) }
+                ?: throw EngineError("timeout", "Section list timed out")
             scan.sequential = data.optBoolean("sequential", false)
             scan.delayMs = data.optLong("sequentialDelayMs", 0L)
             val arr = data.optJSONArray("sections")
@@ -3223,8 +3224,14 @@ class BrowseViewModel(
     private suspend fun enrichFilterMeta(scan: FilterScan, items: List<HomeItem>, deadlineMs: Long = 3_000) {
         val todo = items.filter { it.url.isNotBlank() && !scan.meta.containsKey(it.id) }
         if (todo.isEmpty()) return
+        // (v2.1.38 instant) deadlineMs was accepted but never
+        // enforced: every details call was awaited (engine cap
+        // 150 s), so one slow provider held the first genre/cast
+        // batch for minutes. Enforce it: unfinished items stay
+        // include-unknown (genre/year) exactly as before.
+        withTimeoutOrNull(deadlineMs) {
         coroutineScope {
-            val sem = Semaphore(4)
+            val sem = Semaphore(8)
             val jobs = todo.map { item ->
                 async {
                     sem.withPermit {
@@ -3278,6 +3285,7 @@ class BrowseViewModel(
                 }
             }
             jobs.forEach { it.await() }
+        }
         }
     }
 
@@ -3362,7 +3370,9 @@ class BrowseViewModel(
             // paint; after 2 timeouts it is given up (its page
             // only — completeness for the rest is preserved).
             val fetched = try {
-                withTimeoutOrNull(20_000) { fetchFilterSourcePage(scan, source, provider) }
+withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
+                    fetchFilterSourcePage(scan, source, provider)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
