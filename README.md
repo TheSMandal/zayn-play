@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.39
 
+- **Clearer Watch Now button** — the hero Watch Now / Resume button is now high contrast in both Dark and Light, with a solid black/white gradient, bold text, border and shadow, so it stays easy to read over any poster.
 - **Equal header boxes** — the Home profile picture box is now the same size as the logo box.
 - **Bigger logo wordmark** — the ZAYN PLAY wordmark inside the round logo is now larger and easier to read on Home, login, Who's watching, the update screen and splash, in both Dark (white circle) and Light (black circle). The logo circle size itself is unchanged.
 
