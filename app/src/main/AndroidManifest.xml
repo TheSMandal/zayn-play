@@ -58,23 +58,22 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- Splash #13 (Bokeh Nights) — native, shows on cold start. -->
+        <!-- (v2.1.33) ONE splash: MainActivity is the launcher and
+             shows the splash as an overlay in activity_main while
+             providers load behind it (~3 s). No separate splash
+             activity, no black screen, no second splash. SplashTheme
+             gives the window the splash background colour from the
+             first frame. uiMode is handled in-app (no activity
+             restart on theme change). -->
         <activity
-            android:name=".SplashActivity"
+            android:name=".MainActivity"
             android:exported="true"
-            android:noHistory="true"
-            android:theme="@style/SplashTheme">
+            android:theme="@style/SplashTheme"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- The app itself: native Compose UI (Phase 6).
-             uiMode is handled in-app (no activity restart on theme change). -->
-        <activity
-            android:name=".MainActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize|layoutDirection" />
     </application>
 </manifest>
