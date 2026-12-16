@@ -31,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
  *    = priority, so hero/first rails heal first), no per-pass cap;
  *  - drains with bounded concurrency (8) in one worker job that is
  *    never cancelled by a new derive — new candidates just append;
- *  - retries a failed/blank fetch up to 3 rounds (20 s, then 60 s
+ *  - retries a failed/blank fetch up to 3 rounds (5 s, then 15 s
  *    later) before resting it for [RETRY_WINDOW_MS], after which any
  *    later enqueue (derive, search, refresh) tries again;
  *  - never invents a title: [fetchTitle] returns the provider's real
@@ -51,7 +51,7 @@ class TitleEnricher(
         // to heal (owner: "Untitled" returned on many contents);
         // the per-attempt timeout below stops one hung provider
         // load() from holding a worker for the engine's 120 s cap.
-        private const val CONCURRENCY = 6
+        private const val CONCURRENCY = 8
         private const val ATTEMPT_TIMEOUT_MS = 30_000L
         /** Drain in chunks so a newer screen's blanks (enqueued at
          * the front) are not stuck behind a previous provider's
@@ -213,7 +213,7 @@ class TitleEnricher(
             return
         }
         rounds[item.id] = round
-        val backoffMs = if (round == 1) 20_000L else 60_000L
+        val backoffMs = if (round == 1) 5_000L else 15_000L
         scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             synchronized(lock) {
