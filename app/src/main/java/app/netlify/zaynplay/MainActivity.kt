@@ -2779,16 +2779,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // Logo tile, centred — same wordmark tile as login/
-        // Home header, circular with a ring like theirs
-        // (owner 2026-12-16).
+        // Logo Design 40 tile, centred — same as login/Home.
         val logo = ImageView(this).apply {
-            // (gradient look) Round gradient logo, same asset as the
-            // splash: Dark = white gradient + black wordmark,
-            // Light = black gradient + white wordmark.
+            // Logo Design 40 "TV Orbit Clean", same asset as splash.
             setImageResource(R.drawable.ic_logo_splash)
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dip(18).toFloat()
                 setColor(Color.TRANSPARENT)
                 setStroke(dip(1), borderColor)
             }
