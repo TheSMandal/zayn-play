@@ -236,7 +236,9 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
             Image(
                 painter = painterResource(R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
-                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)),
+                // Enlarged 96dp -> 112dp with header/splash logo
+                // (owner 2026-12-16: logo looked too small).
+                modifier = Modifier.size(112.dp).clip(RoundedCornerShape(26.dp)),
             )
             // (v2.1.33) No separate "Zayn Play" text: the wordmark
             // tile above already carries the name.
