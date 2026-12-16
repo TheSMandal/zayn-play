@@ -388,6 +388,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                         itemsIndexed(
                             state.dynamicSections,
                             key = { index, section -> "${section.name}|$index" },
+                            contentType = { _, _ -> "section" },
                         ) { _, section ->
                             RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll("section|" + section.name) })
                             ContentRail(pal, sizes, section.items, state, viewModel, isTv, section = section)
@@ -918,18 +919,18 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
             contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(state.providers, key = { it.key }) { provider ->
+            items(state.providers, key = { it.key }, contentType = { "provider" }) { provider ->
                 val selected = provider.key == state.selectedKey
                 var focused by remember { mutableStateOf(false) }
                 // (v2.1.29 P6) Tab colours animate 150 ms on switch.
                 val tabTextColor by animateColorAsState(
                     targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(150),
+                    animationSpec = tween(120),
                     label = "tabText",
                 )
                 val tabDotColor by animateColorAsState(
                     targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(150),
+                    animationSpec = tween(120),
                     label = "tabDot",
                 )
                 Row(
@@ -1008,7 +1009,7 @@ private fun Hero(
     var dragTotal by remember(hero.id) { mutableStateOf(0f) }
     Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)) {
         // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
-        Crossfade(targetState = hero, animationSpec = tween(300), label = "hero") { h ->
+        Crossfade(targetState = hero, animationSpec = tween(220), label = "hero") { h ->
             val resumeSecH = viewModel.resumeSecFor(h)
         Box(
             modifier = Modifier
@@ -1223,7 +1224,7 @@ private fun ContentRail(
         contentPadding = PaddingValues(start = sizes.sidePad, end = sizes.sidePad, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(sizes.railGap),
     ) {
-        items(items, key = { it.id }) { item ->
+        items(items, key = { it.id }, contentType = { "poster" }) { item ->
             ContentCard(pal, sizes, item, state.bottomTitles, viewModel, isTv, state.posterShowYear, state.posterShowRating, state.titleMaxChars)
         }
     }
@@ -1304,7 +1305,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
         contentPadding = PaddingValues(start = sizes.sidePad, end = sizes.sidePad, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(sizes.railGap),
     ) {
-        items(state.cw, key = { "cw-${it.base}" }) { entry ->
+        items(state.cw, key = { "cw-${it.base}" }, contentType = { "cw" }) { entry ->
             var focused by remember { mutableStateOf(false) }
             Column(
                 modifier = Modifier
@@ -1379,25 +1380,25 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
 
 // (v2.1.29 C7) Skeleton shimmer: alpha pulse .45 -> 1, 1.2 s.
 @Composable
-private fun skeletonAlpha(): Float {
+private fun skeletonAlpha(): androidx.compose.runtime.State<Float> {
     val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1200), RepeatMode.Reverse),
         label = "skeletonAlpha",
     )
-    return alpha
 }
 
 @Composable
 private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
+    val shimmer = skeletonAlpha()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)
             .height(sizes.heroH)
-            .alpha(skeletonAlpha())
+            .graphicsLayer { alpha = shimmer.value }
             .clip(RoundedCornerShape(20.dp))
             .background(gradChipBrush(pal)),
     )
@@ -1422,7 +1423,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                     Box(
                         modifier = Modifier
                             .size(width = sizes.cardW, height = sizes.posterH)
-                            .alpha(shimmer)
+                            .graphicsLayer { alpha = shimmer.value }
                             .clip(RoundedCornerShape(13.dp))
                             .background(gradChipBrush(pal)),
                     )
@@ -1431,7 +1432,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
                             .height(12.dp)
-                            .alpha(shimmer)
+                            .graphicsLayer { alpha = shimmer.value }
                             .clip(RoundedCornerShape(6.dp))
                             .background(gradChipBrush(pal)),
                     )
@@ -1626,12 +1627,12 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 )
             }
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                items(rows, key = { it.key }) { provider ->
+                items(rows, key = { it.key }, contentType = { "provider" }) { provider ->
                     val selected = provider.key == state.selectedKey
                     val dragging = provider.key == draggingKey
                     Row(
                         modifier = Modifier
-                            .animateItem()
+                            .animateItem(placementSpec = tween(180))
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                             .onSizeChanged { rowHeightPx = it.height }
