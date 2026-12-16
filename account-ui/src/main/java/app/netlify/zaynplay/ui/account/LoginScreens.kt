@@ -94,7 +94,7 @@ import app.netlify.zaynplay.accountui.R
  * Behaviour is UNCHANGED: same auth flow, same OTP logic, same bridge
  * calls, same boot routing, same double-back-to-exit (system Back).
  * Only the visuals of the 4 login screens (Welcome/Login/Signup/OTP)
- * are restyled. The logo is ic_logo_mark (ZAYN Wordmark tile,
+ * are restyled. The logo is ic_logo_mark (transparent Design 40,
  * copied byte-identical from :app into this module's res/drawable).
  *
  * Deliberate, owner-visible deviations from the static gallery mock
