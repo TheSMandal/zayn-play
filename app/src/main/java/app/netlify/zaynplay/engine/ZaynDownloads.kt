@@ -2,12 +2,15 @@ package app.netlify.zaynplay.engine
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.lagradost.cloudstream3.app
@@ -46,9 +49,18 @@ import org.json.JSONObject
  * - progress push events throttled to ~2/s,
  * - wifiOnly + dlQuality enforced from settings.
  *
- * Files live in the app's own external Downloads folder
+ * Files download into the app's own external Downloads folder
  * (<external-files>/Download/Zayn Play) — writable without any storage
- * permission on Android 14 scoped storage.
+ * permission, and pause/resume/HLS segments keep working exactly as
+ * before. (v2.1.33) A finished DIRECT file is then published to the
+ * phone's public Download/Zayn Play folder via MediaStore (Android
+ * 10+, no permission needed for the app's own files) and the app copy
+ * is removed; the entry's path becomes the content URI. HLS downloads
+ * stay in the app folder: a playlist + segment folder cannot be
+ * played back from MediaStore content URIs (relative segment names
+ * do not resolve), so publishing them would break offline play.
+ * Pre-Android-10 and publish failures keep the app-folder copy —
+ * the download is still done and playable, never lost.
  * Notification channel is Zayn Play branded
  * (app.netlify.zaynplay.downloads); no cloudstream3.* id anywhere.
  *
@@ -207,7 +219,7 @@ class ZaynDownloads(
         // re-download instead of Open (C-15 re-detects on start()).
         val status = entry.str("status", "")
         val fileMissing = (status == "done" || status == "paused") &&
-            path.isNotBlank() && !File(path).exists()
+            path.isNotBlank() && !pathExists(path)
         // (v2.1.29 E-42) Live counters only while actually downloading;
         // terminal rows show stored values and zero speed.
         val prog = if (status == "downloading" || status == "queued") progressStates[id] else null
@@ -254,11 +266,93 @@ class ZaynDownloads(
         app.netlify.zaynplay.provider); null when there is no file yet. */
     fun contentUriFor(path: String): String? {
         if (path.isBlank()) return null
+        // (v2.1.33) Published downloads already ARE content URIs.
+        if (isPublicUri(path)) return if (publicSize(path) >= 0) path else null
         val f = File(path)
         if (!f.exists()) return null
         return try {
             FileProvider.getUriForFile(context, "app.netlify.zaynplay.provider", f).toString()
         } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** (v2.1.33) A finished direct download published to the phone's
+        public Download/Zayn Play folder is stored as its MediaStore
+        content URI in `path`. */
+    fun isPublicUri(path: String): Boolean = path.startsWith("content://")
+
+    /** Real size of a published download, or -1 when it is gone
+        (deleted outside the app / row no longer ours). */
+    fun publicSize(uriStr: String): Long {
+        return try {
+            context.contentResolver.query(
+                Uri.parse(uriStr),
+                arrayOf(MediaStore.MediaColumns.SIZE), null, null, null,
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+        } catch (e: Exception) {
+            -1L
+        }
+    }
+
+    /** Existence for either storage kind (app file or public URI). */
+    fun pathExists(path: String): Boolean =
+        if (isPublicUri(path)) publicSize(path) >= 0 else File(path).exists()
+
+    /**
+     * (v2.1.33) Publish a finished direct file to the phone's public
+     * Download/Zayn Play folder via MediaStore (Android 10+; the app
+     * needs no storage permission for its own files there — same
+     * mechanism ZaynBackup already uses). The copy is size-verified
+     * before the caller removes the app-folder original. Returns the
+     * content URI, or null when publishing is unavailable/failed —
+     * the caller then keeps the app copy, so a download is never
+     * lost to a publish failure.
+     */
+    fun publishToPublicDownloads(title: String, file: File): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        if (!file.exists() || file.length() <= 0) return null
+        val ext = file.extension.lowercase().ifBlank { "mp4" }
+        val mime = when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "avi" -> "video/x-msvideo"
+            "ts" -> "video/mp2t"
+            "mp3" -> "audio/mpeg"
+            "aac" -> "audio/aac"
+            else -> "video/mp4"
+        }
+        val displayName = sanitizeFilename(title.ifBlank { "video" }).ifBlank { "video" } + "." + ext
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Zayn Play/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = try {
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return try {
+            val copied = resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out, 256 * 1024) }
+            } ?: throw java.io.IOException("Could not open the Download folder file")
+            if (copied != file.length()) {
+                throw java.io.IOException("Published copy size mismatch")
+            }
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+            EngineLogger.log("download", "published $displayName ($copied bytes) to Download/Zayn Play")
+            uri.toString()
+        } catch (e: Exception) {
+            EngineLogger.log("download", "publish failed, keeping app copy: ${e.message}")
+            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
             null
         }
     }
@@ -290,6 +384,17 @@ class ZaynDownloads(
                     f.walkTopDown().take(10000).filter { it.isFile }.sumOf { it.length() }
                 }
             }
+            // (v2.1.33) Published downloads live in the public
+            // Download/Zayn Play folder — count their real sizes too.
+            val rows = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
+            val rowKeys = rows.keys()
+            while (rowKeys.hasNext()) {
+                val p = rows.optJSONObject(rowKeys.next())?.str("path", "") ?: ""
+                if (isPublicUri(p)) {
+                    val s = publicSize(p)
+                    if (s > 0) downloadsBytes += s
+                }
+            }
             JSONObject()
                 .put("v", CONTRACT_VERSION)
                 .put("totalBytes", total)
@@ -297,14 +402,16 @@ class ZaynDownloads(
                 .put("usedBytes", (total - free).coerceAtLeast(0L))
                 .put("usedScope", "filesystem")
                 .put("downloadsBytes", downloadsBytes)
-                .put("path", dir.absolutePath)
+                // (v2.1.33) Clean folder label for the Downloads
+                // screen instead of the long app-private path.
+                .put("path", "Download/Zayn Play")
         } catch (e: Exception) {
             JSONObject()
                 .put("v", CONTRACT_VERSION)
                 .put("totalBytes", -1L)
                 .put("freeBytes", -1L)
                 .put("usedBytes", -1L)
-                .put("path", dir.absolutePath)
+                .put("path", "Download/Zayn Play")
         }
     }
 
@@ -343,11 +450,16 @@ class ZaynDownloads(
             val entry = map.optJSONObject(id) ?: continue
             val path = entry.str("path", "")
             if (path.isNotBlank()) {
-                knownPaths += File(path).absolutePath
-                // An HLS row points at playlist.m3u8 inside its dir.
-                File(path).parentFile?.let { knownPaths += it.absolutePath }
+                // (v2.1.33) Published downloads are content URIs in
+                // the public Download folder — never app-dir orphans;
+                // only the dead-row check applies to them.
+                if (!isPublicUri(path)) {
+                    knownPaths += File(path).absolutePath
+                    // An HLS row points at playlist.m3u8 inside its dir.
+                    File(path).parentFile?.let { knownPaths += it.absolutePath }
+                }
                 val st = entry.str("status", "")
-                if ((st == "done" || st == "paused") && !File(path).exists()) {
+                if ((st == "done" || st == "paused") && !pathExists(path)) {
                     deadRows.put(JSONObject().put("id", id).put("title", entry.str("title", "")))
                 }
             }
@@ -469,7 +581,7 @@ class ZaynDownloads(
         // the app is not done — fall through and re-download it.
         if (existing != null && existing.str("status") == "done") {
             val donePath = existing.str("path", "")
-            if (donePath.isNotBlank() && File(donePath).exists()) return id
+            if (donePath.isNotBlank() && pathExists(donePath)) return id
         }
         // (audit W5-D4) Double-tap start: when a live job already runs
         // for this id, do NOT rewrite the entry back to `queued` — the
@@ -659,10 +771,34 @@ class ZaynDownloads(
             ) {
                 throw IllegalStateException("DASH downloads are not supported")
             }
-            val (path, sizeMB) = if (link.isM3u8) {
+            val (rawPath, sizeMB) = if (link.isM3u8) {
                 downloadHls(id, link, fileBase)
             } else {
                 downloadFile(id, link, fileBase)
+            }
+            // (v2.1.33) Finished DIRECT file → publish to the phone's
+            // public Download/Zayn Play folder, then remove the app
+            // copy. HLS stays in the app folder (segment folder
+            // cannot play from MediaStore URIs). Publish failure
+            // keeps the app copy — download still done, never lost.
+            var path = rawPath
+            if (!link.isM3u8 && gen == generationOf(id)) {
+                val published = publishToPublicDownloads(entry.str("title", "video"), File(rawPath))
+                if (published != null) {
+                    if (gen == generationOf(id) &&
+                        store.mapEntry(EngineStore.KEY_DOWNLOADS, id) != null
+                    ) {
+                        File(rawPath).delete()
+                        path = published
+                    } else {
+                        // Deleted while publishing: remove the public
+                        // copy too, never resurrect the row.
+                        try {
+                            context.contentResolver.delete(Uri.parse(published), null, null)
+                        } catch (_: Exception) {}
+                        return
+                    }
+                }
             }
             // (v2.1.29 E-12/E-20) Deleted/stale generation: never
             // resurrect the row; drop the just-downloaded files.
@@ -680,6 +816,7 @@ class ZaynDownloads(
                 .put("downloadSpeed", 0L)
                 .put("sizeMB", sizeMB)
                 .put("path", path)
+                .put("publicUri", if (isPublicUri(path)) path else "")
                 .put("updatedAt", System.currentTimeMillis())
             store.putMapEntry(EngineStore.KEY_DOWNLOADS, id, cur)
             notify(id, cur.str("title"), "Download complete", 100, done = true)
@@ -1262,6 +1399,15 @@ class ZaynDownloads(
      */
     private fun deleteFilesFor(entry: JSONObject) {
         val path = entry.str("path", "")
+        // (v2.1.33) Published download: delete the public file via
+        // MediaStore (the app owns it, no permission needed).
+        if (isPublicUri(path)) {
+            try {
+                context.contentResolver.delete(Uri.parse(path), null, null)
+            } catch (e: Exception) {
+            }
+            return
+        }
         if (path.isBlank()) {
             // (v2.1.29 E-12) Derive partial paths from title+id (the
             // fileBase scheme) — a blank-path partial must not orphan.
@@ -1303,12 +1449,13 @@ class ZaynDownloads(
         }
     }
 
-    /** Local path of a finished download (for the offline player path). */
+    /** Local path (or public content URI) of a finished download,
+        for the offline player path. */
     fun localPath(id: String): String? {
         val entry = store.mapEntry(EngineStore.KEY_DOWNLOADS, id) ?: return null
         if (entry.str("status") != "done") return null
         // (v0.2.11) C-15: the stored path must still exist.
-        return entry.str("path", "").takeIf { it.isNotBlank() && File(it).exists() }
+        return entry.str("path", "").takeIf { it.isNotBlank() && pathExists(it) }
     }
 
     /** (v1.0.16 P10-01) The stored row for an id (title etc. for Open). */
