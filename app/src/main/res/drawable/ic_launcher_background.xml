@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (v2.1.30) L6 launcher background: black tile. -->
+<!-- (v2.1.32) ZAYN Wordmark launcher background: near-black tile edge
+     colour; the foreground PNG carries the full artwork incl. the
+     radial-gradient background (#202026 centre to #08080a edges). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#000000" />
+    <solid android:color="#08080A" />
 </shape>
