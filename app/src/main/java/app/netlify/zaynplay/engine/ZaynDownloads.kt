@@ -24,11 +24,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
@@ -171,6 +176,10 @@ class ZaynDownloads(
     private data class DlProgress(
         var downloadedBytes: Long = 0L,
         var totalBytes: Long = -1L,
+        // (v2.1.43) HLS total is measured-estimated (segment average /
+        // variant bandwidth x duration) until the last segment lands;
+        // the UI shows it with "~" so it never reads as exact.
+        var totalEstimated: Boolean = false,
         var speedBps: Long = 0L,
         var updatedAt: Long = 0L,
         var lastBytes: Long = 0L,
@@ -234,7 +243,18 @@ class ZaynDownloads(
         val speedBps = if (status == "downloading") {
             prog?.speedBps ?: entry.optLong("downloadSpeed", 0L)
         } else 0L
-        val pct = entry.optInt("progressPct", 0)
+        // (v2.1.43 download fix) Never surface a negative %: old HLS
+        // rows stored -1 forever. When real bytes + a total are known
+        // the % is derived from them; done is 100; otherwise the
+        // stored value is clamped at 0.
+        val storedPct = entry.optInt("progressPct", 0)
+        val pct = when {
+            status == "done" -> 100
+            totalBytes > 0 && downloadedBytes > 0 ->
+                ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+            else -> storedPct.coerceIn(0, 100)
+        }
+        val totalEstimated = prog?.totalEstimated ?: entry.optBoolean("totalEstimated", false)
         // (v1.0.16) episodeUrl is stored as JSONObject.NULL when absent,
         // and optString() would render that as the literal "null" — treat
         // blank/"null" as missing at every step of the fallback chain.
@@ -255,6 +275,7 @@ class ZaynDownloads(
             .put("pct", pct)
             .put("downloadedBytes", downloadedBytes)
             .put("totalBytes", totalBytes)
+            .put("totalEstimated", totalEstimated && status != "done")
             .put("downloadSpeed", speedBps)
             .put("error", if (entry.str("status") == "failed") entry.str("error", "download_failed") else entry.str("error", ""))
             .put("errorDetail", entry.str("errorDetail", ""))
@@ -984,6 +1005,7 @@ class ZaynDownloads(
         progressStates[id]?.let {
             entry.put("downloadedBytes", it.downloadedBytes)
             entry.put("totalBytes", it.totalBytes)
+            entry.put("totalEstimated", it.totalEstimated)
             entry.put("downloadSpeed", it.speedBps)
             entry.put("updatedAt", System.currentTimeMillis())
         }
@@ -993,7 +1015,7 @@ class ZaynDownloads(
 
     /** (v1.0.16 P10-05) Speed = bytes written since the last report /
         elapsed wall time. Never derived from the % bar. */
-    private fun noteBytes(id: String, downloadedBytes: Long, totalBytes: Long) {
+    private fun noteBytes(id: String, downloadedBytes: Long, totalBytes: Long, totalEstimated: Boolean = false) {
         val now = System.currentTimeMillis()
         val st = progressStates.getOrPut(id) { DlProgress() }
         if (st.lastMs > 0 && now > st.lastMs) {
@@ -1010,6 +1032,7 @@ class ZaynDownloads(
         }
         st.downloadedBytes = downloadedBytes
         st.totalBytes = totalBytes
+        st.totalEstimated = totalEstimated
         st.updatedAt = now
     }
 
@@ -1137,8 +1160,15 @@ class ZaynDownloads(
             }
             val result = response.use {
                 val effectiveDownloaded = if (downloaded > 0 && response.code != 206) 0L else downloaded
-                val total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
+                var total = (response.header("Content-Length")?.toLongOrNull() ?: -1L)
                     .let { if (it < 0) -1L else it + effectiveDownloaded }
+                if (total <= 0) {
+                    // (v2.1.43 download fix) Chunked responses carry no
+                    // Content-Length, which used to pin the row at
+                    // -1% with no total MB. Probe the real size
+                    // (HEAD, then a 1-byte Range) before streaming.
+                    total = probeTotalBytes(id, link)
+                }
                 // (v2.1.29 E-21) Quota vs known total.
                 if (total > 0) {
                     val free = freeBytes()
@@ -1165,7 +1195,7 @@ class ZaynDownloads(
                             if (now - lastReport >= 500) {
                                 lastReport = now
                                 noteBytes(id, written, total)
-                                val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
+                                val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else 0
                                 setStatus(id, "downloading", pct)
                                 notify(id, fileBase.name, "Downloading… " + if (pct >= 0) "$pct%" else "", pct)
                             }
@@ -1180,13 +1210,58 @@ class ZaynDownloads(
         throw IllegalStateException("download failed")
     }
 
+
+    /** (v2.1.43 download fix) Real total size for a direct file whose
+     * GET response had no Content-Length: HEAD first, then a 1-byte
+     * Range GET whose Content-Range carries the full size. -1 only
+     * when the server truly will not say. */
+    private fun probeTotalBytes(id: String, link: ExtractorLink): Long {
+        fun attempt(method: String, range: Boolean): Long {
+            return try {
+                val request = Request.Builder()
+                    .url(link.url)
+                    .method(method, null)
+                    .apply {
+                        link.getAllHeaders().forEach { (k, v) -> header(k, v) }
+                        if (range) header("Range", "bytes=0-0")
+                    }
+                    .build()
+                val call = app.baseClient.newCall(request)
+                trackCall(id, call)
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return -1L
+                    val rangeTotal = resp.header("Content-Range")
+                        ?.substringAfter("/")?.trim()?.toLongOrNull()
+                    if (rangeTotal != null && rangeTotal > 0) return rangeTotal
+                    if (!range) {
+                        val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        if (len > 0) return len
+                    }
+                    -1L
+                }
+            } catch (e: Exception) {
+                -1L
+            }
+        }
+        val head = attempt("HEAD", range = false)
+        if (head > 0) return head
+        return attempt("GET", range = true)
+    }
+
     /**
      * HLS download: fetch the playlist, download every segment (plus the
      * AES key and init map when present) and write a local playlist that
      * points at the local files, so ExoPlayer can play it offline.
-     * (v1.0.16 P10-14) Progress is BYTE-based, not segment-count: the
-     * playlist total is unknowable up front, so pct stays -1 (MB
-     * downloaded only) while totalBytes accumulates the real bytes.
+     * (v2.1.43 download fix) The old code hard-coded pct=-1 and
+     * total=-1 for every HLS download, so the row sat at "-1%" with
+     * "135 MB / -" and a dead bar for the whole download (owner
+     * screenshot). Now: % is the real segments-done / total-segments,
+     * total MB is estimated from measured segment sizes (or variant
+     * BANDWIDTH x playlist duration when known) and flagged
+     * totalEstimated so the UI shows "~"; downloaded MB counts
+     * in-flight segment bytes too. Segments download 6 at a time
+     * (was strictly one-by-one) so HLS downloads are far faster;
+     * playlist order and resume-skip are unchanged.
      * (v1.0.16 P10-11) Resume skips segments already on disk instead of
      * re-downloading the whole playlist from scratch.
      */
@@ -1232,29 +1307,31 @@ class ZaynDownloads(
         if (Regex("#EXT-X-MEDIA:[^\\n]*TYPE=AUDIO[^\\n]*URI=").containsMatchIn(mediaText)) {
             throw IllegalStateException("separate-audio HLS cannot be downloaded")
         }
+        // ---- Parse first: every file to fetch + the local playlist
+        // lines are known before any byte moves, so segments can
+        // download in parallel without changing playlist order.
+        data class HlsTask(val url: String, val file: File, val isSegment: Boolean)
         val out = StringBuilder()
+        val tasks = mutableListOf<HlsTask>()
         var segIndex = 0
         var keyIndex = 0
         var mapIndex = 0
-        var totalBytes = 0L
-        // Bytes already on disk from an earlier (paused) attempt count
-        // toward the total — a resume does not pretend to start at 0.
-        var lastReport = System.currentTimeMillis()
-        noteBytes(id, 0L, -1L)
+        var totalSegments = 0
+        var durationSec = 0.0
         for (raw in mediaText.lines()) {
-            ensureActive()
             val line = raw.trim()
             when {
+                line.startsWith("#EXTINF:") -> {
+                    durationSec += line.removePrefix("#EXTINF:")
+                        .substringBefore(",").trim().toDoubleOrNull() ?: 0.0
+                    out.appendLine(line)
+                }
                 line.startsWith("#EXT-X-KEY") -> {
                     val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1)
                     if (uri != null) {
                         // (v2.1.29 E-13) Per-key file (rotation-safe).
                         val keyName = "key-%d.bin".format(keyIndex++)
-                        val keyFile = File(dir, keyName)
-                        if (!(keyFile.exists() && keyFile.length() > 0)) {
-                            downloadToFile(id, resolveUrl(mediaBase, uri), link, keyFile, 0)
-                        }
-                        totalBytes += keyFile.length()
+                        tasks.add(HlsTask(resolveUrl(mediaBase, uri), File(dir, keyName), false))
                         out.appendLine(line.replace(uri, keyName))
                     } else {
                         out.appendLine(line)
@@ -1267,11 +1344,7 @@ class ZaynDownloads(
                         val mapExt = uri.substringBefore("?").substringAfterLast(".", "mp4")
                             .lowercase().takeIf { it in listOf("mp4", "m4s", "ts") } ?: "mp4"
                         val mapName = "init-%d.%s".format(mapIndex++, mapExt)
-                        val mapFile = File(dir, mapName)
-                        if (!(mapFile.exists() && mapFile.length() > 0)) {
-                            downloadToFile(id, resolveUrl(mediaBase, uri), link, mapFile, 0)
-                        }
-                        totalBytes += mapFile.length()
+                        tasks.add(HlsTask(resolveUrl(mediaBase, uri), File(dir, mapName), false))
                         out.appendLine(line.replace(uri, mapName))
                     } else {
                         out.appendLine(line)
@@ -1282,28 +1355,97 @@ class ZaynDownloads(
                     val segExt = line.substringBefore("?").substringAfterLast(".", "ts")
                         .lowercase().takeIf { it in listOf("ts", "m4s", "mp4", "aac", "mp3") } ?: "ts"
                     val segFile = File(dir, "seg-%05d.%s".format(segIndex, segExt))
-                    // (v1.0.16 P10-11) Segment-level resume: an existing
-                    // segment is kept, not re-fetched.
-                    if (!(segFile.exists() && segFile.length() > 0)) {
-                        downloadToFile(id, resolveUrl(mediaBase, line), link, segFile, 0)
-                    }
-                    totalBytes += segFile.length()
+                    tasks.add(HlsTask(resolveUrl(mediaBase, line), segFile, true))
                     out.appendLine(segFile.name)
                     segIndex++
-                    val now = System.currentTimeMillis()
-                    if (now - lastReport >= 500) {
-                        lastReport = now
-                        noteBytes(id, totalBytes, -1L)
-                        setStatus(id, "downloading", -1)
-                    }
+                    totalSegments++
                 }
                 else -> out.appendLine(line)
             }
         }
-        noteBytes(id, totalBytes, -1L)
+        if (totalSegments == 0) throw IllegalStateException("empty HLS playlist")
+
+        // ---- Progress state. Bytes already on disk from an earlier
+        // (paused) attempt count from the first report — a resume
+        // shows its real % immediately instead of restarting at 0.
+        val lock = Any()
+        var completedBytes = 0L
+        var segDone = 0
+        var segDoneBytes = 0L
+        val inflight = ConcurrentHashMap<String, Long>()
+        for (task in tasks) {
+            if (task.file.exists() && task.file.length() > 0) {
+                completedBytes += task.file.length()
+                if (task.isSegment) {
+                    segDone++
+                    segDoneBytes += task.file.length()
+                }
+            }
+        }
+        var lastReport = 0L
+        fun report(force: Boolean) {
+            synchronized(lock) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastReport < 400) return
+                lastReport = now
+                val downloaded = completedBytes + inflight.values.sum()
+                // Estimated total: variant BANDWIDTH x duration when
+                // the master playlist gave both, else the measured
+                // average segment size x segments remaining. Real
+                // measured inputs only; flagged estimated for "~".
+                val bwEstimate = if (bestBandwidth > 0 && durationSec > 0) {
+                    (bestBandwidth * durationSec / 8.0).toLong()
+                } else 0L
+                val avgEstimate = if (segDone > 0 && segDone < totalSegments) {
+                    downloaded + (segDoneBytes / segDone) * (totalSegments - segDone)
+                } else 0L
+                val estimatedTotal = maxOf(bwEstimate, avgEstimate)
+                val total = when {
+                    segDone >= totalSegments -> downloaded
+                    estimatedTotal > downloaded -> estimatedTotal
+                    else -> -1L
+                }
+                val pct = ((segDone * 100) / totalSegments).coerceIn(0, 100)
+                noteBytes(id, downloaded, total, totalEstimated = total > 0 && segDone < totalSegments)
+                setStatus(id, "downloading", pct)
+                notify(id, fileBase.name, "Downloading… $pct%", pct)
+            }
+        }
+        report(force = true)
+
+        // ---- Fetch missing files 6 at a time. One failure cancels
+        // the rest (coroutineScope); pause/cancel also cancels every
+        // tracked OkHttp call, so in-flight segments stop at once.
+        val missing = tasks.filter { !(it.file.exists() && it.file.length() > 0) }
+        if (missing.isNotEmpty()) {
+            val sem = Semaphore(6)
+            coroutineScope {
+                missing.map { task ->
+                    async {
+                        sem.withPermit {
+                            ensureActive()
+                            downloadToFile(id, task.url, link, task.file, 0) { partBytes ->
+                                inflight[task.file.name] = partBytes
+                                report(force = false)
+                            }
+                            synchronized(lock) {
+                                inflight.remove(task.file.name)
+                                completedBytes += task.file.length()
+                                if (task.isSegment) {
+                                    segDone++
+                                    segDoneBytes += task.file.length()
+                                }
+                            }
+                            report(force = true)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        report(force = true)
         val localPlaylist = File(dir, "playlist.m3u8")
         localPlaylist.writeText(out.toString())
-        localPlaylist.absolutePath to (totalBytes / 1048576.0)
+        localPlaylist.absolutePath to (completedBytes / 1048576.0)
     }
 
     private fun resolveUrl(base: String, rel: String): String {
@@ -1339,7 +1481,7 @@ class ZaynDownloads(
         }
     }
 
-    private fun downloadToFile(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long) {
+    private fun downloadToFile(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
         val request = Request.Builder()
             .url(url)
             .apply {
@@ -1357,7 +1499,17 @@ class ZaynDownloads(
             val part = File(out.parentFile, out.name + ".part")
             part.delete()
             FileOutputStream(part, false).use { fos ->
-                body.byteStream().use { input -> input.copyTo(fos) }
+                body.byteStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var written = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        fos.write(buf, 0, n)
+                        written += n
+                        onBytes?.invoke(written)
+                    }
+                }
             }
             out.delete()
             if (!part.renameTo(out)) {
