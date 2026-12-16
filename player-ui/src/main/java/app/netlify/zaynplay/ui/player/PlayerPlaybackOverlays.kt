@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -62,8 +64,8 @@ internal fun BoxScope.PlayerPlaybackOverlays(
 ) {
     AnimatedVisibility(
         visible = playerControlsLocked && lockedOverlayVisible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
+        exit = fadeOut(tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
     ) {
         LockedPlayerOverlay(
             playbackSnapshot = playbackSnapshot,
@@ -79,8 +81,8 @@ internal fun BoxScope.PlayerPlaybackOverlays(
 
     AnimatedVisibility(
         visible = showOpeningOverlay,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
+        exit = fadeOut(tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))),
     ) {
         OpeningOverlay(
             artwork = backdropArtwork,
