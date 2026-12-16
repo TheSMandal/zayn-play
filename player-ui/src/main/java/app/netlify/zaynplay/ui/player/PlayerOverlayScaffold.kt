@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -31,45 +34,48 @@ import androidx.compose.ui.graphics.Color
  * PlayerViewModel.popBack(), which dismisses the topmost panel/modal
  * (same order, one place, no per-overlay handler to drift out of sync).
  *
- * (v2.1.29, owner order 2026-12-16) Panels present from the CENTER:
- * fade + slight scale-up from center on open, fade + scale-down on
- * close — smooth both ways, no abrupt pop-in, no left/right slide.
- * The scrim is a uniform dim (the old left-dark gradient made panels
- * feel left-anchored). Cheap transforms only — no full-screen blur,
- * so low-end phones stay smooth.
+ * (v2.1.43 owner pick) Panels present exactly like preview
+ * Design 3: bottom-right popup rising from its button, no scrim.
+ * Cheap transforms only — no full-screen blur, so low-end phones
+ * stay smooth.
  */
 @Composable
 internal fun PlayerOverlayScaffold(
     visible: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    overlayTint: Color = Color.Black.copy(alpha = 0.34f),
+    overlayTint: Color = Color.Transparent,
     contentPadding: PaddingValues = PaddingValues(),
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val risePx = with(LocalDensity.current) { 70.dp.roundToPx() }
     AnimatedVisibility(
         visible = visible,
-        // (v2.1.42 owner pick, preview Design 3 "Smoked Black"
-        // anim-rise) Popups rise smoothly from slightly below with a
-        // fade + gentle scale, and sink back the same way on close.
-        enter = fadeIn(tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + scaleIn(
-            initialScale = 0.96f,
-            animationSpec = tween(280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+        // (v2.1.43 owner pick, preview Design 3 anim-rise) Exact
+        // preview opening: opacity 0 + translateY(70px) + scale(.92)
+        // -> none, .44s cubic-bezier(.16,1.1,.3,1), transform origin
+        // 82% 108% (the popup grows out of its button). No scrim:
+        // the preview popup floats over the video with the controls
+        // and the white active button still visible.
+        enter = fadeIn(tween(440, easing = CubicBezierEasing(0.16f, 1.1f, 0.3f, 1f))) + scaleIn(
+            initialScale = 0.92f,
+            transformOrigin = TransformOrigin(0.82f, 1.08f),
+            animationSpec = tween(440, easing = CubicBezierEasing(0.16f, 1.1f, 0.3f, 1f)),
         ) + slideInVertically(
-            initialOffsetY = { it / 14 },
-            animationSpec = tween(280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+            initialOffsetY = { risePx },
+            animationSpec = tween(440, easing = CubicBezierEasing(0.16f, 1.1f, 0.3f, 1f)),
         ),
-        exit = fadeOut(tween(150, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + scaleOut(
-            targetScale = 0.97f,
-            animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+        exit = fadeOut(tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + scaleOut(
+            targetScale = 0.92f,
+            transformOrigin = TransformOrigin(0.82f, 1.08f),
+            animationSpec = tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ) + slideOutVertically(
-            targetOffsetY = { it / 18 },
-            animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+            targetOffsetY = { risePx },
+            animationSpec = tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ),
         modifier = modifier,
     ) {
         val interactionSource = remember { MutableInteractionSource() }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -82,19 +88,6 @@ internal fun PlayerOverlayScaffold(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawWithCache {
-                        val verticalGradient = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to Color.Black.copy(alpha = 0.45f),
-                                0.5f to Color.Black.copy(alpha = 0.30f),
-                                1f to Color.Black.copy(alpha = 0.45f),
-                            ),
-                        )
-                        onDrawBehind {
-                            if (overlayTint.alpha > 0f) drawRect(overlayTint)
-                            drawRect(verticalGradient)
-                        }
-                    }
                     .padding(contentPadding),
                 content = content,
             )
