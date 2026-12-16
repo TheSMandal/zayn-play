@@ -491,15 +491,17 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.30) L6 "Spotlight Stage" logo mark (ic_logo_mark —
-            // same artwork as the launcher icon and login/splash logo),
-            // owner pick 2026-12-16. Mark is wider than tall; Fit
-            // centres it in the same 40dp box, same size/position.
+            // (v2.1.33) ZAYN Wordmark tile (ic_logo_mark — same
+            // artwork as the launcher icon, login and splash),
+            // owner pick 2026-12-16, mode-adaptive. Same 40dp box
+            // and position as before; the ZAYN PLAY text beside it
+            // stays as the header wordmark.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
                 modifier = Modifier
-                    .size(40.dp),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp)),
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -561,12 +563,13 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.30) Same main-icon artwork as the phone AppBar.
+        // (v2.1.33) Same ZAYN Wordmark tile as the phone AppBar.
         Image(
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_mark),
             contentDescription = "Zayn Play logo",
             modifier = Modifier
-                .size(38.dp),
+                .size(38.dp)
+                .clip(RoundedCornerShape(9.dp)),
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(text = "ZAYN PLAY", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Black)
