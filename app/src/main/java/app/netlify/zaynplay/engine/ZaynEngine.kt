@@ -7743,7 +7743,12 @@ class ZaynEngine(
      * blank and the literal "null" some providers emit are absent,
      * never a title/value to display. */
     private fun realStrOrNull(v: String?): String? =
-        v?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        v?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals("null", ignoreCase = true) &&
+                // A provider's literal "Untitled" is a blank title:
+                // treating it as real blocked healing/enrichment.
+                !it.equals("Untitled", ignoreCase = true)
+        }
 
     /**
      * (v2.1.34) Extract a REAL title from a provider url/data string
@@ -7759,8 +7764,17 @@ class ZaynEngine(
      * carries no real title field.
      */
     private fun titleFromDataString(s: String?, reject: String? = null): String? {
-        val t = s?.trim() ?: return null
+        var t = s?.trim() ?: return null
         if (t.length > 512 * 1024) return null
+        // Some providers URL-encode the JSON payload (%7B…%7D):
+        // decode once so its real title is still recovered.
+        if (t.startsWith("%7B", ignoreCase = true) || t.startsWith("%5B", ignoreCase = true)) {
+            t = try {
+                java.net.URLDecoder.decode(t, "UTF-8").trim()
+            } catch (e: Exception) {
+                return null
+            }
+        }
         if (!t.startsWith("{") && !t.startsWith("[")) return null
         val found = try {
             if (t.startsWith("{")) titleFromJsonObject(JSONObject(t), 0)
