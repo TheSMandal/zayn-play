@@ -1,26 +1,24 @@
 // Zayn Play Cloud — branded OTP email template.
-// Design: #12 "Spotlight Glow", picked by the user 2026-11-29 from the
-// 20-sample gallery (otp-email-20.html): soft red radial glow behind
-// the logo, "Use this code to sign in" purpose line, unlocks line.
+// Design 3 "Dark Card" (black-and-white), picked by the user
+// 2026-12-16 from the B&W preview gallery: near-black background,
+// dark card, white OTP bar, no red anywhere.
 // ES module. The Worker passes the logo reference in (a "cid:..."
 // Content-ID for the embedded attachment) — it is never hard-coded
 // here, so the template works whichever way the logo is supplied.
-// Email-client-safe: tables + inline styles only, no external CSS,
-// max-width 600px, dark theme #0A0A0F, red accent #E8261C,
-// gradient #ff5147 -> #b3000c (with solid-colour fallbacks for clients
-// such as Outlook that do not render gradients).
+// Email-client-safe: tables + inline styles + bgcolor only, no
+// external CSS, max-width 560px, strictly black/white/grey.
+
+const FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
 const BRAND = {
   name: 'Zayn Play',
-  tagline: 'ONE APPS EVERY UNIVERSE',
-  description: 'Your own streaming app — all movies and shows in one place.',
-  background: '#0A0A0F',
-  card: '#14141C',
-  accent: '#E8261C',
-  gradientFrom: '#ff5147',
-  gradientTo: '#b3000c',
-  text: '#FFFFFF',
-  muted: '#A7A7B3',
+  background: '#0a0a0c',
+  card: '#17171b',
+  border: '#2a2a31',
+  text: '#ffffff',
+  lead: '#a7a7b0',
+  muted: '#8e8e96',
+  footer: '#8a8a8e',
 };
 
 function escapeHtml(value) {
@@ -37,14 +35,15 @@ function escapeHtml(value) {
  * @param {string} code - the 6-digit one-time code.
  * @param {string} logoUrl - Logo reference for the <img>: a "cid:..."
  *   Content-ID for the embedded attachment (preferred — no remote
- *   image is fetched), or an https:// URL. The ORIGINAL Zayn Play
+ *   image is fetched), or an https:// URL. The current Zayn Play
  *   app icon (monochrome ZAYN wordmark, play triangle as the A).
  * @returns {string} Complete HTML email document.
  */
 export function otpEmailHtml(code, logoUrl) {
   const safeCode = escapeHtml(code);
   const safeLogo = escapeHtml(logoUrl);
-  const { name, tagline, description, background, card, accent, gradientFrom, gradientTo, text, muted } = BRAND;
+  const { name, background, card, border, text, lead, muted, footer } = BRAND;
+  const font = FONT_STACK;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -56,56 +55,41 @@ export function otpEmailHtml(code, logoUrl) {
 <title>Your ${name} verification code</title>
 </head>
 <body style="margin:0;padding:0;background-color:${background};-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${background};">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${background}" style="background-color:${background};">
 <tr>
-<td align="center" style="padding:32px 16px;">
-<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:${card};border-radius:16px;overflow:hidden;">
+<td align="center" style="padding:22px 18px 24px 18px;">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px;">
 <tr>
-<td style="padding:0;">
+<td align="center" bgcolor="${card}" style="background-color:${card};border:1px solid ${border};border-radius:22px;padding:28px 20px 24px 20px;text-align:center;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
-<td align="center" style="padding:36px 24px 8px 24px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
-<tr>
-<td align="center" style="background-color:#2A1215;background:radial-gradient(circle, #5C1A1A 0%, #2A1215 60%, #14141C 100%);border-radius:50%;padding:26px;">
-<img src="${safeLogo}" width="72" height="72" alt="${name} logo" style="display:block;border:0;border-radius:18px;">
+<td align="center" style="text-align:center;">
+<img src="${safeLogo}" width="62" height="62" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:12px;">
 </td>
+</tr>
+<tr>
+<td align="center" style="padding:20px 0 7px 0;text-align:center;font-family:${font};font-size:21px;line-height:26px;font-weight:800;color:${text};">Your login code</td>
+</tr>
+<tr>
+<td align="center" style="text-align:center;font-family:${font};font-size:13.5px;line-height:1.55;color:${lead};">Use this code to sign in to your ${name} account.</td>
+</tr>
+<tr>
+<td align="center" style="padding:22px 0 0 0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr>
+<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;border-radius:16px;padding:16px 6px;padding-left:calc(6px + 0.34em);text-align:center;font-family:${font};font-size:30px;line-height:36px;font-weight:800;letter-spacing:0.34em;color:#000000;">${safeCode}</td>
 </tr>
 </table>
 </td>
 </tr>
 <tr>
-<td align="center" style="padding:16px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:28px;line-height:34px;font-weight:bold;color:${text};">${name}</td>
-</tr>
-<tr>
-<td align="center" style="padding:6px 24px 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:16px;font-weight:bold;letter-spacing:3px;color:${accent};">${tagline}</td>
-</tr>
-<tr>
-<td align="center" style="padding:14px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:20px;color:${muted};">${description}</td>
-</tr>
-<tr>
-<td align="center" style="padding:24px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:22px;color:${text};">Use this code to sign in to ${name}</td>
-</tr>
-<tr>
-<td align="center" style="padding:8px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:19px;color:${muted};">It unlocks your library, watch history and downloads on any device.</td>
-</tr>
-<tr>
-<td align="center" style="padding:22px 24px 0 24px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center">
-<tr>
-<td align="center" style="background-color:${accent};background:linear-gradient(135deg, ${gradientFrom} 0%, ${accent} 50%, ${gradientTo} 100%);border-radius:12px;padding:18px 30px;font-family:Arial,Helvetica,sans-serif;font-size:38px;line-height:46px;font-weight:bold;letter-spacing:10px;color:#FFFFFF;">${safeCode}</td>
+<td align="center" style="padding:16px 0 0 0;text-align:center;font-family:${font};font-size:13px;line-height:19px;color:${muted};">This code expires in <b style="color:${text};">10 minutes</b>.</td>
 </tr>
 </table>
 </td>
 </tr>
 <tr>
-<td align="center" style="padding:20px 32px 0 32px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:19px;color:${muted};">This code expires in 10 minutes. Please do not share it with anyone.</td>
-</tr>
-<tr>
-<td align="center" style="padding:16px 32px 34px 32px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;color:${muted};">If you did not request this code, you can safely ignore this email.</td>
-</tr>
-</table>
-</td>
+<td align="center" style="padding:18px 0 0 0;text-align:center;font-family:${font};font-size:11.5px;line-height:1.6;color:${footer};">Never share this code with anyone.<br>&copy; ${name}</td>
 </tr>
 </table>
 </td>
@@ -121,16 +105,16 @@ export function otpEmailHtml(code, logoUrl) {
  * @returns {string} Plain-text email body.
  */
 export function otpEmailText(code) {
-  const { name, tagline, description } = BRAND;
+  const { name } = BRAND;
   return `${name}
-${tagline}
-${description}
 
-Your verification code is:
+Your login code is:
 
 ${code}
 
-This code expires in 10 minutes. Please do not share it with anyone.
+Use this code to sign in to your ${name} account.
+This code expires in 10 minutes.
 
-If you did not request this code, you can safely ignore this email.`;
+Never share this code with anyone.
+(c) ${name}`;
 }
