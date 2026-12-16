@@ -129,6 +129,13 @@ class ZaynUpdater(
         private const val DOWNLOAD_NOTIF_ID = 3201
         private const val MAX_ZIP_ENTRIES = 50
         private const val MAX_EXTRACTED_BYTES = 250L * 1024 * 1024
+
+        /** (cache audit) Process-wide: a recreated activity builds a
+         * new ZaynUpdater while the old instance's download may still
+         * be writing cacheDir/ZaynPlay.apk — the stale-file sweep
+         * must see that download whichever instance runs it. */
+        @Volatile
+        var downloadActive: Boolean = false
     }
 
     /** Installed versionCode for the JS banner gate (v1.0.24 L ITEM 4):
@@ -371,7 +378,39 @@ class ZaynUpdater(
     @Volatile private var cachedCheck: JSONObject? = null
     @Volatile private var cachedCheckAtMs: Long = 0L
 
+    /** (cache audit) Delete update files that can never install:
+     * a cached APK whose versionCode is already installed (or older,
+     * or unparseable — a partial left by process death) and any
+     * leftover ZIP (extraction deletes it on success; a survivor is
+     * an interrupted download with no resume path). Before this, the
+     * ~38 MB APK of the version just installed sat in cacheDir until
+     * the NEXT update download, and Clear cache preserved it too.
+     * A NEWER cached APK (downloaded, awaiting Install) is kept, and
+     * nothing is touched while a download is writing. Reinstall of
+     * the current version re-downloads on no_apk (AccountViewModel),
+     * so removing the ==installed copy breaks no flow. */
+    fun cleanupStaleUpdateFiles() {
+        if (downloadActive) return
+        try {
+            val zipFile = File(context.cacheDir, "ZaynPlay.zip")
+            if (zipFile.exists()) zipFile.delete()
+            val apkFile = File(context.cacheDir, "ZaynPlay.apk")
+            if (!apkFile.exists()) return
+            val info = readApkInfo(apkFile)
+            val (installedCode, _) = installedVersion()
+            if (info == null || info.packageName != EXPECTED_PACKAGE ||
+                info.versionCode <= installedCode
+            ) {
+                if (apkFile.delete()) {
+                    EngineLogger.log("updater", "stale cached update APK removed")
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
     suspend fun checkUpdate(manual: Boolean = false): JSONObject {
+        cleanupStaleUpdateFiles()
         if (!manual) {
             cachedCheck?.let {
                 if (System.currentTimeMillis() - cachedCheckAtMs < 10 * 60_000L) {
@@ -842,7 +881,7 @@ class ZaynUpdater(
     // true percentage + bytes, not an indeterminate spinner.
     @Volatile private var lastDownloadedBytes: Long = 0
     @Volatile private var lastTotalBytes: Long = -1
-    @Volatile private var downloadActive: Boolean = false
+    // downloadActive lives in the companion (cache audit, see there).
 
     fun downloadProgress(): JSONObject = JSONObject()
         .put("active", downloadActive)
