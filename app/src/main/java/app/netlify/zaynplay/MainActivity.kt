@@ -794,6 +794,10 @@ class MainActivity : AppCompatActivity() {
         avm.onProfileSwitched = {
             runOnUiThread {
                 homeViewModel?.onProfileSwitched()
+                // (v2.1.44 profile isolation) Browse too: its
+                // title pool / search / filter caches carried the
+                // previous profile's providers into search.
+                browseViewModel?.onProfileSwitched()
                 providersViewModel?.loadCatalog()
             }
         }
@@ -1648,6 +1652,9 @@ class MainActivity : AppCompatActivity() {
         episodeKey: String,
         episodes: List<EpisodeRow> = emptyList(),
         episodeIndex: Int = -1,
+        // (v2.1.44) Details long-press "Play in external
+        // player": this play only, setting untouched.
+        forceExternal: Boolean = false,
     ) {
         // (v2.1.24 B11) Identity is url + provider + episode, not the title.
         // (v2.1.29) The episode index rides along: S1E1 -> S2E1 (or a
@@ -1697,8 +1704,11 @@ class MainActivity : AppCompatActivity() {
             try {
                 val params = lastPlayParams ?: return@launch
                 var externalLaunched = false
-                // External player first (JS startStream).
-                if (engineStore.getSettingString("player", "internal") == "external") {
+                // External player first (JS startStream), or forced
+                // for this play by the Details long-press menu.
+                if (forceExternal ||
+                    engineStore.getSettingString("player", "internal") == "external"
+                ) {
                     val d0 = runCatching { zaynEngine.call("externalPlay", params, null) }.getOrNull()
                     if (token != starterToken) return@launch
                     // (v2.1.29) externalPlay replies ok({launched}) —
@@ -3306,6 +3316,7 @@ class MainActivity : AppCompatActivity() {
                     nav.episodeKey,
                     nav.episodes,
                     nav.episodeIndex,
+                    nav.forceExternal,
                 )
                 is BrowseNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is BrowseNav.Go -> when (nav.route) {
