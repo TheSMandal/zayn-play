@@ -336,7 +336,11 @@ private fun SideControlButton(
 ) {
     Box(
         modifier = Modifier
+            // (v2.1.42 Smoked Black) centre seek buttons sit in the
+            // same smoked glass circle as every other player button.
             .clip(CircleShape)
+            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
             .clickable(onClick = onClick)
             .padding(metrics.sideButtonPadding),
         contentAlignment = Alignment.Center,
@@ -360,6 +364,8 @@ internal fun PlayPauseControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
             .clickable(onClick = onClick)
             .padding(metrics.playButtonPadding),
         contentAlignment = Alignment.Center,
@@ -420,8 +426,8 @@ internal fun LockedPlayerOverlay(
                 modifier = Modifier
                     .size(78.dp)
                     .clip(CircleShape)
-                    .background(ZaynPlayerTokens.panelBrush(alpha = 0.78f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                    .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
