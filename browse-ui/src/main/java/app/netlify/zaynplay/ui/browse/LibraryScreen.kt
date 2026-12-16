@@ -72,7 +72,7 @@ fun LibraryScreen(
     // AND its own top padding is 10dp (was 6dp) — the title then
     // starts at statusBar + 10dp, exactly Home's AppBar top
     // (HomeScreen AppBar: statusBarsPadding + top 10dp).
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)).statusBarsPadding()) {
         // (v2.1.22) Preview `.pg-h` / `.pg-sub`: page title 22px/800 +
         // subtitle 13px muted, no header bar (the preview's Library
         // phone has none; system Back / the dock navigate away).
@@ -81,7 +81,7 @@ fun LibraryScreen(
         // itself is NOT used — the note is the native one, translated.
         Text(
             text = BrowseStrings.libraryTitle(bn),
-            color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+            style = gradHeadingStyle(pal, 22.sp, FontWeight.ExtraBold),
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
         )
         Text(
@@ -126,6 +126,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
                                 .clip(RoundedCornerShape(999.dp))
+                                .background(gradChipBrush(pal))
                                 .clickable { viewModel.loadLibrary() }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
