@@ -539,8 +539,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS),
         Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID),
         Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE),
-        Tab("play-subs", "Subtitles", "সাবটাইটেল", SmokyIconKind.EYE),
-        Tab("play-gesture", "Gestures", "জেসচার", SmokyIconKind.SLIDERS),
         Tab("play-cache", "Cache", "ক্যাশ", SmokyIconKind.DOWNLOADS),
         Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM),
         Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
@@ -827,14 +825,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     fun entry(en: String, bnTitle: String, subEn: String, subBn: String, keywords: String, page: String) =
         SearchEntry(if (bn) bnTitle else en, if (bn) subBn else subEn, keywords, page)
     val searchIndex = listOf(
-        entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "play-subs"),
+        entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "g-play"),
         entry("Subtitle colour", "সাবটাইটেলের রং", "Subtitles", "সাবটাইটেল", "colour color subtitle রং রঙ", "opt:subColor"),
         entry("Subtitle size", "সাবটাইটেলের আকার", "Subtitles", "সাবটাইটেল", "subtitle size আকার", "opt:subSize"),
         entry("Subtitle language", "সাবটাইটেলের ভাষা", "Subtitles", "সাবটাইটেল", "subtitle language ভাষা", "opt:subLang"),
         entry("Subtitle style", "সাবটাইটেলের ধরন", "Subtitles", "সাবটাইটেল", "subtitle style outline shadow", "opt:subStyle"),
         entry("Subtitle position", "সাবটাইটেলের অবস্থান", "Subtitles", "সাবটাইটেল", "subtitle position অবস্থান", "opt:subPosV"),
-        entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "play-gesture"),
-        entry("Seek amount", "সিকের পরিমাণ", "Gestures", "জেসচার", "seek amount seconds", "play-gesture"),
+        entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "g-play"),
+        entry("Seek amount", "সিকের পরিমাণ", "Playback", "প্লেব্যাক", "seek amount seconds", "g-play"),
         entry("Cache", "ক্যাশ", "Playback", "প্লেব্যাক", "cache clear buffer ক্যাশ", "play-cache"),
         entry("Buffering", "বাফারিং", "Cache", "ক্যাশ", "buffer buffering বাফার", "opt:buffer"),
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
@@ -1150,8 +1148,8 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     val bn = vm.uiState.value.isBengali
     val title = when (page) {
         "g-play" -> if (bn) "প্লেব্যাক" else "Playback"
-        "play-subs" -> if (bn) "সাবটাইটেল" else "Subtitles"
-        "play-gesture" -> if (bn) "জেসচার" else "Gestures"
+        "play-subs" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Subtitles link lands on Playback
+        "play-gesture" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Gestures link lands on Playback
         "play-cache" -> if (bn) "ক্যাশ" else "Cache"
         "g-look" -> if (bn) "সাধারণ" else "General" // legacy Look link lands on General
         "g-lang" -> if (bn) "ভাষা" else "Language"
@@ -1178,8 +1176,8 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     SettingsScaffold(fpal, vm, title, onBack, smoky = true, subtitle = subtitle, currentTab = page) {
         when (page) {
             "g-play" -> PlaybackPage(fpal, vm)
-            "play-subs" -> SubtitlesPage(fpal, vm)
-            "play-gesture" -> GesturePage(fpal, vm)
+            "play-subs" -> PlaybackPage(fpal, vm) // options moved into Playback
+            "play-gesture" -> PlaybackPage(fpal, vm) // options moved into Playback
             "play-cache" -> CachePage(fpal, vm)
             "g-look" -> GeneralPage(fpal, vm) // legacy Look link; options moved here
             "g-lang" -> LanguagePage(fpal, vm)
@@ -1250,12 +1248,6 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
 }
 
 @Composable
-private fun SubtitlesPage(pal: AccountPalette, vm: AccountViewModel) {
-    // Direct-options alias for settings-search deep links.
-    SmokySettingsCard(pal) { SubtitlesContent(pal, vm) }
-}
-
-@Composable
 private fun SubtitlesContent(pal: AccountPalette, vm: AccountViewModel) {
     Column {
             PickRow(pal, vm, OPT_SUB_LANG)
@@ -1272,12 +1264,6 @@ private fun SubtitlesContent(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             PickRow(pal, vm, OPT_SUB_POS_H)
     }
-}
-
-@Composable
-private fun GesturePage(pal: AccountPalette, vm: AccountViewModel) {
-    // Direct-options alias for settings-search deep links.
-    SmokySettingsCard(pal) { GestureContent(pal, vm) }
 }
 
 @Composable
