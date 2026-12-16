@@ -18,8 +18,11 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,11 +30,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -1085,6 +1089,18 @@ class ZaynDownloads(
         }
     }
 
+    /** (v2.1.43 audit) Download HTTP client: a clone of the shared
+     * baseClient (same dispatcher/pool/cache/DNS) with a 45 s read
+     * timeout. The shared client sets no timeouts, so OkHttp's 10 s
+     * read default killed any segment/file whose server paused
+     * mid-body for longer than that — one slow segment failed the
+     * whole download. Cloned per call from the CURRENT baseClient so
+     * a Secure-DNS re-init is never pinned to a stale client. */
+    private fun downloadClient(): okhttp3.OkHttpClient =
+        app.baseClient.newBuilder()
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+
     private fun trackCall(id: String, call: Call) {
         activeCalls.computeIfAbsent(id) { ConcurrentHashMap.newKeySet() }.add(call)
     }
@@ -1125,7 +1141,7 @@ class ZaynDownloads(
                     if (downloaded > 0) header("Range", "bytes=$downloaded-")
                 }
                 .build()
-            val call = app.baseClient.newCall(request)
+            val call = downloadClient().newCall(request)
             trackCall(id, call)
             val response = call.execute()
             // (v2.1.29 E-21) 416 with a partial = already complete.
@@ -1191,6 +1207,19 @@ class ZaynDownloads(
                             if (n < 0) break
                             raf.write(buf, 0, n)
                             written += n
+                            // (v2.1.43 audit) Never stream unbounded past
+                            // a known total: a server sending far more
+                            // than its declared/probed size (wrong file,
+                            // endless body) used to fill storage while
+                            // the row sat past 100%. 2% margin absorbs
+                            // a slightly-off probed total. The partial
+                            // stays on disk; a retry re-checks it via
+                            // the 416 path instead of trusting it.
+                            if (total > 0 && written > total + total / 50) {
+                                throw IllegalStateException(
+                                    "download exceeded expected size ($written > $total bytes)",
+                                )
+                            }
                             val now = System.currentTimeMillis()
                             if (now - lastReport >= 500) {
                                 lastReport = now
@@ -1226,7 +1255,7 @@ class ZaynDownloads(
                         if (range) header("Range", "bytes=0-0")
                     }
                     .build()
-                val call = app.baseClient.newCall(request)
+                val call = downloadClient().newCall(request)
                 trackCall(id, call)
                 call.execute().use { resp ->
                     if (!resp.isSuccessful && resp.code != 206) return -1L
@@ -1273,24 +1302,66 @@ class ZaynDownloads(
         val dir = File(fileBase.parentFile, fileBase.name + "_hls").apply { mkdirs() }
         val playlistUrl = link.url
         val playlistText = fetchText(id, playlistUrl, link)
-        // (v2.1.29 E-13) Variant by highest BANDWIDTH (was: first).
+        // (v2.1.43 audit) Variant by the CHOSEN link quality. The old
+        // pick was highest BANDWIDTH regardless of link.quality, so a
+        // 420p pick silently downloaded the 1080p variant (~2 GB).
+        // Now: exact RESOLUTION height first (best encode at that
+        // height), else the best height at or below the pick, else
+        // the lowest height above it. Quality unknown (<= 0), or no
+        // variant carries a RESOLUTION: the LOWEST bandwidth variant —
+        // never the highest silently. The chosen variant is logged.
         val lines = playlistText.lines()
         var mediaText = playlistText
         var mediaBase = playlistUrl.substringBeforeLast("/") + "/"
-        var bestVariantUrl: String? = null
-        var bestBandwidth = -1L
+        data class HlsVariant(val url: String, val bandwidth: Long, val height: Int)
+        val variants = mutableListOf<HlsVariant>()
         for (i in lines.indices) {
             val l = lines[i].trim()
             if (!l.startsWith("#EXT-X-STREAM-INF")) continue
-            val bw = Regex("BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            // [,:] anchor so AVERAGE-BANDWIDTH is never read as BANDWIDTH.
+            val bw = Regex("[,:]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val height = Regex("RESOLUTION=\\d+x(\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             val next = lines.getOrNull(i + 1)?.trim().orEmpty()
-            if (next.isNotBlank() && !next.startsWith("#") && bw >= bestBandwidth) {
-                bestBandwidth = bw
-                bestVariantUrl = next
+            if (next.isNotBlank() && !next.startsWith("#")) {
+                variants.add(HlsVariant(next, bw, height))
             }
         }
-        if (bestVariantUrl != null) {
-            val abs = resolveUrl(mediaBase, bestVariantUrl)
+        var bestBandwidth = 0L
+        if (variants.isNotEmpty()) {
+            val quality = link.quality
+            // Lowest known bandwidth (unknown 0 never wins as "lowest"
+            // unless every variant's bandwidth is unknown — then the
+            // lowest known height, else the first variant).
+            fun lowestBandwidth(): HlsVariant =
+                variants.filter { it.bandwidth > 0 }.minByOrNull { it.bandwidth }
+                    ?: variants.filter { it.height > 0 }.minByOrNull { it.height }
+                    ?: variants.first()
+            val withHeight = variants.filter { it.height > 0 }
+            val chosen = when {
+                quality <= 0 || withHeight.isEmpty() -> lowestBandwidth()
+                else -> {
+                    val exact = withHeight.filter { it.height == quality }
+                    val atOrBelow = withHeight.filter { it.height <= quality }
+                    when {
+                        exact.isNotEmpty() -> exact.maxByOrNull { it.bandwidth }!!
+                        atOrBelow.isNotEmpty() ->
+                            atOrBelow.maxWithOrNull(
+                                compareBy<HlsVariant> { it.height }.thenBy { it.bandwidth },
+                            )!!
+                        // Lowest height above the pick; at that height
+                        // the smallest encode, to limit the overshoot.
+                        else -> withHeight.minWithOrNull(
+                            compareBy<HlsVariant> { it.height }.thenBy { it.bandwidth },
+                        )!!
+                    }
+                }
+            }
+            bestBandwidth = chosen.bandwidth
+            EngineLogger.log(
+                "download",
+                "HLS variant chosen quality=$quality height=${chosen.height} bandwidth=${chosen.bandwidth} variants=${variants.size}",
+            )
+            val abs = resolveUrl(mediaBase, chosen.url)
             mediaText = fetchText(id, abs, link)
             mediaBase = abs.substringBeforeLast("/") + "/"
         }
@@ -1413,20 +1484,38 @@ class ZaynDownloads(
         }
         report(force = true)
 
-        // ---- Fetch missing files 6 at a time. One failure cancels
-        // the rest (coroutineScope); pause/cancel also cancels every
-        // tracked OkHttp call, so in-flight segments stop at once.
+        // ---- Fetch missing files 6 at a time. (v2.1.43 audit) A
+        // supervisorScope collects failures instead of one segment
+        // failure cancelling every other in-flight segment (the old
+        // coroutineScope + awaitAll): segments that can finish do,
+        // stay on disk, and a retry of the download resume-skips
+        // them, re-fetching only the missing ones. Pause/cancel still
+        // cancels every tracked OkHttp call, so in-flight segments
+        // stop at once (CancellationException is never collected).
         val missing = tasks.filter { !(it.file.exists() && it.file.length() > 0) }
         if (missing.isNotEmpty()) {
             val sem = Semaphore(6)
-            coroutineScope {
+            val failures = java.util.Collections.synchronizedList(
+                mutableListOf<Pair<HlsTask, Exception>>(),
+            )
+            supervisorScope {
                 missing.map { task ->
                     async {
                         sem.withPermit {
                             ensureActive()
-                            downloadToFile(id, task.url, link, task.file, 0) { partBytes ->
-                                inflight[task.file.name] = partBytes
-                                report(force = false)
+                            try {
+                                downloadToFile(id, task.url, link, task.file, 0) { partBytes ->
+                                    inflight[task.file.name] = partBytes
+                                    report(force = false)
+                                }
+                            } catch (e: CancellationException) {
+                                synchronized(lock) { inflight.remove(task.file.name) }
+                                throw e
+                            } catch (e: Exception) {
+                                synchronized(lock) { inflight.remove(task.file.name) }
+                                failures.add(task to e)
+                                report(force = true)
+                                return@withPermit
                             }
                             synchronized(lock) {
                                 inflight.remove(task.file.name)
@@ -1440,6 +1529,16 @@ class ZaynDownloads(
                         }
                     }
                 }.awaitAll()
+            }
+            if (failures.isNotEmpty()) {
+                val first = failures.first().second
+                EngineLogger.log(
+                    "download",
+                    "HLS segments failed ${failures.size}/${missing.size} first=${first.javaClass.simpleName}: ${first.message}",
+                )
+                throw IllegalStateException(
+                    "HLS segment download failed (${failures.size} of ${missing.size}): ${first.message}",
+                )
             }
         }
         report(force = true)
@@ -1462,7 +1561,7 @@ class ZaynDownloads(
             .url(url)
             .apply { link.getAllHeaders().forEach { (k, v) -> header(k, v) } }
             .build()
-        val call = app.baseClient.newCall(request)
+        val call = downloadClient().newCall(request)
         trackCall(id, call)
         call.execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
@@ -1481,7 +1580,44 @@ class ZaynDownloads(
         }
     }
 
-    private fun downloadToFile(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
+    /** (v2.1.43 audit) One HLS file (segment/key/init) with up to 3
+     * attempts and backoff: a single transient segment failure used
+     * to fail the whole download with no retry. Retryable: I/O
+     * errors (incl. length mismatch / empty body), HTTP 408/429/5xx.
+     * A pause/cancel (coroutine cancelled, OkHttp call cancelled)
+     * is never retried — it surfaces as CancellationException so the
+     * row reads paused, not failed. */
+    private suspend fun downloadToFile(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            currentCoroutineContext().ensureActive()
+            try {
+                downloadToFileOnce(id, url, link, out, resumeFrom, onBytes)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("paused")
+                }
+                lastError = e
+                val httpCode = (e as? IllegalStateException)?.message
+                    ?.removePrefix("HTTP ")?.toIntOrNull()
+                val retryable = e is IOException ||
+                    httpCode == 408 || httpCode == 429 ||
+                    (httpCode != null && httpCode >= 500)
+                if (!retryable || attempt == 3) throw e
+                EngineLogger.log(
+                    "download",
+                    "HLS file ${out.name} attempt $attempt failed (${e.javaClass.simpleName}: ${e.message}) — retrying",
+                )
+                delay(600L * attempt)
+            }
+        }
+        throw lastError ?: IllegalStateException("segment download failed")
+    }
+
+    private fun downloadToFileOnce(id: String, url: String, link: ExtractorLink, out: File, resumeFrom: Long, onBytes: ((Long) -> Unit)? = null) {
         val request = Request.Builder()
             .url(url)
             .apply {
@@ -1489,19 +1625,25 @@ class ZaynDownloads(
                 if (resumeFrom > 0) header("Range", "bytes=$resumeFrom-")
             }
             .build()
-        val call = app.baseClient.newCall(request)
+        val call = downloadClient().newCall(request)
         trackCall(id, call)
         call.execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 206) throw IllegalStateException("HTTP ${resp.code}")
             val body = resp.body ?: throw IllegalStateException("empty body")
+            // (v2.1.43 audit) Expected body size when the server
+            // declares one; verified below before the rename.
+            val expectedBytes = resp.header("Content-Length")?.toLongOrNull()
+                ?: body.contentLength().takeIf { it >= 0 }
             // (v2.1.29 E-13) .part + rename: a partial segment is never
-            // mistaken for a complete one on resume.
+            // mistaken for a complete one on resume. A failed attempt
+            // keeps its .part (never renamed); the next attempt starts
+            // it fresh, and resume-skip only ever trusts the final file.
             val part = File(out.parentFile, out.name + ".part")
             part.delete()
+            var written = 0L
             FileOutputStream(part, false).use { fos ->
                 body.byteStream().use { input ->
                     val buf = ByteArray(64 * 1024)
-                    var written = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
@@ -1510,6 +1652,15 @@ class ZaynDownloads(
                         onBytes?.invoke(written)
                     }
                 }
+            }
+            // (v2.1.43 audit) Verify received vs declared length: a
+            // truncated/over-long segment is a retryable failure,
+            // never renamed into place as a corrupt "complete" file.
+            if (written == 0L) throw IOException("empty segment body")
+            if (expectedBytes != null && expectedBytes >= 0 && written != expectedBytes) {
+                throw IOException(
+                    "segment length mismatch (got $written, expected $expectedBytes)",
+                )
             }
             out.delete()
             if (!part.renameTo(out)) {
