@@ -1582,11 +1582,27 @@ class MainActivity : AppCompatActivity() {
 
     /** Show one Compose screen, hide the other four. Main thread only. */
     private fun showOnly(view: View) {
+        // (v2.1.41 smooth) Tab/module switch fades in fast (150ms,
+        // layer alpha only); the player stays instant. Visibility
+        // logic below is unchanged.
+        val prevVisible = currentVisibleComposeView()
         if (::composeHomeView.isInitialized) composeHomeView.visibility = if (composeHomeView == view) View.VISIBLE else View.GONE
         if (::composeBrowseView.isInitialized) composeBrowseView.visibility = if (composeBrowseView == view) View.VISIBLE else View.GONE
         if (::composeAccountView.isInitialized) composeAccountView.visibility = if (composeAccountView == view) View.VISIBLE else View.GONE
         if (::composeProvidersView.isInitialized) composeProvidersView.visibility = if (composeProvidersView == view) View.VISIBLE else View.GONE
         if (::composePlayerView.isInitialized) composePlayerView.visibility = if (composePlayerView == view) View.VISIBLE else View.GONE
+        if (prevVisible != null && prevVisible != view &&
+            !(::composePlayerView.isInitialized && view == composePlayerView)
+        ) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.animate().alpha(1f).setDuration(150)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .withEndAction { view.alpha = 1f }.start()
+        } else {
+            view.animate().cancel()
+            view.alpha = 1f
+        }
     }
 
     private fun currentVisibleComposeView(): View? {
