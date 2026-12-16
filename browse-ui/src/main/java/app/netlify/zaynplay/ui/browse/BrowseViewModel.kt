@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeEngine
+import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeProvider
 import app.netlify.zaynplay.ui.home.HomeSection
@@ -801,6 +802,8 @@ class BrowseViewModel(
             providerName = provider.name,
             mainUrl = provider.mainUrl,
             posterHeaders = parsePosterHeaders(o),
+            rawType = cleanNull(rawType),
+            quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
         )
         return applyHealed(item)
     }
@@ -2285,6 +2288,198 @@ class BrowseViewModel(
         return Triple(items.distinctBy { it.id }, data.optBoolean("hasNext", false), -1)
     }
 
+    // ---- (v2.1.35) Home Filter results ----
+    // Scoped to ONE provider (the selected one), like Home top
+    // search. Source order: genre category section when the
+    // provider has one; else provider search with the combined
+    // terms (genre + language + type/quality words); else the
+    // provider feed. Type / year / rating / quality then match
+    // client-side on real item metadata — an item missing the
+    // metadata does not pass that facet (never invented).
+
+    private fun filterTypeMatches(filter: HomeFilter, item: HomeItem): Boolean {
+        if (filter.type.isBlank()) return true
+        val raw = item.rawType
+        return when (filter.type) {
+            "Movie" -> raw in setOf("Movie", "Torrent", "Documentary") ||
+                (raw.isBlank() && item.type == "movie")
+            "Web Series" -> raw in setOf("TvSeries", "AsianDrama", "Cartoon") ||
+                (raw.isBlank() && item.type == "series")
+            "Video" -> raw in setOf("Video", "Others", "CustomMedia", "Music")
+            "Anime" -> raw in setOf("Anime", "OVA", "AnimeMovie")
+            "Live TV" -> raw == "Live"
+            "18+" -> raw == "NSFW"
+            else -> true
+        }
+    }
+
+    private fun filterMatches(filter: HomeFilter, item: HomeItem): Boolean {
+        if (!filterTypeMatches(filter, item)) return false
+        if (filter.year.isNotBlank()) {
+            val y = item.year.filter { it.isDigit() }.take(4).toIntOrNull() ?: return false
+            if (filter.year == "Older") {
+                if (y > 2021) return false
+            } else if (y != filter.year.toIntOrNull()) return false
+        }
+        if (filter.ratingMin.isNotBlank()) {
+            val min = filter.ratingMin.toDoubleOrNull() ?: return false
+            val r = item.rating ?: return false
+            if (r < min) return false
+        }
+        if (filter.quality.isNotBlank()) {
+            val q = item.quality
+            val ok = when (filter.quality) {
+                "4K" -> q in setOf("FourK", "UHD")
+                "1080p" -> q in setOf("HD", "HQ", "BlueRay", "WebRip", "HDR", "SDR")
+                "720p" -> q in setOf("SD", "DVD", "HD", "HQ", "WebRip")
+                else -> true
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun sortFiltered(filter: HomeFilter, items: List<HomeItem>): List<HomeItem> =
+        when (filter.sort) {
+            "Rating" -> items.sortedByDescending { it.rating ?: -1.0 }
+            "A-Z" -> items.sortedBy { it.title.lowercase() }
+            else -> items.sortedByDescending {
+                it.year.filter { c -> c.isDigit() }.take(4).toIntOrNull() ?: 0
+            }
+        }
+
+    /** One raw source page for the filter (unfiltered items). */
+    private suspend fun fetchFilterSourcePage(
+        filter: HomeFilter,
+        provider: HomeProvider,
+        page: Int,
+        knownSectionIndex: Int,
+    ): Triple<List<HomeItem>, Boolean, Int> {
+        // Genre category section (true category listing + paging).
+        if (filter.genre.isNotBlank() && page == 1 && knownSectionIndex < 0) {
+            try {
+                val params = JSONObject().put("providerName", provider.name)
+                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+                val sectionsData = callData("homeFeedSections", params)
+                val arr = sectionsData.optJSONArray("sections")
+                var matchIndex = -1
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val sec = arr.optJSONObject(i) ?: continue
+                        val name = sec.str("name", "").trim()
+                        if (name.equals(filter.genre, ignoreCase = true) ||
+                            name.contains(filter.genre, ignoreCase = true)
+                        ) {
+                            matchIndex = sec.optInt("index", i)
+                            break
+                        }
+                    }
+                }
+                if (matchIndex >= 0) {
+                    val data = callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId)
+                            .put("page", 1).put("sectionIndex", matchIndex),
+                    )
+                    val items = parseFeedSections(data, provider)
+                        .flatMap { it.items }.distinctBy { it.id }
+                    if (items.isNotEmpty()) {
+                        return Triple(items, data.optBoolean("hasNext", false), matchIndex)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No usable category section: fall through to search.
+            }
+        }
+        if (knownSectionIndex >= 0) {
+            val data = callData(
+                "homeFeedSection",
+                JSONObject().put("providerName", provider.name)
+                    .put("repoId", provider.repoId)
+                    .put("page", page).put("sectionIndex", knownSectionIndex),
+            )
+            val items = parseFeedSections(data, provider)
+                .flatMap { it.items }.distinctBy { it.id }
+            return Triple(items, data.optBoolean("hasNext", false), knownSectionIndex)
+        }
+        val terms = buildList {
+            if (filter.genre.isNotBlank()) add(filter.genre)
+            if (filter.language.isNotBlank()) add(filter.language)
+            when (filter.type) {
+                "Anime" -> add("anime")
+                "Live TV" -> add("live")
+                "Video" -> add("video")
+                "18+" -> add("18+")
+            }
+            if (filter.quality.isNotBlank()) add(filter.quality)
+        }
+        if (terms.isEmpty()) {
+            // No searchable facet: page the provider feed itself.
+            val params = JSONObject().put("providerName", provider.name).put("page", page)
+            if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+            val data = callData("homeFeed", params)
+            val items = parseFeedSections(data, provider)
+                .flatMap { it.items }.distinctBy { it.id }
+            return Triple(items, data.optBoolean("hasNext", false), -1)
+        }
+        val params = JSONObject().put("query", terms.joinToString(" ")).put("page", page)
+            .put("providerName", provider.name)
+        if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+        val data = callData("search", params)
+        val items = mutableListOf<HomeItem>()
+        val arr = data.optJSONArray("results")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val prov = selectedProviderFor(o, provider) ?: provider
+                parseItem(o, prov)?.let { items.add(it) }
+            }
+        }
+        return Triple(items.distinctBy { it.id }, data.optBoolean("hasNext", false), -1)
+    }
+
+    /** Filtered page: scans up to 5 source pages so a strict facet
+     * (year/rating/quality) does not return an empty first screen
+     * while more source pages exist. Returns items, hasNext,
+     * sectionIndex, last source page consumed. */
+    private suspend fun fetchFilterPage(
+        dest: BrowseDestination.List,
+        provider: HomeProvider,
+        startPage: Int,
+        knownSectionIndex: Int,
+    ): FilterPageResult {
+        val filter = HomeFilter.decode(dest.sectionName)
+        val collected = mutableListOf<HomeItem>()
+        var page = startPage
+        var sectionIndex = knownSectionIndex
+        var hasNext = true
+        var scanned = 0
+        while (hasNext && scanned < 5 && collected.size < 30) {
+            val (raw, next, idx) = fetchFilterSourcePage(filter, provider, page, sectionIndex)
+            if (idx >= 0) sectionIndex = idx
+            hasNext = next && raw.isNotEmpty()
+            collected.addAll(raw.filter { filterMatches(filter, it) })
+            scanned++
+            if (hasNext) page++
+        }
+        return FilterPageResult(
+            items = sortFiltered(filter, collected.distinctBy { it.id }),
+            hasNext = hasNext,
+            sectionIndex = sectionIndex,
+            lastPage = page,
+        )
+    }
+
+    private data class FilterPageResult(
+        val items: List<HomeItem>,
+        val hasNext: Boolean,
+        val sectionIndex: Int,
+        val lastPage: Int,
+    )
+
     private fun openListData(dest: BrowseDestination.List) {
         listJob?.cancel()
         val tok = listToken.incrementAndGet()
@@ -2308,6 +2503,30 @@ class BrowseViewModel(
                     if (stillCurrent()) {
                         _uiState.update { it.copy(list = it.list?.copy(loading = false, error = "No provider selected")) }
                     }
+                    return@launch
+                }
+                if (dest.kind == "filter") {
+                    val result = fetchFilterPage(dest, provider, 1, -1)
+                    if (!stillCurrent()) return@launch
+                    registerItems(result.items)
+                    _uiState.update {
+                        if (!listIdentityMatches(it.list, dest.kind, dest.providerKey, secName)) {
+                            it
+                        } else {
+                            it.copy(
+                                list = it.list?.copy(
+                                    items = result.items, page = result.lastPage, loading = false,
+                                    sectionIndex = result.sectionIndex,
+                                    exhausted = !result.hasNext,
+                                    endReason = if (!result.hasNext) "done" else "",
+                                    hasNext = result.hasNext,
+                                ),
+                            )
+                        }
+                    }
+                    listSeen.clear()
+                    listSeen.addAll(result.items.map { it.id })
+                    scheduleTitleEnrichment(result.items)
                     return@launch
                 }
                 if (isTopicKind(dest.kind)) {
@@ -2427,6 +2646,10 @@ class BrowseViewModel(
     private val listSeen = Collections.synchronizedSet(mutableSetOf<String>())
 
     private fun listTitleFor(dest: BrowseDestination.List): String = when {
+        dest.kind == "filter" -> {
+            val labels = HomeFilter.decode(dest.sectionName).activeLabels().map { it.second }
+            if (labels.isEmpty()) "Filter" else labels.joinToString(" • ")
+        }
         isTopicKind(dest.kind) -> dest.sectionName
         dest.kind == "series" -> BrowseStrings.SERIES
         dest.kind == "movies" -> BrowseStrings.MOVIES
@@ -2453,7 +2676,8 @@ class BrowseViewModel(
         val provider = resolveListProvider(state.providerKey) ?: return
         // (v2.1.34) Topic lists page through the same provider-scoped
         // fetch as page 1 (genre category section or search).
-        if (isTopicKind(state.kind)) {
+        // (v2.1.35) Filter results page the same way.
+        if (isTopicKind(state.kind) || state.kind == "filter") {
             val tok = listToken.incrementAndGet()
             listJob?.cancel()
             listJob = viewModelScope.launch(Dispatchers.IO) {
@@ -2472,11 +2696,23 @@ class BrowseViewModel(
                         kind = state.kind, providerKey = state.providerKey,
                         sectionIndex = state.sectionIndex, sectionName = state.sectionName,
                     )
-                    val (pageItems, hasNext, _) = fetchTopicPage(dest, provider, nextPage, state.sectionIndex)
+                    val pageItems: List<HomeItem>
+                    val hasNext: Boolean
+                    var consumedPage = nextPage
+                    if (state.kind == "filter") {
+                        val result = fetchFilterPage(dest, provider, nextPage, state.sectionIndex)
+                        pageItems = result.items
+                        hasNext = result.hasNext
+                        consumedPage = result.lastPage
+                    } else {
+                        val triple = fetchTopicPage(dest, provider, nextPage, state.sectionIndex)
+                        pageItems = triple.first
+                        hasNext = triple.second
+                    }
                     if (!stillCurrent()) return@launch
                     registerItems(pageItems)
                     val newItems = pageItems.filter { it.id !in listSeen }
-                    if (newItems.isEmpty()) {
+                    if (newItems.isEmpty() && !hasNext) {
                         _uiState.update {
                             if (listIdentityMatches(it.list, state.kind, state.providerKey, state.sectionName)) {
                                 it.copy(list = it.list?.copy(loadingMore = false, exhausted = true, endReason = "zero-new"))
@@ -2493,11 +2729,16 @@ class BrowseViewModel(
                         if (!listIdentityMatches(now, state.kind, state.providerKey, state.sectionName) || now == null) {
                             it
                         } else {
-                            val merged = (now.items + newItems).distinctBy { item -> item.id }
+                            val mergedRaw = (now.items + newItems).distinctBy { item -> item.id }
                                 .take(MAX_LIST_ITEMS)
+                            val merged = if (state.kind == "filter") {
+                                sortFiltered(HomeFilter.decode(state.sectionName), mergedRaw)
+                            } else {
+                                mergedRaw
+                            }
                             it.copy(
                                 list = now.copy(
-                                    items = merged, page = nextPage, loadingMore = false,
+                                    items = merged, page = consumedPage, loadingMore = false,
                                     hasNext = hasNext,
                                     exhausted = !hasNext || merged.size >= MAX_LIST_ITEMS,
                                     endReason = if (!hasNext) "done" else "",
