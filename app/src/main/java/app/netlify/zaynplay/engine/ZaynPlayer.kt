@@ -173,6 +173,17 @@ class ZaynPlayer(
     @Volatile private var aspectMode = "fill"
 
     private var currentLink: PlayLink? = null
+    // (stability audit) Play generation, main-thread only: bumped by
+    // every play() post and by stopPlayback() (release/rebuild is
+    // already covered by the player-identity check in
+    // prepareAndPlay). The bounded
+    // surface-wait (waitForSurfaceThenPrepare) and a posted
+    // recoverCurrent() carry the generation they were armed under and
+    // abandon when it moved — before, exiting during the 1.5 s surface
+    // wait still ended in prepare()+play() on the stopped player
+    // (audio resurrecting after the user left), and a recovery posted
+    // just before a server switch could re-prepare/seek the NEW media.
+    @Volatile private var playGeneration = 0
     private var currentSubtitleText: String? = null
     private var currentSubtitleLang: String? = null
     private var currentSubtitleUrl: String? = null
@@ -1096,6 +1107,9 @@ class ZaynPlayer(
         // on the main thread. Fixed names, max 2 files, no accumulation.
         val prewrittenSubtitleFile = if (subtitleText != null) writeSubtitleFile(subtitleText) else null
         mainHandler.post {
+            // (stability audit) This play supersedes any surface-wait /
+            // recovery armed by the previous one (see playGeneration).
+            val generation = ++playGeneration
             // (repo-fix-2 stale frame) Arm the gate + hide the surface for
             // the new play: the TextureView still holds the previous
             // title's last frame, and it must stay hidden until THIS
@@ -1241,13 +1255,19 @@ class ZaynPlayer(
             // Media3 tolerates prepare-without-surface (session 1 proved
             // frames reach the texture later) — never block playback forever on the
             // gate. The post-prepare logs moved into prepareAndPlay().
-            waitForSurfaceThenPrepare(p, link, startAtMs, 0)
+            waitForSurfaceThenPrepare(p, link, startAtMs, 0, generation)
         }
     }
 
     // (v1.0.12 §3) Bounded prepare gate (see play()). Runs on the main
     // thread; the wait is postDelayed polling, never a block.
-    private fun waitForSurfaceThenPrepare(p: ExoPlayer, link: PlayLink, startAtMs: Long, waitedMs: Long) {
+    private fun waitForSurfaceThenPrepare(p: ExoPlayer, link: PlayLink, startAtMs: Long, waitedMs: Long, generation: Int) {
+        // (stability audit) Stopped / superseded while waiting: never
+        // prepare (prepareAndPlay re-checks, this stops the polling).
+        if (generation != playGeneration) {
+            EngineLogger.log("player", "prepare gate abandoned — play stopped/superseded during wait")
+            return
+        }
         val tv = textureView
         val st = tv?.surfaceTexture
         val ready = st != null && (tv?.width ?: 0) > 3 && (tv?.height ?: 0) > 3
@@ -1266,7 +1286,7 @@ class ZaynPlayer(
             diag("L3", "Surface Valid", "gate passed waited=${waitedMs}ms")
             prepareAndPlay(p, link, startAtMs)
         } else if (waitedMs < 1500) {
-            mainHandler.postDelayed({ waitForSurfaceThenPrepare(p, link, startAtMs, waitedMs + 100) }, 100)
+            mainHandler.postDelayed({ waitForSurfaceThenPrepare(p, link, startAtMs, waitedMs + 100, generation) }, 100)
         } else {
             EngineLogger.log("player", "prepare gate timeout after 1500ms — preparing without surface (Media3 tolerates; frames reach the texture later)")
             diag("L3", "Surface Valid", "UNVERIFIED — gate timed out, surfaceTexture=${st != null} view=${tv?.width ?: 0}x${tv?.height ?: 0}")
@@ -1891,9 +1911,13 @@ class ZaynPlayer(
      */
     fun recoverCurrent(positionMs: Long, playWhenReady: Boolean): Boolean {
         if (player == null || currentLink == null) return false
+        // (stability audit) Bind to this play: a stop / new play that
+        // lands before the post runs must not get this recovery's
+        // prepare+seek applied to its media.
+        val generation = playGeneration
         mainHandler.post {
             val p = player ?: return@post
-            if (currentLink == null) return@post
+            if (currentLink == null || generation != playGeneration) return@post
             // A seek the user made while recovery was pending wins
             // over the error position.
             val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong() }
@@ -1934,6 +1958,12 @@ class ZaynPlayer(
      *  interleave with the next session. */
     fun stopPlayback() {
         mainHandler.post {
+            // (stability audit) Invalidate any armed surface-wait /
+            // recovery, and do not leave the 1 s ticker or a stale
+            // lastPlaying=true behind if the listener never fires.
+            playGeneration++
+            stopTicker()
+            lastPlaying = false
             try {
                 player?.stop()
                 player?.clearMediaItems()
@@ -2031,7 +2061,15 @@ class ZaynPlayer(
         // the main thread and shut the executor down.
         cacheReleased = true
         mainHandler.post {
+            playGeneration++
             releaseNow()
+            // (stability audit) Terminal only (clearCache must keep
+            // the view for the next play's re-attach): drop the
+            // TextureView + link so a retained ZaynPlayer can never
+            // pin the destroyed activity's view hierarchy.
+            textureView = null
+            currentLink = null
+            pendingSeekSec = null
             cacheExecutor.shutdown()
         }
     }
@@ -2048,10 +2086,18 @@ class ZaynPlayer(
             transitionTo(SurfaceLifecycle.SURFACE_DESTROYED, "release")
         }
         try {
+            // (stability audit) Unregister before release so no late
+            // listener/analytics callback can fire into a dead session.
+            player?.removeListener(listener)
+            player?.removeAnalyticsListener(analyticsListener)
+        } catch (e: Exception) {
+        }
+        try {
             player?.release()
         } catch (e: Exception) {
         }
         player = null
+        lastPlaying = false
         lastPlaybackState = Player.STATE_IDLE
         transitionTo(SurfaceLifecycle.RELEASED, "release")
         try {
