@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -339,13 +340,14 @@ class ProvidersViewModel(
     /** All known `repoId|providerName` keys, in current display order. */
     private fun allKnownKeys(): List<String> {
         val state = _uiState.value
-        val ordered = state.providerOrder.filter { key ->
-            state.providersByRepo.values.flatten().any { it.key == key }
-        }
-        val rest = state.providersByRepo.values.flatten()
-            .map { it.key }
-            .filter { it !in ordered }
-            .sorted()
+        // (v2.1.38 perf) One flatten + set lookups: the old shape
+        // re-flattened every repo's rows for every ordered key and
+        // linear-scanned `ordered` for every remaining key.
+        val allKeys = state.providersByRepo.values.flatten().map { it.key }
+        val known = allKeys.toSet()
+        val ordered = state.providerOrder.filter { it in known }
+        val orderedSet = ordered.toSet()
+        val rest = allKeys.filter { it !in orderedSet }.sorted()
         return ordered + rest
     }
 
@@ -369,10 +371,17 @@ class ProvidersViewModel(
     fun orderedNames(repoId: String): List<String> {
         val rows = _uiState.value.providersByRepo[repoId] ?: return emptyList()
         val names = rows.map { it.name }.distinct()
-        val order = _uiState.value.providerOrder
+        // (v2.1.38 perf) Index map built once: the comparator used
+        // to linear-scan providerOrder on every comparison, and
+        // this runs on the RepoDetail composition path for repos
+        // with hundreds of rows.
+        val orderIndex = HashMap<String, Int>()
+        for ((i, k) in _uiState.value.providerOrder.withIndex()) {
+            if (k !in orderIndex) orderIndex[k] = i
+        }
         return names.sortedWith { a, b ->
-            val ia = order.indexOf("$repoId|$a").let { if (it == -1) 1_000_000_000 else it }
-            val ib = order.indexOf("$repoId|$b").let { if (it == -1) 1_000_000_000 else it }
+            val ia = orderIndex["$repoId|$a"] ?: 1_000_000_000
+            val ib = orderIndex["$repoId|$b"] ?: 1_000_000_000
             if (ia != ib) ia - ib else a.compareTo(b)
         }
     }
@@ -387,22 +396,12 @@ class ProvidersViewModel(
                 // live ON state from disk, instantly; the manifest
                 // fetch below replaces them when it lands. The screen
                 // no longer waits on the network to show known rows.
-                paintLocalCatalog(seq)
-                val reposData = callData("repos", JSONObject())
-                val reposArr = reposData.optJSONArray("repos") ?: JSONArray()
-                val repos = (0 until reposArr.length()).mapNotNull { i ->
-                    val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
-                    RepoItem(
-                        id = r.str("id", ""),
-                        catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
-                        name = r.str("name", ""),
-                        url = r.str("url", ""),
-                        iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
-                        description = if (r.isNull("description")) null else r.str("description"),
-                        providerCount = r.optInt("providerCount", 0),
-                        providersOn = r.optInt("providersOn", 0),
-                    )
-                }.filter { it.id.isNotBlank() }.distinctBy { it.id }
+                // (v2.1.38 perf) The paint already fetched `repos`;
+                // reuse that list instead of fetching it a second
+                // time in the same load (null = paint failed before
+                // the fetch, so fetch here as before).
+                val repos = paintLocalCatalog(seq)
+                    ?: parseRepos(callData("repos", JSONObject()))
                 // repoProviders in parallel chunks of 4 (rebuildCatalogInner, HTML:10969-10979).
                 val byRepo = mutableMapOf<String, List<ProviderRow>>()
                 val dead = mutableSetOf<String>()
@@ -440,41 +439,62 @@ class ProvidersViewModel(
         catalogJob?.join()
     }
 
+    /** `repos` arm reply -> repo cards (shared by the local paint
+     *  and the network catalog load). */
+    private fun parseRepos(data: JSONObject): List<RepoItem> {
+        val reposArr = data.optJSONArray("repos") ?: JSONArray()
+        return (0 until reposArr.length()).mapNotNull { i ->
+            val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
+            RepoItem(
+                id = r.str("id", ""),
+                catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
+                name = r.str("name", ""),
+                url = r.str("url", ""),
+                iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
+                description = if (r.isNull("description")) null else r.str("description"),
+                providerCount = r.optInt("providerCount", 0),
+                providersOn = r.optInt("providersOn", 0),
+            )
+        }.filter { it.id.isNotBlank() }.distinctBy { it.id }
+    }
+
     /** Snapshot paint for loadCatalog (see call site). Best-effort:
-     * any failure leaves the network fetch as the only source. */
-    private suspend fun paintLocalCatalog(seq: Long) {
+     * any failure leaves the network fetch as the only source.
+     * Returns the fetched repo list for loadCatalog to reuse, or
+     * null when the `repos` fetch itself failed. */
+    private suspend fun paintLocalCatalog(seq: Long): List<RepoItem>? {
+        val repos = try {
+            parseRepos(callData("repos", JSONObject()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Local paint is best-effort only.
+            return null
+        }
         try {
-            val reposData = callData("repos", JSONObject())
-            val reposArr = reposData.optJSONArray("repos") ?: JSONArray()
-            val repos = (0 until reposArr.length()).mapNotNull { i ->
-                val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
-                RepoItem(
-                    id = r.str("id", ""),
-                    catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
-                    name = r.str("name", ""),
-                    url = r.str("url", ""),
-                    iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
-                    description = if (r.isNull("description")) null else r.str("description"),
-                    providerCount = r.optInt("providerCount", 0),
-                    providersOn = r.optInt("providersOn", 0),
-                )
-            }.filter { it.id.isNotBlank() }.distinctBy { it.id }
-            if (repos.isEmpty() || seq != catalogSeq.get()) return
-            val byRepo = mutableMapOf<String, List<ProviderRow>>()
-            for (repo in repos) {
-                try {
-                    val rows = parseProviders(
-                        repo.id,
-                        callData("repoProvidersLocal", JSONObject().put("repoId", repo.id)),
-                    )
-                    if (rows.isNotEmpty()) byRepo[repo.id] = rows
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // No snapshot for this repo yet; network fills it.
-                }
+            if (repos.isEmpty() || seq != catalogSeq.get()) return repos
+            // (v2.1.38 perf) Per-repo snapshot reads are independent
+            // disk reads; they ran one repo at a time, so the
+            // cache-first paint itself waited on the sum of them.
+            val byRepo = coroutineScope {
+                repos.map { repo ->
+                    async {
+                        try {
+                            val rows = parseProviders(
+                                repo.id,
+                                callData("repoProvidersLocal", JSONObject().put("repoId", repo.id)),
+                            )
+                            if (rows.isNotEmpty()) repo.id to rows else null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // No snapshot for this repo yet; network fills it.
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull().toMap()
             }
-            if (byRepo.isEmpty() || seq != catalogSeq.get()) return
+            if (byRepo.isEmpty() || seq != catalogSeq.get()) return repos
             val merged = _uiState.value.providersByRepo + byRepo
             _uiState.update { it.copy(repos = repos, providersByRepo = merged) }
         } catch (e: CancellationException) {
@@ -482,6 +502,7 @@ class ProvidersViewModel(
         } catch (e: Exception) {
             // Local paint is best-effort only.
         }
+        return repos
     }
 
     private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
