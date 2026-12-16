@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.38
 
+- **Original audio and resolution in the player** — the player now shows the real playing audio language and the real video resolution from the stream itself, updated the moment tracks are known, not the server's claimed values.
 - **Filter results in seconds** — genre, filter and topic pages paint their first results immediately: provider search runs right after the matching sections, details enrichment can no longer hold the first paint, and a slow section is skipped to the back of the queue instead of freezing the page on Loading.
 
 - **New login and sign-up design** — a clean black-and-white Editorial Lines design with the round logo, tagline, LOGIN / SIGN UP tabs, profile photo, name, email, mobile, date of birth and gender fields, and DESIGN BY SAMIM, in Dark and Light.
