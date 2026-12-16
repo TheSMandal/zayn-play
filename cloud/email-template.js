@@ -45,11 +45,11 @@ export function otpEmailHtml(code, logoUrl) {
   const { name } = BRAND;
   const font = FONT_STACK;
   const digits = String(code).split('').map(escapeHtml);
-  const box = (d) => `<td align="center" valign="middle" width="52" height="64" bgcolor="#000000" style="background-color:#000000;border-radius:12px;font-family:${font};font-size:34px;line-height:64px;font-weight:800;color:#ffffff;">${d}</td>`;
+  const box = (d) => `<td align="center" valign="middle" width="47" height="58" bgcolor="#000000" style="background-color:#000000;border-radius:12px;font-family:${font};font-size:28px;line-height:58px;font-weight:800;color:#ffffff;">${d}</td>`;
   const gap = `<td width="8" style="font-size:0;line-height:0;">&nbsp;</td>`;
   const otpRow = digits.length === 6
     ? box(digits[0]) + gap + box(digits[1]) + gap + box(digits[2])
-      + `<td align="center" valign="middle" width="22" style="font-family:${font};font-size:28px;font-weight:800;color:#000000;">&ndash;</td>`
+      + `<td align="center" valign="middle" width="24" style="font-family:${font};font-size:28px;font-weight:800;color:#808080;">&ndash;</td>`
       + box(digits[3]) + gap + box(digits[4]) + gap + box(digits[5])
     : `<td align="center" bgcolor="#000000" style="background-color:#000000;border-radius:12px;padding:18px 10px;font-family:${font};font-size:38px;font-weight:800;letter-spacing:0.28em;color:#ffffff;">${safeCode}</td>`;
 
@@ -68,27 +68,27 @@ export function otpEmailHtml(code, logoUrl) {
 <td align="center" style="padding:22px 14px 24px 14px;">
 <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:560px;background-color:#ffffff;border-radius:22px;overflow:hidden;">
 <tr>
-<td align="center" bgcolor="#000000" style="background-color:#000000;padding:34px 24px 30px 24px;text-align:center;">
-<img src="${safeLogo}" width="96" height="96" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;">
-<div style="padding:16px 0 0 0;font-family:${font};font-size:21px;line-height:25px;font-weight:800;letter-spacing:0.22em;color:#ffffff;">ZAYN PLAY</div>
-<div style="padding:8px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.30em;color:#d9d9e1;">WATCH ANYWHERE. ANYTIME.</div>
+<td align="center" bgcolor="#000000" style="background-color:#000000;padding:40px 24px 16px 24px;text-align:center;">
+<img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;">
+<div style="padding:18px 0 0 0;font-family:${font};font-size:26px;line-height:29px;font-weight:900;letter-spacing:0.26em;color:#ffffff;">ZAYN PLAY</div>
+<div style="padding:10px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.34em;color:#9e9e9e;">WATCH ANYWHERE. ANYTIME.</div>
 </td>
 </tr>
 <tr>
 <td style="padding:0;font-size:0;line-height:0;background-color:#ffffff;">
-<div style="height:44px;background-color:#000000;clip-path:polygon(0 0,100% 0,100% 0,0 100%);"></div>
+<div style="height:49px;background-color:#ffffff;background-image:linear-gradient(to top right,#000000 49.5%,#ffffff 50.5%);"><img src="cid:zaynplay-diagonal" width="560" height="49" alt="" style="display:block;width:100%;height:49px;border:0;"></div>
 </td>
 </tr>
 <tr>
-<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;padding:10px 24px 30px 24px;text-align:center;">
-<div style="font-family:${font};font-size:26px;line-height:31px;font-weight:800;color:#000000;">Your sign-in code</div>
-<div style="padding:10px 0 0 0;font-family:${font};font-size:16px;line-height:1.6;color:#33333a;">Enter this code in ${name} to sign in to your account.</div>
+<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;padding:8px 24px 32px 24px;text-align:center;">
+<div style="font-family:${font};font-size:32px;line-height:38px;font-weight:800;letter-spacing:-0.01em;color:#000000;">Your sign-in code</div>
+<div style="padding:12px 0 0 0;font-family:${font};font-size:18px;line-height:1.6;color:#474747;">Enter this code in ${name} to sign in to your account.</div>
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:24px auto 0 auto;">
 <tr>${otpRow}</tr>
 </table>
-<div style="padding:22px 0 0 0;font-family:${font};font-size:16px;line-height:22px;color:#000000;">Expires in <b>10 minutes</b></div>
-<div style="padding:8px 0 0 0;font-family:${font};font-size:14px;line-height:20px;color:#55555f;">Never share this code with anyone. ${name} will never ask for it.</div>
-<div style="padding:26px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:800;letter-spacing:0.34em;color:#000000;">DESIGN BY SAMIM</div>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 0 auto;"><tr><td align="center" style="border:1.5px solid #000000;border-radius:999px;padding:8px 17px;font-family:${font};font-size:15px;line-height:19px;font-weight:800;letter-spacing:0.14em;color:#000000;">EXPIRES IN 10 MINUTES</td></tr></table>
+<div style="padding:18px 0 0 0;font-family:${font};font-size:15px;line-height:23px;color:#6b6b6b;">Never share this code with anyone. ${name} will never ask for it.</div>
+<div style="padding:36px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:800;letter-spacing:0.40em;color:#8c8c8c;">DESIGN BY SAMIM</div>
 </td>
 </tr>
 </table>
