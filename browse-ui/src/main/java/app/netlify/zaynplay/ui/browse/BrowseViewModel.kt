@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
 import org.json.JSONObject
@@ -519,7 +520,7 @@ class BrowseViewModel(
         val out = mutableListOf<HomeProvider>()
         val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
-            val sem = Semaphore(4)
+            val sem = Semaphore(8)
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
                 val repo = repos.optJSONObject(i) ?: return@mapNotNull null
                 val repoId = repo.str("id", "")
@@ -870,8 +871,12 @@ class BrowseViewModel(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val v = all.optJSONObject(k) ?: continue
+                    // A stored literal "Untitled" is not a heal.
+                    if (cleanNull(v.str("t", "")).isBlank() &&
+                        v.str("s", "").isBlank() && v.str("ty", "").isBlank()
+                    ) continue
                     healed[k] = HealedEntry(
-                        v.str("t", ""),
+                        cleanNull(v.str("t", "")),
                         v.str("s", ""),
                         v.str("ty", ""),
                         v.optLong("at", 0),
@@ -881,6 +886,12 @@ class BrowseViewModel(
                     healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
                         .forEach { healed.remove(it.key) }
                 }
+                // (v2.1.38) Store landed after first paint (cold
+                // start): re-heal what is on screen and queue the
+                // rest — Browse never did this, so cards painted
+                // before the store loaded sat on "Untitled" until
+                // a details fetch happened to succeed. Home parity.
+                healStateFromStore()
             } catch (e: CancellationException) {
                 healedLoaded = false
                 throw e
@@ -889,6 +900,46 @@ class BrowseViewModel(
                 healedLoaded = false
             }
         }
+    }
+
+    /** Re-apply store titles to every painted Browse surface, then
+     * queue whatever is still blank for enrichment. */
+    private fun healStateFromStore() {
+        val s = _uiState.value
+        fun healList(list: List<HomeItem>) = list.map(::applyHealed)
+        val search = healList(s.search.results)
+        val psearch = healList(s.psearch.results)
+        val listItems = s.list?.let { healList(it.items) }
+        val recs = s.details?.let { healList(it.recommendations) }
+        _uiState.update { cur ->
+            cur.copy(
+                search = cur.search.copy(results = healList(cur.search.results)),
+                psearch = cur.psearch.copy(results = healList(cur.psearch.results)),
+                list = cur.list?.copy(items = healList(cur.list.items)),
+                details = cur.details?.copy(
+                    item = applyHealed(cur.details.item),
+                    recommendations = healList(cur.details.recommendations),
+                ),
+                library = cur.library.copy(
+                    entries = cur.library.entries.map { e ->
+                        if (e.title.isBlank()) {
+                            val h = healed["${e.providerName}|${e.url}"]
+                            if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                        } else e
+                    },
+                    history = cur.library.history.map { e ->
+                        if (e.title.isBlank()) {
+                            val h = healed["${e.providerName}|${e.url}"]
+                            if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                        } else e
+                    },
+                ),
+            )
+        }
+        scheduleTitleEnrichment(
+            search + psearch + (listItems ?: emptyList()) + (recs ?: emptyList()) +
+                listOfNotNull(s.details?.item),
+        )
     }
 
     /** Fills a blank title/synopsis from the healed store; applies a persisted type correction. */
@@ -1691,7 +1742,12 @@ class BrowseViewModel(
                         }
                     }
                 }
-                jobs.forEach { it.await() }
+                // Deadline: enrichment must NEVER hold first paint.
+            // Engine details cap is 150s; 16 items at sem 4 could
+            // block minutes. Whatever finished is cached; the
+            // rest stay include-unknown (honest, as before).
+            withTimeoutOrNull(deadlineMs) { jobs.forEach { it.await() } }
+            jobs.forEach { if (!it.isCompleted) it.cancel() }
             }
             if (tok == searchFilterToken.get()) publish(finished = true)
         } catch (e: CancellationException) {
@@ -1952,7 +2008,9 @@ class BrowseViewModel(
      * episode title). JSON null is already handled by str(); this
      * covers the word itself arriving as a string value. */
     private fun cleanNull(v: String): String =
-        if (v.trim().equals("null", ignoreCase = true)) "" else v
+        if (v.trim().equals("null", ignoreCase = true) ||
+            v.trim().equals("Untitled", ignoreCase = true)
+        ) "" else v
 
     /** (v2.1.34) Clean string field: JSON null / literal "null" / blank
      * all read as "" (= absent, hidden in UI). */
@@ -3024,10 +3082,11 @@ class BrowseViewModel(
         var page = 1
         var done = false
         var emptyStreak = 0
+        var timeouts = 0
     }
 
     private class FilterScan(val key: String) {
-        var sources: List<FilterSource>? = null
+        var sources: MutableList<FilterSource>? = null
         var sequential = false
         var delayMs = 0L
         var scans = 0
@@ -3044,7 +3103,7 @@ class BrowseViewModel(
         provider: HomeProvider,
         scan: FilterScan,
         query: String = "",
-    ): List<FilterSource> {
+    ): MutableList<FilterSource> {
         val sources = mutableListOf<FilterSource>()
         try {
             val params = JSONObject().put("providerName", provider.name)
@@ -3072,6 +3131,10 @@ class BrowseViewModel(
                     else rest.add(FilterSource(idx, false))
                 }
             }
+            // (v2.1.38 filter-speed) Genre/named sections first,
+            // then provider search (inserted below at the front of
+            // `rest`), then the remaining catalogue. Search used
+            // to be LAST, so first paint waited on every section.
             sources.addAll(matching)
             sources.addAll(rest)
         } catch (e: CancellationException) {
@@ -3098,7 +3161,12 @@ class BrowseViewModel(
             if (filter.quality.isNotBlank()) add(filter.quality)
         }
         if (terms.isNotEmpty()) {
-            sources.add(FilterSource(-3, false, textProven = query.isNotBlank()))
+            // Search right after genre-proven sections: its hits
+            // are fast + proven, so first results paint in
+            // seconds while the catalogue scan appends behind.
+            val at = sources.indexOfFirst { !it.genreProven }
+            val src = FilterSource(-3, false, textProven = query.isNotBlank())
+            if (at < 0) sources.add(src) else sources.add(at, src)
         }
         scan.searchTerms = terms.joinToString(" ")
         return sources
@@ -3152,7 +3220,7 @@ class BrowseViewModel(
     }
 
     /** Bounded details enrichment (year/rating/tags), cached per scan. */
-    private suspend fun enrichFilterMeta(scan: FilterScan, items: List<HomeItem>) {
+    private suspend fun enrichFilterMeta(scan: FilterScan, items: List<HomeItem>, deadlineMs: Long = 3_000) {
         val todo = items.filter { it.url.isNotBlank() && !scan.meta.containsKey(it.id) }
         if (todo.isEmpty()) return
         coroutineScope {
@@ -3287,8 +3355,14 @@ class BrowseViewModel(
                 (collected.isEmpty() && sourcePages < maxSourcePages * 3))
         ) {
             val source = sources.firstOrNull { !it.done } ?: break
-            val (raw, hasNext) = try {
-                fetchFilterSourcePage(scan, source, provider)
+            // (v2.1.38 filter-speed) Per-page deadline: engine
+            // caps are 150s, so one hung section froze the whole
+            // scan on "Loading..." for minutes. A slow source is
+            // rotated to the END and retried after faster sources
+            // paint; after 2 timeouts it is given up (its page
+            // only — completeness for the rest is preserved).
+            val fetched = try {
+                withTimeoutOrNull(20_000) { fetchFilterSourcePage(scan, source, provider) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3296,6 +3370,17 @@ class BrowseViewModel(
                 source.done = true
                 continue
             }
+            if (fetched == null) {
+                source.timeouts++
+                scan.scans++; sourcePages++
+                if (source.timeouts >= 2 || sources.count { !it.done } <= 1) {
+                    source.done = true
+                } else if (sources is MutableList) {
+                    sources.remove(source); sources.add(source)
+                }
+                continue
+            }
+            val (raw, hasNext) = fetched
             scan.scans++
             sourcePages++
             // Advance / finish this source. An empty page with
@@ -3346,7 +3431,10 @@ class BrowseViewModel(
             }.take(pageMetaCap)
             if (needMeta.isNotEmpty()) {
                 metaBudget -= needMeta.size
-                enrichFilterMeta(scan, needMeta)
+                enrichFilterMeta(
+                    scan, needMeta,
+                    deadlineMs = if (topicKind == "cast" || topicKind == "title") 12_000 else 3_000,
+                )
             }
             val batchStart = collected.size
             for (item in candidates) {
