@@ -204,13 +204,19 @@ export function validateSignupProfile(body) {
   }
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || name.length > 100) return { error: "invalid_name" };
-  if (!isValidMobileNumber(body.mobile_number)) return { error: "invalid_mobile_number" };
+  // (v2.1.48) Accept the legacy "mobile" key too: app builds up to
+  // v2.1.47 sent "mobile" instead of "mobile_number", so every
+  // signup OTP request failed validation and no OTP was ever sent.
+  // Accepting both fixes signup on already-installed builds as soon
+  // as this worker deploys, without waiting for an app update.
+  const mobileNumber = typeof body.mobile_number === "string" ? body.mobile_number : body.mobile;
+  if (!isValidMobileNumber(mobileNumber)) return { error: "invalid_mobile_number" };
   if (body.sex !== "male" && body.sex !== "female") return { error: "invalid_sex" };
   if (!isValidBirthDate(body.birth_date)) return { error: "invalid_birth_date" };
   return {
     profile: {
       name,
-      mobile_number: body.mobile_number.trim(),
+      mobile_number: mobileNumber.trim(),
       sex: body.sex,
       birth_date: body.birth_date,
     },
