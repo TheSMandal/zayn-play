@@ -156,6 +156,13 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
             else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFE7E7EC))
         "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFDEDEE4), 1f to c(0xFFA9A9B3))
             else arrayOf(0f to c(0xFF3A3A41), 0.55f to c(0xFF141417), 1f to c(0xFF000000))
+        // (v2.1.39) Hero Watch Now only: near-solid black/white so the
+        // label stays high-contrast over any poster (owner screenshot:
+        // Light-mode button blended into the hero's dark scrim and the
+        // text was hard to read). Dark = white gradient, black text;
+        // Light = black gradient, white text.
+        "heroWatch" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFF4F4F7), 1f to c(0xFFD9D9E0))
+            else arrayOf(0f to c(0xFF232329), 0.55f to c(0xFF0A0A0C), 1f to c(0xFF000000))
         "nav" -> if (dark) arrayOf(0f to Color(0xFF34343C).copy(alpha = 0.92f), 1f to Color(0xFF121215).copy(alpha = 0.94f))
             else arrayOf(0f to Color.White.copy(alpha = 0.94f), 1f to Color(0xFFE1E1E7).copy(alpha = 0.95f))
         "tile" -> if (dark) arrayOf(0f to c(0xFF38383F), 0.6f to c(0xFF19191D), 1f to c(0xFF2A2A31))
@@ -179,6 +186,7 @@ fun gradBgBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush
 fun gradCardBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "card")
 fun gradChipBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "chip")
 fun gradSelectedBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "selected")
+fun gradHeroWatchBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "heroWatch")
 fun gradNavBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "nav")
 fun gradTileBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "tile")
 fun gradTrackBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "track")
