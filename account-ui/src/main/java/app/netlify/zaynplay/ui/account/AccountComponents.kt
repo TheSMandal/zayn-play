@@ -278,10 +278,10 @@ fun AccountGradientDialog(
 }
 
 /** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
- * with text): ic_logo_mark resolves by mode — WHITE tile in
- * Dark (drawable-night), BLACK tile in Light — same rule as
- * Home and splash. No clip/border: the asset already carries
- * its rounded corners; clipping cut the orbit swoosh sides. */
+ * with text), transparent: ic_logo_mark resolves by mode —
+ * WHITE artwork in Dark (drawable-night), BLACK artwork in
+ * Light — same rule as Home and splash. No tile, circle,
+ * clip or border; it blends into the screen background. */
 @Composable
 fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Image(
