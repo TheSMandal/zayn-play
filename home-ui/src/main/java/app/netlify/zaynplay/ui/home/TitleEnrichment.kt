@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
@@ -46,9 +47,16 @@ class TitleEnricher(
     private val onHealed: (HomeItem) -> Unit,
 ) {
     companion object {
-        // (v2.1.38 perf) 4, not 8: details calls are heavy and competed
-        // with feed + poster downloads for bandwidth/CPU.
-        private const val CONCURRENCY = 4
+        // (v2.1.38) 6: at 4, a feed with 100+ blanks took minutes
+        // to heal (owner: "Untitled" returned on many contents);
+        // the per-attempt timeout below stops one hung provider
+        // load() from holding a worker for the engine's 120 s cap.
+        private const val CONCURRENCY = 6
+        private const val ATTEMPT_TIMEOUT_MS = 30_000L
+        /** Drain in chunks so a newer screen's blanks (enqueued at
+         * the front) are not stuck behind a previous provider's
+         * whole feed. */
+        private const val DRAIN_CHUNK = 48
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
@@ -86,16 +94,32 @@ class TitleEnricher(
         }
         var added = false
         synchronized(lock) {
+            // Newest derive = the screen the user is looking at:
+            // its blanks jump ahead of older queued feeds (kept in
+            // their own order), instead of healing last.
+            val fresh = mutableListOf<HomeItem>()
             for (item in candidates) {
-                if (item.title.isNotBlank() || item.url.isBlank() || item.providerName.isBlank()) continue
+                // A literal "Untitled" from a provider is a blank
+                // title, not a real one — it must enrich too.
+                val blankTitle = item.title.isBlank() ||
+                    item.title.trim().equals("Untitled", ignoreCase = true)
+                if (!blankTitle || item.url.isBlank() || item.providerName.isBlank()) continue
                 if (pending.containsKey(item.id) || item.id in inFlight) continue
                 val last = lastAttemptAt[item.id]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
-                pending[item.id] = item
+                fresh.add(item)
                 added = true
             }
+            if (fresh.isNotEmpty()) {
+                val merged = LinkedHashMap<String, HomeItem>()
+                for (item in fresh) merged[item.id] = item
+                for ((k, v) in pending) if (k !in merged) merged[k] = v
+                pending.clear()
+                pending.putAll(merged)
+            }
             while (pending.size > MAX_PENDING) {
-                val oldest = pending.keys.firstOrNull() ?: break
+                // Front = newest screen; drop from the tail (oldest).
+                val oldest = pending.keys.lastOrNull() ?: break
                 pending.remove(oldest)
             }
         }
@@ -134,8 +158,8 @@ class TitleEnricher(
                     worker = null
                     return
                 }
-                val items = pending.values.toList()
-                pending.clear()
+                val items = pending.values.take(DRAIN_CHUNK)
+                for (item in items) pending.remove(item.id)
                 inFlight.addAll(items.map { it.id })
                 items
             }
@@ -162,13 +186,13 @@ class TitleEnricher(
     private suspend fun attempt(item: HomeItem) {
         lastAttemptAt[item.id] = System.currentTimeMillis()
         val title = try {
-            fetchTitle(item)
+            withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchTitle(item) } ?: ""
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             ""
         }
-        if (title.isNotBlank()) {
+        if (title.isNotBlank() && !title.trim().equals("Untitled", ignoreCase = true)) {
             rounds.remove(item.id)
             lastAttemptAt.remove(item.id)
             try {
