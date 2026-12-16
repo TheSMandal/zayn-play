@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -47,12 +49,21 @@ internal fun PlayerOverlayScaffold(
 ) {
     AnimatedVisibility(
         visible = visible,
+        // (v2.1.42 owner pick, preview Design 3 "Smoked Black"
+        // anim-rise) Popups rise smoothly from slightly below with a
+        // fade + gentle scale, and sink back the same way on close.
         enter = fadeIn(tween(220)) + scaleIn(
-            initialScale = 0.92f,
-            animationSpec = tween(240, easing = EaseOutCubic),
+            initialScale = 0.96f,
+            animationSpec = tween(260, easing = EaseOutCubic),
+        ) + slideInVertically(
+            initialOffsetY = { it / 14 },
+            animationSpec = tween(260, easing = EaseOutCubic),
         ),
         exit = fadeOut(tween(160)) + scaleOut(
-            targetScale = 0.95f,
+            targetScale = 0.97f,
+            animationSpec = tween(180, easing = EaseOutCubic),
+        ) + slideOutVertically(
+            targetOffsetY = { it / 18 },
             animationSpec = tween(180, easing = EaseOutCubic),
         ),
         modifier = modifier,
