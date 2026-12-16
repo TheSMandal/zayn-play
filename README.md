@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo-round-full.png" alt="Zayn Play logo" width="128" />
+  <img src="docs/logo-full-round.png" alt="Zayn Play logo" width="128" />
 </p>
 
 <h1 align="center">Zayn Play</h1>
