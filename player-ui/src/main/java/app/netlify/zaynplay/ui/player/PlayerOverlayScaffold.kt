@@ -1,7 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,19 +52,19 @@ internal fun PlayerOverlayScaffold(
         // (v2.1.42 owner pick, preview Design 3 "Smoked Black"
         // anim-rise) Popups rise smoothly from slightly below with a
         // fade + gentle scale, and sink back the same way on close.
-        enter = fadeIn(tween(220)) + scaleIn(
+        enter = fadeIn(tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + scaleIn(
             initialScale = 0.96f,
-            animationSpec = tween(260, easing = EaseOutCubic),
+            animationSpec = tween(280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ) + slideInVertically(
             initialOffsetY = { it / 14 },
-            animationSpec = tween(260, easing = EaseOutCubic),
+            animationSpec = tween(280, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ),
-        exit = fadeOut(tween(160)) + scaleOut(
+        exit = fadeOut(tween(150, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + scaleOut(
             targetScale = 0.97f,
-            animationSpec = tween(180, easing = EaseOutCubic),
+            animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ) + slideOutVertically(
             targetOffsetY = { it / 18 },
-            animationSpec = tween(180, easing = EaseOutCubic),
+            animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         ),
         modifier = modifier,
     ) {
