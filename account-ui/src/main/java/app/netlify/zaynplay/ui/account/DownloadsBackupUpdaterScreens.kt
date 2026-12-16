@@ -2,6 +2,7 @@ package app.netlify.zaynplay.ui.account
 
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -611,31 +614,70 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true) {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
-                Text(
-                    installedVersionLine, color = spal.text, fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                )
-                if (update.installedVersionCode > 0) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        (if (bn) "ইনস্টল করা versionCode: " else "Installed versionCode: ") +
-                            update.installedVersionCode,
-                        color = spal.muted, fontSize = 13.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp),
+                // (v2.1.36 owner: update popup/screen must match the
+                // app UI and look stylish) Same header as the update
+                // popup: centred wordmark logo tile, centred title
+                // and installed-version line.
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_logo_mark),
+                        contentDescription = "Zayn Play logo",
+                        modifier = Modifier.size(80.dp).clip(RoundedCornerShape(20.dp)),
                     )
-                }
-                Spacer(Modifier.height(12.dp))
-                if (record != null && record.updateAvailable) {
+                    Spacer(Modifier.height(14.dp))
                     Text(
-                        if (bn) "নতুন আপডেট এসেছে — v${record.version}" else "New update available — v${record.version}",
-                        color = spal.accentText, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                        if (record != null && record.updateAvailable) {
+                            if (bn) "নতুন আপডেট এসেছে" else "New update available"
+                        } else {
+                            "Zayn Play"
+                        },
+                        color = spal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(6.dp))
+                    Text(
+                        installedVersionLine, color = spal.muted, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (update.installedVersionCode > 0) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            (if (bn) "ইনস্টল করা versionCode: " else "Installed versionCode: ") +
+                                update.installedVersionCode,
+                            color = spal.muted, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (record != null && record.updateAvailable) {
+                        Spacer(Modifier.height(12.dp))
+                        // Version pill, same as the popup (accent fill,
+                        // onAccent bold; + real size when known).
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(spal.accent)
+                                .padding(horizontal = 16.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                if (record.size > 0) {
+                                    "v${record.version}  \u2022  " + AccountStrings.formatBytes(record.size)
+                                } else {
+                                    "v${record.version}"
+                                },
+                                color = spal.onAccent, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                if (record != null && record.updateAvailable) {
                     Text((if (bn) "ফাইল: " else "Asset: ") + record.assetName, color = spal.muted, fontSize = 13.sp)
-                    if (record.size > 0) Text((if (bn) "আকার: " else "Size: ") + AccountStrings.formatBytes(record.size), color = spal.muted, fontSize = 13.sp)
                     // (v2.1.27 Fix 5) What's new — the FULL real release
                     // notes, machine-metadata lines stripped
                     // (cleanUpdateChangelog), never the old 500-char
@@ -643,12 +685,22 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     val notes = cleanUpdateChangelog(record.changelog)
                     if (notes.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
-                        Text(
-                            if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
-                            color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(notes, color = spal.text, fontSize = 13.sp)
+                        // (v2.1.36) What's new inside an inner surface
+                        // card, matching the update popup.
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (dark) Color.Black else Color(0xFFF2F2F4))
+                                .border(1.dp, spal.border, RoundedCornerShape(16.dp))
+                                .padding(16.dp),
+                        ) {
+                            Text(
+                                if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
+                                color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(notes, color = spal.muted, fontSize = 13.sp, lineHeight = 18.sp)
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
                     // (v2.1.28) Direct install: the download runs with
@@ -689,13 +741,15 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         if (update.downloadPct >= 0) {
                             LinearProgressIndicator(
                                 progress = { update.downloadPct / 100f },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                                color = spal.accentText,
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                color = spal.accent,
+                                trackColor = spal.border,
                             )
                         } else {
                             LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                                color = spal.accentText,
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                color = spal.accent,
+                                trackColor = spal.border,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
