@@ -69,6 +69,21 @@ class TitleEnricher(
     /** Queue every blank-titled candidate not already queued/in flight/resting. */
     fun enqueue(candidates: List<HomeItem>) {
         val now = System.currentTimeMillis()
+        // (stability audit) Bound the attempt bookkeeping: a failed
+        // id kept its lastAttemptAt entry forever (only success /
+        // clearAttempts removed it), so a long browsing session grew
+        // the map without limit. Entries past the rest window carry
+        // no information — enqueue already ignores them — so drop
+        // them once the map is large.
+        if (lastAttemptAt.size > MAX_PENDING) {
+            lastAttemptAt.entries.removeAll { now - it.value >= RETRY_WINDOW_MS }
+            if (lastAttemptAt.size > MAX_PENDING) {
+                // Still oversized (all resting): drop the oldest.
+                lastAttemptAt.entries.sortedBy { it.value }
+                    .take(lastAttemptAt.size - MAX_PENDING)
+                    .forEach { lastAttemptAt.remove(it.key); rounds.remove(it.key) }
+            }
+        }
         var added = false
         synchronized(lock) {
             for (item in candidates) {
@@ -125,14 +140,22 @@ class TitleEnricher(
                 items
             }
             val sem = Semaphore(CONCURRENCY)
-            coroutineScope {
-                batch.map { item ->
-                    async {
-                        sem.withPermit { attempt(item) }
-                    }
-                }.forEach { it.await() }
+            try {
+                coroutineScope {
+                    batch.map { item ->
+                        async {
+                            sem.withPermit { attempt(item) }
+                        }
+                    }.forEach { it.await() }
+                }
+            } finally {
+                // (stability audit) Always release the batch ids: an
+                // Error escaping attempt() (only Exception is caught
+                // there) used to skip this, leaving every id in the
+                // batch in inFlight forever — those titles could
+                // never be enqueued again for the session.
+                synchronized(lock) { inFlight.removeAll(batch.map { it.id }.toSet()) }
             }
-            synchronized(lock) { inFlight.removeAll(batch.map { it.id }.toSet()) }
         }
     }
 
