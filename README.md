@@ -32,7 +32,7 @@
 - **Subtitles and Gestures in Playback** — the Subtitles and Gestures menus are removed from Settings; all their options now live inside Playback, so nothing is lost.
 - **Downloads options in General** — the Downloads menu is removed from Settings; open downloads, download quality and Wi-Fi only downloads now live in General. The Downloads page itself stays on the bottom navbar.
 - **Dark/Light toggle in Settings** — a Dark/Light switch now sits at the top-right of Settings, Dark by default, and syncs to your account. The Look menu is removed; its layout, poster and Home-row options moved into General, so nothing is lost.
-- **Settings redesigned** — every Settings menu now uses the new tab style: a tab strip over all menus, summary cards, and each option in its own clean card with value pills and ON/OFF switches, in both Dark and Light. All existing options remain.
+- **Settings redesigned** — Settings now opens with your Account card (photo, name and email) in the centre and exactly nine menus in clean cards: Profiles, General, Providers, Playback, Preferred Media, Language, Update, Backup & Restore and About. Inside every menu each option is its own card with value pills and ON/OFF switches, in both Dark and Light. All existing options remain, each in its place.
 
 - **New Repositories section** — repositories list with totals, provider/ON counts, "+" and Add Repository, per-repository Edit and Delete; inside a repository: All providers ON/OFF, provider search, category list with counts including NSFW, and clean provider rows with ON/OFF switches.
 
