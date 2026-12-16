@@ -145,9 +145,16 @@ fun DetailsScreen(
     LaunchedEffect(details.item.id, recPosterKey) {
         if (recPosterKey.isBlank()) return@LaunchedEffect
         delay(400)
-        for (rec in details.recommendations.take(8)) {
-            if (rec.poster.isNotBlank()) PosterLoader.load(appContext, rec.poster)
-        }
+        // (v2.1.42 perf) Parallel prefetch with headers — the old
+        // loop awaited each poster before starting the next, so
+        // eight round-trips stacked serially (and headerless
+        // hotlink posters failed outright).
+        PosterLoader.prefetch(
+            appContext,
+            details.recommendations.take(8)
+                .map { it.poster to it.posterHeaders }
+                .filter { it.first.isNotBlank() },
+        )
     }
 
     // (v2.1.40 series preview) Episodes open on the first real
