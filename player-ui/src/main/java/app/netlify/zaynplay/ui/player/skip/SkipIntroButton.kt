@@ -66,7 +66,7 @@ internal fun SkipIntroButton(
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(200)),
+        exit = fadeOut(tween(160)),
         modifier = modifier,
     ) {
         Row(
