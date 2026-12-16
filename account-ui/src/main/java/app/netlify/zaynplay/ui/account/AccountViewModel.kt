@@ -8,6 +8,8 @@ import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1480,7 +1482,18 @@ class AccountViewModel(
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
                 return false
             }
-            val json = data.optJSONObject("json") ?: return false
+            // (stability audit) A 200 with no parseable JSON (truncated
+            // / corrupt body — ZaynCloud caps the read at 2 MB) is a
+            // FAILED restore, exactly like a non-200: before, this
+            // returned false without setting restoreFailedInSession,
+            // so the retry never re-armed and a later quiet backup
+            // could POST the local (possibly empty) snapshot over the
+            // account's cloud copy.
+            val json = data.optJSONObject("json") ?: run {
+                restoreFailedInSession = true
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                return false
+            }
             val snapshot = json.optJSONObject("snapshot") ?: json
             val stripped = JSONObject(snapshot.toString())
             stripped.remove("downloads")
@@ -1582,17 +1595,33 @@ class AccountViewModel(
                 _uiState.update {
                     it.copy(downloads = it.downloads.copy(items = items, loading = false, activeCount = active))
                 }
-                val storage = try {
-                    callData("storageInfo", JSONObject())
-                } catch (e: Exception) {
-                    JSONObject()
-                }
-                val orphans = try {
-                    val sweep = callData("orphanSweep", JSONObject())
-                    val arr = sweep.optJSONArray("orphanFiles") ?: JSONArray()
-                    (0 until arr.length()).map { arr.str(it, "") }.filter { it.isNotBlank() }
-                } catch (e: Exception) {
-                    emptyList()
+                // (v2.1.38 perf) Storage figures and the orphan
+                // sweep are independent disk walks (each also
+                // re-reads the downloads rows); they ran one after
+                // the other behind the painted list. Run both at
+                // once — each keeps its own honest failure fallback.
+                val (storage, orphans) = coroutineScope {
+                    val storageDeferred = async {
+                        try {
+                            callData("storageInfo", JSONObject())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            JSONObject()
+                        }
+                    }
+                    val orphansDeferred = async {
+                        try {
+                            val sweep = callData("orphanSweep", JSONObject())
+                            val arr = sweep.optJSONArray("orphanFiles") ?: JSONArray()
+                            (0 until arr.length()).map { arr.str(it, "") }.filter { it.isNotBlank() }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                    }
+                    storageDeferred.await() to orphansDeferred.await()
                 }
                 _uiState.update {
                     it.copy(
@@ -1670,6 +1699,13 @@ class AccountViewModel(
                     mediaId = o.str("mediaId", ""),
                     url = o.str("url", ""),
                     poster = o.str("poster", ""),
+                    groupTitle = o.str("groupTitle", ""),
+                    season = if (o.has("season") && !o.isNull("season")) o.optInt("season") else null,
+                    episode = if (o.has("episode") && !o.isNull("episode")) o.optInt("episode") else null,
+                    episodeName = o.str("episodeName", ""),
+                    source = o.str("source", ""),
+                    quality = o.optInt("quality", 0),
+                    queueSeq = o.optLong("queueSeq", 0L),
                 ),
             )
         }
