@@ -425,15 +425,17 @@ internal fun LockedPlayerOverlay(
                 modifier = Modifier
                     .size(78.dp)
                     .clip(CircleShape)
-                    .background(Color.White, CircleShape)
-                    .border(1.dp, Color.White, CircleShape)
+                    // (v2.1.43 owner order) Glass like every other
+                    // player button — never a white fill.
+                    .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = PlayerIcons.unlock,
                     contentDescription = PlayerStrings.UNLOCK_CONTROLS,
-                    tint = Color.Black,
+                    tint = Color.White,
                     modifier = Modifier.size(34.dp),
                 )
             }
