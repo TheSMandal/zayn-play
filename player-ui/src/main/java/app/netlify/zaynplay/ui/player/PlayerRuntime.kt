@@ -65,6 +65,12 @@ internal class ZaynPlayerRuntime(
     // loaded with the other player settings (loadPlayerSettings).
     var isBengaliUi by mutableStateOf(false)
     var initialLoadCompleted by mutableStateOf(false)
+    // (v2.1.41 Glass Ring loading) Real opening progress 0f..1f for
+    // the loading ring: advanced ONLY by real engine milestones
+    // (player open -> buffering -> tracks known -> buffered ahead ->
+    // playing -> first frame = 100%), never by a timer. The overlay
+    // animates smoothly between milestones but never past one.
+    var openingProgress by mutableStateOf(0.05f)
 
     // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
@@ -309,6 +315,19 @@ internal class ZaynPlayerRuntime(
         sourceLabel = json.str("source", "")
         audioLang = json.str("audio", "").takeIf { it.isNotBlank() }
         if (playing) isEnded = false
+        // (v2.1.41 Glass Ring) Real milestones only (see
+        // openingProgress). Buffered-ahead counts only after the
+        // tracks milestone, so a previous play's stale buffered
+        // value can never inflate a new play's percentage.
+        if (!initialLoadCompleted) {
+            var target = openingProgress
+            if (buffering) target = maxOf(target, 0.30f)
+            if (target >= 0.60f && bufferedMs - posMs >= 3_000L) {
+                target = maxOf(target, 0.75f)
+            }
+            if (playing) target = maxOf(target, 0.85f)
+            openingProgress = target
+        }
         // (v2.1.29) Next-episode card: manual tap only (no autoplay
         // countdown), shown in the last 30 s when a next episode
         // exists and the user has not dismissed it for this play.
@@ -333,6 +352,7 @@ internal class ZaynPlayerRuntime(
         errorMessage = null
         isEnded = false
         initialLoadCompleted = false
+        openingProgress = 0.10f
         controlsVisible = true
         val retry = onRetryPlayback
         if (retry != null) retry() else engineCall("retry")
@@ -342,6 +362,9 @@ internal class ZaynPlayerRuntime(
         when (type) {
             "playerState" -> applyStateSnapshot(data)
             "playerTracksChanged" -> {
+                if (!initialLoadCompleted) {
+                    openingProgress = maxOf(openingProgress, 0.60f)
+                }
                 refreshTracks()
                 serverSwitching = false
             }
@@ -354,6 +377,7 @@ internal class ZaynPlayerRuntime(
             "playerError" -> showPlaybackError(data.str("errorClass", ""))
             "playerRetry" -> errorMessage = null
             "playerFirstFrame" -> {
+                openingProgress = 1f
                 initialLoadCompleted = true
                 errorMessage = null
                 serverSwitching = false
@@ -1175,6 +1199,9 @@ internal class ZaynPlayerRuntime(
         // to lift it.
         if (!initialLoadCompleted || !snapshot.isPlaying) {
             initialLoadCompleted = false
+            // (v2.1.41 Glass Ring) A genuinely new play restarts the
+            // real-milestone percentage from the player-open step.
+            openingProgress = 0.05f
         }
         errorMessage = null
         isEnded = false
