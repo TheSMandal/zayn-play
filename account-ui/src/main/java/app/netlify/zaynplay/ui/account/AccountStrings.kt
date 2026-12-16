@@ -90,8 +90,25 @@ object AccountStrings {
      * the server (cloud/worker.js isValidBirthDate): impossible dates
      * (31/02, 31/04, ...) and future dates are rejected, so the user
      * gets the error before the OTP request instead of a server 400. */
+    /** (v2.1.48) Live DOB input formatting: keep digits only (max 8)
+     * and insert "/" after DD and MM as the user types, so the field
+     * always reads DD/MM/YYYY. Deleting works naturally — removing a
+     * digit re-derives the slashes from the remaining digits. */
+    fun formatDobInput(raw: String): String {
+        val digits = raw.filter { it.isDigit() }.take(8)
+        return when {
+            digits.length <= 2 -> digits
+            digits.length <= 4 -> digits.substring(0, 2) + "/" + digits.substring(2)
+            else -> digits.substring(0, 2) + "/" + digits.substring(2, 4) + "/" + digits.substring(4)
+        }
+    }
+
     fun dobToIso(ddmmyyyy: String): String {
-        val p = ddmmyyyy.trim().split("/")
+        // (v2.1.48) Also accept 8 bare digits (DDMMYYYY) so a value
+        // that somehow bypassed the input formatter still validates.
+        val bare = ddmmyyyy.trim().filter { it.isDigit() }
+        val normalized = if (!ddmmyyyy.contains("/") && bare.length == 8) formatDobInput(bare) else ddmmyyyy
+        val p = normalized.trim().split("/")
         if (p.size != 3) return ""
         val d = p[0].trim().padStart(2, '0')
         val m = p[1].trim().padStart(2, '0')
