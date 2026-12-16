@@ -28,9 +28,13 @@
 
 ## What's new in v2.1.38
 
+- **Deleting a provider stays in your profile** — deleting a repo in one profile now removes it only from that profile; your other profiles keep their providers exactly as they were. Re-adding the repo brings it back.
+
+- **Season, episode and movie downloads, clear and easy** — every episode has its own download button showing waiting/downloading %/done/failed, one tap downloads the whole season in episode order with overall progress, and movie download lets you choose the server and quality first. The Downloads page shows what is downloading now, queue positions and per-item progress bars.
 - **Home logo colours fixed** — the round logo on Home now matches the preview: a white gradient circle with a black wordmark in Dark mode, and a black gradient circle with a white wordmark in Light mode.
 - **Player buttons spaced out** — the player's bottom buttons now have comfortable gaps between them for a cleaner, more professional look.
 - **Faster loading** — posters download in parallel with a bigger cache and prefetch, and genre/filter results stream in batch by batch while the full scan continues in the background.
+- **Optimization and stability** — full audit: faster startup and provider pages, caches capped and Clear cache really clears them, no leftover update files, and crash/leak fixes across the player, providers and account sync.
 
 ## What's new in v2.1.37
 
