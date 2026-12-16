@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.account
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +41,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1540,43 +1545,159 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
+    // (v2.1.47 owner pick) Design 6 "Poster Photo" from the About
+    // developer preview, in the app's own black-and-white theme:
+    // Dark = black surfaces/white text, White = the inverse. Every
+    // surface below reads the live palette, so the page follows the
+    // app theme exactly; the poster photo itself is the owner's.
     val bn = vm.uiState.value.isBengali
     val context = LocalContext.current
     val versionName = remember(context) { liveVersionName(context) }
     val versionCode = remember(context) { liveVersionCode(context) }
+    fun open(url: String) {
+        try {
+            context.startActivity(
+                android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(url),
+                ),
+            )
+        } catch (e: Exception) {
+            vm.toast(if (bn) "খোলা যায়নি" else "Could not open")
+        }
+    }
+    val socials = listOf(
+        Triple("Facebook", "@TheSamimMandal", "https://www.facebook.com/TheSamimMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_facebook,
+        Triple("Instagram", "@TheSamimMandal", "https://www.instagram.com/TheSamimMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_instagram,
+        Triple("X (Twitter)", "@TheSamimMandal", "https://x.com/TheSamimMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_x,
+        Triple("Threads", "@TheSamimMandal", "https://www.threads.net/@TheSamimMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_threads,
+        Triple("GitHub", "@TheSamimMandal", "https://github.com/TheSamimMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_github,
+        Triple("GitHub 2", "@TheSMandal", "https://github.com/TheSMandal") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_github,
+        Triple("Website", "zaynplay.netlify.app", "https://zaynplay.netlify.app") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_web,
+        Triple("App Email", "ZaynPlayOfficial@gmail.com", "mailto:ZaynPlayOfficial@gmail.com") to
+            app.netlify.zaynplay.accountui.R.drawable.ic_social_mail,
+    )
     SmokySettingsCard(pal) {
         Column {
-            // (v2.1.41 owner) No logo on Settings → About —
-            // the logo stays on the Update screen instead.
-            AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
-            AccountDivider(pal)
-            AccountRow(
-                pal,
-                if (bn) "ওয়েবসাইট" else "Website",
-                "github.com/TheSMandal/zayn-play",
-                onClick = {
-                    try {
-                        val intent = android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://github.com/TheSMandal/zayn-play"),
-                        )
-                        context.startActivity(intent)
-                    } catch (e: Exception) {
-                        vm.toast(if (bn) "ওয়েবসাইট খোলা যায়নি" else "Could not open website")
-                    }
-                },
-            )
-            AccountDivider(pal)
-            AccountRow(pal, if (bn) "ডেভেলপার" else "Developer", "Samim Mandal")
-            AccountDivider(pal)
-            var disclaimerExpanded by remember { mutableStateOf(false) }
-            AccountRow(
-                pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
-                onClick = { disclaimerExpanded = !disclaimerExpanded },
+            // Poster photo (preview .l6 .poster: 380 tall, cover,
+            // gradient into the page background at the bottom).
+            Box(
+                Modifier.fillMaxWidth().height(380.dp)
+                    .clip(RoundedCornerShape(28.dp)),
             ) {
-                Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+                Image(
+                    painter = painterResource(
+                        app.netlify.zaynplay.accountui.R.drawable.developer_photo,
+                    ),
+                    contentDescription = "Samim Mandal, developer of Zayn Play",
+                    contentScale = ContentScale.Crop,
+                    alignment = androidx.compose.ui.BiasAlignment(0f, -0.64f),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.35f),
+                            0.32f to Color.Transparent,
+                            0.46f to Color.Transparent,
+                            0.84f to Color.Black.copy(alpha = 0.9f),
+                            1f to pal.bg,
+                        ),
+                    ),
+                )
+                Column(
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(start = 22.dp, end = 22.dp, bottom = 16.dp),
+                ) {
+                    Text(
+                        "THE DEVELOPER",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 3.sp,
+                    )
+                    Text(
+                        "Samim Mandal",
+                        color = Color.White, fontSize = 34.sp,
+                        fontWeight = FontWeight.ExtraBold, lineHeight = 37.sp,
+                        modifier = Modifier.padding(top = 7.dp),
+                    )
+                    Text(
+                        "Developer & Creator of Zayn Play",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 7.dp),
+                    )
+                }
             }
-            if (disclaimerExpanded) DisclaimerContent(pal, vm)
+            Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 10.dp)) {
+                Text(
+                    "Creator and developer of Zayn Play — building fast, " +
+                        "beautiful streaming experiences where clean design, " +
+                        "smooth playback and small details simply feel right.",
+                    color = pal.muted, fontSize = 14.5.sp, lineHeight = 21.sp,
+                    modifier = Modifier.padding(bottom = 20.dp),
+                )
+                // Social tiles (preview .sgrid/.stile: 2 columns).
+                socials.chunked(2).forEach { rowItems ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowItems.forEach { (info, iconRes) ->
+                            Column(
+                                Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(pal.card)
+                                    .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                                    .clickable { open(info.third) }
+                                    .padding(horizontal = 14.dp, vertical = 15.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(40.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(pal.card2),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = painterResource(iconRes),
+                                        contentDescription = info.first,
+                                        colorFilter = ColorFilter.tint(pal.text),
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                Text(
+                                    info.first, color = pal.text, fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(top = 9.dp),
+                                )
+                                Text(
+                                    info.second, color = pal.muted, fontSize = 11.5.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
+                AccountDivider(pal)
+                var disclaimerExpanded by remember { mutableStateOf(false) }
+                AccountRow(
+                    pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
+                    onClick = { disclaimerExpanded = !disclaimerExpanded },
+                ) {
+                    Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+                }
+                if (disclaimerExpanded) DisclaimerContent(pal, vm)
+            }
         }
     }
 }
