@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,7 +71,7 @@ internal fun PlayerSidePanel(
                 .fillMaxHeight(0.88f)
                 .shadow(24.dp, cardShape)
                 .clip(cardShape)
-                .background(Color(0xFF161618).copy(alpha = 0.94f))
+                .background(ZaynPlayerTokens.panelBrush(alpha = 0.96f))
                 .border(1.dp, ZaynPlayerTokens.borderDefault, cardShape)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
@@ -111,9 +112,9 @@ internal fun PlayerPanelRow(
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) {
-                    ZaynPlayerTokens.accent.copy(alpha = 0.14f)
+                    ZaynPlayerTokens.selectedBrush()
                 } else {
-                    Color.Transparent
+                    Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
                 },
             )
             .clickableIncludingFlingStop(onClick)
