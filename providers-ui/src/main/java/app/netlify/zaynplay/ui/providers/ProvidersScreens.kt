@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -273,6 +274,25 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
     val state = vm.uiState.collectAsState().value
     val bn = state.isBengali
     val repo = state.repos.firstOrNull { it.id == repoId }
+    // (v2.1.38 perf) Ordered names / category counts / shown rows
+    // are remembered on their real inputs. They used to recompute
+    // inside the LazyColumn content on EVERY state change (each
+    // toggle/test update): orderedNames sort + an O(rows^2)
+    // name lookup for repos with hundreds of providers, on the
+    // main thread. Same order, same filter, same rows.
+    val detailRows = state.providersByRepo[repoId] ?: emptyList()
+    val detailOrder = state.providerOrder
+    val detailFilter = state.repoTypeFilter
+    val (names, catCounts, shown) = remember(detailRows, detailOrder, detailFilter, repoId) {
+        val orderedNames = vm.orderedNames(repoId)
+        val counts = mutableMapOf<String, Int>()
+        for (row in detailRows) for (t in row.types) counts[t] = (counts[t] ?: 0) + 1
+        val byName = HashMap<String, ProviderRow>()
+        for (row in detailRows) if (row.name !in byName) byName[row.name] = row
+        val shownRows = orderedNames.mapNotNull { byName[it] }
+            .filter { row -> detailFilter == "all" || detailFilter in row.types }
+        Triple(orderedNames, counts, shownRows)
+    }
     // (v2.1.29 P3) LazyColumn with keys: a big repo used to compose
     // hundreds of switch rows in a scrolling Column. Card look and
     // spacing unchanged (ProvidersCard carries 6dp vertical padding,
@@ -301,13 +321,10 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     }
                 }
             } else {
-                // Category strip (all + MEDIA_RAW types with counts, HTML:13252-13262).
-                val names = vm.orderedNames(repoId)
-                val catCounts = mutableMapOf<String, Int>()
-                for (row in rows) for (t in row.types) catCounts[t] = (catCounts[t] ?: 0) + 1
-                // Provider rows, in orderedNames order, filtered by the strip.
-                val shown = names.mapNotNull { name -> rows.firstOrNull { it.name == name } }
-                    .filter { row -> state.repoTypeFilter == "all" || state.repoTypeFilter in row.types }
+                // Category strip (all + MEDIA_RAW types with counts,
+                // HTML:13252-13262) + provider rows in orderedNames
+                // order, filtered by the strip — both remembered
+                // above (names / catCounts / shown).
                 item(key = "categories") {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
