@@ -272,8 +272,10 @@ fun AccountGradientDialog(
 }
 
 /** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
- * Dark, with text): the exact HD tile asset (ic_logo_mark),
- * same artwork as the launcher icon, Home, splash and email. */
+ * with text): ic_logo_mark resolves by mode — WHITE tile in
+ * Dark (drawable-night), BLACK tile in Light — same rule as
+ * Home and splash. No clip/border: the asset already carries
+ * its rounded corners; clipping cut the orbit swoosh sides. */
 @Composable
 fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Image(
@@ -281,9 +283,8 @@ fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, 
             app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
         ),
         contentDescription = "Zayn Play logo",
-        modifier = modifier.size(size)
-            .clip(RoundedCornerShape(size * 0.225f))
-            .border(1.dp, pal.border, RoundedCornerShape(size * 0.225f)),
+        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        modifier = modifier.size(size),
     )
 }
 
