@@ -534,7 +534,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     val bn = vm.uiState.value.isBengali
     data class Tab(val page: String, val en: String, val bnLabel: String, val icon: SmokyIconKind)
     val tabs = listOf(
-        Tab("profile", "Profile", "প্রোফাইল", SmokyIconKind.USERS),
         Tab("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS),
         Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS),
         Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID),
@@ -551,8 +550,7 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         tabs.forEach { tab ->
-            val selected = tab.page == current ||
-                (current == "hub" && tab.page == "profile")
+            val selected = tab.page == current
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))
                     .background(
@@ -563,9 +561,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
                     .clickable {
                         if (!selected) {
                             when (tab.page) {
-                                "profile" -> vm.navigateTo(
-                                    if (vm.uiState.value.signedIn) AccountDestination.Profile else AccountDestination.Login,
-                                )
                                 "profiles" -> vm.navigateTo(AccountDestination.Profiles)
                                 "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
                                 "updater" -> vm.navigateTo(AccountDestination.Updater)
@@ -583,38 +578,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
                     color = if (selected) pal.onAccent else pal.text,
                     fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-/** (Settings tabs preview) Summary stat cards (preview .summary). */
-@Composable
-private fun SettingsSummary(pal: AccountPalette, stats: List<Pair<String, String>>) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        stats.forEach { (value, label) ->
-            Column(
-                modifier = Modifier.weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(pal.gradientCardBrush(), RoundedCornerShape(18.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 6.dp, vertical = 13.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    value,
-                    style = pal.gradientHeadingStyle(17.sp, FontWeight.ExtraBold),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    label.uppercase(),
-                    style = pal.gradientMutedStyle(10.5.sp, FontWeight.Bold, letterSpacing = 0.4.sp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
         }
@@ -762,7 +725,17 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         17
     }
     data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null, val onClick: (() -> Unit)? = null)
-    val tiles = listOf(
+    // (v2.1.39 owner preview) Exactly these 9 menus, in this
+    // order, as single-column cards. Account is the card above;
+    // Downloads/Cache live in General, Subtitles/Gestures in
+    // Playback, and there is no Look menu (top-right toggle).
+    val rows = listOf(
+        HubMenu(
+            if (bn) "প্রোফাইলসমূহ" else "Profiles",
+            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
+            "profiles", SmokyIconKind.USERS,
+            onClick = { vm.navigateTo(AccountDestination.Profiles) },
+        ),
         HubMenu(
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history",
@@ -784,16 +757,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
             "g-media", SmokyIconKind.FILM,
             if (bn) "${mediaCount}টি নির্বাচিত" else "$mediaCount selected",
-        ),
-    )
-    val rows = listOf(
-        // (v2.1.36 sub-profiles) Switch/add/edit profiles, default,
-        // PIN lock, ask-on-open.
-        HubMenu(
-            if (bn) "প্রোফাইলসমূহ" else "Profiles",
-            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
-            "profiles", SmokyIconKind.USERS,
-            onClick = { vm.navigateTo(AccountDestination.Profiles) },
         ),
         HubMenu(
             if (bn) "ভাষা" else "Language",
@@ -861,7 +824,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Preferred Media", "পছন্দের মিডিয়া", "Preferred Media", "পছন্দের মিডিয়া", "media movie anime nsfw মিডিয়া", "g-media"),
         entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
         entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
-        entry("Profile", "প্রোফাইল", "Profile", "প্রোফাইল", "profile name photo email প্রোফাইল", "profile"),
+        entry("Account", "অ্যাকাউন্ট", "Account", "অ্যাকাউন্ট", "account profile name photo email sign in অ্যাকাউন্ট প্রোফাইল", "profile"),
         entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
     )
@@ -894,13 +857,18 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     horizontalArrangement = Arrangement.End,
                 ) { ThemeToggle(spal, vm) }
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable {
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                        .clickable {
                         if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
                         else vm.navigateTo(AccountDestination.Login)
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     val name = state.profile.profileName.ifBlank { "Zayn" }
+                    Spacer(Modifier.height(16.dp))
                     SmokyProfilePhoto(state.profile.photo, name.firstOrNull()?.toString() ?: "Z")
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -920,6 +888,20 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (state.signedIn) {
+                            if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
+                        } else {
+                            if (bn) "অ্যাকাউন্ট" else "Account"
+                        },
+                        color = spal.text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
+                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Spacer(Modifier.height(16.dp))
                 }
                 // (S14) Search pill = SearchScreen geometry: BasicTextField,
                 // pad h14/v11, 14sp input, 13.5sp muted placeholder.
@@ -955,18 +937,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     )
                 }
                 SettingsTabStrip(spal, vm, "hub", sidePadding = 0.dp)
-                SettingsSummary(
-                    spal,
-                    listOf(
-                        "v$versionName" to (if (bn) "ভার্সন" else "Version"),
-                        "$mediaCount" to (if (bn) "মিডিয়া" else "Media"),
-                        (if (vm.settingString("theme", "dark") == "light") {
-                            if (bn) "লাইট" else "Light"
-                        } else {
-                            if (bn) "ডার্ক" else "Dark"
-                        }) to (if (bn) "থিম" else "Theme"),
-                    ),
-                )
                 if (q.isNotBlank()) {
                     if (searchResults.isEmpty()) {
                         Text(
@@ -1019,60 +989,10 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         }
                     }
                 } else {
-                    Column(modifier = Modifier.padding(top = 14.dp)) {
-                        tiles.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(bottom = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                pair.forEach { menu ->
-                                    Box(
-                                        modifier = Modifier.weight(1f).fillMaxHeight()
-                                            .clip(RoundedCornerShape(24.dp))
-                                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                                            .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
-                                            .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                            .defaultMinSize(minHeight = 138.dp)
-                                            .padding(horizontal = 16.dp, vertical = 17.dp),
-                                    ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            SmokyMenuIcon(menu.icon, iconColor)
-                                            Column {
-                                                Text(
-                                                    menu.title,
-                                                    style = spal.gradientHeadingStyle(16.5.sp, FontWeight.Bold),
-                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    menu.subtitle, color = spal.muted, fontSize = 12.8.sp,
-                                                    lineHeight = 18.sp,
-                                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(top = 2.dp),
-                                                )
-                                            }
-                                            if (menu.badge != null) {
-                                                Text(
-                                                    menu.badge,
-                                                    color = spal.text,
-                                                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier
-                                                        .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                                                        .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
-                                                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
                     // (Settings redesign preview) Menu rows grouped in
                     // ONE rounded card with dividers + icon tiles.
                     Column(
-                        modifier = Modifier.padding(top = 4.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth(),
                     ) {
                         rows.forEachIndexed { idx, menu ->
                             Row(
@@ -1105,6 +1025,19 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
+                                }
+                                if (menu.badge != null) {
+                                    Text(
+                                        menu.badge,
+                                        color = spal.text,
+                                        fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
+                                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                 }
                                 Text("\u203a", color = spal.faint, fontSize = 19.sp)
                             }
@@ -1713,7 +1646,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val dark = isSmokyDark()
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val displayName = profile.profileName.ifBlank { "Zayn" }
-    SettingsScaffold(fpal, vm, if (bn) "প্রোফাইল" else "Profile", onBack, smoky = true) {
+    SettingsScaffold(fpal, vm, if (bn) "অ্যাকাউন্ট" else "Account", onBack, smoky = true) {
         SmokySettingsCard(fpal) {
             Column {
                 if (!state.signedIn) {
