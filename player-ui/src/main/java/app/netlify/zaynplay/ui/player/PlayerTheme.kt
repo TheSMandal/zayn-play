@@ -5,15 +5,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -222,13 +213,13 @@ internal fun PlayerBackButton(
  *  draws for play/pause/subtitles/audio/source/episodes/aspect. Zayn uses
  *  Material extended icons for the same slots (see PlayerControls.kt). */
 internal object PlayerIcons {
-    val play = androidx.compose.material.icons.Icons.Outlined.PlayArrow
-    val pause = androidx.compose.material.icons.Icons.Outlined.Pause
-    val subtitles = androidx.compose.material.icons.Icons.Outlined.ClosedCaption
-    val audio = androidx.compose.material.icons.Icons.Outlined.Audiotrack
-    val source = androidx.compose.material.icons.Icons.Outlined.Dns
-    val episodes = androidx.compose.material.icons.Icons.Outlined.Movie
-    val aspectRatio = androidx.compose.material.icons.Icons.Outlined.AspectRatio
+    val play = Icons.Outlined.PlayArrow
+    val pause = Icons.Outlined.Pause
+    val subtitles = Icons.Outlined.ClosedCaption
+    val audio = Icons.Outlined.Audiotrack
+    val source = Icons.Outlined.Dns
+    val episodes = Icons.Outlined.Movie
+    val aspectRatio = Icons.Outlined.AspectRatio
 }
 
 /**
