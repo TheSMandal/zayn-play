@@ -93,6 +93,10 @@ data class UpdateUiState(
     val installedVersionCode: Long = 0,
     val checking: Boolean = false,
     val downloading: Boolean = false,
+    // (v2.1.33) Real download progress for the Update screen bar.
+    val downloadPct: Int = -1,
+    val downloadedBytes: Long = 0,
+    val downloadTotalBytes: Long = -1,
     val installing: Boolean = false,
     val downloaded: Boolean = false,
     val error: String? = null,
@@ -1586,15 +1590,35 @@ class AccountViewModel(
         if (_uiState.value.update.downloading) return
         updateJob?.cancel()
         updateJob = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(update = it.update.copy(downloading = true, error = null)) }
+            _uiState.update { it.copy(update = it.update.copy(downloading = true, error = null, downloadPct = 0, downloadedBytes = 0, downloadTotalBytes = record.size)) }
+            // (v2.1.33) Owner order: Install downloads in-app with real
+            // progress, then the Android install screen opens by itself
+            // (autoInstall=true) — no second Install tap.
+            val progressJob = launch {
+                while (true) {
+                    delay(500)
+                    try {
+                        val p = callData("appUpdateProgress", JSONObject())
+                        _uiState.update { it.copy(update = it.update.copy(
+                            downloadPct = p.optInt("pct", -1),
+                            downloadedBytes = p.optLong("downloadedBytes", 0),
+                            downloadTotalBytes = p.optLong("totalBytes", -1),
+                        )) }
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) { }
+                }
+            }
             try {
                 val params = JSONObject()
-                    .put("url", record.url).put("autoInstall", false)
+                    .put("url", record.url).put("autoInstall", true)
                     .put("size", record.size).put("sha256", record.sha256)
                     .put("apkSha256", record.apkSha256).put("versionCode", record.versionCode)
                 val data = callData("appUpdateDownload", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, statusText = if (isBengali()) "Zayn Play v${record.version} ডাউনলোড হয়েছে — এখন ইনস্টল করবেন?" else "Zayn Play v${record.version} downloaded — install now?")) }
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, downloadPct = 100, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
+                } else if (data.optBoolean("downloaded", false)) {
+                    // Verified APK on disk but installer launch failed:
+                    // keep the honest Install now path.
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, error = if (isBengali()) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, এখন ইনস্টল করুন চাপুন" else "Downloaded — install did not start, tap Install now")) }
                 } else {
                     val err = data.str("error", "download_failed")
                     val msg = when {
@@ -1609,6 +1633,8 @@ class AccountViewModel(
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(update = it.update.copy(downloading = false, error = if (isBengali()) "ডাউনলোড হয়নি — আবার চেষ্টা করুন" else "Download failed — please try again")) }
+            } finally {
+                progressJob.cancel()
             }
         }
     }
