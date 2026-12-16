@@ -1055,24 +1055,38 @@ class MainActivity : AppCompatActivity() {
         val overlay = findViewById<View>(R.id.splash_overlay)
         splashOverlay = overlay
         overlay.post { splashStartMs = SystemClock.elapsedRealtime() }
-        // Loading dots wave (same as the old splash): each dot grows
-        // and brightens in turn.
-        val dots = listOf(
-            Triple(overlay.findViewById<View>(R.id.splash_dot1), 0L, 0.20f to 0.45f),
-            Triple(overlay.findViewById<View>(R.id.splash_dot2), 160L, 0.34f to 0.75f),
-            Triple(overlay.findViewById<View>(R.id.splash_dot3), 320L, 0.45f to 1.0f),
+        // Splash design No.4 "Halo Ring": expanding ring
+        // (scale 1 -> 1.22, alpha .4 -> 0, 2.6s ease-out, loop)
+        // + 5 wave dots (1.6s, .15s stagger, rise + brighten).
+        val halo = overlay.findViewById<View>(R.id.splash_halo_pulse)
+        for (anim in listOf(
+            ObjectAnimator.ofFloat(halo, View.SCALE_X, 1f, 1.22f),
+            ObjectAnimator.ofFloat(halo, View.SCALE_Y, 1f, 1.22f),
+            ObjectAnimator.ofFloat(halo, View.ALPHA, 0.4f, 0f),
+        )) {
+            anim.duration = 2600
+            anim.interpolator = DecelerateInterpolator()
+            anim.repeatCount = ValueAnimator.INFINITE
+            anim.start()
+            splashAnimators.add(anim)
+        }
+        val risePx = -4f * resources.displayMetrics.density
+        val dotIds = listOf(
+            R.id.splash_dot1, R.id.splash_dot2, R.id.splash_dot3,
+            R.id.splash_dot4, R.id.splash_dot5,
         )
-        for ((dot, delay, alpha) in dots) {
-            val (floor, peak) = alpha
+        for ((index, id) in dotIds.withIndex()) {
+            val dot = overlay.findViewById<View>(id)
             for (anim in listOf(
-                ObjectAnimator.ofFloat(dot, View.SCALE_X, 1f, 1.6f, 1f),
-                ObjectAnimator.ofFloat(dot, View.SCALE_Y, 1f, 1.6f, 1f),
-                ObjectAnimator.ofFloat(dot, View.ALPHA, floor, peak, floor),
+                ObjectAnimator.ofFloat(dot, View.SCALE_X, 0.85f, 1.15f, 0.85f),
+                ObjectAnimator.ofFloat(dot, View.SCALE_Y, 0.85f, 1.15f, 0.85f),
+                ObjectAnimator.ofFloat(dot, View.ALPHA, 0.22f, 1f, 0.22f),
+                ObjectAnimator.ofFloat(dot, View.TRANSLATION_Y, 0f, risePx, 0f),
             )) {
-                anim.duration = 1050
+                anim.duration = 1600
                 anim.interpolator = AccelerateDecelerateInterpolator()
                 anim.repeatCount = ValueAnimator.INFINITE
-                anim.startDelay = delay
+                anim.startDelay = index * 150L
                 anim.start()
                 splashAnimators.add(anim)
             }
