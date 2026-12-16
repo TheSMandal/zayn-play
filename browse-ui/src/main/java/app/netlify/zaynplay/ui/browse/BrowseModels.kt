@@ -5,6 +5,9 @@ import app.netlify.zaynplay.ui.home.HomeItem
 import org.json.JSONArray
 import org.json.JSONObject
 import app.netlify.zaynplay.ui.home.str
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * (Phase 2 native Browse) Models + navigation types for the Browse screens.
@@ -108,17 +111,22 @@ fun itemToJson(item: HomeItem): JSONObject = JSONObject()
     .put("apiName", item.apiName).put("providerName", item.providerName)
     .put("mainUrl", item.mainUrl)
 
+/** (v2.1.34) Literal "null" in restored/provider JSON is absent,
+ * never a title/poster/url shown or fetched. */
+private fun cleanNullStr(v: String): String =
+    if (v.trim().equals("null", ignoreCase = true)) "" else v
+
 fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
-    id = o.str("id", ""),
-    title = o.str("title", ""),
-    type = o.str("type", "movie"),
-    poster = if (o.isNull("poster")) "" else o.str("poster", ""),
-    year = if (o.isNull("year")) "" else o.str("year", ""),
+    id = cleanNullStr(o.str("id", "")),
+    title = cleanNullStr(o.str("title", "")),
+    type = cleanNullStr(o.str("type", "movie")).ifBlank { "movie" },
+    poster = if (o.isNull("poster")) "" else cleanNullStr(o.str("poster", "")),
+    year = if (o.isNull("year")) "" else cleanNullStr(o.str("year", "")),
     rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
-    url = o.str("url", ""),
-    apiName = o.str("apiName", ""),
-    providerName = o.str("providerName", ""),
-    mainUrl = o.str("mainUrl", ""),
+    url = cleanNullStr(o.str("url", "")),
+    apiName = cleanNullStr(o.str("apiName", "")),
+    providerName = cleanNullStr(o.str("providerName", "")),
+    mainUrl = cleanNullStr(o.str("mainUrl", "")),
 )
 
 /** Healed-titles store bridge (Q4 decision (i)): the store lives in the
@@ -147,6 +155,12 @@ data class EpisodeRow(
     val score: Double?,
     val description: String,
     val dub: String?,
+    /** (v2.1.34) Real episode runtime in minutes (engine `runTime`);
+     * null = provider gave none, row hides it. Default keeps every
+     * other constructor compiling. */
+    val runTimeMin: Int? = null,
+    /** (v2.1.34) Real air date, epoch ms (engine `date`); null = absent. */
+    val dateMs: Long? = null,
 )
 
 /** Parsed `details` reply for one title. */
@@ -167,7 +181,53 @@ data class DetailsData(
     /** (v2.1.29 Bug 21) Details fetch failure, shown honestly with a
      * retry — never disguised as "No description/cast/episodes". */
     val error: String? = null,
+    /** (v2.1.34) Real runtime in minutes (engine `duration`, movie or
+     * typical episode length); null = absent, meta line hides it. */
+    val durationMin: Int? = null,
+    /** (v2.1.34) Age/content rating (e.g. "PG-13", "TV-MA"); "" = absent. */
+    val contentRating: String = "",
+    /** (v2.1.34) Provider says not released yet. */
+    val comingSoon: Boolean = false,
+    /** (v2.1.34) "Completed" / "Ongoing" (engine `showStatus`); "" = absent. */
+    val showStatus: String = "",
+    /** (v2.1.34) Preformatted next-airing line (engine `nextAiring`);
+     * "" = absent. Formatted in parseDetails so the screen stays dumb. */
+    val nextAiringText: String = "",
+    /** (v2.1.34) Wide backdrop (engine `backgroundPosterUrl`); "" = use poster. */
+    val backgroundPoster: String = "",
+    /** (v2.1.34) Title logo image (engine `logoUrl`); "" = absent.
+     * Parsed/stored; not rendered yet — PosterImage crops onto an
+     * opaque tile, which would mangle a transparent logo. */
+    val logoUrl: String = "",
+    /** (v2.1.34) Alternate titles: engName + japName + synonyms,
+     * deduped and never repeating the main title. Empty = absent. */
+    val synonyms: List<String> = emptyList(),
 )
+
+/** "2h 15m" / "2h" / "45m" from real minutes; null when absent/invalid. */
+fun formatRuntimeMin(minutes: Int?): String? {
+    val m = minutes ?: return null
+    if (m <= 0) return null
+    val h = m / 60
+    val rest = m % 60
+    return when {
+        h > 0 && rest > 0 -> "${h}h ${rest}m"
+        h > 0 -> "${h}h"
+        else -> "${rest}m"
+    }
+}
+
+/** "12 Jan 2027" from epoch ms; null when absent or implausible
+ * (outside 1950..2100 — a seconds value read as ms lands in 1970). */
+fun formatAirDate(ms: Long?): String? {
+    val v = ms ?: return null
+    if (v < -631_152_000_000L || v > 4_102_444_800_000L) return null
+    return try {
+        SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(Date(v))
+    } catch (e: Exception) {
+        null
+    }
+}
 
 /** One library entry (`library` arm reply + attached progress). */
 data class LibraryEntry(
