@@ -633,6 +633,12 @@ class ProvidersViewModel(
             try {
                 callData("repoAdd", JSONObject().put("input", input))
                 _uiState.update { it.copy(addRepoInput = "", addRepoBusy = false) }
+                // (v2.1.39 sync audit) A repo add must reach the
+                // account snapshot by itself — before, only a
+                // provider toggle pushed, so an added (or
+                // un-hidden) repo with no toggle after it never
+                // synced and clear+login lost it.
+                onProviderToggled?.invoke()
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
@@ -664,6 +670,10 @@ class ProvidersViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoRemove", JSONObject().put("repoId", repoId))
+                // (v2.1.39 sync audit) Same for delete/hide: the
+                // removal must sync, or clear+login resurrects the
+                // repo in this profile from the stale snapshot.
+                onProviderToggled?.invoke()
                 toast(ProvidersStrings.repoDeleted(_uiState.value.isBengali))
                 // The deleted repo may be the open detail page — go back to the list (HTML:14484-14491).
                 val top = _uiState.value.backStack.lastOrNull()
