@@ -85,7 +85,7 @@ import kotlin.math.roundToInt
  * PlayerBadge chips; NuvioTokens values are local constants.
  */
 private val TileShape = RoundedCornerShape(PlayerRadiusXl)
-private val TileBorder = Color.White.copy(alpha = 0.06f)
+private val TileBorder = Color.White.copy(alpha = 0.24f) // (v2.1.42 Smoked Black)
 private val TileGap = 10.dp
 private val RowHeight = 60.dp
 private val SideTileWidth = 56.dp
