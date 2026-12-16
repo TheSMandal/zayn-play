@@ -55,7 +55,19 @@ class ZaynSecureStore(context: Context) {
     }
 
     fun accountEntry(provider: String): JSONObject? {
-        val raw = prefs?.getString(provider, null) ?: return null
+        // (stability audit) EncryptedSharedPreferences.getString
+        // THROWS on a corrupt entry / invalidated keystore key
+        // (AEADBadTagException wrapped in SecurityException) instead
+        // of returning null. This runs during EngineStore init
+        // (ZaynMigration) on the main thread, so one corrupt entry
+        // crashed every launch. A decrypt failure reads as "no
+        // entry" — signed out, never a brick, never plaintext.
+        val raw = try {
+            prefs?.getString(provider, null)
+        } catch (e: Exception) {
+            EngineLogger.log("store", "secure: entry unreadable for $provider: ${e.javaClass.simpleName}")
+            null
+        } ?: return null
         return try {
             JSONObject(raw)
         } catch (e: Exception) {
@@ -72,25 +84,47 @@ class ZaynSecureStore(context: Context) {
      * not durability-gated); a failed commit is logged so it is
      * visible instead of silent. */
     fun putAccount(provider: String, entry: JSONObject): Boolean {
-        val editor = prefs?.edit()?.putString(provider, entry.toString()) ?: return false
-        if (provider == "cloud") {
-            val ok = editor.commit()
-            if (!ok) EngineLogger.log("store", "secure: commit failed for $provider")
-            return ok
+        // (stability audit) Encryption can throw on a broken keystore
+        // exactly like decryption can; report the write as failed
+        // (captureToken then fails the sign-in honestly) instead of
+        // crashing the caller.
+        return try {
+            val editor = prefs?.edit()?.putString(provider, entry.toString()) ?: return false
+            if (provider == "cloud") {
+                val ok = editor.commit()
+                if (!ok) EngineLogger.log("store", "secure: commit failed for $provider")
+                ok
+            } else {
+                editor.apply()
+                true
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("store", "secure: write failed for $provider: ${e.javaClass.simpleName}")
+            false
         }
-        editor.apply()
-        return true
     }
 
     fun removeAccount(provider: String) {
-        prefs?.edit()?.remove(provider)?.apply()
+        try {
+            prefs?.edit()?.remove(provider)?.apply()
+        } catch (e: Exception) {
+            EngineLogger.log("store", "secure: remove failed for $provider: ${e.javaClass.simpleName}")
+        }
     }
 
     /** All stored accounts (provider -> {token, name}), for status(). */
     fun accountsMap(): JSONObject {
         val out = JSONObject()
         val p = prefs ?: return out
-        for ((key, value) in p.all) {
+        // (stability audit) p.all decrypts every entry and throws on
+        // the first corrupt one (see accountEntry).
+        val all = try {
+            p.all
+        } catch (e: Exception) {
+            EngineLogger.log("store", "secure: accounts unreadable: ${e.javaClass.simpleName}")
+            return out
+        }
+        for ((key, value) in all) {
             if (value is String) {
                 try {
                     out.put(key, JSONObject(value))
@@ -101,7 +135,11 @@ class ZaynSecureStore(context: Context) {
         return out
     }
 
-    fun count(): Int = prefs?.all?.keys?.size ?: 0
+    fun count(): Int = try {
+        prefs?.all?.keys?.size ?: 0
+    } catch (e: Exception) {
+        0
+    }
 
     // (v2.1.1) PIN lock REMOVED: the PIN hash + salt entry is gone
     // from the code. A hash stored by V1.0.29 stays inert in the
