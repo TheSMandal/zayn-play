@@ -667,7 +667,10 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             update.installing -> if (bn) "ইনস্টল হচ্ছে…" else "Installing…"
                             update.downloading -> if (bn) "ডাউনলোড হচ্ছে…" else "Downloading…"
                             update.downloaded -> if (bn) "এখন ইনস্টল করুন" else "Install now"
-                            else -> if (bn) "আপডেট বসান" else "Install update"
+                            // (v2.1.33) Owner order: one Install tap —
+                            // download with progress, then the install
+                            // screen opens automatically.
+                            else -> if (bn) "ইনস্টল করুন" else "Install"
                         },
                         enabled = !update.downloading && !update.installing,
                     ) {
@@ -681,13 +684,31 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     // could not tell it was downloading.
                     if (update.downloading) {
                         Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                            color = spal.accentText,
-                        )
+                        // (v2.1.33) Real determinate progress: bar + % +
+                        // MB downloaded / total, polled from the engine.
+                        if (update.downloadPct >= 0) {
+                            LinearProgressIndicator(
+                                progress = { update.downloadPct / 100f },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = spal.accentText,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = spal.accentText,
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (bn) "ডাউনলোড হচ্ছে — উপরের নোটিফিকেশনে % দেখা যাবে। অ্যাপ বন্ধ করবেন না।" else "Downloading — see % in the notification above. Do not close the app.",
+                            when {
+                                update.downloadPct >= 0 && update.downloadTotalBytes > 0 ->
+                                    "${update.downloadPct}% • ${AccountStrings.formatBytes(update.downloadedBytes)} / ${AccountStrings.formatBytes(update.downloadTotalBytes)}" +
+                                        if (bn) " — অ্যাপ বন্ধ করবেন না।" else " — do not close the app."
+                                update.downloadedBytes > 0 ->
+                                    AccountStrings.formatBytes(update.downloadedBytes) +
+                                        if (bn) " ডাউনলোড হয়েছে — অ্যাপ বন্ধ করবেন না।" else " downloaded — do not close the app."
+                                else -> if (bn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
+                            },
                             color = spal.muted, fontSize = 13.sp,
                         )
                     }
