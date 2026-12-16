@@ -759,6 +759,12 @@ class MainActivity : AppCompatActivity() {
                 providersViewModel?.loadCatalog()
             }
         }
+        avm.onProfileSwitched = {
+            runOnUiThread {
+                homeViewModel?.onProfileSwitched()
+                providersViewModel?.loadCatalog()
+            }
+        }
         avm.pullCloudStateOnStart()
         composeAccountView = findViewById(R.id.compose_account)
         val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
