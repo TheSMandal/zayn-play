@@ -1645,15 +1645,18 @@ class ZaynEngine(
             unhideRepo(repoId(existing.url))
             return ok(repoJsonFast(existing))
         }
-        val parsed = try {
-            RepositoryManager.parseRepository(url)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            EngineLogger.log("bridge", "repoAdd parseRepository threw")
-            null
-        } ?: return err("repo_parse_error", "Could not read that repository")
-        val repo = RepositoryData(parsed.iconUrl, parsed.name, url, parsed.description)
+        // (v2.1.39 instant repo add) Store the repo and reply
+        // IMMEDIATELY; the manifest fetch (name/icon/description +
+        // plugin-list warm) runs in the background below. The old
+        // shape awaited parseRepository - a network GET with a
+        // 30 s timeout - before the reply, so adding by URL sat
+        // spinning for the whole fetch (owner: repo add slow, not
+        // instant). Placeholder name from the URL; the background
+        // fetch replaces it with the manifest name. A manifest
+        // that cannot be read leaves the repo stored with an
+        // honest error on its providers page (deletable), the
+        // same state a repo whose host later dies is in.
+        val repo = RepositoryData(null, repoPlaceholderName(url), url, null)
         try {
             RepositoryManager.addRepository(repo)
         } catch (e: CancellationException) {
@@ -1668,7 +1671,39 @@ class ZaynEngine(
         // Snapshot restore passes isolate=false — bundle hiddenRepos
         // already say which profiles have which repos.
         if (isolate) profiles.hideRepoInOtherProfiles(repoId(url))
+        bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val parsed = RepositoryManager.parseRepository(url)
+                if (parsed != null) {
+                    val filled = RepositoryData(parsed.iconUrl, parsed.name, url, parsed.description)
+                    RepositoryManager.addRepository(filled)
+                    RepositoryManager.getRepoPlugins(filled)
+                    EngineLogger.log("bridge", "repoAdd manifest filled ${parsed.name}")
+                } else {
+                    EngineLogger.log("bridge", "repoAdd manifest unreadable (repo kept)")
+                }
+            } catch (e: CancellationException) {
+                // Engine scope torn down; nothing to do.
+            } catch (e: Exception) {
+                EngineLogger.log("bridge", "repoAdd background manifest threw")
+            }
+        }
         return ok(repoJsonFast(repo))
+    }
+
+    /** Placeholder repo name from its URL until the manifest
+     * lands: the path segment before a .json filename, else the
+     * last segment, else the host. */
+    private fun repoPlaceholderName(url: String): String {
+        val path = url.substringAfter("://", url).substringBefore("?")
+        val segments = path.split("/").filter { it.isNotBlank() }
+        val name = when {
+            segments.size >= 2 && segments.last().endsWith(".json", ignoreCase = true) ->
+                segments[segments.size - 2].substringAfter("@")
+            segments.isNotEmpty() -> segments.last().removeSuffix(".json")
+            else -> "Repository"
+        }
+        return name.ifBlank { "Repository" }
     }
 
     // (repo fix §1) The repoAdd reply shape: the stored repo plus an
@@ -2174,8 +2209,22 @@ class ZaynEngine(
             if (name.isBlank()) continue
             val live = liveRowFor(name)
             val loadInfo = loadInfoFor(rid, name)
+            // (v2.1.39 provider auto-OFF fix) A snapshot plugin-name
+            // row outlives its Room row: turning the plugin ON
+            // expands to per-API ON rows and DELETES the plugin-name
+            // row, so this join found no live row and painted the
+            // switch OFF ("ON korlei automatic OFF") until the
+            // network catalog landed. If any remembered API of this
+            // plugin is ON, the plugin row is ON.
+            val rememberedOn = if (live?.on == true) true else {
+                val internal = row.str("internalName", "")
+                internal.isNotBlank() && name == row.str("pluginName", name) &&
+                    store.providerApiNames(rid, internal).any { apiName ->
+                        apiName != name && rowsByKey["$rid|$apiName"]?.on == true
+                    }
+            }
             out.put(JSONObject(row.toString())
-                .put("on", live?.on ?: false)
+                .put("on", live?.on == true || rememberedOn)
                 .put("autoOff", live?.autoOff ?: false)
                 .put("health", live?.health ?: JSONObject.NULL)
                 .put("loadState", loadInfo?.state ?: row.str("loadState", "idle"))
