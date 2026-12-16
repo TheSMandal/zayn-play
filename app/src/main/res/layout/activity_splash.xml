@@ -16,14 +16,15 @@
         android:orientation="vertical">
 
         <!-- Enlarged 168dp -> 210dp (owner 2026-12-16: splash
-             logo looked too small). -->
+             logo looked too small). Transparent wordmark
+             (ic_logo_splash): no tile, background blends seamlessly
+             with the splash in Dark (white on black) and Light
+             (black on white) — owner 2026-12-16. -->
         <ImageView
             android:layout_width="210dp"
             android:layout_height="210dp"
-            android:background="@drawable/splash_tile_bg"
-            android:clipToOutline="true"
             android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_logo_mark" />
+            android:src="@drawable/ic_logo_splash" />
 
         <TextView
             android:layout_width="wrap_content"
