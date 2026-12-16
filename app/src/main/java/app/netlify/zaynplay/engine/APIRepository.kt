@@ -14,7 +14,6 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.fixUrl
 import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safeApiCall
 import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.utils.Coroutines.atomicListOf
@@ -193,10 +192,23 @@ class APIRepository(val api: MainAPI) {
                                 delay(api.sequentialMainPageDelay)
                             first = false
 
-                            api.getMainPage(
-                                page,
-                                MainPageRequest(data.name, data.data, data.horizontalImages)
-                            )
+                            // (stability audit) Same per-section
+                            // isolation as the parallel branch: this
+                            // branch had none, so ONE throwing section
+                            // of a sequential provider failed the
+                            // whole feed (safeApiCall -> Failure)
+                            // instead of dropping just that section.
+                            try {
+                                api.getMainPage(
+                                    page,
+                                    MainPageRequest(data.name, data.data, data.horizontalImages)
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                EngineLogger.log("feed", "section failed: ${e.javaClass.simpleName}")
+                                null
+                            }
                         }
                     } else {
                         with(CoroutineScope(coroutineContext)) {
@@ -215,8 +227,15 @@ class APIRepository(val api: MainAPI) {
                                         )
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
-                                        logError(e)
+                                    } catch (e: Throwable) {
+                                        // (stability audit) Throwable, not
+                                        // Exception: plugin dex can throw
+                                        // Error (NoClassDefFoundError /
+                                        // AbstractMethodError) — that used
+                                        // to escape the async and kill the
+                                        // whole feed, unlike the sequential
+                                        // branches which catch Throwable.
+                                        EngineLogger.log("feed", "section failed: ${e.javaClass.simpleName}")
                                         null
                                     }
                                 }
