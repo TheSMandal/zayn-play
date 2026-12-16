@@ -431,6 +431,9 @@ fun EpisodeRowView(
     ep: EpisodeRow,
     titlePoster: String,
     onClick: () -> Unit,
+    // (v2.1.43) Title's provider poster headers for the episode
+    // thumbnail (EpisodeRow itself carries none).
+    posterHeaders: Map<String, String> = emptyMap(),
     // (v2.1.38) Per-episode download: live state + tap handler.
     // Null state = not downloaded; the button still shows.
     downloadState: EpisodeDownloadState? = null,
@@ -463,6 +466,7 @@ fun EpisodeRowView(
             ) {
                 PosterImage(
                     url = ep.posterUrl.ifBlank { titlePoster },
+                    headers = posterHeaders,
                     contentDescription = ep.name.ifBlank { "Episode" },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -956,6 +960,7 @@ fun LongPressMenu(
                         ) {
                             PosterImage(
                                 url = item.poster,
+                                headers = item.posterHeaders,
                                 contentDescription = item.title,
                                 modifier = Modifier
                                     .width(120.dp)
@@ -1043,6 +1048,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
     ) {
         PosterImage(
             url = item.poster,
+            headers = item.posterHeaders,
             contentDescription = item.title,
             modifier = Modifier.fillMaxSize(),
         )
