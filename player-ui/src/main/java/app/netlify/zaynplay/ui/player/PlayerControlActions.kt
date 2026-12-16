@@ -68,6 +68,10 @@ internal fun PlayerToolbar(
     onPartyClick: (() -> Unit)? = null,
     partyActive: Boolean = false,
     onSwitchEngineClick: (() -> Unit)? = null,
+    // (2026-12-16 owner order) External player + Info live in the
+    // top row after Lock: Lock, External, Info, Back.
+    onOpenInExternalPlayer: (() -> Unit)? = null,
+    onStreamInfoClick: (() -> Unit)? = null,
 ) {
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.weight(1f))
@@ -91,6 +95,20 @@ internal fun PlayerToolbar(
             icon = if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
             onClick = onLockToggle,
         )
+        if (onOpenInExternalPlayer != null) {
+            PlayerAction(
+                description = PlayerStrings.OPEN_EXTERNAL_PLAYER,
+                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                onClick = onOpenInExternalPlayer,
+            )
+        }
+        if (onStreamInfoClick != null) {
+            PlayerAction(
+                description = PlayerStrings.STREAM_INFO,
+                icon = Icons.Outlined.Info,
+                onClick = onStreamInfoClick,
+            )
+        }
         PlayerBackButton(
             onClick = onBack,
             containerColor = Color.Transparent,
@@ -350,12 +368,8 @@ internal fun playerControlActions(
                 icon = Icons.AutoMirrored.Outlined.Toc, id = "chapters",
             )
         },
-        onSourcesClick?.let {
-            PlayerControlAction(
-                PlayerStrings.SOURCES, it,
-                icon = PlayerIcons.source, id = "sources",
-            )
-        },
+        // (2026-12-16 owner order) No separate Servers button:
+        // servers live inside the Quality panel (left column).
         onEpisodesClick?.let {
             PlayerControlAction(
                 PlayerStrings.EPISODES, it,
@@ -370,18 +384,8 @@ internal fun playerControlActions(
             resizeMode.label, onResizeModeClick,
             icon = PlayerIcons.aspectRatio, id = "resize",
         ),
-        onOpenInExternalPlayer?.let {
-            PlayerControlAction(
-                PlayerStrings.OPEN_EXTERNAL_PLAYER, it,
-                icon = Icons.AutoMirrored.Outlined.OpenInNew, id = "external",
-            )
-        },
-        onStreamInfoClick?.let {
-            PlayerControlAction(
-                PlayerStrings.STREAM_INFO, it,
-                icon = Icons.Outlined.Info, id = "info",
-            )
-        },
+        // (2026-12-16 owner order) External + Info moved to the
+        // top toolbar after Lock.
         onSubmitIntroClick?.let {
             PlayerControlAction(
                 PlayerStrings.SUBMIT_INTRO, it,
