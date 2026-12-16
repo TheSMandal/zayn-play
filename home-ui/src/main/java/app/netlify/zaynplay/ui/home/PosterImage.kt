@@ -125,8 +125,8 @@ object PosterLoader {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
                 .cache(Cache(File(context.cacheDir, "compose-posters"), 50L * 1024L * 1024L))
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
                 .build()
                 .also { client = it }
         }
@@ -138,15 +138,32 @@ object PosterLoader {
      * round-trip every time the card re-enters composition. */
     private fun cacheKey(url: String, maxPx: Int): String = "$url@$maxPx"
 
-    fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? =
-        if (url.isBlank()) null
-        else synchronized(memCache) { memCache[cacheKey(url, maxPx)]?.image }
+    fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
+        val u = normalizeUrl(url) ?: return null
+        return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
+    }
+
+    /** (v2.1.34) Protocol-relative poster URLs become https;
+     * anything non-absolute is unfetchable here (the engine now
+     * resolves relative posters against the provider mainUrl). */
+    private fun normalizeUrl(url: String): String? {
+        val u = url.trim()
+        if (u.isBlank() || u == "null") return null
+        if (u.startsWith("//")) return "https:$u"
+        if (u.startsWith("http://") || u.startsWith("https://") || u.startsWith("data:")) return u
+        return null
+    }
 
     /** Returns the bitmap for [url], or null on any failure.
      * D8: [CancellationException] is rethrown (a cancelled load must not swallow cancellation).
      * D14: concurrent loads of the same URL share one fetch. */
-    suspend fun load(context: Context, url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
-        if (url.isBlank()) return null
+    suspend fun load(
+        context: Context,
+        url: String,
+        maxPx: Int = CARD_MAX_PX,
+        headers: Map<String, String> = emptyMap(),
+    ): ImageBitmap? {
+        val url = normalizeUrl(url) ?: return null
         ensureTrimHook(context.applicationContext)
         val key = cacheKey(url, maxPx)
         synchronized(memCache) { memCache[key]?.image }?.let { return it }
@@ -156,7 +173,7 @@ object PosterLoader {
             if (existing != null) {
                 deferred = existing
             } else {
-                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx) }
+                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx, headers) }
                 inFlight[key] = deferred
             }
         }
@@ -168,11 +185,35 @@ object PosterLoader {
     }
 
     /** One fetch: disk cache → 5 MB bound → downsampled decode → memory cache. */
-    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int): ImageBitmap? {
+    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>): ImageBitmap? {
         return try {
             withContext(Dispatchers.IO) {
-                val request = Request.Builder().url(url).build()
-                clientFor(appContext).newCall(request).execute().use { resp ->
+                // (v2.1.34) Browser UA + Accept + provider poster
+                // headers (Referer): hotlink-protected poster CDNs
+                // 403'd the bare OkHttp request. http posters retry
+                // over https (cleartext policy / mixed-content CDNs).
+                fun buildRequest(u: String): Request {
+                    val b = Request.Builder().url(u)
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                        )
+                        .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+                    for ((k, v) in headers) {
+                        if (k.isNotBlank() && v.isNotBlank()) {
+                            try { b.header(k, v) } catch (e: IllegalArgumentException) { }
+                        }
+                    }
+                    return b.build()
+                }
+                var resp = clientFor(appContext).newCall(buildRequest(url)).execute()
+                if (!resp.isSuccessful && url.startsWith("http://")) {
+                    resp.close()
+                    resp = clientFor(appContext)
+                        .newCall(buildRequest("https://" + url.removePrefix("http://"))).execute()
+                }
+                resp.use { resp ->
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body ?: return@withContext null
                     // Bound the read: a poster larger than 5 MB is skipped.
@@ -270,6 +311,7 @@ fun PosterImage(
     // caller can fall back (e.g. CastFigure's initials tile).
     // Default null — every existing caller is unaffected.
     onError: (() -> Unit)? = null,
+    headers: Map<String, String> = emptyMap(),
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var bitmap by remember(url, targetMaxPx) { mutableStateOf(PosterLoader.peek(url, targetMaxPx)) }
@@ -280,7 +322,7 @@ fun PosterImage(
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
-            val loaded = PosterLoader.load(context, url, targetMaxPx)
+            val loaded = PosterLoader.load(context, url, targetMaxPx, headers)
             if (loaded == null && retryTick == 0) {
                 delay(3000)
                 retryTick = 1
