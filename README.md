@@ -4,7 +4,7 @@
 
 <h1 align="center">Zayn Play</h1>
 
-<p align="center"><b>ONE APPS EVERY UNIVERSE</b></p>
+<p align="center"><b>WATCH ANYWHERE. ANYTIME.</b></p>
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
@@ -27,6 +27,8 @@
 ---
 
 ## What's new in v2.1.38
+
+- **New splash design** — a clean black-and-white splash with a halo ring around the round logo, the tagline, wave loading dots and DESIGN BY SAMIM, in Dark and Light.
 
 - **High-quality icons everywhere** — the app icon, Home logo, splash, login, Who's watching, update and email logos are redrawn at high resolution, sharp with no blur or pixelation in Dark and Light.
 - **Playback errors recover by themselves** — if a video stalls, its link expires or a server fails, the app now retries the same server, then moves to the next server and fetches fresh links before ever showing an error. The error screen still explains the real reason with a Retry button.
