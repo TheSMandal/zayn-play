@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (v2.1.30) Black-and-white splash: flat background, L6 Spotlight Stage mark. -->
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item><shape android:shape="rectangle"><solid android:color="#000000" /></shape></item>
-    <item android:width="104dp" android:height="77dp" android:bottom="120dp"
-        android:gravity="center" android:drawable="@drawable/ic_logo_mark" />
-</layer-list>
+<!-- (v2.1.33) Splash background: plain colour matching the window
+     background, so there is no flash or second mark. The ZAYN
+     Wordmark tile is drawn by the splash layout itself. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#000000" />
+</shape>
