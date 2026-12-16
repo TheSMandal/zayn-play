@@ -83,6 +83,7 @@ sealed class AccountDestination {
     // "delete" — what a correct PIN then does).
     object WhoIsWatching : AccountDestination()
     object Profiles : AccountDestination()
+    object ManageProfiles : AccountDestination()
     data class ProfileEdit(val id: String) : AccountDestination()
     data class ProfilePin(val id: String, val action: String) : AccountDestination()
 
@@ -99,6 +100,7 @@ sealed class AccountDestination {
         is Updater -> JSONObject().put("t", "updater")
         is WhoIsWatching -> JSONObject().put("t", "who")
         is Profiles -> JSONObject().put("t", "profiles")
+        is ManageProfiles -> JSONObject().put("t", "manageProfiles")
         is ProfileEdit -> JSONObject().put("t", "profileEdit").put("id", id)
         is ProfilePin -> JSONObject().put("t", "profilePin").put("id", id)
             .put("action", action)
@@ -117,6 +119,7 @@ sealed class AccountDestination {
         is Updater -> "settings"
         is WhoIsWatching -> "settings"
         is Profiles -> "settings"
+        is ManageProfiles -> "settings"
         is ProfileEdit -> "settings"
         is ProfilePin -> "settings"
     }
@@ -134,6 +137,7 @@ sealed class AccountDestination {
             "updater" -> Updater
             "who" -> WhoIsWatching
             "profiles" -> Profiles
+            "manageProfiles" -> ManageProfiles
             "profileEdit" -> ProfileEdit(o.str("id", ""))
             "profilePin" -> ProfilePin(o.str("id", ""), o.str("action", "switch"))
             else -> null
