@@ -163,6 +163,12 @@ class BrowseViewModel(
         private const val HEALED_MAX = 2000
         // (v2.1.23 Fix 14) "all" removed — only the three real lists.
         private val LIB_FILTERS = listOf("watching", "plantowatch", "completed")
+        // (v2.1.42 filter-speed) Precompiled once: provenYear used
+        // to compile two Regexes per call, and the sort comparators
+        // called it per comparison — thousands of regex compiles
+        // on every streamed filter batch.
+        private val YEAR_REGEX = Regex("""(?:19|20)\d{2}""")
+        private val TITLE_YEAR_REGEX = Regex("""[\(\[]((?:19|20)\d{2})[\)\]]""")
     }
 
     private val _uiState = MutableStateFlow(BrowseUiState())
@@ -1584,27 +1590,38 @@ class BrowseViewModel(
         scores: Map<String, Int>,
     ): List<HomeItem> {
         // (v2.1.40) Proven selected-year tier first, always.
-        val tier: (HomeItem) -> Int = { if (yearVerdict(filter, it, null) == true) 1 else 0 }
-        return when (filter.sort) {
-            "Rating" -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenByDescending { it.rating ?: -1.0 }
-                    .thenByDescending { scores[it.id] ?: 0 },
+        // (v2.1.42 filter-speed) Decorate once: tier/year/score
+        // were recomputed inside the comparator (regex year parse
+        // per comparison) on every streamed batch, under the
+        // publish mutex that serialises all providers.
+        val decorated = items.map {
+            Triple(
+                it,
+                if (yearVerdict(filter, it, null) == true) 1 else 0,
+                provenYear(it.year, it.title) ?: 0,
             )
-            "A-Z" -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenBy { it.title.lowercase() }
-                    .thenByDescending { scores[it.id] ?: 0 },
+        }
+        val sorted = when (filter.sort) {
+            "Rating" -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenByDescending { it.first.rating ?: -1.0 }
+                    .thenByDescending { scores[it.first.id] ?: 0 },
+            )
+            "A-Z" -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenBy { it.first.title.lowercase() }
+                    .thenByDescending { scores[it.first.id] ?: 0 },
             )
             // Latest first (real year; unknown year last, never
             // faked), then match quality, then rating.
-            else -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenByDescending { provenYear(it.year, it.title) ?: 0 }
-                    .thenByDescending { scores[it.id] ?: 0 }
-                    .thenByDescending { it.rating ?: -1.0 },
+            else -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenByDescending { it.third }
+                    .thenByDescending { scores[it.first.id] ?: 0 }
+                    .thenByDescending { it.first.rating ?: -1.0 },
             )
         }
+        return sorted.map { it.first }
     }
 
     private fun runGlobalFilterSearch(query: String, filter: HomeFilter) {
@@ -1650,6 +1667,22 @@ class BrowseViewModel(
             if (tok != searchFilterToken.get()) return
             val snapshot = synchronized(all) { all.toList() }
             val sorted = sortGlobalFiltered(filter, snapshot, scores)
+            if (finished && sorted.isNotEmpty()) {
+                if (globalFilterCache.size > 12) {
+                    globalFilterCache.keys.firstOrNull { it != key }
+                        ?.let { globalFilterCache.remove(it) }
+                }
+                globalFilterCache[key] = System.currentTimeMillis() to
+                    sorted.take(2000).map { item ->
+                        CachedGlobalEntry(
+                            dedupeKey = if (
+                                item.id.startsWith(item.providerName + "|")
+                            ) item.id else item.providerName + "|" + item.id,
+                            item = item,
+                            score = scores[item.id] ?: 0,
+                        )
+                    }
+            }
             val done = synchronized(seenKeys) { doneProviders }
             _uiState.update {
                 if (tok != searchFilterToken.get()) it else it.copy(
@@ -1669,6 +1702,23 @@ class BrowseViewModel(
                     ),
                 )
             }
+        }
+
+        // (v2.1.42 filter-speed) Instant repaint from the
+        // 10-minute cache; the all-provider scan still runs and
+        // merges fresh finds behind the cached paint.
+        val cachedGlobal = globalFilterCache[key]
+            ?.takeIf { System.currentTimeMillis() - it.first < 600_000L }
+            ?.second.orEmpty()
+        if (cachedGlobal.isNotEmpty()) {
+            for (entry in cachedGlobal) {
+                seenKeys.add(entry.dedupeKey)
+                usedIds.add(entry.item.id)
+                scores[entry.item.id] = entry.score
+                synchronized(all) { all.add(entry.item) }
+            }
+            registerItems(cachedGlobal.map { it.item })
+            publishMutex.withLock { publish(finished = false) }
         }
 
         try {
@@ -3014,9 +3064,8 @@ class BrowseViewModel(
      * filter as "unknown year" and paint before real 2026
      * content. Null = genuinely unknown, never invented. */
     private fun provenYear(yearText: String, title: String): Int? =
-        Regex("""(?:19|20)\d{2}""").find(yearText)?.value?.toIntOrNull()
-            ?: Regex("""[\(\[]((?:19|20)\d{2})[\)\]]""")
-                .find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        YEAR_REGEX.find(yearText)?.value?.toIntOrNull()
+            ?: TITLE_YEAR_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
     private fun itemYear(item: HomeItem, meta: FilterMeta?): Int? =
         provenYear(meta?.year?.takeIf { it.isNotBlank() } ?: item.year, item.title)
@@ -3082,22 +3131,31 @@ class BrowseViewModel(
      * anything else, whatever Sort is chosen; the chosen sort
      * orders within that tier. */
     private fun sortFiltered(filter: HomeFilter, items: List<HomeItem>): List<HomeItem> {
-        val tier: (HomeItem) -> Int = { if (yearVerdict(filter, it, null) == true) 1 else 0 }
-        return when (filter.sort) {
-            "Rating" -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenByDescending { it.rating ?: -1.0 },
-            )
-            "A-Z" -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenBy { it.title.lowercase() },
-            )
-            else -> items.sortedWith(
-                compareByDescending<HomeItem> { tier(it) }
-                    .thenByDescending { provenYear(it.year, it.title) ?: 0 }
-                    .thenByDescending { it.rating ?: -1.0 },
+        // (v2.1.42 filter-speed) Decorate once, as in
+        // sortGlobalFiltered — no per-comparison year parsing.
+        val decorated = items.map {
+            Triple(
+                it,
+                if (yearVerdict(filter, it, null) == true) 1 else 0,
+                provenYear(it.year, it.title) ?: 0,
             )
         }
+        val sorted = when (filter.sort) {
+            "Rating" -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenByDescending { it.first.rating ?: -1.0 },
+            )
+            "A-Z" -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenBy { it.first.title.lowercase() },
+            )
+            else -> decorated.sortedWith(
+                compareByDescending<Triple<HomeItem, Int, Int>> { it.second }
+                    .thenByDescending { it.third }
+                    .thenByDescending { it.first.rating ?: -1.0 },
+            )
+        }
+        return sorted.map { it.first }
     }
 
     /** One catalogue source: a section (index>=0), the whole feed
@@ -3121,12 +3179,40 @@ class BrowseViewModel(
         var delayMs = 0L
         var scans = 0
         val seen = mutableSetOf<String>()
-        val meta = ConcurrentHashMap<String, FilterMeta>()
         var searchTerms = ""
         val done: Boolean get() = sources?.all { it.done } == true
     }
 
     private val filterScans = ConcurrentHashMap<String, FilterScan>()
+
+    // (v2.1.42 filter-speed) Details meta (year/rating/tags/cast)
+    // shared across scans: it used to live per-scan, so every
+    // genre/filter re-click re-ran the same details enrichment
+    // (up to the 3 s page deadline) for items already proven
+    // minutes earlier. Successes only — a failed lookup stays
+    // retryable on the next scan, never poisoned. Keyed by
+    // provider + url so providers can never cross-contaminate.
+    private val filterMetaCache = ConcurrentHashMap<String, FilterMeta>()
+
+    private fun filterMetaKey(item: HomeItem): String =
+        item.providerName + "|" + item.url.ifBlank { item.id }
+
+    private fun filterMetaOf(item: HomeItem): FilterMeta? =
+        filterMetaCache[filterMetaKey(item)]
+
+    // (v2.1.42 filter-speed) Instant repaint caches (10 min):
+    // re-opening the same genre/filter/search-filter used to
+    // blank to "Loading..." and rescan from zero. Cached results
+    // paint immediately; the exhaustive scan still runs behind
+    // and merges fresh finds in (dedupe by id), exactly like the
+    // details cache's instant paint + background refresh.
+    private val filterListCache =
+        ConcurrentHashMap<String, Pair<Long, List<HomeItem>>>()
+    private data class CachedGlobalEntry(
+        val dedupeKey: String, val item: HomeItem, val score: Int,
+    )
+    private val globalFilterCache =
+        ConcurrentHashMap<String, Pair<Long, List<CachedGlobalEntry>>>()
 
     private suspend fun buildFilterSources(
         filter: HomeFilter,
@@ -3250,10 +3336,12 @@ class BrowseViewModel(
         }
     }
 
-    /** Bounded details enrichment (year/rating/tags), cached per scan. */
-    private suspend fun enrichFilterMeta(scan: FilterScan, items: List<HomeItem>, deadlineMs: Long = 3_000) {
-        val todo = items.filter { it.url.isNotBlank() && !scan.meta.containsKey(it.id) }
+    /** Bounded details enrichment (year/rating/tags), cached
+     * across scans in filterMetaCache (successes only). */
+    private suspend fun enrichFilterMeta(items: List<HomeItem>, deadlineMs: Long = 3_000) {
+        val todo = items.filter { it.url.isNotBlank() && filterMetaOf(it) == null }
         if (todo.isEmpty()) return
+        if (filterMetaCache.size > 6000) filterMetaCache.clear()
         // (v2.1.38 instant) deadlineMs was accepted but never
         // enforced: every details call was awaited (engine cap
         // 150 s), so one slow provider held the first genre/cast
@@ -3296,7 +3384,7 @@ class BrowseViewModel(
                                     if (t.isNotBlank()) syns.add(t)
                                 }
                             }
-                            scan.meta[item.id] = FilterMeta(
+                            filterMetaCache[filterMetaKey(item)] = FilterMeta(
                                 year = if (d.isNull("year")) item.year
                                     else cleanNull(d.str("year", item.year)),
                                 rating = if (d.isNull("rating")) item.rating
@@ -3309,7 +3397,7 @@ class BrowseViewModel(
                             throw e
                         } catch (e: Exception) {
                             // Unknown stays unknown (included, honest).
-                            scan.meta[item.id] = FilterMeta(item.year, item.rating, emptyList())
+                            filterMetaCache[filterMetaKey(item)] = FilterMeta(item.year, item.rating, emptyList())
                         }
                     }
                 }
@@ -3454,7 +3542,7 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             // survivors that still need proof (bounded per page;
             // un-enriched unknowns are included, not dropped).
             val candidates = textOk.filter {
-                !filterKnownMismatch(filter, it, source.genreProven, scan.meta[it.id])
+                !filterKnownMismatch(filter, it, source.genreProven, filterMetaOf(it))
             }
             // (v2.1.38 perf) Cap details enrichment per source page
             // (cast/title excepted: proof is required there). The
@@ -3467,21 +3555,27 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             } else {
                 minOf(metaBudget, 16)
             }
+            // (v2.1.42 filter-speed) Cast/title search hits are
+            // already proven by the engine search — they never
+            // needed cast/synonym enrichment, yet waited for it.
             val needMeta = candidates.filter {
-                (topicKind == "cast" || topicKind == "title" ||
+                (((topicKind == "cast" || topicKind == "title") &&
+                    !source.textProven) ||
                     filterNeedsMeta(filter, it, source.genreProven)) &&
-                    !scan.meta.containsKey(it.id)
+                    filterMetaOf(it) == null
             }.take(pageMetaCap)
-            if (needMeta.isNotEmpty()) {
-                metaBudget -= needMeta.size
-                enrichFilterMeta(
-                    scan, needMeta,
-                    deadlineMs = if (topicKind == "cast" || topicKind == "title") 12_000 else 3_000,
-                )
-            }
+            val needMetaIds = needMeta.map { it.id }.toSet()
+            // (v2.1.42 filter-speed) Publish the already-proven /
+            // no-meta-needed candidates BEFORE enrichment: the
+            // whole page used to wait out the enrichment deadline
+            // (up to 3 s, 12 s cast/title) even when most of it
+            // needed no proof at all. Inclusion rules are
+            // identical; only the paint order changes, and the
+            // whole-list re-sort keeps exact matches on top.
+            suspend fun emitBatch(list: List<HomeItem>) {
             val batchStart = collected.size
-            for (item in candidates) {
-                val meta = scan.meta[item.id]
+            for (item in list) {
+                val meta = filterMetaOf(item)
                 if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
                 // (v2.1.40 owner report) Year filter is EXACT:
                 // 2026 selected means only proven-2026 content.
@@ -3527,6 +3621,16 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             }
             if (onBatch != null && collected.size > batchStart) {
                 onBatch(collected.subList(batchStart, collected.size).toList())
+            }
+            }
+            emitBatch(candidates.filter { it.id !in needMetaIds })
+            if (needMeta.isNotEmpty()) {
+                metaBudget -= needMeta.size
+                enrichFilterMeta(
+                    needMeta,
+                    deadlineMs = if (topicKind == "cast" || topicKind == "title") 12_000 else 3_000,
+                )
+                emitBatch(candidates.filter { it.id in needMetaIds })
             }
         }
         return collected
@@ -3608,27 +3712,67 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                         "genre" -> HomeFilter(genre = dest.sectionName.trim())
                         else -> null
                     }
-                    suspend fun publishBatch(batch: List<HomeItem>) {
-                        if (!stillCurrent() || batch.isEmpty()) return
-                        registerItems(batch)
-                        listSeen.addAll(batch.map { it.id })
-                        scheduleTitleEnrichment(batch)
+                    // (v2.1.42 filter-speed) Instant repaint from
+                    // the 10-minute cache; scan merges behind it.
+                    val listCacheKey = dest.kind + "|" + dest.providerKey +
+                        "|" + secName
+                    val cachedList = filterListCache[listCacheKey]
+                        ?.takeIf { System.currentTimeMillis() - it.first < 600_000L }
+                        ?.second.orEmpty()
+                    if (cachedList.isNotEmpty() && stillCurrent()) {
+                        registerItems(cachedList)
+                        listSeen.addAll(cachedList.map { it.id })
+                        scheduleTitleEnrichment(cachedList)
                         _uiState.update {
                             val now = it.list
                             if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
                                 it
                             } else {
-                                val merged = (now.items + batch)
-                                    .distinctBy { item -> item.id }
                                 it.copy(
                                     list = now.copy(
-                                        items = (if (listFilter != null) {
-                                            sortFiltered(listFilter, merged)
-                                        } else merged).take(MAX_LIST_ITEMS),
+                                        items = cachedList,
                                         loading = false, hasNext = true,
                                     ),
                                 )
                             }
+                        }
+                    }
+                    suspend fun publishBatch(batch: List<HomeItem>) {
+                        if (!stillCurrent() || batch.isEmpty()) return
+                        // (v2.1.42 filter-speed) Drop already-shown
+                        // ids up front (the final page re-publish
+                        // was re-sorting the whole list for zero
+                        // new items); merged needs no distinctBy.
+                        val freshBatch = batch.filter { listSeen.add(it.id) }
+                        if (freshBatch.isEmpty()) return
+                        registerItems(freshBatch)
+                        scheduleTitleEnrichment(freshBatch)
+                        var mergedForCache: List<HomeItem>? = null
+                        _uiState.update {
+                            val now = it.list
+                            if (!listIdentityMatches(now, dest.kind, dest.providerKey, secName) || now == null) {
+                                it
+                            } else {
+                                val merged = (if (listFilter != null) {
+                                    sortFiltered(listFilter, now.items + freshBatch)
+                                } else now.items + freshBatch).take(MAX_LIST_ITEMS)
+                                mergedForCache = merged
+                                it.copy(
+                                    list = now.copy(
+                                        items = merged,
+                                        loading = false, hasNext = true,
+                                    ),
+                                )
+                            }
+                        }
+                        mergedForCache?.let { merged ->
+                            if (filterListCache.size > 24) {
+                                filterListCache.keys.firstOrNull {
+                                    it != listCacheKey
+                                }?.let { filterListCache.remove(it) }
+                            }
+                            filterListCache[listCacheKey] =
+                                System.currentTimeMillis() to merged.take(2000)
                         }
                     }
                     var page = 1
