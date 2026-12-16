@@ -70,6 +70,12 @@ data class HomeItem(
     /** (v2.1.34) Provider poster headers (Referer etc.) for
      * hotlink-protected poster CDNs; empty for most providers. */
     val posterHeaders: Map<String, String> = emptyMap(),
+    /** (v2.1.35) Raw provider type (TvType name: Movie/TvSeries/
+     * Anime/Live/NSFW/Video/…) + search quality label (HD/FourK/…),
+     * carried for the Home Filter's client-side matching. "" =
+     * provider gave none (never invented). */
+    val rawType: String = "",
+    val quality: String = "",
 )
 
 @Immutable
@@ -111,6 +117,70 @@ data class CwEntry(
     val updatedAt: Long,
 )
 
+/** (v2.1.35) Home Filter selection. Every facet is single-select
+ * ("" = All / any); sort defaults to Latest. Encoded into the
+ * Browse List destination's sectionName so results reuse the List
+ * screen (paging, long-press popup, process-death restore). */
+@Immutable
+data class HomeFilter(
+    val type: String = "", // Movie | Web Series | Video | Anime | Live TV | 18+
+    val genre: String = "",
+    val year: String = "", // "2026".."2022" | "Older"
+    val language: String = "",
+    val quality: String = "", // 4K | 1080p | 720p
+    val ratingMin: String = "", // "6" | "7" | "8" | "9"
+    val sort: String = "Latest", // Latest | Rating | A-Z
+) {
+    /** True when any real facet is set (sort alone is not a filter). */
+    val isActive: Boolean
+        get() = type.isNotBlank() || genre.isNotBlank() || year.isNotBlank() ||
+            language.isNotBlank() || quality.isNotBlank() || ratingMin.isNotBlank()
+
+    /** Active facet labels for the chips row, in panel order. */
+    fun activeLabels(): List<Pair<String, String>> = buildList {
+        if (type.isNotBlank()) add("type" to type)
+        if (genre.isNotBlank()) add("genre" to genre)
+        if (year.isNotBlank()) add("year" to year)
+        if (language.isNotBlank()) add("language" to language)
+        if (quality.isNotBlank()) add("quality" to quality)
+        if (ratingMin.isNotBlank()) add("rating" to "★ $ratingMin+")
+    }
+
+    fun without(facet: String): HomeFilter = when (facet) {
+        "type" -> copy(type = "")
+        "genre" -> copy(genre = "")
+        "year" -> copy(year = "")
+        "language" -> copy(language = "")
+        "quality" -> copy(quality = "")
+        "rating" -> copy(ratingMin = "")
+        else -> this
+    }
+
+    fun encode(): String = listOf(
+        "type" to type, "genre" to genre, "year" to year,
+        "language" to language, "quality" to quality,
+        "rating" to ratingMin, "sort" to sort,
+    ).joinToString(";") { "${it.first}=${it.second}" }
+
+    companion object {
+        fun decode(s: String): HomeFilter {
+            val map = s.split(";").mapNotNull {
+                val i = it.indexOf('=')
+                if (i <= 0) null else it.substring(0, i) to it.substring(i + 1)
+            }.toMap()
+            return HomeFilter(
+                type = map["type"] ?: "",
+                genre = map["genre"] ?: "",
+                year = map["year"] ?: "",
+                language = map["language"] ?: "",
+                quality = map["quality"] ?: "",
+                ratingMin = map["rating"] ?: "",
+                sort = map["sort"]?.takeIf { it.isNotBlank() } ?: "Latest",
+            )
+        }
+    }
+}
+
 /** Navigation out of Compose Home into the other native screens. */
 sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
@@ -120,6 +190,8 @@ sealed class HomeNav {
     // Home (HomeUiState.lpItem) — it must never navigate away.
     /** kind: "trending" | "series" | "movies" | "cw" | "section|<sectionName>" (v2.1.29: by NAME). */
     data class SeeAll(val kind: String) : HomeNav()
+    /** (v2.1.35) Home Filter results for the SELECTED provider only. */
+    data class Filter(val filter: HomeFilter, val providerKey: String) : HomeNav()
     data class Go(val route: String) : HomeNav() // "psearch" | "settings" | "search" | "library" | "downloads" | "home" | "providers" | "updater" | "profile" (v2.1.29)
 }
 
@@ -152,6 +224,11 @@ data class HomeUiState(
      * no-op tap). */
     val feedError: String? = null,
     val showPicker: Boolean = false,
+    /** (v2.1.35) Home Filter panel + last applied filter (chips row).
+     * Cleared when the provider changes — a filter is scoped to the
+     * provider it was applied in, never carried across providers. */
+    val showFilter: Boolean = false,
+    val appliedFilter: HomeFilter = HomeFilter(),
     /** "url|providerName" keys currently in the library as plan-to-watch. */
     val planToWatchKeys: Set<String> = emptySet(),
     /** "url|providerName" keys in the library under ANY status (long-press menu). */
@@ -998,6 +1075,11 @@ class HomeViewModel(
                 byw = if (cached == null && it.feedKey != key) emptyList() else it.byw,
                 feedLoading = if (cached == null) true else it.feedLoading,
                 showPicker = false,
+                // (v2.1.35) Filter is provider-scoped: switching
+                // provider clears it (never silently re-applied to
+                // a different provider's catalogue).
+                showFilter = false,
+                appliedFilter = if (it.selectedKey != key) HomeFilter() else it.appliedFilter,
             )
         }
         if (state.selectedKey != key) onProviderSelected?.invoke(key)
@@ -1316,6 +1398,8 @@ class HomeViewModel(
             providerName = provider.name,
             mainUrl = provider.mainUrl,
             posterHeaders = parsePosterHeaders(o),
+            rawType = cleanNull(rawType),
+            quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
         ))
     }
 
@@ -1967,6 +2051,28 @@ class HomeViewModel(
 
     fun setPickerVisible(visible: Boolean) {
         _uiState.update { it.copy(showPicker = visible) }
+    }
+
+    // ---- (v2.1.35) Home Filter ----
+    fun setFilterVisible(visible: Boolean) {
+        _uiState.update { it.copy(showFilter = visible) }
+    }
+
+    /** Show results: remember the filter (chips row) and open the
+     * results list for the SELECTED provider only. */
+    fun applyFilter(filter: HomeFilter) {
+        val key = _uiState.value.selectedKey ?: return
+        _uiState.update { it.copy(showFilter = false, appliedFilter = filter) }
+        onNavigate(HomeNav.Filter(filter, key))
+    }
+
+    /** Chips-row ✕: drop one facet (stays on Home). */
+    fun clearFilterFacet(facet: String) {
+        _uiState.update { it.copy(appliedFilter = it.appliedFilter.without(facet)) }
+    }
+
+    fun clearFilter() {
+        _uiState.update { it.copy(appliedFilter = HomeFilter()) }
     }
 
     /**
