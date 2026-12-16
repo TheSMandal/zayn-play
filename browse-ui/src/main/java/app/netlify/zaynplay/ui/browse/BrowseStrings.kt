@@ -91,7 +91,7 @@ object BrowseStrings {
     fun scanningProviders(done: Int, total: Int, bn: Boolean) =
         if (bn) "সব প্রোভাইডারে খোঁজা হচ্ছে… $done/$total শেষ" else "Searching all providers… $done/$total done"
     fun filterDone(n: Int, bn: Boolean) =
-        if (bn) "খোঁজা শেষ — $nটি ফলাফল" else "Search complete — $n results"
+        if (bn) "খোঁজা শেষ — ${n}টি ফলাফল" else "Search complete — $n results"
     fun filterNone(bn: Boolean) =
         if (bn) "কোনো প্রোভাইডারেই মিল পাওয়া যায়নি — ফিল্টার বদলে দেখুন।"
         else "No match in any provider — try changing the filter."
