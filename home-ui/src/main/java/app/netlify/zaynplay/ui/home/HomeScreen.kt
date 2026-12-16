@@ -1044,6 +1044,10 @@ private fun Hero(
         ) {
             PosterImage(
                 url = h.poster,
+                // (v2.1.43) Hero painter gets the same headers the
+                // prefetch already used — headerless hero 403'd on
+                // hotlink CDNs while the card below painted.
+                headers = h.posterHeaders,
                 contentDescription = h.title.ifBlank { "Hero image" },
                 modifier = Modifier.fillMaxSize(),
                 targetMaxPx = 1200,
@@ -1810,6 +1814,7 @@ private fun HomeLongPressPopup(
                 ) {
                     PosterImage(
                         url = item.poster,
+                        headers = item.posterHeaders,
                         contentDescription = item.title,
                         modifier = Modifier
                             .size(width = 44.dp, height = 62.dp)
