@@ -245,6 +245,17 @@ class AccountViewModel(
         cloudPushJob?.cancel()
         cloudPushJob = viewModelScope.launch(Dispatchers.IO) {
             delay(8_000L)
+            // (v2.1.39 sync audit) Never push while a login restore
+            // is still landing: the local state is still the
+            // pre-restore (possibly wiped) one, and POSTing it
+            // overwrites the account snapshot the restore is
+            // reading. Wait for the restore to settle, then push
+            // the merged state.
+            var waitedMs = 0L
+            while (restoreInFlight && waitedMs < 120_000L) {
+                delay(2_000L)
+                waitedMs += 2_000L
+            }
             refreshSignedInAwait()
             if (_uiState.value.signedIn) {
                 cloudBackupNow(force = true, quiet = true)
@@ -267,15 +278,30 @@ class AccountViewModel(
         syncJob = viewModelScope.launch(Dispatchers.IO) {
             refreshSignedInAwait()
             if (!_uiState.value.signedIn) return@launch
-            val localOn = try {
-                val data = callData("providersLocal", JSONObject().put("nsfw", false))
-                data.optJSONArray("providers")?.length() ?: 0
+            // (v2.1.39 sync audit) Raw local truth in one read:
+            // installed repos + ON rows. Zero repos on a signed-in
+            // device is a wiped/partially-restored device, never an
+            // intentional empty profile (a new profile still has
+            // the shared repos installed, just OFF/hidden) — pull
+            // regardless of profile count or orphaned ON rows, or
+            // a restore that landed profiles but no repos could
+            // never heal on later cold starts.
+            var reposInstalled = -1
+            var providersOn = -1
+            try {
+                val data = callData("engineStatus", JSONObject())
+                reposInstalled = data.optInt("reposInstalled", -1)
+                providersOn = data.optInt("providersOn", -1)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                -1
             }
-            if (localOn != 0) return@launch
+            if (reposInstalled == 0) {
+                restoreOrUpload()
+                if (restoreFailedInSession) retrySync()
+                return@launch
+            }
+            if (providersOn != 0) return@launch
             // (profile isolation fix) With sub-profiles, zero ON
             // providers can be intentional (a new profile starts
             // empty) — never pull the account snapshot over it.
@@ -772,6 +798,10 @@ class AccountViewModel(
                     // child) so it survives the verify job finishing.
                     syncJob?.cancel()
                     syncRetryJob?.cancel()
+                    // (v2.1.39 sync audit) A debounced push queued
+                    // before login must not fire over the account
+                    // snapshot while the restore below is landing.
+                    cloudPushJob?.cancel()
                     syncJob = viewModelScope.launch(Dispatchers.IO) {
                         val syncT0 = SystemClock.elapsedRealtime()
                         try {
@@ -1314,8 +1344,21 @@ class AccountViewModel(
      * error is recorded in this session. 1 MB client pre-check. */
     private var restoreFailedInSession = false
 
-    private suspend fun cloudBackupNow(force: Boolean, quiet: Boolean): Boolean {
+    /** (v2.1.39 sync audit) True while restoreOrUpload() is
+     * landing the account snapshot. Uploads refuse meanwhile
+     * (except restoreOrUpload's own 404 upload): a push from the
+     * pre-restore local state — wiped after clear-data — would
+     * overwrite the very snapshot being restored. */
+    @Volatile
+    private var restoreInFlight = false
+
+    private suspend fun cloudBackupNow(
+        force: Boolean,
+        quiet: Boolean,
+        allowDuringRestore: Boolean = false,
+    ): Boolean {
         if (restoreFailedInSession) return false
+        if (restoreInFlight && !allowDuringRestore) return false
         return try {
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
@@ -1459,6 +1502,7 @@ class AccountViewModel(
      * local snapshot; cloud restore strips `downloads` and strips the
      * photo when the local source is 'manual' (HTML:6208-6216). */
     private suspend fun restoreOrUpload(): Boolean {
+        restoreInFlight = true
         try {
             val params = JSONObject()
                 .put("path", "/sync").put("method", "GET").put("body", "").put("auth", true)
@@ -1474,7 +1518,7 @@ class AccountViewModel(
                 // the error lands in lastSyncError and Sync-now stays
                 // available to retry it.
                 restoreFailedInSession = false
-                return cloudBackupNow(force = true, quiet = true)
+                return cloudBackupNow(force = true, quiet = true, allowDuringRestore = true)
             }
             if (status != 200) {
                 if (status == 401) sessionExpired()
@@ -1524,7 +1568,17 @@ class AccountViewModel(
                 clearRestoreFailed()
                 return true
             }
-            callData("backupImport", JSONObject().put("json", stripped.toString()))
+            val imported = callData("backupImport", JSONObject().put("json", stripped.toString()))
+            // (v2.1.39 sync audit) A repo that could not be stored
+            // makes this a FAILED restore: uploads stay blocked
+            // (the push-back below must never overwrite the
+            // account snapshot with a repo-less local state) and
+            // the retry re-runs the whole restore.
+            if (imported.optInt("reposFailed", 0) > 0) {
+                restoreFailedInSession = true
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Restore failed")) }
+                return false
+            }
             clearRestoreFailed()
             loadSettings()
             // (v2.1.29) Restored providers must appear on Home by
@@ -1543,6 +1597,8 @@ class AccountViewModel(
             restoreFailedInSession = true
             _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Could not reach the Zayn Play server")) }
             return false
+        } finally {
+            restoreInFlight = false
         }
     }
 
