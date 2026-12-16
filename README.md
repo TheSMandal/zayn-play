@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.35-E8261C.svg" alt="Version 2.1.35" />
+  <img src="https://img.shields.io/badge/version-2.1.36-E8261C.svg" alt="Version 2.1.36" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.36
+
+- **Sub-profiles** — create unlimited profiles inside one account. Each profile has its own name and picture (pick a photo or choose from the built-in default avatars), an optional PIN lock, and its own library, Continue Watching and providers.
+- **Who's watching** — a Who's watching screen lets you pick your profile when the app opens.
+- **Open your way** — set a default profile to open automatically, or choose to be asked on every open.
+- **Manage profiles in Settings** — go to Settings → Profiles to switch, add, edit or delete profiles.
+- **Profiles sync to your account** — your profiles are saved with your account and restored after reinstall + login.
 
 ## What's new in v2.1.35
 
@@ -117,10 +125,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.35`).
-3. Download the APK file (for example `ZaynPlay-2.1.35-universal.apk`).
+2. Open the latest release (for example `v2.1.36`).
+3. Download the APK file (for example `ZaynPlay-2.1.36-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.35` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.36` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
