@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.46-E8261C.svg" alt="Version 2.1.46" />
+  <img src="https://img.shields.io/badge/version-2.1.47-E8261C.svg" alt="Version 2.1.47" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.47
+
+- **About the developer** — Settings → About now opens with a poster-style developer card: photo, name and a short introduction, followed by tappable tiles for Facebook, Instagram, X (Twitter), Threads, both GitHub accounts, the Zayn Play website and the app email. The page follows the app theme exactly — black with white text in Dark, white with black text in Light — and the version and disclaimer options are still there below.
 
 ## What's new in v2.1.46
 
