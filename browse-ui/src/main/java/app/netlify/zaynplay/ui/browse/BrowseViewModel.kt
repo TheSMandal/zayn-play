@@ -1742,6 +1742,7 @@ class BrowseViewModel(
                         }
                     }
                 }
+                }
             if (tok == searchFilterToken.get()) publish(finished = true)
         } catch (e: CancellationException) {
             throw e
