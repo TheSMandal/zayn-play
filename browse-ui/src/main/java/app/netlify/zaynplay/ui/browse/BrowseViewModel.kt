@@ -150,7 +150,7 @@ class BrowseViewModel(
         // provider must fail honestly instead of holding List/Details on
         // skeletons while per-section 150 s caps stack.
         private const val FEED_TIMEOUT_MS = 60_000L
-        private const val SEARCH_DEBOUNCE_MS = 300L
+        private const val SEARCH_DEBOUNCE_MS = 150L
         // (v2.1.34) Safety bounds only — the old 10-page/500-item
         // caps stopped categories mid-content (owner report).
         // Real stop = provider hasNext=false / zero-new page.
@@ -710,7 +710,7 @@ class BrowseViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(4)
+                val sem = Semaphore(6) // (v2.1.42 perf) match Home feed fan-out
                 val jobs = (0 until sectionCount).map { i ->
                     async {
                         sem.withPermit {
@@ -769,7 +769,7 @@ class BrowseViewModel(
             }
         } else if (missing.isNotEmpty()) {
             coroutineScope {
-                val sem = Semaphore(4)
+                val sem = Semaphore(6) // (v2.1.42 perf) match Home feed fan-out
                 missing.map { i ->
                     async { sem.withPermit { retrySection(i) } }
                 }.forEach { it.await() }
@@ -1673,10 +1673,10 @@ class BrowseViewModel(
 
         try {
             coroutineScope {
-                // Bounded fan-out: 3 providers scan at once; inside a
+                // Bounded fan-out: 5 providers scan at once; inside a
                 // provider its sequential delay is respected by
                 // fetchFilterSourcePage, exactly like Home Filter.
-                val sem = Semaphore(3)
+                val sem = Semaphore(5) // (v2.1.42 perf) more providers scan at once
                 val jobs = providers.map { provider ->
                     async {
                         sem.withPermit {
