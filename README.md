@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.39
 
+- **All providers ON / OFF per repository** — every repository page now has All providers ON and All providers OFF buttons at the top, above the category list, so a whole repository can be switched in one tap. The category list still filters what is shown.
 - **Providers stay ON** — turning a provider ON no longer flips back OFF by itself while it downloads; every list refresh now respects the switch you just tapped.
 - **Instant repository add** — adding a repository by link now completes immediately; its name, icon and provider list fill in right behind it instead of making you wait for the download.
 - **Account restore fixed** — clearing the app and signing in again now restores your repositories, providers and the exact profile you left, without re-adding anything by hand. Repository add/delete also syncs to your account right away.
