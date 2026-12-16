@@ -3,6 +3,14 @@ package app.netlify.zaynplay.ui.browse
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +42,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
 
 /**
@@ -92,6 +101,12 @@ fun SearchScreen(
         // exactly the same (value / onValueChange / singleLine /
         // cursor) with Home's layout. Still a working text field —
         // typing, cursor and keyboard are unchanged.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         BasicTextField(
             value = state.query,
             onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
@@ -134,13 +149,52 @@ fun SearchScreen(
                 }
             },
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                .weight(1f)
                 .clip(RoundedCornerShape(999.dp))
                 .background(pal.panel)
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
         )
+        // (v2.1.37) Filter button beside the search bar — GLOBAL
+        // Search tab only (all providers). Provider search keeps
+        // no filter: selected-provider scope is unchanged.
+        if (!providerScope) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (state.filter.isActive) pal.gradient1 else pal.panel)
+                    .border(
+                        1.dp,
+                        if (state.filter.isActive) androidx.compose.ui.graphics.Color.Transparent else pal.lineStrong,
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clickable { viewModel.setSearchFilterVisible(true) }
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = BrowseStrings.filterLabel(bn),
+                        color = if (state.filter.isActive) pal.onGradient else pal.ink,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    if (state.filter.isActive) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(pal.onGradient),
+                        )
+                    }
+                }
+            }
+        }
+        }
+        // (v2.1.37) Active filter chips (global scope).
+        if (!providerScope && state.filter.isActive) {
+            SearchActiveFilterChips(pal, state, viewModel, bn)
+        }
         Spacer(modifier = Modifier.height(8.dp))
         if (!providerScope) {
             StatusLine(pal, BrowseStrings.searchNote(bn))
@@ -189,7 +243,7 @@ fun SearchScreen(
                 titleMaxChars = fullState.titleMaxChars,
                 header = {
                     Column {
-                        if (state.query.isBlank()) {
+                        if (state.query.isBlank() && !state.filter.isActive) {
                             Text(
                                 text = BrowseStrings.browseAll(bn),
                                 color = pal.ink,
@@ -209,7 +263,7 @@ fun SearchScreen(
                         // (v2.1.29) Recent searches on empty query, both
                         // scopes; chip tap reuses the query text in the
                         // CURRENT scope only (scoping untouched).
-                        if (state.query.isBlank() && fullState.searchHistory.isNotEmpty()) {
+                        if (state.query.isBlank() && !state.filter.isActive && fullState.searchHistory.isNotEmpty()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
@@ -244,13 +298,17 @@ fun SearchScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                         }
-                        if (state.noResult && state.query.isNotBlank()) {
+                        if (state.noResult && (state.query.isNotBlank() || state.filter.isActive)) {
                             StatusLine(
                                 pal,
-                                if (providerScope) BrowseStrings.psearchNone(bn) else BrowseStrings.noResult(bn),
+                                when {
+                                    providerScope -> BrowseStrings.psearchNone(bn)
+                                    state.filter.isActive -> BrowseStrings.filterNone(bn)
+                                    else -> BrowseStrings.noResult(bn)
+                                },
                             )
                         }
-                        if (state.query.isBlank() && state.popular.isNotEmpty() && !providerScope) {
+                        if (state.query.isBlank() && !state.filter.isActive && state.popular.isNotEmpty() && !providerScope) {
                             Text(
                                 text = BrowseStrings.popularSearches(bn),
                                 color = pal.ink,
@@ -273,6 +331,11 @@ fun SearchScreen(
                 },
             )
         }
+    }
+
+    // (v2.1.37) Search-tab Filter panel (all providers).
+    if (!providerScope && state.showFilter) {
+        SearchFilterPanel(pal, state, viewModel, bn)
     }
 
     lpItem?.let { item ->
@@ -304,3 +367,204 @@ fun SearchScreen(
     }
 }
 
+
+/** (v2.1.37) Active Search-filter chips under the search bar. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchActiveFilterChips(
+    pal: BrowsePalette,
+    state: SearchUiState,
+    viewModel: BrowseViewModel,
+    bn: Boolean,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for ((facet, label) in state.filter.activeLabels()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pal.gradient1)
+                    .clickable { viewModel.clearSearchFilterFacet(facet) }
+                    .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            ) {
+                Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            text = BrowseStrings.clearAll(bn),
+            color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                .clickable { viewModel.clearSearchFilter() }
+                .padding(horizontal = 13.dp, vertical = 7.dp),
+        )
+    }
+}
+
+/** (v2.1.37) Search-tab Filter panel — same options/design as the
+ * Home Filter panel, but it searches ALL providers' entire
+ * content. B&W Dark/Light via the palette (selected = gradient1
+ * fill + onGradient text: white-on-black Dark, black-on-white
+ * Light). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchFilterPanel(
+    pal: BrowsePalette,
+    state: SearchUiState,
+    viewModel: BrowseViewModel,
+    bn: Boolean,
+) {
+    var draft by remember(state.filter) { mutableStateOf(state.filter) }
+    Dialog(
+        onDismissRequest = { viewModel.setSearchFilterVisible(false) },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 24.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(pal.panel)
+                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+            ) {
+                Text(
+                    text = BrowseStrings.filterLabel(bn),
+                    color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = BrowseStrings.filterAllProviders(bn),
+                    color = pal.ink2, fontSize = 13.sp,
+                )
+                SearchFilterGroup(
+                    pal, "Type",
+                    listOf("All", "Movie", "Web Series", "Video", "Anime", "Live TV", "18+"),
+                    selected = draft.type.ifBlank { "All" },
+                ) { draft = draft.copy(type = if (it == "All") "" else it) }
+                SearchFilterGroup(
+                    pal, "Genre",
+                    listOf(
+                        "All", "Action", "Adventure", "Animation", "Comedy", "Crime",
+                        "Drama", "Family", "Fantasy", "Horror", "International",
+                        "Mystery", "Romance", "Sci-Fi", "Thriller",
+                    ),
+                    selected = draft.genre.ifBlank { "All" },
+                ) { draft = draft.copy(genre = if (it == "All") "" else it) }
+                SearchFilterGroup(
+                    pal, "Year",
+                    listOf("All", "2026", "2025", "2024", "2023", "2022", "Older"),
+                    selected = draft.year.ifBlank { "All" },
+                ) { draft = draft.copy(year = if (it == "All") "" else it) }
+                SearchFilterGroup(
+                    pal, "Language",
+                    listOf(
+                        "All", "Hindi", "Bengali", "English", "Tamil", "Telugu",
+                        "Malayalam", "Kannada", "Punjabi", "Korean", "Japanese",
+                    ),
+                    selected = draft.language.ifBlank { "All" },
+                ) { draft = draft.copy(language = if (it == "All") "" else it) }
+                SearchFilterGroup(
+                    pal, "Quality",
+                    listOf("All", "4K", "1080p", "720p"),
+                    selected = draft.quality.ifBlank { "All" },
+                ) { draft = draft.copy(quality = if (it == "All") "" else it) }
+                SearchFilterGroup(
+                    pal, "Rating",
+                    listOf("All", "6+", "7+", "8+", "9+"),
+                    selected = if (draft.ratingMin.isBlank()) "All" else draft.ratingMin + "+",
+                ) { draft = draft.copy(ratingMin = if (it == "All") "" else it.removeSuffix("+")) }
+                SearchFilterGroup(
+                    pal, "Sort",
+                    listOf("Latest", "Rating", "A-Z"),
+                    selected = draft.sort,
+                ) { draft = draft.copy(sort = it) }
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                            .clickable { draft = HomeFilter() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = BrowseStrings.clearAll(bn),
+                            color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(pal.gradient1)
+                            .clickable { viewModel.applySearchFilter(draft) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = BrowseStrings.showResults(bn),
+                            color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchFilterGroup(
+    pal: BrowsePalette,
+    title: String,
+    options: List<String>,
+    selected: String,
+    onPick: (String) -> Unit,
+) {
+    Spacer(modifier = Modifier.height(16.dp))
+    Text(text = title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(9.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (option in options) {
+            val on = option == selected
+            Text(
+                text = option,
+                color = if (on) pal.onGradient else pal.ink2,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (on) pal.gradient1 else pal.panel2)
+                    .border(
+                        1.dp,
+                        if (on) androidx.compose.ui.graphics.Color.Transparent else pal.line,
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clickable { onPick(option) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
