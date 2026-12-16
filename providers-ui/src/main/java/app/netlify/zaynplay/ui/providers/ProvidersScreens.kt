@@ -84,9 +84,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 Column {
                     Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted), shape = RoundedCornerShape(999.dp)) {
-                        Text(ProvidersStrings.retry(bn), color = pal.onAccent)
-                    }
+                    ProvidersPrimaryButton(pal, ProvidersStrings.retry(bn)) { vm.loadCatalog() }
                 }
             }
         }
@@ -110,12 +108,12 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     val icon = iconUrl96(repo.iconUrl)
                     if (icon != null) {
                         PosterImage(url = icon, contentDescription = repo.name, modifier = Modifier
-                            .width(44.dp).height(44.dp).background(pal.border, RoundedCornerShape(10.dp)))
+                            .width(44.dp).height(44.dp).background(pal.gradientChipBrush(), RoundedCornerShape(10.dp)))
                     } else {
                         ProviderLogoTile(repo.name)
                     }
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(repo.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(repo.name, style = pal.gradientHeadingStyle(15.sp, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(sub, color = pal.muted, fontSize = 13.sp)
                     }
                     TextButton(onClick = { vm.openRepo(repo.id) }) {
@@ -137,26 +135,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     Text(ProvidersStrings.plugAutoUpd(bn), color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(ProvidersStrings.plugAutoUpdDesc(bn), color = pal.muted, fontSize = 13.sp)
                 }
-                Switch(
-                    checked = state.plugAutoUpd,
-                    onCheckedChange = { vm.setSetting("plugAutoUpd", it) },
-                    // (v2.1.25 Fix 3 ext) ON state is the Smoky active red
-                    // (gradient start — a gradient brush cannot be a Switch
-                    // track); unchecked colours stay the M3 defaults.
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = pal.gradient1,
-                        checkedThumbColor = pal.onAccent,
-                        checkedBorderColor = Color.Transparent,
-                        uncheckedTrackColor = pal.card,
-                        uncheckedThumbColor = pal.muted,
-                        uncheckedBorderColor = pal.muted,
-                        disabledCheckedTrackColor = pal.muted,
-                        disabledCheckedThumbColor = pal.card,
-                        disabledUncheckedTrackColor = pal.card,
-                        disabledUncheckedThumbColor = pal.muted,
-                        disabledUncheckedBorderColor = pal.muted,
-                    ),
-                )
+                ProvidersGradientToggle(pal, state.plugAutoUpd) { vm.setSetting("plugAutoUpd", it) }
             }
         }
         // Add repo row.
@@ -184,53 +163,45 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         disabledPlaceholderColor = pal.muted,
                         disabledBorderColor = pal.muted.copy(alpha = 0.55f),
                         disabledLabelColor = pal.muted,
+                        focusedContainerColor = pal.card,
+                        unfocusedContainerColor = pal.card,
+                        disabledContainerColor = pal.card,
                     ),
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { vm.addRepo() },
+                ProvidersPrimaryButton(
+                    pal, ProvidersStrings.add(bn),
                     enabled = !state.addRepoBusy && state.addRepoInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                    shape = RoundedCornerShape(999.dp),
-                ) {
-                    Text(ProvidersStrings.add(bn), color = if (!state.addRepoBusy && state.addRepoInput.isNotBlank()) pal.onAccent else pal.muted)
-                }
+                ) { vm.addRepo() }
             }
         }
         // Update button.
         ProvidersCard(pal) {
-            Button(
-                onClick = { vm.runPluginUpdateCheck() },
+            ProvidersSecondaryButton(
+                pal,
+                if (state.updateChecking) ProvidersStrings.updating(bn) else "⟳ ${ProvidersStrings.update(bn)}",
                 enabled = !state.updateChecking,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.card, contentColor = pal.text, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                shape = RoundedCornerShape(999.dp),
-            ) {
-                Text(if (state.updateChecking) ProvidersStrings.updating(bn) else "⟳ ${ProvidersStrings.update(bn)}", color = if (state.updateChecking) pal.muted else pal.text)
-            }
+            ) { vm.runPluginUpdateCheck() }
         }
         // Test All card (inline results — HTML:13077, testAllInlineHtml).
         ProvidersCard(pal) {
             // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
             // children must be laid out in a Column, never stacked.
             Column {
-                Button(
-                    onClick = {
-                        vm.navigateTo(ProvidersDestination.TestAll)
-                        vm.runTestAll()
-                    },
+                ProvidersPrimaryButton(
+                    pal, ProvidersStrings.testAll(bn),
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                    shape = RoundedCornerShape(999.dp),
                 ) {
-                    Text(ProvidersStrings.testAll(bn), color = pal.onAccent)
+                    vm.navigateTo(ProvidersDestination.TestAll)
+                    vm.runTestAll()
                 }
                 val ta = state.testAll
                 if (ta.total > 0) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.muted.copy(alpha = 0.35f), RoundedCornerShape(99.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.accent, RoundedCornerShape(99.dp)))
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.gradientTrackBrush(), RoundedCornerShape(99.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.gradientSelectedBrush(), RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
                     for ((_, row) in testAllJobs(state)) {
@@ -263,10 +234,10 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 // progress bar drew OVER the "Extensions" title. They
                 // are now laid out in a Column, in order.
                 Column {
-                    Text(ProvidersStrings.extensions(bn), color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(ProvidersStrings.extensions(bn), style = pal.gradientHeadingStyle(16.sp, FontWeight.Bold))
                     Spacer(Modifier.height(12.dp))
-                    Box(Modifier.fillMaxWidth().height(8.dp).background(pal.muted.copy(alpha = 0.35f), RoundedCornerShape(4.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).background(pal.accent, RoundedCornerShape(4.dp)))
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(pal.gradientTrackBrush(), RoundedCornerShape(4.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).background(pal.gradientSelectedBrush(), RoundedCornerShape(4.dp)))
                     }
                     Text(
                         "${ProvidersStrings.downloaded(bn)}: ${(if (bn) ProvidersStrings.bnNum(dl) else dl.toString())} • " +
@@ -354,8 +325,8 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(
-                                        if (on) Brush.horizontalGradient(listOf(pal.gradient1, pal.gradient2))
-                                        else Brush.linearGradient(listOf(pal.card, pal.card)),
+                                        if (on) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
+                                        RoundedCornerShape(999.dp),
                                     )
                                     .border(1.dp, if (on) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
                                     .clickable { vm.setRepoTypeFilter(type) }
@@ -404,18 +375,18 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             val icon = iconUrl96(row.iconUrl)
                             if (icon != null) {
                                 PosterImage(url = icon, contentDescription = row.name, modifier = Modifier
-                                    .width(44.dp).height(44.dp).background(pal.border, RoundedCornerShape(10.dp)))
+                                    .width(44.dp).height(44.dp).background(pal.gradientChipBrush(), RoundedCornerShape(10.dp)))
                             } else {
                                 ProviderLogoTile(row.name)
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(row.name, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    Text(row.name, style = pal.gradientHeadingStyle(15.sp, FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     if (row.autoOff) {
                                         Text(
                                             ProvidersStrings.autoOff(bn),
                                             color = pal.onAccent, fontSize = 11.sp,
-                                            modifier = Modifier.padding(start = 6.dp).background(pal.danger, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(8.dp)).background(pal.gradientSelectedBrush(), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
                                 }
@@ -446,24 +417,9 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 TextButton(onClick = { vm.testProvider(repoId, row.name) }, enabled = !testing) {
                                     Text(ProvidersStrings.test(bn), color = if (testing) pal.muted else pal.accentText, fontSize = 13.sp)
                                 }
-                                Switch(
-                                    checked = row.on && !row.autoOff,
-                                    enabled = !toggling,
-                                    onCheckedChange = { vm.toggleProvider(repoId, row.name, it) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedTrackColor = pal.gradient1,
-                                        checkedThumbColor = pal.onAccent,
-                                        checkedBorderColor = Color.Transparent,
-                                        uncheckedTrackColor = pal.card,
-                                        uncheckedThumbColor = pal.muted,
-                                        uncheckedBorderColor = pal.muted,
-                                        disabledCheckedTrackColor = pal.muted,
-                                        disabledCheckedThumbColor = pal.card,
-                                        disabledUncheckedTrackColor = pal.card,
-                                        disabledUncheckedThumbColor = pal.muted,
-                                        disabledUncheckedBorderColor = pal.muted,
-                                    ),
-                                )
+                                ProvidersGradientToggle(
+                                    pal, row.on && !row.autoOff, enabled = !toggling,
+                                ) { vm.toggleProvider(repoId, row.name, it) }
                             }
                         }
                     }
@@ -495,23 +451,16 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 item(key = "actions") {
                     ProvidersCard(pal) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { vm.navigateTo(ProvidersDestination.AddSite(repoId)) },
+                            ProvidersPrimaryButton(
+                                pal, ProvidersStrings.addSite(bn),
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
-                            }
+                            ) { vm.navigateTo(ProvidersDestination.AddSite(repoId)) }
                             val armed = state.confirmDeleteRepoId == repoId
-                            Button(
-                                onClick = { vm.deleteRepo(repoId) },
+                            ProvidersPrimaryButton(
+                                pal,
+                                if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn),
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = pal.danger, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = pal.onAccent)
-                            }
+                            ) { vm.deleteRepo(repoId) }
                         }
                     }
                 }
