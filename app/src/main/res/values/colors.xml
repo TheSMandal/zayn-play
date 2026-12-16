@@ -7,7 +7,7 @@
 
     <color name="app_bg">#FFFFFF</color>
 
-    <!-- Splash #13, light (pearl) form -->
+    <!-- Splash (owner pick: design 4, Light) -->
     <color name="splash_wm">#0A0A0B</color>
     <color name="splash_play">#0A0A0B</color>
     <color name="splash_tag">#8C0A0A0B</color>
