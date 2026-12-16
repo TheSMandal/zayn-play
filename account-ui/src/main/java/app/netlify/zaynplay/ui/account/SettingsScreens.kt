@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
@@ -381,11 +382,17 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
     var expanded by remember(spec.key) { mutableStateOf(false) }
     Column {
         AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    spec.displayLabel(current, bn), color = pal.muted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                    spec.displayLabel(current, bn), color = pal.text, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 140.dp),
+                    modifier = Modifier.widthIn(max = 130.dp),
                 )
                 Text(
                     if (expanded) " \u25b4" else " \u25be",
@@ -518,6 +525,110 @@ private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: Opti
     }
 }
 
+
+/**
+ * (Settings tabs preview) Tab strip over ALL existing Settings
+ * menus — every menu stays, none missing. Selected tab is the
+ * gradient pill (preview .tab.sel); tapping a tab opens that menu.
+ */
+@Composable
+private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current: String, sidePadding: androidx.compose.ui.unit.Dp = 16.dp) {
+    val bn = vm.uiState.value.isBengali
+    data class Tab(val page: String, val en: String, val bnLabel: String, val icon: SmokyIconKind)
+    val tabs = listOf(
+        Tab("profile", "Profile", "প্রোফাইল", SmokyIconKind.USERS),
+        Tab("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS),
+        Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS),
+        Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID),
+        Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE),
+        Tab("play-subs", "Subtitles", "সাবটাইটেল", SmokyIconKind.EYE),
+        Tab("play-gesture", "Gestures", "জেসচার", SmokyIconKind.SLIDERS),
+        Tab("play-cache", "Cache", "ক্যাশ", SmokyIconKind.DOWNLOADS),
+        Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM),
+        Tab("g-look", "Look", "লুক", SmokyIconKind.EYE),
+        Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
+        Tab("updater", "Update", "আপডেট", SmokyIconKind.DOWNLOADS),
+        Tab("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.DOWNLOADS),
+        Tab("downloads", "Downloads", "ডাউনলোড", SmokyIconKind.DOWNLOADS),
+        Tab("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = sidePadding, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        tabs.forEach { tab ->
+            val selected = tab.page == current ||
+                (current == "hub" && tab.page == "profile")
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
+                        RoundedCornerShape(999.dp),
+                    )
+                    .border(1.dp, if (selected) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
+                    .clickable {
+                        if (!selected) {
+                            when (tab.page) {
+                                "profile" -> vm.navigateTo(
+                                    if (vm.uiState.value.signedIn) AccountDestination.Profile else AccountDestination.Login,
+                                )
+                                "profiles" -> vm.navigateTo(AccountDestination.Profiles)
+                                "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
+                                "updater" -> vm.navigateTo(AccountDestination.Updater)
+                                "downloads" -> vm.navigateAsRoot(AccountDestination.Downloads)
+                                else -> vm.navigateTo(AccountDestination.SettingsPage(tab.page))
+                            }
+                        }
+                    }
+                    .padding(horizontal = 15.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SmokyIcon(tab.icon, if (selected) pal.onAccent else pal.text, size = 17.dp)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    if (bn) tab.bnLabel else tab.en,
+                    color = if (selected) pal.onAccent else pal.text,
+                    fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** (Settings tabs preview) Summary stat cards (preview .summary). */
+@Composable
+private fun SettingsSummary(pal: AccountPalette, stats: List<Pair<String, String>>) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        stats.forEach { (value, label) ->
+            Column(
+                modifier = Modifier.weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(pal.gradientCardBrush(), RoundedCornerShape(18.dp))
+                    .border(1.dp, pal.border, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 6.dp, vertical = 13.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    value,
+                    style = pal.gradientHeadingStyle(17.sp, FontWeight.ExtraBold),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    label.uppercase(),
+                    style = pal.gradientMutedStyle(10.5.sp, FontWeight.Bold, letterSpacing = 0.4.sp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsScaffold(
     pal: AccountPalette, vm: AccountViewModel, title: String, onBack: () -> Unit,
@@ -529,6 +640,7 @@ fun SettingsScaffold(
     // tokens are invented).
     smoky: Boolean = false,
     subtitle: String? = null,
+    currentTab: String? = null,
     content: @Composable () -> Unit,
 ) {
     // pal.bg is Transparent for the smoky palette, so the mesh drawn
@@ -542,6 +654,7 @@ fun SettingsScaffold(
             // scaffold's signature (5 call sites) but is no longer
             // forwarded to the header.
             AccountHeader(pal, title, onBack = onBack, subtitle = subtitle)
+            if (currentTab != null) SettingsTabStrip(pal, vm, currentTab)
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
@@ -794,6 +907,15 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         },
                     )
                 }
+                SettingsTabStrip(spal, vm, "hub", sidePadding = 0.dp)
+                SettingsSummary(
+                    spal,
+                    listOf(
+                        "v$versionName" to (if (bn) "ভার্সন" else "Version"),
+                        "$mediaCount" to (if (bn) "মিডিয়া" else "Media"),
+                        OPT_THEME.displayLabel(currentPickValue(vm, OPT_THEME), bn) to (if (bn) "থিম" else "Theme"),
+                    ),
+                )
                 if (q.isNotBlank()) {
                     if (searchResults.isEmpty()) {
                         Text(
@@ -900,24 +1022,22 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // (Settings redesign preview) Menu rows grouped in
                     // ONE rounded card with dividers + icon tiles.
                     Column(
-                        modifier = Modifier.padding(top = 4.dp).fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                            .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(top = 4.dp).fillMaxWidth(),
                     ) {
                         rows.forEachIndexed { idx, menu ->
-                            if (idx > 0) AccountDivider(spal)
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .padding(bottom = 10.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(spal.gradientCardBrush(), RoundedCornerShape(20.dp))
+                                    .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
                                     .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                    .padding(vertical = 13.dp),
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
-                                    modifier = Modifier.size(40.dp)
-                                        .clip(RoundedCornerShape(13.dp))
+                                    modifier = Modifier.size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(spal.gradientChipBrush(), RoundedCornerShape(13.dp))
                                         .border(1.dp, cardBorder, RoundedCornerShape(13.dp)),
                                     contentAlignment = Alignment.Center,
@@ -1002,7 +1122,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "g-about" -> "Zayn Play"
         else -> null
     }
-    SettingsScaffold(fpal, vm, title, onBack, smoky = true, subtitle = subtitle) {
+    SettingsScaffold(fpal, vm, title, onBack, smoky = true, subtitle = subtitle, currentTab = page) {
         when (page) {
             "g-play" -> PlaybackPage(fpal, vm)
             "play-subs" -> SubtitlesPage(fpal, vm)
