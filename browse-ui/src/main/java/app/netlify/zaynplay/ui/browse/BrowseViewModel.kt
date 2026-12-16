@@ -716,7 +716,7 @@ class BrowseViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(6) // (v2.1.42 perf) match Home feed fan-out
+                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.42 perf) match Home feed fan-out
                 val jobs = (0 until sectionCount).map { i ->
                     async {
                         sem.withPermit {
@@ -775,7 +775,7 @@ class BrowseViewModel(
             }
         } else if (missing.isNotEmpty()) {
             coroutineScope {
-                val sem = Semaphore(6) // (v2.1.42 perf) match Home feed fan-out
+                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.42 perf) match Home feed fan-out
                 missing.map { i ->
                     async { sem.withPermit { retrySection(i) } }
                 }.forEach { it.await() }
@@ -1726,7 +1726,7 @@ class BrowseViewModel(
                 // Bounded fan-out: 5 providers scan at once; inside a
                 // provider its sequential delay is respected by
                 // fetchFilterSourcePage, exactly like Home Filter.
-                val sem = Semaphore(5) // (v2.1.42 perf) more providers scan at once
+                val sem = Semaphore(8) // (v2.1.43 perf) more providers scan at once
                 val jobs = providers.map { provider ->
                     async {
                         sem.withPermit {
