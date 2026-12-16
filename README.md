@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.42
 
+- **App icon fixed** — the launcher icon now sits inside the safe zone, so the whole logo (antenna, TV frame, ZAYN PLAY and orbit) is visible on the home screen with nothing cut off at the sides.
 - **Smoked Black player** — every player button, popup and panel now uses the smoked-black glass design: deep black translucent glass with a fine white border and white icons, strictly black-and-white with no colour. Popups rise smoothly into place, the centre play/seek buttons sit in matching glass circles, and the brightness/volume drag indicator is a smoked glass pill whose level and percentage glide smoothly. Seek and speed feedback use the same pill.
 - **Resize icon shows the mode** — the Resize button still never opens a popup; each tap cycles Fit, Fill and Zoom as before, and the button icon itself now changes to match the current mode.
 
