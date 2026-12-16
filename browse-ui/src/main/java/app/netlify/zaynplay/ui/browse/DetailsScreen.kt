@@ -131,7 +131,7 @@ fun DetailsScreen(
     // (v2.1.29 Bug 12) Label = the episode Play actually plays
     // (resume episode, else visible-season first) + its resume time.
     val playTarget = viewModel.playTargetEpisode(details)?.first
-    val playEpKey = if (playTarget?.episode != null) "E${playTarget.episode}" else ""
+    val playEpKey = playTarget?.progressKey() ?: ""
     val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
     // (v2.1.34 speed) "More Like This" sits below the fold, so its
@@ -190,6 +190,14 @@ fun DetailsScreen(
     val metaGenres = details.genres.filter { detailsTagGroup(it) == 1 }.take(2)
     // (v2.1.40 series preview `.meta`) "2022 · 2 Seasons · Comedy,
     // Mystery" — real season count from the episode list only.
+    // (v2.1.43 season fix) Year follows the SELECTED season: its
+    // episodes' real air year (earliest dated episode), never the
+    // series' first-season year while a later season is open. No
+    // dated episodes in that season -> the series year stands.
+    val displayYear = details.seasonSel.toIntOrNull()?.let { sel ->
+        details.episodes.filter { it.season == sel }
+            .mapNotNull { it.airYear() }.minOrNull()?.toString()
+    } ?: item.year
     val seasonCount = details.episodes.mapNotNull { it.season }.distinct().size
     val seasonsText = if (item.type == "series" && seasonCount > 0) {
         if (seasonCount == 1) "1 Season" else "$seasonCount Seasons"
@@ -281,7 +289,7 @@ fun DetailsScreen(
                     // genres, plus the real runtime / content
                     // rating / status when present. Absent parts
                     // hide — never "null" or a fake value.
-                    if (item.year.isNotBlank() || seasonsText.isNotBlank() || item.rating != null || runtimeText != null ||
+                    if (displayYear.isNotBlank() || seasonsText.isNotBlank() || item.rating != null || runtimeText != null ||
                         contentRatingText.isNotBlank() || statusText.isNotBlank() ||
                         metaGenres.isNotEmpty()
                     ) {
@@ -290,14 +298,14 @@ fun DetailsScreen(
                             modifier = Modifier.padding(top = 8.dp),
                         ) {
                             var needSep = false
-                            if (item.year.isNotBlank()) {
+                            if (displayYear.isNotBlank()) {
                                 Text(
-                                    text = item.year,
+                                    text = displayYear,
                                     color = pal.ink2, fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium, lineHeight = 20.sp,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable { viewModel.openYearSearch(item.year) }
+                                        .clickable { viewModel.openYearSearch(displayYear) }
                                         .padding(vertical = 2.dp),
                                 )
                                 needSep = true
