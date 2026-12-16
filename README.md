@@ -28,6 +28,8 @@
 
 ## What's new in v2.1.38
 
+- **Playback errors recover by themselves** — if a video stalls, its link expires or a server fails, the app now retries the same server, then moves to the next server and fetches fresh links before ever showing an error. The error screen still explains the real reason with a Retry button.
+
 - **Providers stay in their profile** — a repo added in one profile now appears only in that profile; your other profiles keep exactly their own providers.
 - **Deleting a provider stays in your profile** — deleting a repo in one profile now removes it only from that profile; your other profiles keep their providers exactly as they were. Re-adding the repo brings it back.
 
