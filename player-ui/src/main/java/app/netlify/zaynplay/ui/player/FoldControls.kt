@@ -114,6 +114,7 @@ internal fun FoldControls(
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: (() -> Unit)?,
     gestureController: PlayerGestureController?,
+    activeActionId: String? = null,
     dimmed: Boolean,
     onWake: () -> Unit,
     horizontalSafePadding: Dp,
@@ -175,7 +176,7 @@ internal fun FoldControls(
             horizontalArrangement = Arrangement.spacedBy(TileGap),
         ) {
             IconTile(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = PlayerIcons.back,
                 description = PlayerStrings.CLOSE_PLAYER,
                 onClick = onBack,
             )
@@ -188,7 +189,7 @@ internal fun FoldControls(
                 modifier = Modifier.weight(1f),
             )
             IconTile(
-                icon = Icons.Outlined.Lock,
+                icon = PlayerIcons.lock,
                 description = PlayerStrings.LOCK_CONTROLS,
                 onClick = onLockToggle,
             )
@@ -200,7 +201,7 @@ internal fun FoldControls(
         ) {
             if (gestureController != null) {
                 LevelTile(
-                    icon = { Icons.Outlined.LightMode },
+                    icon = { PlayerIcons.sun },
                     description = PlayerStrings.BRIGHTNESS,
                     read = gestureController::currentBrightness,
                     write = gestureController::setBrightness,
@@ -209,7 +210,7 @@ internal fun FoldControls(
             }
             Tile(onClick = interact(onSeekBack), modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Icon(
-                    imageVector = Icons.Outlined.Replay10,
+                    imageVector = PlayerIcons.rew10,
                     contentDescription = PlayerStrings.SEEK_BACK_10,
                     tint = Color.White,
                     modifier = Modifier.size(PlayerIconXl),
@@ -233,7 +234,7 @@ internal fun FoldControls(
             }
             Tile(onClick = interact(onSeekForward), modifier = Modifier.weight(1f).fillMaxHeight()) {
                 Icon(
-                    imageVector = Icons.Outlined.Forward10,
+                    imageVector = PlayerIcons.fwd10,
                     contentDescription = PlayerStrings.SEEK_FORWARD_10,
                     tint = Color.White,
                     modifier = Modifier.size(PlayerIconXl),
@@ -241,7 +242,7 @@ internal fun FoldControls(
             }
             if (gestureController != null) {
                 LevelTile(
-                    icon = { level -> if (level <= 0.001f) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp },
+                    icon = { level -> if (level <= 0.001f) PlayerIcons.volumeMuted else PlayerIcons.volume },
                     description = PlayerStrings.VOLUME,
                     read = { gestureController.currentVolume()?.fraction },
                     write = { gestureController.setVolume(it)?.fraction },
@@ -276,7 +277,7 @@ internal fun FoldControls(
             horizontalArrangement = Arrangement.spacedBy(TileGap),
         ) {
             actions.forEach { action ->
-                ActionTile(action = action, onClick = interact(action.onClick))
+                ActionTile(action = action, active = action.id == activeActionId, onClick = interact(action.onClick))
             }
         }
     }
@@ -352,7 +353,7 @@ private fun NowPlayingTile(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.SkipNext,
+                        imageVector = PlayerIcons.next,
                         contentDescription = PlayerStrings.NEXT_EPISODE,
                         tint = Color.White,
                         modifier = Modifier.size(PlayerIconLg),
@@ -364,19 +365,19 @@ private fun NowPlayingTile(
 }
 
 @Composable
-private fun ActionTile(action: PlayerControlAction, onClick: () -> Unit) {
-    Tile(onClick = onClick, modifier = Modifier.width(92.dp).height(76.dp)) {
+private fun ActionTile(action: PlayerControlAction, active: Boolean = false, onClick: () -> Unit) {
+    Tile(onClick = onClick, modifier = Modifier.width(92.dp).height(76.dp), background = if (active) Brush.linearGradient(listOf(Color.White, Color.White)) else ZaynPlayerTokens.glassBrush()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (action.painter != null) {
-                Icon(action.painter, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+                Icon(action.painter, null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(PlayerIconMd))
             } else if (action.icon != null) {
-                Icon(action.icon, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+                Icon(action.icon, null, tint = if (active) Color.Black else Color.White, modifier = Modifier.size(PlayerIconMd))
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = action.description,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                color = Color.White.copy(alpha = 0.8f),
+                color = if (active) Color.Black.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -412,7 +413,7 @@ internal fun FoldLockedControls(
                 modifier = Modifier.padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.LockOpen, null, tint = Color.White, modifier = Modifier.size(PlayerIconLg))
+                Icon(PlayerIcons.unlock, null, tint = Color.White, modifier = Modifier.size(PlayerIconLg))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = label,
