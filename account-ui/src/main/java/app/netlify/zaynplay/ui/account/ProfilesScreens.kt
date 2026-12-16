@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,12 +106,19 @@ fun ProfileAvatar(
         }
     }
     val bmp = bitmap
+    // (Gradient look) Conic gradient ring around every profile
+    // picture/avatar (preview .ava), card-gradient inner circle.
     Box(
         modifier = modifier.size(size).clip(CircleShape)
-            .background(pal.card, CircleShape)
-            .border(1.dp, pal.border, CircleShape),
+            .background(pal.gradientRingBrush(), CircleShape)
+            .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
+      Box(
+        modifier = Modifier.fillMaxSize().clip(CircleShape)
+            .background(pal.gradientCardBrush(), CircleShape),
+        contentAlignment = Alignment.Center,
+      ) {
         when {
             bmp != null -> Image(
                 bitmap = bmp.asImageBitmap(),
@@ -126,11 +132,12 @@ fun ProfileAvatar(
             }
             else -> Text(
                 name.trim().firstOrNull()?.uppercase() ?: "Z",
-                color = pal.text,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = pal.gradientHeadingStyle(
+                    (size.value * 0.42f).sp, FontWeight.ExtraBold,
+                ),
             )
         }
+      }
     }
 }
 
@@ -139,8 +146,8 @@ fun ProfileAvatar(
 private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
     val dark = isSystemInDarkTheme()
     val fg = if (dark) Color.White else Color.Black
-    val bg = if (dark) Color(0xFF26262B) else Color(0xFFE9E9EE)
-    Canvas(modifier = modifier.background(bg)) {
+    val bg = if (dark) Color(0xFF19191D) else Color(0xFFF7F7FA)
+    Canvas(modifier = modifier.background(pal.gradientChipBrush())) {
         val w = size.width
         val h = size.height
         val cx = w / 2f
@@ -283,7 +290,7 @@ private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
 private fun LockBadge(pal: AccountPalette) {
     Box(
         modifier = Modifier.size(26.dp).clip(CircleShape)
-            .background(pal.accent, CircleShape)
+            .background(pal.gradientSelectedBrush(), CircleShape)
             .border(1.dp, pal.border, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
@@ -314,7 +321,7 @@ private fun BadgePill(pal: AccountPalette, text: String) {
         color = pal.onAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
         maxLines = 1,
         modifier = Modifier.clip(RoundedCornerShape(99.dp))
-            .background(pal.accent, RoundedCornerShape(99.dp))
+            .background(pal.gradientSelectedBrush(), RoundedCornerShape(99.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
@@ -354,18 +361,13 @@ fun WhoIsWatchingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(24.dp))
-            Image(
-                painter = painterResource(R.drawable.ic_logo_mark),
-                contentDescription = "Zayn Play logo",
-                // Circular with ring like the Home header logo
-                // (owner 2026-12-16).
-                modifier = Modifier.size(96.dp).clip(CircleShape)
-                    .border(1.dp, pal.border, CircleShape),
-            )
+            // (Gradient look) Round logo: white gradient in Dark,
+            // black gradient in Light (preview .logo).
+            AccountGradientLogo(pal, 96.dp)
             Spacer(Modifier.height(20.dp))
             Text(
                 if (bn) "কে দেখছেন?" else "Who's watching?",
-                color = pal.text, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold,
+                style = pal.gradientHeadingStyle(32.sp, FontWeight.ExtraBold),
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(36.dp))
@@ -410,8 +412,7 @@ fun WhoIsWatchingScreen(
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 profile.name,
-                                color = pal.text, fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = pal.gradientHeadingStyle(16.sp, FontWeight.Bold),
                                 textAlign = TextAlign.Center,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth()
@@ -438,6 +439,7 @@ fun WhoIsWatchingScreen(
             // Manage Profiles pill (outlined, centred, own B&W design)
             Box(
                 modifier = Modifier.clip(RoundedCornerShape(99.dp))
+                    .background(pal.gradientChipBrush(), RoundedCornerShape(99.dp))
                     .border(1.dp, pal.border, RoundedCornerShape(99.dp))
                     .clickable {
                         vm.navigateTo(AccountDestination.ManageProfiles)
@@ -458,7 +460,7 @@ fun WhoIsWatchingScreen(
                     .statusBarsPadding()
                     .padding(start = 16.dp, top = 12.dp)
                     .size(48.dp).clip(CircleShape)
-                    .background(pal.card, CircleShape)
+                    .background(pal.gradientChipBrush(), CircleShape)
                     .border(1.dp, pal.border, CircleShape)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
@@ -513,7 +515,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             profiles.forEach { profile ->
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(pal.card, RoundedCornerShape(24.dp))
+                        .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
                         .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                         .padding(12.dp),
                 ) {
@@ -638,7 +640,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             Spacer(Modifier.height(16.dp))
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                    .background(pal.card, RoundedCornerShape(24.dp))
+                    .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
                     .border(1.dp, pal.border, RoundedCornerShape(24.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
@@ -657,12 +659,13 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
     }
     val target = deleteTarget
     if (target != null) {
-        AlertDialog(
+        AccountGradientDialog(
+            pal = pal,
             onDismissRequest = { deleteTarget = null },
             title = {
                 Text(
                     if (bn) "প্রোফাইল মুছবেন?" else "Delete profile?",
-                    color = pal.text, fontWeight = FontWeight.Bold,
+                    style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
                 )
             },
             text = {
@@ -692,7 +695,6 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                     Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
                 }
             },
-            containerColor = pal.card,
         )
     }
 }
@@ -710,7 +712,7 @@ private fun ProfileTextField(
 ) {
     Box(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(pal.card, RoundedCornerShape(14.dp))
+            .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
             .border(1.dp, pal.border, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
@@ -818,25 +820,30 @@ fun ProfileEditScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     rowAvatars.forEach { av ->
+                        // (Gradient look) Selected avatar gets the
+                        // conic gradient ring; others a hairline.
                         Box(
                             modifier = Modifier.size(52.dp).clip(CircleShape)
-                                .border(
-                                    if (avatar == av && shownPhoto.isBlank()) 3.dp else 1.dp,
+                                .background(
                                     if (avatar == av && shownPhoto.isBlank()) {
-                                        pal.accent
+                                        pal.gradientRingBrush()
                                     } else {
-                                        pal.border
+                                        pal.gradientChipBrush()
                                     },
                                     CircleShape,
                                 )
+                                .border(1.dp, pal.border, CircleShape)
                                 .clickable {
                                     avatar = av
                                     photo = ""
                                     photoTouched = true
-                                },
+                                }
+                                .padding(if (avatar == av && shownPhoto.isBlank()) 3.dp else 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AvatarDesign(pal, av.removePrefix("avatar:").toInt(), Modifier.fillMaxSize())
+                            Box(modifier = Modifier.fillMaxSize().clip(CircleShape)) {
+                                AvatarDesign(pal, av.removePrefix("avatar:").toInt(), Modifier.fillMaxSize())
+                            }
                         }
                     }
                 }
@@ -989,12 +996,13 @@ fun ProfileEditScreen(
         }
     }
     if (confirmDelete && existing != null) {
-        AlertDialog(
+        AccountGradientDialog(
+            pal = pal,
             onDismissRequest = { confirmDelete = false },
             title = {
                 Text(
                     if (bn) "প্রোফাইল মুছবেন?" else "Delete profile?",
-                    color = pal.text, fontWeight = FontWeight.Bold,
+                    style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
                 )
             },
             text = {
@@ -1020,7 +1028,6 @@ fun ProfileEditScreen(
                     Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
                 }
             },
-            containerColor = pal.card,
         )
     }
 }
@@ -1079,8 +1086,8 @@ fun ProfilePinScreen(
             ProfileAvatar(pal, profile.name, profile.avatar, profile.photo, 88.dp)
             Spacer(Modifier.height(12.dp))
             Text(
-                profile.name, color = pal.text, fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
+                profile.name,
+                style = pal.gradientHeadingStyle(20.sp, FontWeight.ExtraBold),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1101,7 +1108,8 @@ fun ProfilePinScreen(
                 Box(
                     modifier = Modifier.size(14.dp).clip(CircleShape)
                         .background(
-                            if (i < pin.length) pal.accent else pal.card,
+                            if (i < pin.length) pal.gradientSelectedBrush()
+                            else pal.gradientChipBrush(),
                             CircleShape,
                         )
                         .border(1.dp, pal.border, CircleShape),
@@ -1125,7 +1133,13 @@ fun ProfilePinScreen(
                     Box(
                         modifier = Modifier.size(72.dp).clip(CircleShape)
                             .background(
-                                if (key.isEmpty()) Color.Transparent else pal.card,
+                                if (key.isEmpty()) {
+                                    androidx.compose.ui.graphics.Brush.linearGradient(
+                                        listOf(Color.Transparent, Color.Transparent),
+                                    )
+                                } else {
+                                    pal.gradientChipBrush()
+                                },
                                 CircleShape,
                             )
                             .then(
@@ -1184,12 +1198,13 @@ private fun ForgotPinDialog(
     var code by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    AlertDialog(
+    AccountGradientDialog(
+        pal = pal,
         onDismissRequest = onDismiss,
         title = {
             Text(
                 if (bn) "PIN রিসেট করুন" else "Reset PIN",
-                color = pal.text, fontWeight = FontWeight.Bold,
+                style = pal.gradientHeadingStyle(18.sp, FontWeight.Bold),
             )
         },
         text = {
@@ -1270,6 +1285,5 @@ private fun ForgotPinDialog(
                 Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
             }
         },
-        containerColor = pal.card,
     )
 }
