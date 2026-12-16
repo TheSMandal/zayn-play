@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +78,7 @@ internal fun GestureFeedbackPill(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
             .background(backgroundBrush)
+            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
