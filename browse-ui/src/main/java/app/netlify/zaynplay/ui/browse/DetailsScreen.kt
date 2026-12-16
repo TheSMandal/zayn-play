@@ -213,6 +213,9 @@ fun DetailsScreen(
                     url = details.backgroundPoster
                         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                         ?: item.poster,
+                    // (v2.1.43) Same provider headers as the card
+                    // poster (prefetch had them, hero painter didn't).
+                    headers = item.posterHeaders,
                     contentDescription = item.title.ifBlank { "Poster" },
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
@@ -699,6 +702,7 @@ fun DetailsScreen(
                         val watch = viewModel.episodeWatchState(item, ep)
                         EpisodeRowView(
                             pal, ep, item.poster,
+                            posterHeaders = item.posterHeaders,
                             onClick = { viewModel.playEpisode(ep) },
                             downloadState = epDl,
                             bn = viewModel.isBengali(),
