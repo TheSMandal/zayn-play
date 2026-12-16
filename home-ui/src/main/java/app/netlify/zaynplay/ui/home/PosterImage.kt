@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -341,7 +342,7 @@ fun PosterImage(
         animationSpec = tween(150),
         label = "posterFade",
     )
-    Box(modifier = modifier.background(Color(0xFF1A1A1A))) {
+    Box(modifier = modifier.background(gradCardBrushForDark(isSystemInDarkTheme()))) {
         if (current != null) {
             Image(
                 bitmap = current,
