@@ -220,8 +220,14 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
     }
 }
 
+// (v2.1.38 perf) Brushes are size-independent (Offset.Infinite):
+// cache them instead of allocating a new gradient + stops array on
+// every recomposition of every card/row (owner: slow loading).
+private val gradBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
 private fun gradBrush(dark: Boolean, kind: String): Brush =
-    Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
+    gradBrushCache.getOrPut("$dark|$kind") {
+        Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
+    }
 
 fun gradBgBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "bg")
 fun gradCardBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "card")
