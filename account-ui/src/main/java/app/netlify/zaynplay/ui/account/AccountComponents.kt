@@ -493,7 +493,10 @@ fun AccountRow(
 
 @Composable
 fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    AccountRow(pal, title, subtitle) {
+    // (v2.1.39 settings wiring audit) Whole row toggles, not just
+    // the switch — tapping the label used to do nothing. The
+    // switch's own clickable consumes its tap, so no double toggle.
+    AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (checked) "ON" else "OFF",
