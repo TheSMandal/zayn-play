@@ -84,6 +84,20 @@ object ProvidersStrings {
     fun repoNotFound(bn: Boolean) = tr("রিপোটি পাওয়া যায়নি।", "Repo not found.", bn)
     fun loadingProviders(bn: Boolean) = tr("প্রোভাইডার লোড হচ্ছে…", "Loading providers…", bn)
     fun all(bn: Boolean) = tr("সব", "All", bn)
+    // (v2.1.39) Repo-detail bulk options, above the category strip.
+    fun allProvidersOn(bn: Boolean) = tr("সব প্রোভাইডার চালু", "All providers ON", bn)
+    fun allProvidersOff(bn: Boolean) = tr("সব প্রোভাইডার বন্ধ", "All providers OFF", bn)
+    fun turningAllOn(bn: Boolean) = tr("সব চালু হচ্ছে…", "Turning all on…", bn)
+    fun turningAllOff(bn: Boolean) = tr("সব বন্ধ হচ্ছে…", "Turning all off…", bn)
+    fun allProvidersOnDone(bn: Boolean) =
+        tr("এই রিপোর সব প্রোভাইডার চালু হয়েছে ✓", "All providers in this repo are ON ✓", bn)
+    fun allProvidersOffDone(bn: Boolean) =
+        tr("এই রিপোর সব প্রোভাইডার বন্ধ হয়েছে ✓", "All providers in this repo are OFF ✓", bn)
+    fun allProvidersPartial(bn: Boolean, failed: Int) = if (bn) {
+        "${bnNum(failed)}টি প্রোভাইডার বদলানো যায়নি — আবার চেষ্টা করুন"
+    } else {
+        "$failed providers could not be changed — try again"
+    }
     fun dragToArrange(bn: Boolean) = tr("টেনে সাজান", "Drag to arrange", bn)
     fun autoOff(bn: Boolean) = tr("অটো-অফ", "Auto-off", bn)
     fun addSite(bn: Boolean) = tr("সাইট যোগ করুন", "Add site", bn)
