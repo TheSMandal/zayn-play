@@ -12,11 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,65 +23,62 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
- * (Phase 5B native Player) Panel scaffold + shared rows, ported from
- * Nuvio's PlayerSidePanel.kt. The search field is the shared panel search
- * (Nuvio: SearchFieldWithHint — replaced by a plain Material3 TextField
- * with the same hint behaviour; the panel close "X" is always present).
- *
- * (v2.1.29, owner order 2026-12-16) Centered glass card for every
- * player option panel (audio / quality / subtitles / sources /
- * episodes / chapters / stream info): anchored CENTER in landscape
- * and portrait, Smoky Noir glass surface, 20dp corners, hairline
- * border, soft shadow. Presentation animation lives in
- * PlayerOverlayScaffold (fade + scale from center).
+ * (v2.1.43 owner pick, preview Design 3 "Smoked Black") Every player
+ * option popup is the preview popup, same to same: anchored bottom-
+ * right above the options bar (right 16 / bottom 118; small widths
+ * right 10 / bottom 46, width 212), width 272, radius 22, padding 10,
+ * black 48% smoked glass, white 24% hairline border, uppercase 13sp
+ * header at 75% opacity, option rows radius 13 / padding 10, selected
+ * row grey 38% wash with the preview check on the right. No centre
+ * card, no close X (tap outside or the same button again closes, as
+ * in the preview). The two-column Quality+Server popup keeps its
+ * real server column, so it is wider; everything else is 272.
  */
 @Composable
 internal fun PlayerSidePanel(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    // (2026-12-16) Two-column Quality+Server panel needs more width.
     wide: Boolean = false,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth().fillMaxHeight()) {
-        val cardShape = RoundedCornerShape(20.dp)
+        val small = maxWidth < 560.dp
+        val popupWidth = when {
+            wide -> minOf(560.dp, maxWidth * 0.92f)
+            small -> minOf(212.dp, maxWidth * 0.72f)
+            else -> minOf(272.dp, maxWidth * 0.78f)
+        }
+        val bottom = if (small) 46.dp else 118.dp
+        val cardShape = RoundedCornerShape(22.dp)
         Column(
             modifier = Modifier
-                .align(Alignment.Center)
-                .widthIn(max = if (wide) 680.dp else 440.dp)
-                .fillMaxWidth(
-                    if (maxWidth > 500.dp) {
-                        if (wide) 0.74f else 0.52f
-                    } else {
-                        0.92f
-                    },
-                )
-                .heightIn(max = maxHeight * 0.88f)
-                .fillMaxHeight(0.88f)
-                .shadow(24.dp, cardShape)
+                .align(Alignment.BottomEnd)
+                .padding(end = if (small) 10.dp else 16.dp, bottom = bottom)
+                .width(popupWidth)
+                .heightIn(max = (maxHeight - bottom - 16.dp).coerceAtLeast(120.dp))
+                .shadow(30.dp, cardShape)
                 .clip(cardShape)
-                .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
-                .border(1.dp, ZaynPlayerTokens.borderDefault, cardShape)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .background(Color.Black.copy(alpha = 0.48f), cardShape)
+                .border(1.dp, Color.White.copy(alpha = 0.24f), cardShape)
+                .padding(10.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 header()
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, PlayerStrings.CLOSE, tint = Color.White)
-                }
             }
-            content()
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                content()
+            }
         }
     }
 }
@@ -90,9 +86,13 @@ internal fun PlayerSidePanel(
 @Composable
 internal fun PanelHeaderText(text: String) {
     Text(
-        text = text,
-        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-        color = Color.White,
+        text = text.uppercase(),
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+        ),
+        color = Color.White.copy(alpha = 0.75f),
     )
 }
 
@@ -106,25 +106,22 @@ internal fun PlayerPanelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(
-                if (selected) {
-                    ZaynPlayerTokens.selectedBrush()
-                } else {
-                    Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                },
+                if (selected) Color(0xFF808080).copy(alpha = 0.38f) else Color.Transparent,
             )
             .clickableIncludingFlingStop(onClick)
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
                 ),
-                color = if (selected) ZaynPlayerTokens.accent else Color.White,
+                color = Color.White,
             )
             subtitle?.let {
                 Text(
@@ -135,11 +132,12 @@ internal fun PlayerPanelRow(
             }
         }
         if (selected) {
+            Spacer(Modifier.width(10.dp))
             Icon(
-                imageVector = Icons.Outlined.Done,
+                imageVector = PlayerIcons.check,
                 contentDescription = null,
-                tint = ZaynPlayerTokens.accent,
-                modifier = Modifier.size(20.dp),
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -147,8 +145,6 @@ internal fun PlayerPanelRow(
 
 @Composable
 internal fun PlayerPanelDivider() {
-    HorizontalDivider(
-        color = Color.White.copy(alpha = 0.08f),
-        modifier = Modifier.padding(vertical = 4.dp),
-    )
+    // Preview option rows have no divider lines.
+    HorizontalDivider(color = Color.Transparent, modifier = Modifier.padding(vertical = 0.dp))
 }
