@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.47-E8261C.svg" alt="Version 2.1.47" />
+  <img src="https://img.shields.io/badge/version-2.1.48-E8261C.svg" alt="Version 2.1.48" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.48
+
+- **Sign-up OTP fixed** — creating a new account never sent the verification code: the app sent the mobile number under a field name the server does not accept, so every sign-up code request was rejected before any email was sent (login was unaffected). The app now sends the correct field, and the server also accepts the old field name, so sign-up works even on older installed builds once the server update is live.
+- **Date of birth slashes appear automatically** — typing your date of birth on the sign-up form now inserts the slashes for you as you type (DD/MM/YYYY), instead of expecting you to type them on a number keyboard that has no slash key.
 
 ## What's new in v2.1.47
 
