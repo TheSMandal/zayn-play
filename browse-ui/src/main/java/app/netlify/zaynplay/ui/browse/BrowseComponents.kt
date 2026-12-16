@@ -169,7 +169,7 @@ fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(24.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(gradTileBrush(pal)),
+                .background(gradTileBrushForDark(muted.red > 0.5f)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -920,7 +920,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                         // the GREEN #22C55E fill was a non-Smoky accent.
                         // Track stays White .28 — it sits over poster
                         // art and needs the contrast.
-                        .background(gradSelectedBrush(pal, forceDark = true)),
+                        .background(gradSelectedBrushForDark(true)),
                 )
             }
         }
