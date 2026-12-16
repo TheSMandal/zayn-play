@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -237,8 +238,12 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
                 painter = painterResource(R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
                 // Enlarged 96dp -> 112dp with header/splash logo
-                // (owner 2026-12-16: logo looked too small).
-                modifier = Modifier.size(112.dp).clip(RoundedCornerShape(26.dp)),
+                // (owner 2026-12-16: logo looked too small);
+                // circular with ring like the Home header logo
+                // (owner 2026-12-16). Hero is always dark, so
+                // the ring is white at low alpha in both modes.
+                modifier = Modifier.size(112.dp).clip(CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
             )
             // (v2.1.33) No separate "Zayn Play" text: the wordmark
             // tile above already carries the name.
