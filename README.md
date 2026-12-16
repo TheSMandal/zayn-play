@@ -28,6 +28,8 @@
 
 ## What's new in v2.1.39
 
+- **Settings redesigned** — every Settings menu now uses the new tab style: a tab strip over all menus, summary cards, and each option in its own clean card with value pills and ON/OFF switches, in both Dark and Light. All existing options remain.
+
 - **New Repositories section** — repositories list with totals, provider/ON counts, "+" and Add Repository, per-repository Edit and Delete; inside a repository: All providers ON/OFF, provider search, category list with counts including NSFW, and clean provider rows with ON/OFF switches.
 
 - **NSFW category in repositories** — the category list inside every repository now includes NSFW, and providers of that type are counted and filtered under it correctly.
