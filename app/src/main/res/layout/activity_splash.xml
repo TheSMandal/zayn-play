@@ -15,9 +15,11 @@
         android:gravity="center"
         android:orientation="vertical">
 
+        <!-- Enlarged 168dp -> 210dp (owner 2026-12-16: splash
+             logo looked too small). -->
         <ImageView
-            android:layout_width="168dp"
-            android:layout_height="168dp"
+            android:layout_width="210dp"
+            android:layout_height="210dp"
             android:background="@drawable/splash_tile_bg"
             android:clipToOutline="true"
             android:contentDescription="@string/app_name"
