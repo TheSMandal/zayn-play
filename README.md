@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.45-E8261C.svg" alt="Version 2.1.45" />
+  <img src="https://img.shields.io/badge/version-2.1.46-E8261C.svg" alt="Version 2.1.46" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.46
+
+- **Duplicate providers show once, play starts faster** — turning ON both variants of one provider family (for example MovieBox and MovieBoxIN) no longer shows two Home tabs or searches the same catalogue twice; one tab shows, like CloudStream, and turning it OFF in the repo list brings the other variant back. Play also starts sooner after the tap: the app no longer waits a fixed 3.5 seconds after the first playable link arrives, server speed checks no longer wait for the slowest server, and the top servers are checked in parallel instead of one slow server at a time. The manual server list and downloads still collect the full server list.
 
 ## What's new in v2.1.45
 
