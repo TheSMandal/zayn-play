@@ -16,7 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -34,6 +34,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -125,7 +127,29 @@ object PosterLoader {
     private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
-                .cache(Cache(File(context.cacheDir, "compose-posters"), 50L * 1024L * 1024L))
+                .cache(Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L))
+                // (v2.1.38 perf) OkHttp defaults allow only 5 requests
+                // per host — a rail of posters from one CDN queued
+                // 5-at-a-time (owner: photos load slowly). Posters are
+                // small; allow real parallelism + a warm pool.
+                .dispatcher(Dispatcher().apply {
+                    maxRequests = 48
+                    maxRequestsPerHost = 16
+                })
+                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                // (v2.1.38 perf) Many poster CDNs send no-cache/no-store,
+                // forcing a network revalidate for every poster on
+                // every visit. Poster URLs are effectively immutable:
+                // cache successful image responses for 7 days.
+                .addNetworkInterceptor { chain ->
+                    val resp = chain.proceed(chain.request())
+                    if (resp.isSuccessful) {
+                        resp.newBuilder()
+                            .header("Cache-Control", "public, max-age=604800, immutable")
+                            .removeHeader("Pragma")
+                            .build()
+                    } else resp
+                }
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .build()
@@ -142,6 +166,17 @@ object PosterLoader {
     fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
         val u = normalizeUrl(url) ?: return null
         return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
+    }
+
+    /** (v2.1.38 perf) Warm memory+disk cache for upcoming posters
+     * (hero + first rails) before their cards compose, so scrolling
+     * paints instantly. Deduped by load(); bounded by caller. */
+    fun prefetch(context: Context, urls: List<String>, maxPx: Int = CARD_MAX_PX) {
+        val appContext = context.applicationContext
+        for (u in urls) {
+            if (peek(u, maxPx) != null) continue
+            fetchScope.async { load(appContext, u, maxPx) }
+        }
     }
 
     /** (v2.1.34) Protocol-relative poster URLs become https;
@@ -342,12 +377,17 @@ fun PosterImage(
         animationSpec = tween(150),
         label = "posterFade",
     )
-    Box(modifier = modifier.background(gradCardBrushForDark(isSystemInDarkTheme()))) {
+    val dark = isSystemInDarkTheme()
+    val placeholder = remember(dark) { gradCardBrushForDark(dark) }
+    Box(modifier = modifier.background(placeholder)) {
         if (current != null) {
             Image(
                 bitmap = current,
                 contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize().alpha(imageAlpha),
+                // (v2.1.38 perf) Fade in the draw phase: reading the
+                // animated alpha in graphicsLayer avoids recomposing
+                // every poster card on every animation frame.
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha },
                 contentScale = contentScale,
             )
         }
