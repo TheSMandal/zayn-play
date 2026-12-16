@@ -71,7 +71,7 @@ const OTP_MAX_REQUESTS_PER_HOUR = 5;
 const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
-const MAX_SNAPSHOT_BYTES = 1024 * 1024; // 1 MB guard for the sync snapshot
+const MAX_SNAPSHOT_BYTES = 1900 * 1024; // ~1.86 MB guard for the sync snapshot (profiles make it bigger; D1 row limit is ~2 MB, so stay under)
 
 
 const PHOTO_EXT_BY_MIME = {
@@ -939,7 +939,7 @@ async function handleSyncPost(request, env) {
     return errorResponse(400, "empty_snapshot", "The sync snapshot body must not be empty.");
   }
   if (new TextEncoder().encode(snapshot).length > MAX_SNAPSHOT_BYTES) {
-    return errorResponse(413, "snapshot_too_large", "The sync snapshot exceeds 1 MB.");
+    return errorResponse(413, "snapshot_too_large", "The sync snapshot exceeds 1900 KB.");
   }
   const now = nowSeconds();
   await env.DB.prepare(
