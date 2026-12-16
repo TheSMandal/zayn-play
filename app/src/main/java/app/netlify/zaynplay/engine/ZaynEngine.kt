@@ -13,6 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.network.clearSharedHttpCache
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.AnimeSearchResponse
@@ -54,6 +55,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import app.netlify.zaynplay.ui.home.HomeEngine
+import app.netlify.zaynplay.ui.home.PosterLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -128,9 +130,25 @@ class ZaynEngine(
     // the player stage is a native TextureView (no JS stage rect), and
     // there is no WebView cache to clear. `playerStage` answers ok as a
     // no-op; `webViewCacheBytes()` returns 0.
-    // (v1.0.18 P16-07) Bounded poster prefetch cache (OkHttp disk cache,
-    // 100 MB cap — see ZaynPosterCache).
-    private val posterCache = ZaynPosterCache(activity)
+    // (cache audit) The old ZaynPosterCache (cacheDir/posters, its own
+    // 100 MB OkHttp cache) is GONE: its posterPrefetch bridge had no
+    // caller in the native UI and its cache never served the poster
+    // loader (PosterLoader owns cacheDir/compose-posters, also
+    // 100 MB) — two 100 MB poster caches, one of them dead weight.
+    // posterPrefetch now warms PosterLoader itself, and the legacy
+    // posters/ folder is deleted once per process (off-main: it can
+    // hold up to the old 100 MB cap).
+    init {
+        if (legacyPosterCacheSwept.compareAndSet(false, true)) {
+            bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val legacy = File(activity.cacheDir, "posters")
+                    if (legacy.exists()) legacy.deleteRecursively()
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
     private val library = ZaynLibrary(store)
     private val subtitles = ZaynSubtitles()
     private val accounts = ZaynAccounts(store)
@@ -1366,15 +1384,23 @@ class ZaynEngine(
                 // (v1.0.18 P17-23) Custom sites now persist in Room.
                 "customSitesGet" -> ok(JSONObject().put("sites", store.customSitesMap()))
                 "customSitesSet" -> customSitesSet(params)
-                // (v1.0.18 P16-07) Poster prefetch into the bounded cache.
+                // (cache audit) Poster prefetch warms the REAL poster
+                // cache (PosterLoader memory+disk, 100 MB cap) — the
+                // old arm filled a separate 100 MB cache nothing read.
+                // Bounded to 30 URLs per call, as before.
                 "posterPrefetch" -> withTimeout(60_000) { ok(
                     JSONObject().put(
                         "prefetched",
-                        posterCache.prefetch(
-                            params.optJSONArray("urls")?.let { arr ->
-                                (0 until arr.length()).map { arr.str(it, "") }.filter { it.isNotBlank() }
-                            } ?: emptyList(),
-                        ),
+                        coroutineScope {
+                            (params.optJSONArray("urls")?.let { arr ->
+                                (0 until arr.length()).map { arr.str(it, "") }
+                                    .filter { it.isNotBlank() }.distinct().take(30)
+                            } ?: emptyList()).map { url ->
+                                async {
+                                    if (PosterLoader.load(activity, url) != null) 1 else 0
+                                }
+                            }.awaitAll().sum()
+                        },
                     ),
                 ) }
                 // (v1.0.18 P17-21) Real settings reset (confirm lives in JS).
@@ -1481,14 +1507,22 @@ class ZaynEngine(
 
     private fun repos(): JSONObject {
         val arr = JSONArray()
+        // (v2.1.38 perf) One Room scan for every repo's ON count
+        // (was one full providers-table query per repo), and the
+        // live-provider source list is read once, not per repo.
+        val onCounts = store.providerOnCountsByRepo()
+        val liveSources = APIHolder.allProviders.mapNotNull { it.sourcePlugin }
+        // (v2.1.38 profile provider delete) Repos deleted in the
+        // active profile stay installed for the other profiles but
+        // are not listed here.
+        val hiddenRepos = store.getSettingStringList("hiddenRepos", emptyList()).toSet()
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
+            if (id in hiddenRepos) continue
             // (v0.2.1-h) providerCount is LIVE providers (registered
             // MainAPIs from this repo), not downloaded .cs3 files.
             val folder = PluginManager.getPluginSanitizedFileName(repo.url)
-            val liveProviders = APIHolder.allProviders.count {
-                it.sourcePlugin?.contains("/$folder/") == true
-            }
+            val liveProviders = liveSources.count { it.contains("/$folder/") }
             arr.put(
                 JSONObject()
                     .put("id", id)
@@ -1499,7 +1533,7 @@ class ZaynEngine(
                     .put("description", repo.description ?: JSONObject.NULL)
                     .put("installed", true)
                     .put("providerCount", liveProviders)
-                    .put("providersOn", store.providerOnCount(id))
+                    .put("providersOn", onCounts[id] ?: 0)
             )
         }
         return JSONObject().put("repos", arr)
@@ -1541,6 +1575,9 @@ class ZaynEngine(
             // instead of duplicating. Log both spellings + the hash so
             // a future "chinte pare na" report can be checked, not guessed.
             EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedUrl=$url storedUrl=${existing.url} id=${repoId(existing.url)}")
+            // (v2.1.38 profile provider delete) Re-adding a repo this
+            // profile deleted brings it back in this profile.
+            unhideRepo(repoId(existing.url))
             return ok(repoJsonFast(existing))
         }
         val parsed = try {
@@ -1580,11 +1617,42 @@ class ZaynEngine(
         .put("description", repo.description ?: JSONObject.NULL)
         .put("installed", true)
 
+    /** (v2.1.38 profile provider delete) Remove [canonicalId] from
+     * the active profile's hidden list (re-add brings it back). */
+    private fun unhideRepo(canonicalId: String) {
+        val hidden = store.getSettingStringList("hiddenRepos", emptyList())
+        if (canonicalId in hidden) {
+            store.setSetting("hiddenRepos", JSONArray(hidden - canonicalId))
+        }
+    }
+
     private suspend fun repoRemove(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         // State keys use the canonical hash id, not whichever id form the
         // caller passed (catalogue id / hex suffix would miss otherwise).
         val canonicalId = repoId(repo.url)
+        // (v2.1.38 profile provider delete) Another profile still
+        // has this repo: delete = hide + providers OFF in THIS
+        // profile only. The repo/plugins stay installed, the other
+        // profile is untouched, and re-adding the repo here brings
+        // it back. A real uninstall happens only when no other
+        // profile has it (single profile, or all others hid it).
+        if (profiles.repoDeleteIsPerProfile(canonicalId)) {
+            val hidden = store.getSettingStringList("hiddenRepos", emptyList())
+            if (canonicalId !in hidden) {
+                store.setSetting("hiddenRepos", JSONArray(hidden + canonicalId))
+            }
+            val changed = store.turnOffRepoProviders(canonicalId)
+            val order = store.getSettingStringList("providerOrder", emptyList())
+            val keptOrder = order.filter { !it.startsWith("$canonicalId|") }
+            if (keptOrder != order) store.setSetting("providerOrder", JSONArray(keptOrder))
+            if (store.getSettingString("savedProvider", "").startsWith("$canonicalId|")) {
+                store.setSetting("savedProvider", "")
+            }
+            if (changed.isNotEmpty()) restoreProviderPlugins(changed)
+            EngineLogger.log("bridge", "repoRemove hidden in active profile ${repo.name}")
+            return ok(JSONObject().put("repoId", canonicalId).put("perProfile", true))
+        }
         // (repo-fix-2 §5) clearRepoState runs ONLY when the repo was
         // actually removed. The old finally ran it unconditionally, so
         // a timeout in the pre-delete sweep wiped every ON row while
@@ -1885,8 +1953,12 @@ class ZaynEngine(
         val out = JSONArray()
         // (v2.1.29 E-53) One batched row query for the whole list.
         val rowsByKey = store.providerRowsByKey()
-        // Live ON pairs, keyed "repoId|name" (Room, disk).
-        val onPairs = store.providerOnPairs()
+        // Live ON pairs, keyed "repoId|name" — derived from the
+        // same batched read (v2.1.38 perf: providerOnPairs() was a
+        // second full providers-table scan in the same call).
+        val onPairs = rowsByKey.values
+            .filter { it.on && it.key.contains("|") }
+            .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
         val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
         val seen = mutableSetOf<String>()
         for (repo in RepositoryManager.getRepositories()) {
@@ -1906,7 +1978,10 @@ class ZaynEngine(
                 }
                 // NSFW-only providers stay hidden while NSFW is off (HomeViewModel rule).
                 if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
-                out.put(localProviderRow(repo, row, name))
+                // The exact Room row is already in rowsByKey (key
+                // is in onKeys, which came from those rows) — pass
+                // it instead of re-querying per provider.
+                out.put(localProviderRow(repo, row, name, rowsByKey[key]))
             }
             // Degraded rows for ON pairs the snapshot never saw.
             for ((pairRepoId, pairName) in onPairs) {
@@ -2005,11 +2080,29 @@ class ZaynEngine(
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         val rid = repoId(repo.url)
         val rows = snapshotRowsFor(repo)
+        // (v2.1.38 perf) One batched Room read for the whole repo:
+        // providerRowSnapshot per snapshot row was one query per
+        // provider (hundreds on a big repo), plus a full-table
+        // scan on every exact-key miss. Lookup semantics are
+        // identical to EngineStore.providerRow: exact key first,
+        // else a UNIQUE normalised-name match in this repo.
+        val rowsByKey = store.providerRowsByKey()
+        val byNormalised = HashMap<String, MutableList<ProviderRow>>()
+        for ((key, liveRow) in rowsByKey) {
+            if (!key.startsWith("$rid|")) continue
+            val norm = normaliseName(key.substringAfter("|", key))
+            byNormalised.getOrPut(norm) { mutableListOf() }.add(liveRow)
+        }
+        fun liveRowFor(name: String): ProviderRow? {
+            rowsByKey["$rid|$name"]?.let { return it }
+            val matches = byNormalised[normaliseName(name)] ?: return null
+            return if (matches.size == 1) matches[0] else null
+        }
         val out = JSONArray()
         for (row in rows) {
             val name = row.str("name", "")
             if (name.isBlank()) continue
-            val live = store.providerRowSnapshot(rid, name)
+            val live = liveRowFor(name)
             val loadInfo = loadInfoFor(rid, name)
             out.put(JSONObject(row.toString())
                 .put("on", live?.on ?: false)
@@ -2059,10 +2152,11 @@ class ZaynEngine(
         return if (matches.size == 1) matches[0] else null
     }
 
-    /** One local-arm row: snapshot metadata + live Room state. */
-    private fun localProviderRow(repo: RepositoryData, snapshotRow: JSONObject, name: String): JSONObject {
+    /** One local-arm row: snapshot metadata + live Room state
+     *  ([liveRow] from the caller's batched read, v2.1.38 perf). */
+    private fun localProviderRow(repo: RepositoryData, snapshotRow: JSONObject, name: String, liveRow: ProviderRow?): JSONObject {
         val rid = repoId(repo.url)
-        val row = store.providerRowSnapshot(rid, name)
+        val row = liveRow
         return JSONObject()
             .put("key", "$rid|$name")
             .put("repoId", rid)
@@ -5498,6 +5592,19 @@ class ZaynEngine(
                     }
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            // The probe's own 3 s bound: fail open, as designed. An
+            // OUTER timeout/cancel leaves the context inactive —
+            // that one must propagate, not fail open.
+            if (!currentCoroutineContext().isActive) throw e
+            EngineLogger.log("player", "probe timed out (fail-open) ${link.source}")
+            true
+        } catch (e: CancellationException) {
+            // (stability audit) Parent cancellation (user left / a
+            // newer play superseded this one) is not a probe failure:
+            // the old catch-Exception swallowed it and returned
+            // "playable", letting a cancelled retry keep going.
+            throw e
         } catch (e: Exception) {
             EngineLogger.log("player", "probe failed (fail-open) ${link.source}: ${redactUrlForLog(e.message)}")
             true
@@ -5545,8 +5652,15 @@ class ZaynEngine(
         val result = try {
             validateManifestFetch(link, headers)
         } catch (e: TimeoutCancellationException) {
+            // Own fetch bound -> unavailable (fail open). An outer
+            // timeout/cancel leaves the context inactive: propagate.
+            if (!currentCoroutineContext().isActive) throw e
             EngineLogger.log("player", "manifest validation timeout source=${link.source} url=${redactUrlForLog(url)}")
             null
+        } catch (e: CancellationException) {
+            // (stability audit) Never launder a cancellation into
+            // "validation unavailable" (which fails open into play).
+            throw e
         } catch (e: Exception) {
             EngineLogger.log("player", "manifest validation unavailable source=${link.source}: ${redactUrlForLog(e.message)}")
             null
@@ -6716,9 +6830,25 @@ class ZaynEngine(
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
         }
-        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
-        if (ranked.isEmpty()) return err("no_links", "No downloadable links found")
-        val wantQ = store.getSettingString("dlQuality", "Auto")
+        val rankedAll = rankLinks(resolved.links, params.str("providerName", ""))
+        if (rankedAll.isEmpty()) return err("no_links", "No downloadable links found")
+        // (v2.1.38) Explicit server choice (movie download sheet):
+        // honour it exactly — if that server has no downloadable
+        // link now, say so instead of silently using another.
+        val wantServer = params.str("server", "")
+        val ranked = if (wantServer.isNotBlank()) {
+            val fromServer = rankedAll.filter { it.link.source == wantServer }
+            if (fromServer.isEmpty()) {
+                return err("no_links", "No downloadable links on $wantServer")
+            }
+            fromServer
+        } else {
+            rankedAll
+        }
+        // (v2.1.38) Explicit quality choice beats the dlQuality setting.
+        val wantQ = params.str("quality", "").ifBlank {
+            store.getSettingString("dlQuality", "Auto")
+        }
         // (v2.1.29) Nearest-quality ladder: exact, else best
         // at-or-below, else lowest above. Unknown quality last.
         val picked = if (wantQ != "Auto") {
@@ -6771,6 +6901,14 @@ class ZaynEngine(
             params.str("poster", ""),
             params.str("providerName", ""),
             params.str("episodeUrl", "").ifBlank { null },
+            groupTitle = params.str("groupTitle", ""),
+            season = if (params.has("season") && !params.isNull("season")) {
+                params.optInt("season")
+            } else null,
+            episode = if (params.has("episode") && !params.isNull("episode")) {
+                params.optInt("episode")
+            } else null,
+            episodeName = params.str("episodeName", ""),
         )
         if (started == null) {
             return err("download_failed", "Wi-Fi only downloads are on — connect to Wi-Fi to download")
@@ -7308,25 +7446,50 @@ class ZaynEngine(
      * Stale .tmp and .partial files under cacheDir are deleted with the
      * rest of the disposable cache in this same manual clear.
      */
-    /** (Phase 6) WebView cache size: always 0 — there is no WebView and
-     * no WebView cache. Kept so cacheSize callers keep compiling. */
-    private fun webViewCacheBytes(): Long = 0L
+    /** (cache audit) The extractor WebViews (WebViewResolver) DO leave
+     * a Chromium cache under app_webview — the old "no WebView, always
+     * 0" claim was wrong for that path, and Clear cache never touched
+     * it. Only the disposable cache subdirs count/are cleared here;
+     * Local Storage / IndexedDB / cookies (captcha + session state)
+     * are storage, not cache, and stay. */
+    private fun webViewCacheDirs(): List<File> {
+        val root = File(activity.applicationInfo.dataDir, "app_webview")
+        return listOf(
+            File(root, "Cache"), File(root, "Code Cache"), File(root, "GPUCache"),
+            File(root, "Default/Cache"), File(root, "Default/Code Cache"),
+            File(root, "Default/GPUCache"),
+            File(root, "Default/Service Worker/CacheStorage"),
+        )
+    }
+
+    private fun webViewCacheBytes(): Long =
+        webViewCacheDirs().sumOf { dirSize(it) }
+
+    private fun clearWebViewCacheDirs() {
+        webViewCacheDirs().forEach {
+            try {
+                if (it.exists()) it.deleteRecursively()
+            } catch (e: Exception) {
+            }
+        }
+    }
 
     /** Delete disposable cache contents, preserving a downloaded update
      * APK/ZIP awaiting install (item 6: never delete active updater
-     * files) and the posters/ dir (posterCache.clear() above already
-     * closed + recreated that cache — deleting its directory again here
-     * would repeat the old close-ordering bug for the fresh instance).
-     * Everything else under cacheDir is disposable cache. */
+     * files) and the live OkHttp cache dirs (compose-posters +
+     * http_cache are evicted via their Cache instances in cacheClear;
+     * deleting their folders under the live clients corrupts their
+     * journals — the old code deleted compose-posters exactly that
+     * way). The legacy posters/ dir is NOT preserved: nothing reads
+     * it any more. Everything else under cacheDir is disposable. */
     private fun deleteCacheContents(f: File) {
         f.listFiles()?.forEach {
             try {
                 if (it.isFile && (it.name == "ZaynPlay.apk" || it.name == "ZaynPlay.zip")) return@forEach
-                if (it.isDirectory && it.name == "posters") return@forEach
-                // (v2.1.29 E-17) Preserve crash reports, the shared
-                // HTTP cache (deleting under the live client breaks
-                // it), and in-use subtitle files.
-                if (it.isDirectory && (it.name == "crashes" || it.name == "http_cache")) return@forEach
+                // (v2.1.29 E-17 + cache audit) Preserve crash reports,
+                // the live HTTP/poster caches (evicted above), and
+                // in-use subtitle files.
+                if (it.isDirectory && (it.name == "crashes" || it.name == "http_cache" || it.name == "compose-posters")) return@forEach
                 if (it.isFile && (it.name == "zp-sub.vtt" || it.name == "zp-sub.srt")) return@forEach
                 if (it.isDirectory) it.deleteRecursively() else it.delete()
             } catch (e: Exception) {
@@ -7337,8 +7500,9 @@ class ZaynEngine(
     private suspend fun cacheClear(): JSONObject {
         val cacheDir = activity.cacheDir
         val extCache = activity.externalCacheDir
-        val posterBytesBefore = posterCache.sizeBytes()
-        val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
+        val posterBytesBefore = dirSize(File(cacheDir, "compose-posters"))
+        val webViewBytesBefore = webViewCacheBytes()
+        val before = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0) + webViewBytesBefore
         // Release the player first (its SimpleCache lives in cacheDir).
         // (audit P2 #46b / W7-10) The clearCache callback wait is
         // bounded at 10 s: a callback that never fires used to leave
@@ -7354,23 +7518,30 @@ class ZaynEngine(
         if (cacheCleared == null) {
             EngineLogger.log("cache", "cacheClear player.clearCache callback timed out after 10 s — continuing without it")
         }
-        posterCache.clear()
+        // (cache audit) Evict the two live OkHttp caches through
+        // their Cache instances (journal-safe) and drop the extractor
+        // WebView cache dirs. Before this, Clear cache preserved
+        // http_cache untouched, deleted compose-posters under its
+        // live Cache, and never touched app_webview at all.
+        PosterLoader.clearDiskCache()
+        clearSharedHttpCache()
+        clearWebViewCacheDirs()
+        // (cache audit) A stale (already-installed) update APK is
+        // disposable too; a newer one awaiting Install is kept.
+        updater.cleanupStaleUpdateFiles()
         try {
             ZaynBackup.pruneOldBackups(activity, store.getSettingString("backupFolder", "/Zayn Play/Backup"))
         } catch (e: Exception) {
         }
         deleteCacheContents(cacheDir)
         if (extCache != null) deleteCacheContents(extCache)
-        val after = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0)
-        // (Phase 6) No WebView cache exists any more; freedMB is the
-        // re-measured cacheDir delta alone. The webView* fields stay
-        // (0/false) so existing callers' shape checks still hold.
+        val after = dirSize(cacheDir) + (extCache?.let { dirSize(it) } ?: 0) + webViewCacheBytes()
         val freedMB = ((before - after).coerceAtLeast(0)) / 1048576.0
         EngineLogger.log("cache", "cleared ${"%.1f".format(freedMB)} MB")
         return JSONObject()
             .put("freedMB", freedMB)
-            .put("webViewCleared", false)
-            .put("webViewMB", 0.0)
+            .put("webViewCleared", true)
+            .put("webViewMB", webViewBytesBefore / 1048576.0)
             .put("posterBytes", posterBytesBefore)
     }
 
@@ -7404,7 +7575,12 @@ class ZaynEngine(
             cacheDirBytes += bytes
             when (child.name) {
                 "exoplayer" -> exoBytes = bytes
-                "posters" -> posterBytes = bytes
+                // (cache audit) The real poster cache is
+                // compose-posters; it used to fall into otherCache
+                // (never shown) while the Posters row measured only
+                // the dead legacy posters/ dir. Legacy bytes count
+                // here too until the sweep removes them.
+                "compose-posters", "posters" -> posterBytes += bytes
                 "http_cache" -> httpCacheBytes = bytes
                 "zp-sub.vtt", "zp-sub.srt" -> subtitleBytes += bytes
                 "ZaynPlay.apk", "ZaynPlay.zip" -> updaterBytes += bytes
@@ -7459,18 +7635,19 @@ class ZaynEngine(
             .put("plugins", pluginsBytes)
             .put("downloads", downloadsBytes)
             .put("backups", backupsBytes)
-        val posterStats = posterCache.stats()
         return JSONObject()
             .put("cacheMB", cacheBytes / 1048576.0)
             .put("webViewMB", dirSize(webViewDir) / 1048576.0)
             .put("posterMB", posterBytes / 1048576.0)
             .put("posterBytes", posterBytes)
             .put("areas", areas)
+            // (cache audit) Shape kept; the counters belonged to the
+            // removed dead poster cache and are honestly zero now.
             .put("posterStats", JSONObject()
-                .put("hits", posterStats.hits)
-                .put("misses", posterStats.misses)
-                .put("evicted", posterStats.evictedBytes)
-                .put("bytesDownloaded", posterStats.bytesDownloaded))
+                .put("hits", 0L)
+                .put("misses", 0L)
+                .put("evicted", 0L)
+                .put("bytesDownloaded", 0L))
             .put("exoStats", JSONObject().put("cacheBytes", exoBytes))
     }
 
@@ -8225,6 +8402,9 @@ class ZaynEngine(
     }
 
     companion object {
+        /** (cache audit) Legacy cacheDir/posters sweep: once/process. */
+        private val legacyPosterCacheSwept = AtomicBoolean(false)
+
         fun repoId(url: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
             val hex = digest.joinToString("") { "%02x".format(it) }
