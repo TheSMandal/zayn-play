@@ -157,13 +157,6 @@ fun AccountPalette.gradientTrackBrush(): Brush = Brush.linearGradient(
     start = Offset.Zero, end = Offset.Infinite,
 )
 
-/** Round-logo fill: white gradient in Dark, black gradient in Light. */
-fun AccountPalette.gradientLogoBrush(): Brush = Brush.radialGradient(
-    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3D3D45),
-    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF151518),
-    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
-)
-
 /** Conic profile-picture ring (preview .ava). */
 fun AccountPalette.gradientRingBrush(): Brush = Brush.sweepGradient(
     if (dark) {
@@ -278,31 +271,20 @@ fun AccountGradientDialog(
     }
 }
 
-/** Round gradient logo (preview .logo): white gradient + black
- * wordmark in Dark, black gradient + white wordmark in Light. */
+/** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
+ * Dark, with text): the exact HD tile asset (ic_logo_mark),
+ * same artwork as the launcher icon, Home, splash and email. */
 @Composable
 fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
-    Box(
+    androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(
+            app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
+        ),
+        contentDescription = "Zayn Play logo",
         modifier = modifier.size(size)
-            .clip(androidx.compose.foundation.shape.CircleShape)
-            .background(pal.gradientLogoBrush(), androidx.compose.foundation.shape.CircleShape)
-            .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                "Z\u25B6YN", color = pal.onAccent,
-                fontSize = (size.value * 0.30f).sp, fontWeight = FontWeight.Black,
-                letterSpacing = 0.5.sp, maxLines = 1,
-            )
-            Text(
-                "PLAY", color = pal.onAccent.copy(alpha = 0.75f),
-                fontSize = (size.value * 0.126f).sp, fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (size.value * 0.048f).sp, maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-    }
+            .clip(RoundedCornerShape(size * 0.225f))
+            .border(1.dp, pal.border, RoundedCornerShape(size * 0.225f)),
+    )
 }
 
 
