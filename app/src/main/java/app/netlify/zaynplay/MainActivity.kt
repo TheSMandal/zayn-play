@@ -14,7 +14,10 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +34,7 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -331,6 +335,7 @@ class MainActivity : AppCompatActivity() {
             // misrouted into the signup staging slot.
             if (uri == null) {
                 accountViewModel?.awaitingSignupPhoto = false
+                accountViewModel?.awaitingSubProfilePhoto = false
                 return@registerForActivityResult
             }
             // (v2.1.24 P2-20) Decode off the Main thread: a multi-MB photo
@@ -342,7 +347,14 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     if (dataUrl == null) {
                         accountViewModel?.awaitingSignupPhoto = false
+                        accountViewModel?.awaitingSubProfilePhoto = false
                         accountViewModel?.toast("Could not read that photo")
+                        return@withContext
+                    }
+                    // (v2.1.36) Sub-profile edit photo: stage it for
+                    // the edit screen; Save persists it on the profile.
+                    if (accountViewModel?.awaitingSubProfilePhoto == true) {
+                        accountViewModel?.stageProfilePhoto(dataUrl)
                         return@withContext
                     }
                     // (Phase 5A) Signup photo: stage it in the login state — do
@@ -757,6 +769,11 @@ class MainActivity : AppCompatActivity() {
             composeBrowseView.visibility = View.GONE
             composeAccountView.visibility = View.VISIBLE
             avm.restoreStack(restoredAccountStack)
+            // (v2.1.36) Restored Who's watching / PIN gate keeps its
+            // Back behaviour (double-back exit, never Home).
+            if (savedInstanceState?.getBoolean("profileGateMode", false) == true) {
+                avm.profileGateMode = true
+            }
         }
         // (Phase 5A) Rotation / process death mid-OTP: the boot-login
         // state survives recreation like the other Compose state, so the
@@ -867,7 +884,7 @@ class MainActivity : AppCompatActivity() {
         // and wins over them: a signed-out user with a restored
         // Browse/Providers/Account stack lands on Login, never past
         // the gate.
-        decideBootLogin()
+        decideBootLogin(coldStart = savedInstanceState == null)
 
         // (v2.1.29) Notification permission: once, only when Home
         // is actually showing (signed-in entry — never before
@@ -917,7 +934,7 @@ class MainActivity : AppCompatActivity() {
                     // EXCEPT in boot-login mode (Phase-5A): a signed-out
                     // user at boot login double-backs to exit, never
                     // Home (same toast + second-press-exits as before).
-                    if (avm != null && !avm.bootLoginMode) {
+                    if (avm != null && !avm.bootLoginMode && !avm.profileGateMode) {
                         showHome()
                         return
                     }
@@ -1065,6 +1082,11 @@ class MainActivity : AppCompatActivity() {
         val visibleModule = visibleModuleName()
         outState.putString("composeVisibleModule", visibleModule)
         outState.putBoolean("bootLoginActive", bootLoginActive)
+        // (v2.1.36) Profile boot gate survives recreation too.
+        outState.putBoolean(
+            "profileGateMode",
+            accountViewModel?.profileGateMode == true,
+        )
         when (visibleModule) {
             "browse" -> browseViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) {
@@ -1515,6 +1537,7 @@ class MainActivity : AppCompatActivity() {
     private fun showHome() {
         bootLoginActive = false
         accountViewModel?.bootLoginMode = false
+        accountViewModel?.profileGateMode = false
         if (!::composeHomeView.isInitialized) return
         showOnly(composeHomeView)
         readSavedProvider(allowOverride = true)
@@ -2468,7 +2491,10 @@ class MainActivity : AppCompatActivity() {
      * Login mid-use: the re-run only shows Login when Home is the
      * visible view and the player is not. Anywhere else it waits —
      * the next boot decision or a sign-out/expiry seam handles it. */
-    private fun decideBootLogin(fromAsyncValidation: Boolean = false) {
+    private fun decideBootLogin(
+        fromAsyncValidation: Boolean = false,
+        coldStart: Boolean = false,
+    ) {
         if (!::zaynEngine.isInitialized || !::composeAccountView.isInitialized) return
         if (accountViewModel == null) return
         if (bootLoginActive) return
@@ -2485,6 +2511,41 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (fromAsyncValidation) return
+        // (v2.1.36 sub-profiles) Boot profile gate, COLD START only
+        // (a rotation/recreate must never re-ask or switch back to
+        // the default): ask-on-open shows Who's watching, a
+        // PIN-locked default shows its PIN pad, otherwise the
+        // default profile auto-opens (switching to it here when
+        // another profile was last active). Runs on IO behind the
+        // splash; single-profile users see no change.
+        if (coldStart) engineScope.launch {
+            val entry = try {
+                zaynEngine.profileBootEntry()
+            } catch (e: Exception) {
+                null
+            } ?: return@launch
+            when (entry.str("entry", "home")) {
+                "who", "pin" -> withContext(Dispatchers.Main) {
+                    if (bootLoginActive) return@withContext
+                    accountViewModel?.profileGateMode = true
+                    showOnly(composeAccountView)
+                    accountViewModel?.navigateAsRoot(
+                        if (entry.str("entry", "") == "pin") {
+                            AccountDestination.ProfilePin(entry.str("id", ""), "switch")
+                        } else {
+                            AccountDestination.WhoIsWatching
+                        },
+                    )
+                }
+                else -> {
+                    if (entry.optJSONArray("changedProviders")?.length()?.let { it > 0 } == true) {
+                        withContext(Dispatchers.Main) {
+                            homeViewModel?.onReturnedToHome()
+                        }
+                    }
+                }
+            }
+        }
         engineScope.launch {
             val valid = try { zaynEngine.validateCloudSession() } catch (e: Exception) { true }
             if (!valid) runOnUiThread { decideBootLogin(fromAsyncValidation = true) }
@@ -2559,14 +2620,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** (v2.1.27 Fix 5) The auto popup itself. Shown only on the Home
-     * screen (never over boot login, Settings, or the player);
-     * (v2.1.28) returns false when it could not show, so the caller
-     * keeps it pending for the next Home entry this launch instead
-     * of dropping it. "View update" opens the Update screen (same
-     * destination as Settings → Update), which owns the
-     * download/install flow — the popup itself never downloads or
-     * installs. */
+    /** (v2.1.27 Fix 5; restyled v2.1.36) The auto popup itself.
+     * Shown only on the Home screen (never over boot login,
+     * Settings, or the player); (v2.1.28) returns false when it
+     * could not show, so the caller keeps it pending for the next
+     * Home entry this launch instead of dropping it.
+     * (v2.1.36 owner: "the update popup doesn't match my UI, it
+     * isn't stylish") The plain system AlertDialog look (default
+     * background, left-aligned text, system text buttons, no logo)
+     * is replaced by the app's own black-and-white design: a
+     * centred rounded card (Dark #161618 / Light white, 1dp app
+     * border), the ZAYN Wordmark logo tile centred on top, centred
+     * title + version pill, What's new inside an inner surface
+     * card, a rounded accent progress bar, and full-width
+     * Install / Later buttons in the exact app button style
+     * (AccountPrimaryButton / AccountSecondaryButton: 16dp radius,
+     * accent fill + onAccent text / outlined). Logic unchanged:
+     * (v2.1.33) Install downloads right here with real progress,
+     * then the Android install screen opens automatically. */
     private fun showUpdatePopup(version: String, changelog: String, record: JSONObject?): Boolean {
         if (isFinishing || isDestroyed) return false
         if (updatePopupDialog?.isShowing == true) return false
@@ -2581,106 +2652,198 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { false }
         val density = resources.displayMetrics.density
         fun dip(v: Int) = (v * density).toInt()
-        val textPrimary = resolveThemeColor(android.R.attr.textColorPrimary, Color.BLACK)
-        val textSecondary = resolveThemeColor(android.R.attr.textColorSecondary, Color.DKGRAY)
+        // (v2.1.36) App palette, same values as the Compose
+        // AccountDarkPalette / AccountLightPalette.
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val cardColor = if (night) Color.parseColor("#161618") else Color.WHITE
+        val innerColor = if (night) Color.BLACK else Color.parseColor("#F2F2F4")
+        val textPrimary = if (night) Color.WHITE else Color.parseColor("#0A0A0B")
+        val textSecondary = if (night) Color.parseColor("#D9D9DE") else Color.parseColor("#3D3D44")
+        val accent = if (night) Color.WHITE else Color.BLACK
+        val onAccent = if (night) Color.BLACK else Color.WHITE
+        val borderColor = if (night) Color.argb(36, 255, 255, 255) else Color.parseColor("#E3E3E7")
+        fun rounded(fill: Int, radiusDp: Int, stroke: Int = 0): GradientDrawable =
+            GradientDrawable().apply {
+                cornerRadius = dip(radiusDp).toFloat()
+                setColor(fill)
+                if (stroke != 0) setStroke(dip(1), stroke)
+            }
+        fun centredParams(topDp: Int) = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dip(topDp) }
+        fun fullParams(topDp: Int, heightDp: Int = -2) = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            if (heightDp < 0) LinearLayout.LayoutParams.WRAP_CONTENT else dip(heightDp),
+        ).apply { topMargin = dip(topDp) }
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dip(20), dip(4), dip(20), dip(4))
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dip(24), dip(28), dip(24), dip(24))
+            background = rounded(cardColor, 28, borderColor)
         }
+        // Logo tile, centred — same wordmark tile as splash/login/
+        // Home header, rounded clip like theirs.
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_logo_mark)
+            background = rounded(innerColor, 20)
+            clipToOutline = true
+            contentDescription = "Zayn Play"
+        }
+        content.addView(logo, LinearLayout.LayoutParams(dip(80), dip(80)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
         val titleView = TextView(this).apply {
             text = if (isBn) "নতুন আপডেট এসেছে" else "New update available"
             setTextColor(textPrimary)
-            textSize = 20f
+            textSize = 21f
+            gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-        content.addView(titleView)
-        // (v2.1.33) Black-and-white theme: white pill/black text in
-        // Dark, black pill/white text in Light (no red/orange).
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        content.addView(titleView, fullParams(18))
+        // Real installed version (PackageManager) + new version —
+        // never a hardcoded literal.
+        val installedVersion = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()
+        val subtitleView = TextView(this).apply {
+            text = when {
+                !installedVersion.isNullOrBlank() && isBn ->
+                    "Zayn Play v$version তৈরি — এখন আছে v$installedVersion"
+                !installedVersion.isNullOrBlank() ->
+                    "Zayn Play v$version is ready — you have v$installedVersion"
+                isBn -> "Zayn Play v$version তৈরি"
+                else -> "Zayn Play v$version is ready"
+            }
+            setTextColor(textSecondary)
+            textSize = 14f
+            gravity = Gravity.CENTER
+        }
+        content.addView(subtitleView, fullParams(6))
+        // Version pill (+ real download size when the record has it).
+        val sizeBytes = record?.optLong("size", -1) ?: -1
         val pill = TextView(this).apply {
-            text = "v$version"
-            setTextColor(if (night) Color.BLACK else Color.WHITE)
+            text = if (sizeBytes > 0) "v$version  •  ${formatMb(sizeBytes)}" else "v$version"
+            setTextColor(onAccent)
             textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 cornerRadius = 999f
-                setColor(if (night) Color.WHITE else Color.BLACK)
+                setColor(accent)
             }
-            setPadding(dip(14), dip(6), dip(14), dip(6))
+            setPadding(dip(16), dip(7), dip(16), dip(7))
         }
-        content.addView(pill, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(12) })
-        // (v2.1.28) A release with blank notes still pops — title,
-        // version pill and buttons only; the "What's new" section is
-        // added below only when there are real notes to show. The old
-        // blank-changelog early return silently killed the popup.
+        content.addView(pill, centredParams(14))
+        // (v2.1.28) A release with blank notes still pops — logo,
+        // title, pill and buttons only; What's new is added only
+        // when there are real notes. (v2.1.36) Notes sit in an
+        // inner surface card, like Settings cards.
         if (changelog.isNotBlank()) {
-        val whatsNewView = TextView(this).apply {
-            text = if (isBn) "নতুন যা আছে" else "What's new"
-            setTextColor(textSecondary)
-            textSize = 13f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        content.addView(whatsNewView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(16) })
-        val changelogView = TextView(this).apply {
-            text = changelog
-            setTextColor(textSecondary)
-            textSize = 14f
-            setLineSpacing(0f, 1.25f)
-        }
-        val scroll = ScrollView(this).apply { addView(changelogView) }
-        content.addView(scroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(6) })
-        // Small popup: cap the notes area at 45% of the screen height
-        // (short notes stay compact — the cap only trims long ones).
-        val maxNotesHeight = (resources.displayMetrics.heightPixels * 0.45).toInt()
-        scroll.post {
-            if (scroll.height > maxNotesHeight) {
-                scroll.layoutParams = scroll.layoutParams.apply { height = maxNotesHeight }
+            val notesCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dip(16), dip(14), dip(16), dip(14))
+                background = rounded(innerColor, 16, borderColor)
+            }
+            val whatsNewView = TextView(this).apply {
+                text = if (isBn) "নতুন যা আছে" else "What's new"
+                setTextColor(textPrimary)
+                textSize = 13f
+                letterSpacing = 0.08f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+            notesCard.addView(whatsNewView)
+            val changelogView = TextView(this).apply {
+                text = changelog
+                setTextColor(textSecondary)
+                textSize = 14f
+                setLineSpacing(0f, 1.3f)
+            }
+            val scroll = ScrollView(this).apply {
+                addView(changelogView)
+                isVerticalScrollBarEnabled = false
+            }
+            notesCard.addView(scroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dip(8) })
+            content.addView(notesCard, fullParams(18))
+            // Cap the notes area at 32% of the screen height (short
+            // notes stay compact — the cap only trims long ones).
+            val maxNotesHeight = (resources.displayMetrics.heightPixels * 0.32).toInt()
+            scroll.post {
+                if (scroll.height > maxNotesHeight) {
+                    scroll.layoutParams = scroll.layoutParams.apply { height = maxNotesHeight }
+                }
             }
         }
-        }
-        // (v2.1.33) Owner order: TWO options — Install / Later.
-        // Install downloads right here with real progress (% + MB),
-        // then the Android install screen opens automatically.
+        // (v2.1.36) Rounded accent progress bar on an inner track.
         val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
             visibility = View.GONE
+            val track = rounded(borderColor, 4)
+            val fill = ClipDrawable(
+                rounded(accent, 4), Gravity.START, ClipDrawable.HORIZONTAL,
+            )
+            progressDrawable = LayerDrawable(arrayOf(track, fill)).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
         }
-        content.addView(progressBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(16) })
+        content.addView(progressBar, fullParams(20, 8))
         val progressText = TextView(this).apply {
             text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
             setTextColor(textSecondary)
             textSize = 13f
+            gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        content.addView(progressText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(6) })
+        content.addView(progressText, fullParams(10))
         val errorText = TextView(this).apply {
             setTextColor(textPrimary)
             textSize = 13f
+            gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        content.addView(errorText, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dip(12) })
+        content.addView(errorText, fullParams(14))
         updatePopupProgressBar = progressBar
         updatePopupProgressText = progressText
         updatePopupErrorText = errorText
+        // (v2.1.33 owner order, v2.1.36 app button style) Install
+        // = primary (accent fill, onAccent bold, 16dp radius, 52dp
+        // tall); Later = secondary outlined below it.
+        val installButton = TextView(this).apply {
+            text = if (isBn) "ইনস্টল করুন" else "Install"
+            setTextColor(onAccent)
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = rounded(accent, 16)
+            isClickable = true
+            isFocusable = true
+        }
+        content.addView(installButton, fullParams(22, 52))
+        val laterButton = TextView(this).apply {
+            text = if (isBn) "পরে" else "Later"
+            setTextColor(textPrimary)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            background = rounded(Color.TRANSPARENT, 16, borderColor)
+            isClickable = true
+            isFocusable = true
+        }
+        content.addView(laterButton, fullParams(10, 48))
+        fun setButtonsEnabled(enabled: Boolean) {
+            installButton.isEnabled = enabled
+            laterButton.isEnabled = enabled
+            installButton.alpha = if (enabled) 1f else 0.45f
+            laterButton.alpha = if (enabled) 1f else 0.45f
+        }
         val dialog = AlertDialog.Builder(this)
             .setView(content)
-            .setPositiveButton(if (isBn) "ইনস্টল করুন" else "Install", null)
-            .setNegativeButton(if (isBn) "পরে" else "Later", null)
             .create()
         // (v2.1.28) No dismiss pref: dismissing silences the popup
         // only for this launch (updatePopupShownThisLaunch); the
@@ -2692,9 +2855,25 @@ class MainActivity : AppCompatActivity() {
             updatePopupErrorText = null
         }
         updatePopupDialog = dialog
+        laterButton.setOnClickListener { dialog.dismiss() }
         dialog.show()
-        // Override Install so the dialog stays open during download.
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+        // (v2.1.36) Transparent window so only the centred card
+        // shows; width = 88% of screen, capped at 400dp.
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.65f)
+            val width = minOf(
+                (resources.displayMetrics.widthPixels * 0.88).toInt(), dip(400),
+            )
+            setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        // Gentle entrance, matching the app's popups.
+        content.alpha = 0f
+        content.scaleX = 0.96f
+        content.scaleY = 0.96f
+        content.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
+        // Install keeps the dialog open during download.
+        installButton.setOnClickListener {
             if (updatePopupDownloading) return@setOnClickListener
             val rec = record
             if (rec == null || rec.str("url", "").isBlank()) {
@@ -2708,8 +2887,7 @@ class MainActivity : AppCompatActivity() {
             progressBar.isIndeterminate = true
             progressText.visibility = View.VISIBLE
             progressText.text = if (isBn) "ডাউনলোড শুরু হচ্ছে…" else "Starting download…"
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = false
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
+            setButtonsEnabled(false)
             dialog.setCancelable(false)
             engineScope.launch {
                 val reply = runCatching {
@@ -2751,11 +2929,8 @@ class MainActivity : AppCompatActivity() {
                                 else "Download failed — please try again."
                         }
                         dialog.setCancelable(true)
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
-                            isEnabled = true
-                            text = if (isBn) "আবার চেষ্টা করুন" else "Retry"
-                        }
-                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = true
+                        setButtonsEnabled(true)
+                        installButton.text = if (isBn) "আবার চেষ্টা করুন" else "Retry"
                     }
                 }
             }
