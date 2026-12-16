@@ -141,7 +141,7 @@ fun LibraryScreen(
                     StatusLine(pal, BrowseStrings.libEmpty(bn))
                 }
             }
-            items(filtered, key = { it.id }) { entry ->
+            items(filtered, key = { it.id }, contentType = { "poster" }) { entry ->
                 val item = HomeItem(
                     id = "lib-${entry.id}",
                     title = entry.title,
