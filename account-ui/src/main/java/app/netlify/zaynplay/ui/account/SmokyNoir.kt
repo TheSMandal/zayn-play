@@ -227,10 +227,18 @@ private const val FEATHER_GLOBE =
         "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"
 private const val FEATHER_INFO =
     "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0z M12 16v-4 M12 8h.01"
+// (v2.1.39 owner: Settings top-right Dark/Light toggle) Feather
+// "moon" and "sun", same verbatim path-data pattern as above.
+private const val FEATHER_MOON =
+    "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+private const val FEATHER_SUN =
+    "M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z " +
+        "M12 1v2 M12 21v2 M4.22 4.22l1.42 1.42 M18.36 18.36l1.42 1.42 " +
+        "M1 12h2 M21 12h2 M4.22 19.78l1.42-1.42 M18.36 5.64l1.42-1.42"
 
 enum class SmokyIconKind {
     HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
-    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS,
+    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN,
 }
 
 private fun SmokyIconKind.pathData(): String = when (this) {
@@ -246,6 +254,8 @@ private fun SmokyIconKind.pathData(): String = when (this) {
     SmokyIconKind.EYE -> FEATHER_EYE
     SmokyIconKind.GLOBE -> FEATHER_GLOBE
     SmokyIconKind.INFO -> FEATHER_INFO
+    SmokyIconKind.MOON -> FEATHER_MOON
+    SmokyIconKind.SUN -> FEATHER_SUN
     // (v2.1.36 sub-profiles) Feather "users".
     SmokyIconKind.USERS ->
         "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 " +
