@@ -292,13 +292,13 @@ fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 "Z\u25B6YN", color = pal.onAccent,
-                fontSize = (size.value * 0.25f).sp, fontWeight = FontWeight.Black,
+                fontSize = (size.value * 0.30f).sp, fontWeight = FontWeight.Black,
                 letterSpacing = 0.5.sp, maxLines = 1,
             )
             Text(
                 "PLAY", color = pal.onAccent.copy(alpha = 0.75f),
-                fontSize = (size.value * 0.105f).sp, fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (size.value * 0.04f).sp, maxLines = 1,
+                fontSize = (size.value * 0.126f).sp, fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (size.value * 0.048f).sp, maxLines = 1,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
