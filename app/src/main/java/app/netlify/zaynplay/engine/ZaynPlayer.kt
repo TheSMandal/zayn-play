@@ -156,6 +156,17 @@ class ZaynPlayer(
     // Same-source recovery must resume only if they were.
     @Volatile private var lastPlayWhenReady = false
     @Volatile private var lastErrorClass: PlaybackErrorClass? = null
+    // (v2.1.41 seek-error regression) User seek still waiting for
+    // playback to resume at its target. The old recovery budget only
+    // replenished after 30 s of progress past the LAST incident, so
+    // a seek early in a title (or backwards, or within 30 s) after
+    // start-up retries were spent went straight to the error
+    // overlay. A user seek is a new incident at a new position: the
+    // engine consumes this once on the first error after the seek
+    // and grants a fresh bounded recovery budget at the TARGET
+    // (lastPosMs can still hold the pre-seek position, e.g. 0:12).
+    @Volatile private var seekAwaitingPlaybackMs: Long = -1L
+    @Volatile private var seekAwaitingSinceMs: Long = 0L
     @Volatile private var muted = false
     @Volatile private var preMuteVolume = 1f
     // (v1.0.22 C ITEM 7) Live video size (from onVideoSizeChanged) + the
@@ -512,7 +523,15 @@ class ZaynPlayer(
             return PlaybackErrorClass.PLAYBACK_INTERRUPTED
         }
         if (networkCause ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            // (v2.1.41) Seek fetch failures on progressive/HLS sources
+            // commonly surface as IO_UNSPECIFIED (generic IOException
+            // cause) or READ_POSITION_OUT_OF_RANGE; both fell through
+            // to OTHER and the generic "could not be played" overlay.
+            // They are transport failures: same-source recovery first,
+            // then next server, with the network reason shown.
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
         ) return PlaybackErrorClass.NETWORK
         // (v1.0.13 P6-A) No signal matched — OTHER is the UNKNOWN fallback.
         // Log what WAS available once, so the next failure is
@@ -688,6 +707,9 @@ class ZaynPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastPlaying = isPlaying
+            // (v2.1.41) Playback resumed: the seek succeeded, so a
+            // later unrelated error must not claim its fresh budget.
+            if (isPlaying) seekAwaitingPlaybackMs = -1L
             // (v1.0.29) Single funnel for real playback state: keep the
             // screen on while playing (incl. buffering), release on
             // pause/end/error so the phone's timeout setting applies.
@@ -1307,6 +1329,7 @@ class ZaynPlayer(
             // A seek queued during the previous play's recovery must
             // never land on this (possibly different-server) media.
             pendingSeekSec = null
+            seekAwaitingPlaybackMs = -1L
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
@@ -1999,15 +2022,23 @@ class ZaynPlayer(
                 // applies it instead of the error position, and no
                 // error overlay is manufactured for seeking.
                 if (!hasActiveMedia() && currentLink != null) {
+                    seekAwaitingPlaybackMs = (sec * 1000).toLong().coerceAtLeast(0)
+                    seekAwaitingSinceMs = System.currentTimeMillis()
                     EngineLogger.log("player", "control seek queued during recovery")
                 } else if (!hasActiveMedia()) {
                     pendingSeekSec = null
+                    seekAwaitingPlaybackMs = -1L
                     EngineLogger.log("player", "control seek rejected — no active media (playback_error)")
                 } else {
                     pendingSeekSec = null
+                    seekAwaitingPlaybackMs = -1L
                     val target = (sec * 1000).toLong()
                     val dur = p?.duration ?: 0L
-                    p?.seekTo(target.coerceIn(0, if (dur > 0) dur else target))
+                    val clamped = target.coerceIn(0, if (dur > 0) dur else target)
+                    seekAwaitingPlaybackMs = clamped
+                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    lastPosMs = clamped
+                    p?.seekTo(clamped)
                 }
             }
             if (p != null) {
@@ -2042,6 +2073,17 @@ class ZaynPlayer(
 
     /** (v2.1.29 seek-error) Class of the last error, for the UI reason. */
     fun lastErrorClassName(): String? = lastErrorClass?.name
+
+    /** (v2.1.41) Consume the pending user-seek target on the first
+     *  error after that seek (null when none / stale >90 s). One-shot:
+     *  recovery retries at the target do not re-grant the budget. */
+    fun consumeSeekAwaitingPlaybackMs(): Long? {
+        val target = seekAwaitingPlaybackMs
+        if (target < 0) return null
+        seekAwaitingPlaybackMs = -1L
+        if (System.currentTimeMillis() - seekAwaitingSinceMs > 90_000) return null
+        return target
+    }
 
     /**
      * (v2.1.29 seek-error) Same-source recovery after a transient
@@ -2119,6 +2161,7 @@ class ZaynPlayer(
             // resurrect playback after the user left the player.
             currentLink = null
             pendingSeekSec = null
+            seekAwaitingPlaybackMs = -1L
             // (repo-fix-2 stale frame) The TextureView still holds this
             // title's last frame after stop(): hide it at once and arm
             // the gate, so no later stage-open can re-expose it before
@@ -2216,6 +2259,7 @@ class ZaynPlayer(
             textureView = null
             currentLink = null
             pendingSeekSec = null
+            seekAwaitingPlaybackMs = -1L
             cacheExecutor.shutdown()
         }
     }
