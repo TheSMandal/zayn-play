@@ -150,6 +150,17 @@ fun DetailsScreen(
         }
     }
 
+    // (v2.1.40 series preview) Episodes open on the first real
+    // season (Season 1 pill selected), never a mixed All list.
+    LaunchedEffect(details.item.id, details.episodes.size) {
+        if (item.type == "series" && details.seasonSel == "all" &&
+            details.episodes.isNotEmpty()
+        ) {
+            val first = details.episodes.mapNotNull { it.season }.minOrNull()
+            viewModel.setDetailsSeason(first?.toString() ?: "other")
+        }
+    }
+
     // (v2.1.38) Live per-episode/movie download states while visible.
     DisposableEffect(details.item.id) {
         viewModel.startDetailsDownloadPolling()
@@ -170,6 +181,12 @@ fun DetailsScreen(
     val contentRatingText = details.contentRating
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
     val metaGenres = details.genres.filter { detailsTagGroup(it) == 1 }.take(2)
+    // (v2.1.40 series preview `.meta`) "2022 · 2 Seasons · Comedy,
+    // Mystery" — real season count from the episode list only.
+    val seasonCount = details.episodes.mapNotNull { it.season }.distinct().size
+    val seasonsText = if (item.type == "series" && seasonCount > 0) {
+        if (seasonCount == 1) "1 Season" else "$seasonCount Seasons"
+    } else ""
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
@@ -254,7 +271,7 @@ fun DetailsScreen(
                     // genres, plus the real runtime / content
                     // rating / status when present. Absent parts
                     // hide — never "null" or a fake value.
-                    if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
+                    if (item.year.isNotBlank() || seasonsText.isNotBlank() || item.rating != null || runtimeText != null ||
                         contentRatingText.isNotBlank() || statusText.isNotBlank() ||
                         metaGenres.isNotEmpty()
                     ) {
@@ -276,6 +293,11 @@ fun DetailsScreen(
                                 needSep = true
                             }
                             val rest = buildAnnotatedString {
+                                if (seasonsText.isNotBlank()) {
+                                    if (needSep) append("  ·  ")
+                                    append(seasonsText)
+                                    needSep = true
+                                }
                                 if (item.rating != null) {
                                     if (needSep) append("  ·  ")
                                     withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
@@ -359,14 +381,22 @@ fun DetailsScreen(
                 ) {
                     Text(
                         text = when {
-                            resumeSec > 0 -> "Resume • ${formatMmss(resumeSec)}"
+                            // (v2.1.40 series preview) "Continue S1 E3"
+                            // when resuming an episode, "Play S1 E1"
+                            // when fresh; movies keep Resume • mm:ss.
                             item.type == "series" && playTarget != null -> {
                                 val se = listOfNotNull(
                                     playTarget.season?.let { "S$it" },
                                     playTarget.episode?.let { "E$it" },
                                 ).joinToString(" ")
-                                if (se.isNotBlank()) "▶ Play • $se" else "▶ Play"
+                                when {
+                                    resumeSec > 0 && se.isNotBlank() -> "▶ Continue $se"
+                                    se.isNotBlank() -> "▶ Play $se"
+                                    resumeSec > 0 -> "▶ Continue"
+                                    else -> "▶ Play"
+                                }
                             }
+                            resumeSec > 0 -> "Resume • ${formatMmss(resumeSec)}"
                             else -> "▶ Play"
                         },
                         color = pal.onGradient,
@@ -374,11 +404,46 @@ fun DetailsScreen(
                         fontWeight = FontWeight.ExtraBold,
                     )
                 }
+                // (v2.1.40 series preview) Resume progress under
+                // Play: 4dp bar + centred "S1 E3 · 40% watched",
+                // real fraction only; hidden when fresh/unknown.
+                val playWatch = playTarget?.let { viewModel.episodeWatchState(item, it) }
+                if (item.type == "series" && resumeSec > 0 && playWatch?.first != null) {
+                    val frac = playWatch.first!!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(gradTrackBrush(pal)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac.coerceIn(0.02f, 1f))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(gradSelectedBrush(pal)),
+                        )
+                    }
+                    val seTxt = listOfNotNull(
+                        playTarget?.season?.let { "S$it" },
+                        playTarget?.episode?.let { "E$it" },
+                    ).joinToString(" ")
+                    Text(
+                        text = (if (seTxt.isNotBlank()) "$seTxt · " else "") +
+                            "${(frac * 100).toInt()}% watched",
+                        color = pal.ink2, fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    )
+                }
                 // Actions (preview `.row2`): gap 10, margin-top 10,
                 // 50dp, radius 15.
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier.padding(top = if (item.type == "series") 12.dp else 10.dp),
                 ) {
                     // Plan to Watch (`.dact.o`): v2.1.23 — white like
                     // Download, by the user's explicit order (this
@@ -447,6 +512,214 @@ fun DetailsScreen(
                         }
                     }
                 }
+            }
+        }
+        // Episodes (series only; honest empty state when a real series has no list).
+        if (showEpisodes) {
+            item {
+                // (v2.1.40 series preview `.ep-head`) Episodes 16
+                // Bold + right count "Season 1 · 8 Episodes" 12.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = BrowseStrings.EPISODES, style = gradHeadingStyle(pal, 16.sp, FontWeight.Bold))
+                    if (visibleEpisodes.isNotEmpty()) {
+                        val seasonName = when (details.seasonSel) {
+                            "all" -> BrowseStrings.ALL_SEASONS
+                            "other" -> BrowseStrings.OTHER_EPISODES
+                            else -> BrowseStrings.seasonLabel(details.seasonSel.toIntOrNull() ?: 1)
+                        }
+                        Text(
+                            text = "$seasonName · ${visibleEpisodes.size} " +
+                                if (visibleEpisodes.size == 1) "Episode" else "Episodes",
+                            color = pal.ink2, fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                SeasonPills(pal, details, viewModel)
+                // (v2.1.38) Season download card: overall progress,
+                // which episode is downloading now, waiting/done/
+                // failed counts, and one-tap whole-season download.
+                if (visibleEpisodes.isNotEmpty() &&
+                    (state.seasonDownload?.active == true ||
+                        visibleEpisodes.any {
+                            state.episodeDownloads[viewModel.episodeDownloadKey(it)] != null
+                        })
+                ) {
+                    val bnDl = viewModel.isBengali()
+                    val states = visibleEpisodes.map {
+                        state.episodeDownloads[viewModel.episodeDownloadKey(it)]
+                    }
+                    val doneN = states.count { it?.status == "done" }
+                    val dlN = states.count { it?.status == "downloading" }
+                    val waitN = states.count { it?.status == "queued" }
+                    val failN = states.count { it?.status == "failed" }
+                    val currentIdx = states.indexOfFirst { it?.status == "downloading" }
+                    val seasonUi = state.seasonDownload
+                    val overall = if (visibleEpisodes.isEmpty()) 0f else {
+                        (states.sumOf {
+                            when (it?.status) {
+                                "done" -> 100
+                                "downloading", "paused" -> it.pct.coerceIn(0, 100)
+                                else -> 0
+                            }
+                        }.toFloat() / (visibleEpisodes.size * 100f)).coerceIn(0f, 1f)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(gradCardBrush(pal))
+                            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        seasonUi?.active == true -> BrowseStrings.seasonAdding(
+                                            seasonUi.added + seasonUi.skipped + seasonUi.failed,
+                                            seasonUi.total, seasonUi.currentLabel, bnDl,
+                                        )
+                                        doneN == visibleEpisodes.size && doneN > 0 ->
+                                            if (bnDl) "সব এপিসোড ডাউনলোড হয়েছে ✓"
+                                            else "All episodes downloaded ✓"
+                                        currentIdx >= 0 -> {
+                                            val ep = visibleEpisodes[currentIdx]
+                                            val se = listOfNotNull(
+                                                ep.season?.let { "S$it" },
+                                                ep.episode?.let { "E$it" },
+                                            ).joinToString(" ")
+                                            BrowseStrings.dlDownloading(
+                                                states[currentIdx]?.pct ?: 0, bnDl,
+                                            ) + if (se.isNotBlank()) " • $se" else ""
+                                        }
+                                        else -> if (bnDl) {
+                                            "এক ট্যাপে পুরো সিজন ডাউনলোড করুন"
+                                        } else {
+                                            "Download the whole season in one tap"
+                                        }
+                                    },
+                                    color = pal.ink, fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (bnDl) {
+                                        "হয়েছে $doneN/${visibleEpisodes.size} • চলছে $dlN • অপেক্ষা $waitN" +
+                                            if (failN > 0) " • ব্যর্থ $failN" else ""
+                                    } else {
+                                        "Done $doneN/${visibleEpisodes.size} • Downloading $dlN • Waiting $waitN" +
+                                            if (failN > 0) " • Failed $failN" else ""
+                                    },
+                                    color = pal.ink2, fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (seasonUi?.active == true) {
+                                Text(
+                                    text = if (bnDl) "থামান" else "Stop",
+                                    color = pal.ink, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(gradChipBrush(pal))
+                                        .border(1.dp, pal.line, RoundedCornerShape(99.dp))
+                                        .clickable { viewModel.cancelSeasonDownload() }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            } else if (doneN < visibleEpisodes.size) {
+                                Text(
+                                    text = "⬇ " + if (details.seasonSel == "all") {
+                                        BrowseStrings.downloadAll(bnDl)
+                                    } else {
+                                        BrowseStrings.downloadSeason(bnDl)
+                                    },
+                                    color = pal.onGradient, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(gradSelectedBrush(pal))
+                                        .clickable { viewModel.downloadSeason() }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(gradTrackBrush(pal)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(overall.coerceAtLeast(0.01f))
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(gradSelectedBrush(pal)),
+                            )
+                        }
+                    }
+                }
+            }
+            if (details.episodes.isEmpty() && !details.loading && details.error == null) {
+                item {
+                    Text(
+                        text = BrowseStrings.NO_EPISODES,
+                        color = pal.ink2,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    visibleEpisodes,
+                    key = { index, ep ->
+                        index.toString() + "-" + (ep.season?.toString() ?: "x") + "-" +
+                            (ep.episode?.toString() ?: ep.name) + "-" + ep.data
+                    },
+                ) { _, ep ->
+                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                        val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
+                        val watch = viewModel.episodeWatchState(item, ep)
+                        EpisodeRowView(
+                            pal, ep, item.poster,
+                            onClick = { viewModel.playEpisode(ep) },
+                            downloadState = epDl,
+                            bn = viewModel.isBengali(),
+                            selected = playTarget != null &&
+                                ep.season == playTarget.season &&
+                                ep.episode == playTarget.episode &&
+                                ep.data == playTarget.data,
+                            watchFraction = watch.first,
+                            watched = watch.second,
+                            onDownloadClick = {
+                                when (epDl?.status) {
+                                    "downloading" -> viewModel.controlEpisodeDownload(ep, "pause")
+                                    "queued" -> viewModel.controlEpisodeDownload(ep, "cancel")
+                                    "paused" -> viewModel.controlEpisodeDownload(ep, "resume")
+                                    "failed" -> viewModel.downloadEpisode(ep)
+                                    "done" -> viewModel.goDownloads()
+                                    else -> viewModel.downloadEpisode(ep)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        // (v2.1.40 series preview) Provider / chips / synopsis
+        // below the episode list (movies: directly below actions).
+        item {
+            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp)) {
                 // (v2.1.40 Design 1) Provider below the buttons
                 // (preview `.provider`, margin-top 20): 30dp tile
                 // radius 9, name 13.5 SemiBold, URL small below.
@@ -653,186 +926,6 @@ fun DetailsScreen(
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = 16.dp, top = 18.dp),
                 )
-            }
-        }
-        // Episodes (series only; honest empty state when a real series has no list).
-        if (showEpisodes) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(text = BrowseStrings.EPISODES, style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
-                    SeasonPicker(pal, details, viewModel)
-                }
-                // (v2.1.38) Season download card: overall progress,
-                // which episode is downloading now, waiting/done/
-                // failed counts, and one-tap whole-season download.
-                if (visibleEpisodes.isNotEmpty()) {
-                    val bnDl = viewModel.isBengali()
-                    val states = visibleEpisodes.map {
-                        state.episodeDownloads[viewModel.episodeDownloadKey(it)]
-                    }
-                    val doneN = states.count { it?.status == "done" }
-                    val dlN = states.count { it?.status == "downloading" }
-                    val waitN = states.count { it?.status == "queued" }
-                    val failN = states.count { it?.status == "failed" }
-                    val currentIdx = states.indexOfFirst { it?.status == "downloading" }
-                    val seasonUi = state.seasonDownload
-                    val overall = if (visibleEpisodes.isEmpty()) 0f else {
-                        (states.sumOf {
-                            when (it?.status) {
-                                "done" -> 100
-                                "downloading", "paused" -> it.pct.coerceIn(0, 100)
-                                else -> 0
-                            }
-                        }.toFloat() / (visibleEpisodes.size * 100f)).coerceIn(0f, 1f)
-                    }
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(gradCardBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        seasonUi?.active == true -> BrowseStrings.seasonAdding(
-                                            seasonUi.added + seasonUi.skipped + seasonUi.failed,
-                                            seasonUi.total, seasonUi.currentLabel, bnDl,
-                                        )
-                                        doneN == visibleEpisodes.size && doneN > 0 ->
-                                            if (bnDl) "সব এপিসোড ডাউনলোড হয়েছে ✓"
-                                            else "All episodes downloaded ✓"
-                                        currentIdx >= 0 -> {
-                                            val ep = visibleEpisodes[currentIdx]
-                                            val se = listOfNotNull(
-                                                ep.season?.let { "S$it" },
-                                                ep.episode?.let { "E$it" },
-                                            ).joinToString(" ")
-                                            BrowseStrings.dlDownloading(
-                                                states[currentIdx]?.pct ?: 0, bnDl,
-                                            ) + if (se.isNotBlank()) " • $se" else ""
-                                        }
-                                        else -> if (bnDl) {
-                                            "এক ট্যাপে পুরো সিজন ডাউনলোড করুন"
-                                        } else {
-                                            "Download the whole season in one tap"
-                                        }
-                                    },
-                                    color = pal.ink, fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (bnDl) {
-                                        "হয়েছে $doneN/${visibleEpisodes.size} • চলছে $dlN • অপেক্ষা $waitN" +
-                                            if (failN > 0) " • ব্যর্থ $failN" else ""
-                                    } else {
-                                        "Done $doneN/${visibleEpisodes.size} • Downloading $dlN • Waiting $waitN" +
-                                            if (failN > 0) " • Failed $failN" else ""
-                                    },
-                                    color = pal.ink2, fontSize = 12.sp,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                            if (seasonUi?.active == true) {
-                                Text(
-                                    text = if (bnDl) "থামান" else "Stop",
-                                    color = pal.ink, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(gradChipBrush(pal))
-                                        .border(1.dp, pal.line, RoundedCornerShape(99.dp))
-                                        .clickable { viewModel.cancelSeasonDownload() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            } else if (doneN < visibleEpisodes.size) {
-                                Text(
-                                    text = "⬇ " + if (details.seasonSel == "all") {
-                                        BrowseStrings.downloadAll(bnDl)
-                                    } else {
-                                        BrowseStrings.downloadSeason(bnDl)
-                                    },
-                                    color = pal.onGradient, fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(gradSelectedBrush(pal))
-                                        .clickable { viewModel.downloadSeason() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(gradTrackBrush(pal)),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(overall.coerceAtLeast(0.01f))
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(gradSelectedBrush(pal)),
-                            )
-                        }
-                    }
-                }
-            }
-            if (details.episodes.isEmpty() && !details.loading && details.error == null) {
-                item {
-                    Text(
-                        text = BrowseStrings.NO_EPISODES,
-                        color = pal.ink2,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-            } else {
-                itemsIndexed(
-                    visibleEpisodes,
-                    key = { index, ep ->
-                        index.toString() + "-" + (ep.season?.toString() ?: "x") + "-" +
-                            (ep.episode?.toString() ?: ep.name) + "-" + ep.data
-                    },
-                ) { _, ep ->
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, pal.line, RoundedCornerShape(10.dp)),
-                    ) {
-                        val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
-                        EpisodeRowView(
-                            pal, ep, item.poster,
-                            onClick = { viewModel.playEpisode(ep) },
-                            downloadState = epDl,
-                            bn = viewModel.isBengali(),
-                            onDownloadClick = {
-                                when (epDl?.status) {
-                                    "downloading" -> viewModel.controlEpisodeDownload(ep, "pause")
-                                    "queued" -> viewModel.controlEpisodeDownload(ep, "cancel")
-                                    "paused" -> viewModel.controlEpisodeDownload(ep, "resume")
-                                    "failed" -> viewModel.downloadEpisode(ep)
-                                    "done" -> viewModel.goDownloads()
-                                    else -> viewModel.downloadEpisode(ep)
-                                }
-                            },
-                        )
-                    }
-                }
             }
         }
         // More Like This — only when recommendations are non-empty.
