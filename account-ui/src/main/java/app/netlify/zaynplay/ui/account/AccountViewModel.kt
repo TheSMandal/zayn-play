@@ -565,6 +565,11 @@ class AccountViewModel(
                     else -> params.put("value", value.toString())
                 }
                 callData("settingsSet", params)
+                // (v2.1.39 owner) A theme toggle syncs to the
+                // account like provider state does (debounced
+                // snapshot push; the ViewModel survives the
+                // recreate below, so the push still lands).
+                if (key == "theme") scheduleCloudBackup()
                 // (v2.1.30 B&W) Theme + layout picks recreate the
                 // activity so every module re-reads the mode at once.
                 if ((key == "layout" || key == "theme") && value is String) onNavigate(AccountNav.ReloadApp)
