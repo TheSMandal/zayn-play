@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,10 +22,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -129,19 +135,39 @@ private fun PlayerGestureFeedback(
                     val description = if (isBrightness) PlayerStrings.BRIGHTNESS else PlayerStrings.VOLUME
                     val level = feedback.level?.coerceIn(0f, 1f) ?: 0f
                     val trackHeight = minOf(maxHeight / 4, 104.dp)
-                    val animatedLevel = animateFloatAsState(level, tween(80), label = "playerGestureLevel")
-                    val percent = (level * 100f).roundToInt()
+                    // (v2.1.42) Smooth HUD: the bar AND the percent
+                    // follow the same short animation, so brightness /
+                    // volume drags glide instead of jumping in steps.
+                    val animatedLevel = animateFloatAsState(level, tween(90), label = "playerGestureLevel")
+                    val percent = (animatedLevel.value * 100f).roundToInt()
                     Column(
                         modifier = Modifier
                             // SAME side as the swipe (Nuvio verbatim):
                             // brightness LEFT, volume RIGHT.
                             .align(if (isBrightness) Alignment.CenterStart else Alignment.CenterEnd)
                             .padding(horizontal = horizontalSafePadding + 8.dp)
-                            .width(6.dp),
+                            // (v2.1.42 Smoked Black) HUD pill: black
+                            // 48% glass, white 24% border, icon + %
+                            // above the level bar, like the preview.
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(ZaynPlayerTokens.glassBrush())
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .width(28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // Centered on the bar; unbounded width lets the digits overflow the 6dp
-                        // column evenly on both sides so the bar itself never moves.
+                        Icon(
+                            imageVector = when {
+                                isBrightness -> Icons.Outlined.Brightness6
+                                feedback.icon == GestureFeedbackIcon.VolumeMuted ->
+                                    Icons.AutoMirrored.Outlined.VolumeOff
+                                else -> Icons.AutoMirrored.Outlined.VolumeUp
+                            },
+                            contentDescription = description,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = percent.toString(),
                             color = Color.White,
@@ -151,7 +177,6 @@ private fun PlayerGestureFeedback(
                             ),
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.wrapContentWidth(unbounded = true),
                         )
                         Spacer(Modifier.height(6.dp))
                         Box(
@@ -163,7 +188,7 @@ private fun PlayerGestureFeedback(
                                 .width(6.dp)
                                 .height(trackHeight)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(ZaynPlayerTokens.glassBrush()),
+                                .background(Color.White.copy(alpha = 0.18f)),
                         ) {
                             Box(
                                 Modifier
@@ -188,7 +213,11 @@ private fun PlayerGestureFeedback(
                             .align(Alignment.TopCenter)
                             .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
                             .padding(horizontal = horizontalSafePadding + horizontalPadding)
-                            .padding(top = 40.dp),
+                            .padding(top = 40.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(ZaynPlayerTokens.glassBrush())
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
