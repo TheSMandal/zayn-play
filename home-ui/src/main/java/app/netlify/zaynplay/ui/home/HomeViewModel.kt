@@ -2251,6 +2251,12 @@ class HomeViewModel(
     fun onProfileSwitched() {
         emptyConfirmPending = false
         savedProviderKey = null
+        // (v2.1.44 profile isolation) In-memory feed/progress
+        // caches are profile data too: a cached feed of the old
+        // profile's provider must never paint (or seed search
+        // titles) under the new profile.
+        feedMem.clear()
+        progressRows = emptyList()
         _uiState.update {
             it.copy(
                 providers = emptyList(), selectedKey = null, feedKey = null,
