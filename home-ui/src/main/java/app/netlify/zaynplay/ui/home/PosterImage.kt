@@ -33,8 +33,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -42,8 +45,12 @@ import okhttp3.Request
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -82,6 +89,25 @@ object PosterLoader {
 
     @Volatile
     private var client: OkHttpClient? = null
+
+    /** (v2.1.43) System-DNS clone of [client] (shares cache/pool):
+     * one retry when the DoH answer is unusable (connect failure
+     * before any response), instead of a grey poster. */
+    @Volatile
+    private var systemDnsClient: OkHttpClient? = null
+
+    /** (v2.1.43) The fallback DNS behind [client], kept so a connect
+     * failure can evict that host's cached answer. */
+    @Volatile
+    private var posterDns: PosterFallbackDns? = null
+
+    /** (v2.1.43) Real concurrency bound. Fetches are synchronous
+     * execute() calls, so the Dispatcher caps (64/24) never applied
+     * and every card blocked its own IO thread unbounded. This
+     * permit is taken (suspending) before the blocking fetch, so at
+     * most 12 posters are on the wire / blocking threads at once;
+     * the rest wait without holding a thread. */
+    private val fetchSemaphore = Semaphore(12)
 
     /** (cache audit) The disk Cache behind [client], kept so
      * [clearDiskCache] can evict it properly instead of the folder
@@ -157,27 +183,69 @@ object PosterLoader {
     /** (v2.1.43) DoH first, system fallback — same shape as the
      * provider stack's FallbackDns (home-ui cannot import the
      * vendored engine). Poster CDNs that the WiFi/ISP DNS blocks or
-     * mis-resolves loaded on mobile data but never on WiFi. */
+     * mis-resolves loaded on mobile data but never on WiFi.
+     * Answers are cached per host for 5 minutes: without this,
+     * every poster on a rail paid a fresh DoH round-trip (OkHttp
+     * itself keeps no DNS cache). A connect failure evicts the
+     * host (see [evict]) so a bad answer is not reused. */
     private class PosterFallbackDns(private val primary: Dns) : Dns {
-        override fun lookup(hostname: String): List<InetAddress> =
-            try { primary.lookup(hostname) } catch (e: Exception) { Dns.SYSTEM.lookup(hostname) }
+        private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            val now = System.currentTimeMillis()
+            cache[hostname]?.let { (ips, ts) ->
+                if (now - ts < DNS_CACHE_MS) return ips
+            }
+            val ips = try {
+                primary.lookup(hostname).ifEmpty { throw UnknownHostException(hostname) }
+            } catch (e: Exception) {
+                Dns.SYSTEM.lookup(hostname)
+            }
+            if (ips.isNotEmpty()) cache[hostname] = ips to now
+            return ips
+        }
+
+        fun evict(hostname: String) {
+            cache.remove(hostname)
+        }
+
+        private companion object {
+            const val DNS_CACHE_MS = 5L * 60L * 1000L
+        }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
                 .apply {
+                    // (v2.1.43) NOTE: the Secure DNS setting itself is
+                    // not readable from home-ui (it lives in :app's
+                    // prefs store behind EngineApp, which home-ui
+                    // cannot import), so posters stay DoH-first
+                    // (Cloudflare) with a fast system fallback
+                    // whatever the setting says. The bootstrap
+                    // client gets hard 3 s timeouts: it used to
+                    // inherit OkHttp's ~10 s defaults with no call
+                    // timeout, so one dead DoH endpoint stalled
+                    // every poster lookup for ~10 s before the
+                    // system fallback even ran.
+                    val bootstrap = OkHttpClient.Builder()
+                        .connectTimeout(3, TimeUnit.SECONDS)
+                        .readTimeout(3, TimeUnit.SECONDS)
+                        .writeTimeout(3, TimeUnit.SECONDS)
+                        .callTimeout(3, TimeUnit.SECONDS)
+                        .build()
                     dns(
                         PosterFallbackDns(
                             DnsOverHttps.Builder()
-                                .client(build())
+                                .client(bootstrap)
                                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
                                 .bootstrapDnsHosts(
                                     listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
                                         .map { InetAddress.getByName(it) },
                                 )
                                 .build(),
-                        ),
+                        ).also { posterDns = it },
                     )
                 }
                 .cache(
@@ -197,9 +265,20 @@ object PosterLoader {
                 // forcing a network revalidate for every poster on
                 // every visit. Poster URLs are effectively immutable:
                 // cache successful image responses for 7 days.
+                // (v2.1.43) ONLY real decodable image types: any-200
+                // force-caching also pinned HTML challenge/error
+                // pages and AVIF/SVG (BitmapFactory cannot decode
+                // them) for 7 days — a poisoned entry that could
+                // never heal. Non-image 200s keep the server's own
+                // cache headers (usually no-store).
                 .addNetworkInterceptor { chain ->
                     val resp = chain.proceed(chain.request())
-                    if (resp.isSuccessful) {
+                    val type = resp.header("Content-Type")
+                        ?.substringBefore(';')?.trim()?.lowercase()
+                    val cacheableImage = type != null &&
+                        type.startsWith("image/") &&
+                        type != "image/avif" && type != "image/svg+xml"
+                    if (resp.isSuccessful && cacheableImage) {
                         resp.newBuilder()
                             .header("Cache-Control", "public, max-age=604800, immutable")
                             .removeHeader("Pragma")
@@ -245,12 +324,18 @@ object PosterLoader {
 
     /** (v2.1.34) Protocol-relative poster URLs become https;
      * anything non-absolute is unfetchable here (the engine now
-     * resolves relative posters against the provider mainUrl). */
+     * resolves relative posters against the provider mainUrl).
+     * (v2.1.43) http:// upgrades to https:// BEFORE the fetch:
+     * cleartext is blocked, so the old flow threw on the http
+     * attempt and never reached its https retry (that retry only
+     * ran on a non-success RESPONSE). https-only — no cleartext
+     * fallback exists to attempt. */
     private fun normalizeUrl(url: String): String? {
         val u = url.trim()
         if (u.isBlank() || u == "null") return null
         if (u.startsWith("//")) return "https:$u"
-        if (u.startsWith("http://") || u.startsWith("https://") || u.startsWith("data:")) return u
+        if (u.startsWith("http://")) return "https://" + u.removePrefix("http://")
+        if (u.startsWith("https://") || u.startsWith("data:")) return u
         return null
     }
 
@@ -289,68 +374,27 @@ object PosterLoader {
         }
     }
 
-    /** One fetch: disk cache → 5 MB bound → downsampled decode → memory cache. */
+    /** One fetch: disk cache → 8 MB bound → downsampled decode → memory cache. */
     private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>): ImageBitmap? {
         return try {
-            withContext(Dispatchers.IO) {
-                // (v2.1.42 perf) data: posters decode locally —
-                // OkHttp cannot fetch them, so they always failed
-                // (plus a pointless retry) before.
-                if (url.startsWith("data:")) {
+            // (v2.1.42 perf) data: posters decode locally — OkHttp
+            // cannot fetch them, so they always failed (plus a
+            // pointless retry) before. No network, no permit.
+            if (url.startsWith("data:")) {
+                return withContext(Dispatchers.IO) {
                     val comma = url.indexOf(',')
                     if (comma < 0) return@withContext null
                     val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
                     val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
                     memPut(cacheKey(url, maxPx), image)
-                    return@withContext image
-                }
-                // (v2.1.34) Browser UA + Accept + provider poster
-                // headers (Referer): hotlink-protected poster CDNs
-                // 403'd the bare OkHttp request. http posters retry
-                // over https (cleartext policy / mixed-content CDNs).
-                fun buildRequest(u: String): Request {
-                    val b = Request.Builder().url(u)
-                        .header(
-                            "User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
-                        )
-                        // (v2.1.43) No AVIF: BitmapFactory cannot
-                        // decode it on most phones, so CDNs that
-                        // honoured the old avif-first Accept served
-                        // posters that never painted.
-                        .header("Accept", "image/webp,image/jpeg,image/png,image/*;q=0.8")
-                    for ((k, v) in headers) {
-                        if (k.isNotBlank() && v.isNotBlank()) {
-                            try { b.header(k, v) } catch (e: IllegalArgumentException) { }
-                        }
-                    }
-                    return b.build()
-                }
-                var resp = clientFor(appContext).newCall(buildRequest(url)).execute()
-                if (!resp.isSuccessful && url.startsWith("http://")) {
-                    resp.close()
-                    resp = clientFor(appContext)
-                        .newCall(buildRequest("https://" + url.removePrefix("http://"))).execute()
-                }
-                resp.use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val body = resp.body ?: return@withContext null
-                    // Bound the read: a poster larger than 5 MB is skipped.
-                    val bytes = body.byteStream().use { stream ->
-                        val buf = ByteArrayOutputStreamCapped(MAX_POSTER_BYTES)
-                        val tmp = ByteArray(8192)
-                        while (true) {
-                            val n = stream.read(tmp)
-                            if (n < 0) break
-                            if (!buf.writeCapped(tmp, 0, n)) return@withContext null
-                        }
-                        buf.toByteArray()
-                    }
-                    val image = decodeDownsampled(bytes, maxPx) ?: return@withContext null
-                    memPut(cacheKey(url, maxPx), image)
                     image
                 }
+            }
+            // (v2.1.43) Permit first (suspending, holds no thread),
+            // then the blocking execute() on IO — at most 12 poster
+            // fetches block threads / use the wire at once.
+            fetchSemaphore.withPermit {
+                withContext(Dispatchers.IO) { fetchNetwork(appContext, url, maxPx, headers) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -358,6 +402,127 @@ object PosterLoader {
             // (v2.1.28 Fix 3) Includes decode OOM (an Error): a poster
             // must never crash the app — placeholder instead.
             null
+        }
+    }
+
+    /** Blocking network fetch (call on IO, under [fetchSemaphore]).
+     * [url] is already normalized (https). */
+    private fun fetchNetwork(
+        appContext: Context,
+        url: String,
+        maxPx: Int,
+        headers: Map<String, String>,
+    ): ImageBitmap? {
+        // (v2.1.34) Browser UA + Accept + provider poster headers
+        // (Referer): hotlink-protected poster CDNs 403'd the bare
+        // OkHttp request.
+        fun buildRequest(forceNetwork: Boolean): Request {
+            val b = Request.Builder().url(url)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                )
+                // (v2.1.43) Explicit decodable types only — no
+                // image/* tail: it let CDNs serve AVIF/SVG, which
+                // BitmapFactory cannot decode (grey forever).
+                .header("Accept", "image/webp,image/jpeg,image/png,image/gif")
+            if (forceNetwork) b.cacheControl(CacheControl.FORCE_NETWORK)
+            for ((k, v) in headers) {
+                if (k.isBlank() || v.isBlank()) continue
+                // (v2.1.43) Never let provider headers break the
+                // transport: Accept-Encoding disables OkHttp's
+                // transparent gzip decompression, Host/Content-Length
+                // corrupt routing/framing, Accept re-opens AVIF/SVG.
+                when (k.trim().lowercase()) {
+                    "accept-encoding", "host", "content-length", "accept" -> continue
+                }
+                try { b.header(k, v) } catch (e: IllegalArgumentException) { }
+            }
+            return b.build()
+        }
+
+        // One attempt, plus (v2.1.43) a single FORCE_NETWORK retry
+        // when the undecodable bytes came from the disk cache — a
+        // poisoned entry (HTML/AVIF pinned by the old any-200
+        // force-cache) must heal instead of failing for 7 days.
+        var forceNetwork = false
+        while (true) {
+            val resp = executeWithDnsFallback(appContext, buildRequest(forceNetwork))
+            var retryFromNetwork = false
+            var evictAfterClose = false
+            val image = resp.use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val fromCache = resp.cacheResponse != null
+                val body = resp.body ?: return@use null
+                // Bound the read: a poster larger than 8 MB is skipped.
+                val bytes: ByteArray? = body.byteStream().use { stream ->
+                    val buf = ByteArrayOutputStreamCapped(MAX_POSTER_BYTES)
+                    val tmp = ByteArray(8192)
+                    while (true) {
+                        val n = stream.read(tmp)
+                        if (n < 0) break
+                        if (!buf.writeCapped(tmp, 0, n)) return@use null
+                    }
+                    buf.toByteArray()
+                }
+                if (bytes == null) return@use null
+                val decoded = decodeDownsampled(bytes, maxPx)
+                if (decoded == null) {
+                    // Undecodable bytes must not stay cached. Evict
+                    // whatever is on disk for this URL after the
+                    // response closes (OkHttp will not remove an
+                    // entry whose cache editor is still open, i.e.
+                    // the one this very response is writing); retry
+                    // from network once only when the bad bytes came
+                    // from cache — fresh undecodable bytes would
+                    // just repeat.
+                    evictAfterClose = true
+                    retryFromNetwork = fromCache && !forceNetwork
+                }
+                decoded
+            }
+            if (evictAfterClose) evictDiskEntry(url)
+            if (image != null) {
+                memPut(cacheKey(url, maxPx), image)
+                return image
+            }
+            if (!retryFromNetwork) return null
+            forceNetwork = true
+        }
+    }
+
+    /** execute() with one system-DNS retry: if the DoH answer leads
+     * to a connect failure before any response (unknown host /
+     * connect refused-or-timeout / socket timeout), evict that
+     * host's cached DNS answer and retry once on a client clone
+     * using the system resolver (same disk cache/pool). */
+    private fun executeWithDnsFallback(appContext: Context, request: Request): okhttp3.Response {
+        val primary = clientFor(appContext)
+        return try {
+            primary.newCall(request).execute()
+        } catch (e: Exception) {
+            if (e !is UnknownHostException && e !is ConnectException &&
+                e !is SocketTimeoutException
+            ) throw e
+            posterDns?.evict(request.url.host)
+            val fallback = systemDnsClient ?: synchronized(this) {
+                systemDnsClient ?: primary.newBuilder().dns(Dns.SYSTEM).build()
+                    .also { systemDnsClient = it }
+            }
+            fallback.newCall(request).execute()
+        }
+    }
+
+    /** Remove one URL from the disk cache (OkHttp's Cache.urls()
+     * iterator supports remove()). Best-effort. */
+    private fun evictDiskEntry(url: String) {
+        try {
+            val it = diskCache?.urls() ?: return
+            while (it.hasNext()) {
+                if (it.next() == url) it.remove()
+            }
+        } catch (t: Throwable) {
         }
     }
 
@@ -434,11 +599,15 @@ fun PosterImage(
     headers: Map<String, String> = emptyMap(),
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    // (v2.1.43) Headers are part of the load identity: a card that
+    // first composed headerless (403 on a hotlink CDN) must reload
+    // when the real posterHeaders arrive, not stay grey.
+    val headersKey = headers.hashCode()
     var bitmap by remember(url, targetMaxPx) { mutableStateOf(PosterLoader.peek(url, targetMaxPx)) }
     // D10: one retry after ~0.7 s (transient network/CDN hiccup;
     // the old 3 s wait left a grey card long after the CDN healed).
-    var retryTick by remember(url) { mutableStateOf(0) }
-    LaunchedEffect(url, retryTick) {
+    var retryTick by remember(url, headersKey) { mutableStateOf(0) }
+    LaunchedEffect(url, retryTick, headersKey) {
         // (v2.1.28 Fix 3) No bitmap=null reset: a cached poster stays
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
