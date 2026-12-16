@@ -119,11 +119,11 @@ private val SMOKY_DARK_TOKENS = SmokyTokens(
     blobDeep = Color(0xFF000000),
     blobDark = Color(0xFF000000),
     ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFD9D9DE),
-    desc = Color(0xFFD9D9DE),
+    muted = Color(0xFFB5B5BC),
+    desc = Color(0xFFB5B5BC),
     glassCard = Color(0xFF161618),
     glassSurface = Color(0xFF161618),
-    line = Color(0xFF2B2B30),
+    line = Color(0xFF2A2A2F),
     lineStrong = Color.White.copy(alpha = 0.16f),
     line20 = Color.White.copy(alpha = 0.20f),
     amber = Color(0xFFFFFFFF),
@@ -149,12 +149,12 @@ private val SMOKY_ACCOUNT_PALETTE = AccountPalette(
         bg = Color(0xFF000000),
         card = Color(0xFF161618),
         text = Color(0xFFFFFFFF),
-        muted = Color(0xFFD9D9DE),
+        muted = Color(0xFFB5B5BC),
         accent = Color(0xFFFFFFFF),
         accentText = Color(0xFFFFFFFF),
         danger = Color(0xFFFFFFFF),
         green = Color(0xFFFFFFFF),
-        border = Color.White.copy(alpha = 0.14f),
+        border = Color(0xFF2A2A2F),
         onAccent = Color(0xFF000000),
     )
 
@@ -219,9 +219,9 @@ fun SmokySettingsCard(
         modifier = modifier
             .padding(horizontal = sideMargin)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(pal.card, RoundedCornerShape(16.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(pal.card, RoundedCornerShape(24.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) { content() }
 }
@@ -319,20 +319,21 @@ fun SmokyIcon(kind: SmokyIconKind, color: Color, size: Dp = 21.dp, modifier: Mod
 fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(44.dp)
+            .size(width = 44.dp, height = 44.dp)
             .border(
                 width = 0.dp,
                 color = Color.Transparent,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        SmokyIcon(kind, color, size = 22.dp)
+        SmokyIcon(kind, color, size = 27.dp, modifier = Modifier.align(Alignment.TopStart))
         // 2px amber underline, full box width, at the bottom edge.
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(2.dp)
+                .align(Alignment.BottomStart)
+                .width(44.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(9.dp))
                 .background(color),
         )
     }
@@ -346,7 +347,7 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
 fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .size(84.dp)
+            .size(92.dp)
             .background(
                 Brush.linearGradient(
                     listOf(Color(0xFF404040), Color(0xFF161618)),
@@ -393,7 +394,7 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
             bitmap = bmp.asImageBitmap(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = modifier.size(84.dp).clip(CircleShape),
+            modifier = modifier.size(92.dp).clip(CircleShape),
         )
     } else {
         SmokyAvatar(initial, modifier)
