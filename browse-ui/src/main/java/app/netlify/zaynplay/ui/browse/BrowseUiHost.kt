@@ -62,7 +62,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
 
     val dest = state.backStack.lastOrNull()
     if (dest == null) {
-        Box(modifier = Modifier.fillMaxSize().background(pal.bg))
+        Box(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)))
         return
     }
 
@@ -76,12 +76,12 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (dark) SmokyBrowseMeshBackground(tokens!!)
+        SmokyBrowseMeshBackground(dark)
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16):
         // content fills the WHOLE screen behind/under the floating
         // glass pill — no black band; each screen's scroll bottom
         // padding clears the pill.
-        Box(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+        Box(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal))) {
             // (v2.1.29 P1) Screen transition: fade 180 ms + slide
             // 12dp, direction by back-stack depth (push forward,
             // pop/root-switch back). Dock stays outside, unanimated.
