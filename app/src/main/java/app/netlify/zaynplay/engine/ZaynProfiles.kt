@@ -612,6 +612,43 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         false
     }
 
+    /**
+     * (v2.1.38 profile provider leak) A repo added in the active
+     * profile must not appear in the other profiles (owner
+     * on-phone 2026-12-16): repos/plugins are shared installed
+     * state, so visibility is per profile via hiddenRepos. Hide
+     * [repoId] in every OTHER profile's bundle; the active profile
+     * keeps it. Adding the same repo from another profile unhides
+     * it there (repoAdd existing path).
+     */
+    fun hideRepoInOtherProfiles(repoId: String) = synchronized(LOCK) {
+        val doc = docLocked()
+        val arr = profilesOf(doc)
+        if (arr.length() <= 1) return@synchronized
+        captureActiveLocked(doc)
+        val activeId = doc.str("activeId", "")
+        var changed = false
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            if (p.str("id", "") == activeId) continue
+            val bundle = p.optJSONObject("bundle") ?: JSONObject().also { p.put("bundle", it) }
+            val settings = bundle.optJSONObject("settings") ?: JSONObject().also { bundle.put("settings", it) }
+            val hidden = settings.optJSONArray("hiddenRepos") ?: JSONArray()
+            var present = false
+            for (j in 0 until hidden.length()) if (hidden.str(j) == repoId) present = true
+            if (!present) {
+                hidden.put(repoId)
+                settings.put("hiddenRepos", hidden)
+                p.put("updatedAt", System.currentTimeMillis())
+                changed = true
+            }
+        }
+        if (changed) {
+            touchMeta(doc)
+            saveDoc(doc)
+        }
+    }
+
     // ---- sync export / import ----
 
     /**
