@@ -166,6 +166,8 @@ internal object PlayerStrings {
                     "নেটওয়ার্ক সমস্যার কারণে ভিডিওটি চলতে পারল না। সংযোগ দেখে আবার চেষ্টা করো।"
                 "MANIFEST_AUTH", "LINK_EXPIRED" ->
                     "এই সার্ভারের লিংকটির মেয়াদ শেষ হয়ে গেছে। আবার চেষ্টা করলে নতুন লিংক আসবে।"
+                "RATE_LIMITED" ->
+                    "সার্ভারটি এখন অনেক বেশি অনুরোধ পাচ্ছে। একটু পরে আবার চেষ্টা করো।"
                 "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
                     "এই সার্ভার থেকে ভিডিওটি পাওয়া যাচ্ছে না। আবার চেষ্টা করলে অন্য সার্ভার আসবে।"
                 "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
@@ -181,6 +183,8 @@ internal object PlayerStrings {
                     "The video could not load because of a network problem. Check your connection and retry."
                 "MANIFEST_AUTH", "LINK_EXPIRED" ->
                     "This server link has expired. Retry to get a fresh link."
+                "RATE_LIMITED" ->
+                    "This server is receiving too many requests right now. Please wait a little and retry."
                 "SOURCE_NOT_FOUND", "MANIFEST_HTTP" ->
                     "This server could not provide the video. Retry to try another server."
                 "DECODE_ERROR", "UNSUPPORTED_FORMAT" ->
