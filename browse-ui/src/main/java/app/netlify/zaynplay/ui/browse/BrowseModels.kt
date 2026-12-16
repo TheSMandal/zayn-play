@@ -39,6 +39,10 @@ sealed class BrowseNav {
          * plays that never opened Details. */
         val episodes: List<EpisodeRow> = emptyList(),
         val episodeIndex: Int = -1,
+        /** (v2.1.44) Details long-press "Play in external player":
+         * force the external-player leg for THIS play only, whatever
+         * the saved player setting says. The setting is untouched. */
+        val forceExternal: Boolean = false,
     ) : BrowseNav()
 
     data class PlayCw(val entry: CwEntry) : BrowseNav()
