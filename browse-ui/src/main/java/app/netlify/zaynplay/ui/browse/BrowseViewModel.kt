@@ -4234,35 +4234,28 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
     /** Remove from Continue Watching: deletes EVERY progress row for the item.
      * Library is deliberately untouched (coordinator decision, HTML :11643-11652). */
     fun removeFromContinueWatching(entry: HistoryEntry) {
-        // (v2.1.29 Bug 29) Refuse a blank-url bulk clear outright.
-        if (entry.url.isBlank()) {
+        // (v2.1.39) Blank-url legacy rows remove by title+provider
+        // in the engine; only a fully blank identity is refused.
+        if (entry.url.isBlank() && entry.title.isBlank()) {
             showToast("Could not remove")
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                loadProgressRows()
-                val rows = rowsForUrl(entry.url, entry.providerName)
-                for (row in rows) {
-                    callData(
-                        "clearProgress",
-                        JSONObject().put("title", entry.title).put("url", entry.url)
-                            .put("providerName", entry.providerName).put("ep", row.str("ep", "")),
-                    )
-                }
-                // Also clear the bare base key (no ep) if no row carried it.
+                // Engine clears every key/identity variant and
+                // tombstones them so sync cannot resurrect the card.
                 callData(
-                    "clearProgress",
+                    "clearProgressContent",
                     JSONObject().put("title", entry.title).put("url", entry.url)
-                        .put("providerName", entry.providerName).put("ep", ""),
+                        .put("providerName", entry.providerName),
                 )
                 // (v2.1.33) The removed card must vanish NOW: drop it
                 // from the open CW list and the progress cache (the
                 // list was never refreshed after Remove, so the item
                 // stayed on screen — owner report).
                 progressRows = progressRows.filterNot {
-                    it.str("url", "") == entry.url &&
-                        it.str("providerName", "") == entry.providerName
+                    (entry.url.isNotBlank() && it.str("url", "") == entry.url) ||
+                        (it.str("url", "").isBlank() && it.str("title", "") == entry.title)
                 }
                 _uiState.update { st ->
                     val list = st.list
