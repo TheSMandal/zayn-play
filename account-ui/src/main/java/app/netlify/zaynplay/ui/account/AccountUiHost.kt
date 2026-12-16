@@ -102,7 +102,10 @@ fun AccountScreen(viewModel: AccountViewModel) {
                     is AccountDestination.Updater -> UpdaterScreen(pal, viewModel, onBack)
                     is AccountDestination.WhoIsWatching ->
                         WhoIsWatchingScreen(pal, viewModel, onBack)
-                    is AccountDestination.Profiles -> ProfilesScreen(pal, viewModel, onBack)
+                    is AccountDestination.Profiles ->
+                        WhoIsWatchingScreen(pal, viewModel, onBack, fromSettings = true)
+                    is AccountDestination.ManageProfiles ->
+                        ProfilesScreen(pal, viewModel, onBack)
                     is AccountDestination.ProfileEdit ->
                         ProfileEditScreen(pal, viewModel, target.id, onBack)
                     is AccountDestination.ProfilePin ->
