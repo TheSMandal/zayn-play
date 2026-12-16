@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (v2.1.33) The ONE splash: ZAYN Wordmark tile centred (same
-     artwork as the launcher icon), tagline, loading dots, credit.
-     Shown as an overlay in MainActivity while providers load. -->
+<!-- Splash design No.4 "Halo Ring" (owner pick 2026-12-16, preview
+     zayn-play-splash-b-w-professional): plain solid black (Dark) /
+     white (Light) background, centred round gradient logo with a
+     static faint halo ring + animated expanding ring, tagline,
+     5 wave dots, DESIGN BY SAMIM pinned near the bottom.
+     Shown as overlay in MainActivity while providers load (~3 s). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/splash_root"
     android:layout_width="match_parent"
@@ -15,92 +18,102 @@
         android:gravity="center"
         android:orientation="vertical">
 
-        <!-- Enlarged 168dp -> 210dp (owner 2026-12-16: splash
-             logo looked too small). (gradient look) Round gradient
-             logo (ic_logo_splash): Dark = white gradient circle +
-             black wordmark on the charcoal gradient background;
-             Light = black gradient circle + white wordmark on the
-             white gradient background. Transparent corners blend
-             into the splash background. -->
-        <ImageView
-            android:layout_width="210dp"
-            android:layout_height="210dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/ic_logo_splash" />
+        <!-- Logo 200dp (~56% of phone width) inside a 252dp halo
+             frame (ring inset -13% = diameter x1.26). -->
+        <FrameLayout
+            android:layout_width="252dp"
+            android:layout_height="252dp">
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/splash_halo_ring" />
+
+            <View
+                android:id="@+id/splash_halo_pulse"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:alpha="0.4"
+                android:background="@drawable/splash_halo_pulse" />
+
+            <ImageView
+                android:layout_width="200dp"
+                android:layout_height="200dp"
+                android:layout_gravity="center"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/ic_logo_splash" />
+        </FrameLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:letterSpacing="0.18"
-            android:text="ONE APPS EVERY UNIVERSE"
+            android:layout_marginTop="18dp"
+            android:letterSpacing="0.34"
+            android:text="WATCH ANYWHERE. ANYTIME."
             android:textColor="@color/splash_tag"
-            android:textSize="11sp" />
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
-        <!-- Loading dots: 3 monochrome dots, 9dp, 6dp gaps,
-             opacities .45 / .75 / 1 — pulsed by MainActivity as a
-             scale + alpha wave (1 -> 1.6, dim floor -> full opacity,
-             1.05s, ease-in-out, infinite, 0/.16/.32s stagger).
-             Colour is @color/splash_play so it reads on the pearl light
-             background and on the dark background alike. -->
+        <!-- 5 wave dots, 6dp, 7dp gaps; MainActivity runs the
+             1.6s rising wave (alpha/translate/scale, .15s stagger). -->
         <LinearLayout
             android:id="@+id/splash_dots"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="26dp"
+            android:layout_marginTop="22dp"
             android:gravity="center"
             android:orientation="horizontal">
 
             <View
                 android:id="@+id/splash_dot1"
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:alpha="0.45"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:alpha="0.22"
                 android:background="@drawable/splash_dot" />
 
             <View
                 android:id="@+id/splash_dot2"
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:layout_marginStart="6dp"
-                android:alpha="0.75"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="7dp"
+                android:alpha="0.22"
                 android:background="@drawable/splash_dot" />
 
             <View
                 android:id="@+id/splash_dot3"
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:layout_marginStart="6dp"
-                android:alpha="1.0"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="7dp"
+                android:alpha="0.22"
+                android:background="@drawable/splash_dot" />
+
+            <View
+                android:id="@+id/splash_dot4"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="7dp"
+                android:alpha="0.22"
+                android:background="@drawable/splash_dot" />
+
+            <View
+                android:id="@+id/splash_dot5"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="7dp"
+                android:alpha="0.22"
                 android:background="@drawable/splash_dot" />
         </LinearLayout>
 
     </LinearLayout>
 
-    <LinearLayout
+    <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="36dp"
-        android:gravity="center"
-        android:orientation="vertical">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:letterSpacing="0.3"
-            android:text="DESIGN BY"
-            android:textColor="@color/splash_credit"
-            android:textSize="11sp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:letterSpacing="0.15"
-            android:text="SAMIM MANDAL"
-            android:textColor="@color/splash_credit_b"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-    </LinearLayout>
+        android:layout_marginBottom="52dp"
+        android:letterSpacing="0.38"
+        android:text="DESIGN BY SAMIM"
+        android:textColor="@color/splash_credit"
+        android:textSize="11sp"
+        android:textStyle="bold" />
 </FrameLayout>
