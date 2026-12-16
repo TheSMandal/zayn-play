@@ -1112,9 +1112,11 @@ private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
                 valueRange = 5f..60f, steps = 10,
                 onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
                 colors = SliderDefaults.colors(
-                    thumbColor = pal.onAccent,
+                    thumbColor = pal.accent,
                     activeTrackColor = pal.accent,
-                    inactiveTrackColor = pal.border,
+                    inactiveTrackColor = pal.muted.copy(alpha = 0.45f),
+                    activeTickColor = pal.onAccent,
+                    inactiveTickColor = pal.muted,
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
@@ -1573,6 +1575,10 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 focusedTextColor = fpal.text,
                                 unfocusedTextColor = fpal.text,
                                 cursorColor = fpal.accent,
+                                disabledTextColor = fpal.muted,
+                                disabledLabelColor = fpal.muted,
+                                disabledBorderColor = fpal.muted.copy(alpha = 0.55f),
+                                disabledPlaceholderColor = fpal.muted,
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
