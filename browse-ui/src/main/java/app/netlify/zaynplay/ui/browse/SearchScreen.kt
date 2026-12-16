@@ -81,7 +81,7 @@ fun SearchScreen(
     // 14dp) — the pill then starts at statusBar + 10dp, exactly
     // Home's AppBar top (HomeScreen AppBar: statusBarsPadding +
     // top 10dp).
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg).statusBarsPadding()) {
+    Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)).statusBarsPadding()) {
         // (v2.1.22) No header bar — the preview's Search phone starts
         // with the search pill itself. System Back / the dock still
         // navigate away. Placeholder: 'Search in <provider>…' when a
@@ -151,7 +151,7 @@ fun SearchScreen(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(999.dp))
-                .background(pal.panel)
+                .background(gradCardBrush(pal))
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
                 .padding(horizontal = 14.dp, vertical = 11.dp),
         )
@@ -163,7 +163,7 @@ fun SearchScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (state.filter.isActive) pal.gradient1 else pal.panel)
+                    .background(if (state.filter.isActive) gradSelectedBrush(pal) else gradChipBrush(pal))
                     .border(
                         1.dp,
                         if (state.filter.isActive) androidx.compose.ui.graphics.Color.Transparent else pal.lineStrong,
@@ -246,9 +246,7 @@ fun SearchScreen(
                         if (state.query.isBlank() && !state.filter.isActive) {
                             Text(
                                 text = BrowseStrings.browseAll(bn),
-                                color = pal.ink,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
                                 modifier = Modifier.padding(vertical = 6.dp),
                             )
                         }
@@ -270,9 +268,7 @@ fun SearchScreen(
                             ) {
                                 Text(
                                     text = BrowseStrings.recentSearches(bn),
-                                    color = pal.ink,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
@@ -311,9 +307,7 @@ fun SearchScreen(
                         if (state.query.isBlank() && !state.filter.isActive && state.popular.isNotEmpty() && !providerScope) {
                             Text(
                                 text = BrowseStrings.popularSearches(bn),
-                                color = pal.ink,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
+                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                             )
                             // (v2.1.29 Bug 36/P7) Chips scroll, never overflow.
@@ -389,7 +383,7 @@ private fun SearchActiveFilterChips(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(pal.gradient1)
+                    .background(gradSelectedBrush(pal))
                     .clickable { viewModel.clearSearchFilterFacet(facet) }
                     .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
             ) {
@@ -403,6 +397,7 @@ private fun SearchActiveFilterChips(
             color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
+                .background(gradChipBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                 .clickable { viewModel.clearSearchFilter() }
                 .padding(horizontal = 13.dp, vertical = 7.dp),
@@ -433,7 +428,7 @@ private fun SearchFilterPanel(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .background(pal.panel)
+                .background(gradSheetBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
         ) {
             Column(
@@ -445,7 +440,7 @@ private fun SearchFilterPanel(
             ) {
                 Text(
                     text = BrowseStrings.filterLabel(bn),
-                    color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -502,6 +497,7 @@ private fun SearchFilterPanel(
                             .weight(1f)
                             .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
+                            .background(gradChipBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                             .clickable { draft = HomeFilter() },
                         contentAlignment = Alignment.Center,
@@ -517,7 +513,7 @@ private fun SearchFilterPanel(
                             .weight(1.4f)
                             .height(48.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(pal.gradient1)
+                            .background(gradSelectedBrush(pal))
                             .clickable { viewModel.applySearchFilter(draft) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -542,7 +538,7 @@ private fun SearchFilterGroup(
     onPick: (String) -> Unit,
 ) {
     Spacer(modifier = Modifier.height(16.dp))
-    Text(text = title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
     Spacer(modifier = Modifier.height(9.dp))
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -557,7 +553,7 @@ private fun SearchFilterGroup(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) pal.gradient1 else pal.panel2)
+                    .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
                     .border(
                         1.dp,
                         if (on) androidx.compose.ui.graphics.Color.Transparent else pal.line,
