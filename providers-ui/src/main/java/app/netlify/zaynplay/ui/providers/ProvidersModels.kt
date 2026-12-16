@@ -187,9 +187,28 @@ data class TestAllState(
     val cancelled: Boolean = false,
 )
 
-/** Media types for the repo-detail category strip (MEDIA_RAW, HTML:10617). */
+/** Media types for the repo-detail category strip (MEDIA_RAW, HTML:10617).
+ *  Includes NSFW (owner ask 2026-12-16): providers whose type is NSFW
+ *  filter under the NSFW chip. */
 val MEDIA_RAW = listOf(
     "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA", "Torrent",
     "Documentary", "AsianDrama", "Live", "NSFW", "Others", "Music", "AudioBook",
     "CustomMedia", "Audio", "Podcast", "Video",
 )
+
+/** Canonical category name for a raw provider type string. Repo
+ *  manifests spell types inconsistently ("nsfw", "Nsfw", "TV Series",
+ *  "tvseries", …); without this the NSFW chip counted/filtered 0 even
+ *  when NSFW providers were in the repo. Unknown types pass through
+ *  trimmed, so nothing is hidden. */
+fun canonicalMediaType(raw: String): String {
+    val key = raw.trim().lowercase().replace(" ", "").replace("_", "").replace("-", "")
+    return MEDIA_RAW.firstOrNull { it.lowercase() == key }
+        ?: when (key) {
+            "tv", "series", "tvshow", "tvshows" -> "TvSeries"
+            "movies", "film", "films" -> "Movie"
+            "livetv", "livestream" -> "Live"
+            "adult", "18+", "xxx" -> "NSFW"
+            else -> raw.trim()
+        }
+}
