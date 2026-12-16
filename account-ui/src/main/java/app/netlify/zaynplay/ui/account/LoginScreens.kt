@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -202,12 +203,12 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) 
     val logoSize = if (compact) 36.dp else 83.dp
     val faint = if (pal.dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.13f)
     val transition = rememberInfiniteTransition(label = "halo")
-    val pulse by transition.animateFloat(
+    val pulse = transition.animateFloat(
         initialValue = 1f, targetValue = 1.24f,
         animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
         label = "haloScale",
     )
-    val pulseAlpha by transition.animateFloat(
+    val pulseAlpha = transition.animateFloat(
         initialValue = 0.38f, targetValue = 0f,
         animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
         label = "haloAlpha",
@@ -223,8 +224,11 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) 
                     .border(1.dp, faint, CircleShape),
             )
             Box(
-                modifier = Modifier.size(logoSize * 1.26f).scale(pulse)
-                    .alpha(pulseAlpha)
+                modifier = Modifier.size(logoSize * 1.26f)
+                    .graphicsLayer {
+                        scaleX = pulse.value; scaleY = pulse.value
+                        alpha = pulseAlpha.value
+                    }
                     .border(1.dp, pal.text, CircleShape),
             )
             AccountGradientLogo(pal.accountPal(), logoSize * 0.88f)
