@@ -307,7 +307,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             Text(
                                 when {
                                     dlNow.isNotEmpty() -> (if (bn) "ডাউনলোড হচ্ছে: " else "Downloading: ") +
-                                        dlNow.joinToString(", ") { "${it.title} ${it.progressPct}%" }
+                                        dlNow.joinToString(", ") { "${it.title} ${it.progressPct.coerceIn(0, 100)}%" }
                                     waitN > 0 -> if (bn) "অপেক্ষায় আছে: ${waitN}টি" else "Waiting: $waitN"
                                     else -> if (bn) "কোনো ডাউনলোড চলছে না" else "No active downloads"
                                 },
@@ -354,8 +354,26 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        "${AccountStrings.downloadStateText(row.status, row.fileMissing, bn)} • ${row.progressPct}% • " +
-                                            "${AccountStrings.formatBytes(row.downloadedBytes)} / ${if (row.totalBytes > 0) AccountStrings.formatBytes(row.totalBytes) else "—"}",
+                                        // (v2.1.43 download fix) Never "-1%":
+                                        // % is real (segments / bytes), the
+                                        // total MB shows with "~" while it
+                                        // is a measured HLS estimate, and an
+                                        // unknown total shows downloaded MB
+                                        // only instead of "/ -".
+                                        buildString {
+                                            append(AccountStrings.downloadStateText(row.status, row.fileMissing, bn))
+                                            if (row.status == "downloading" || row.status == "queued" ||
+                                                row.status == "paused" || row.status == "done"
+                                            ) {
+                                                append(" • ${row.progressPct.coerceIn(0, 100)}%")
+                                            }
+                                            append(" • ${AccountStrings.formatBytes(row.downloadedBytes)}")
+                                            if (row.totalBytes > 0) {
+                                                append(" / ")
+                                                if (row.totalEstimated) append("~")
+                                                append(AccountStrings.formatBytes(row.totalBytes))
+                                            }
+                                        },
                                         color = spal.muted, fontSize = 12.5.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
@@ -426,16 +444,32 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         .clip(RoundedCornerShape(99.dp))
                                         .background(spal.gradientTrackBrush(), RoundedCornerShape(99.dp)),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(
-                                                (row.progressPct.coerceIn(0, 100) / 100f)
-                                                    .coerceAtLeast(0.02f),
-                                            )
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
-                                    )
+                                    if (row.status == "downloading" && row.totalBytes <= 0L &&
+                                        row.downloadedBytes > 0L
+                                    ) {
+                                        // (v2.1.43) Server will not say the
+                                        // total: a moving bar, never a
+                                        // stuck fake fraction.
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(99.dp)),
+                                            color = spal.accentText,
+                                            trackColor = Color.Transparent,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .fillMaxWidth(
+                                                    (row.progressPct.coerceIn(0, 100) / 100f)
+                                                        .coerceAtLeast(0.02f),
+                                                )
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
+                                        )
+                                    }
                                 }
                             }
                             Row {
