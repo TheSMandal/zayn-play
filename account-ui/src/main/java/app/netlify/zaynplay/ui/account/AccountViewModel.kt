@@ -921,10 +921,16 @@ class AccountViewModel(
                 isActive = p.optBoolean("isActive", false),
             )
         }
+        // (2026-12-16 owner order) Default profile first, then the
+        // rest in their existing order (stable sort) — applies to
+        // Who's watching (app-open + Settings) and Manage Profiles,
+        // which all read this one list. Display order only; the
+        // stored profile order is untouched.
+        val ordered = list.sortedByDescending { it.isDefault }
         _uiState.update {
             it.copy(
                 profiles = it.profiles.copy(
-                    profiles = list,
+                    profiles = ordered,
                     activeId = state.str("activeId", ""),
                     defaultId = state.str("defaultId", ""),
                     askOnOpen = state.optBoolean("askOnOpen", false),
