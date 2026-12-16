@@ -7,6 +7,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +63,7 @@ internal fun PlayerToolbar(
     // (2026-12-16 owner order) External player + Info moved back to
     // the bottom options row; the top row keeps Lock + Back only.
 ) {
-    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.weight(1f))
         if (onSwitchEngineClick != null) {
             PlayerAction(
@@ -80,15 +82,19 @@ internal fun PlayerToolbar(
         }
         PlayerAction(
             description = if (isLocked) PlayerStrings.UNLOCK_CONTROLS else PlayerStrings.LOCK_CONTROLS,
-            icon = if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+            icon = if (isLocked) PlayerIcons.unlock else PlayerIcons.lock,
             onClick = onLockToggle,
+            iconSize = 25.dp,
+            buttonSize = 46.dp,
+            glassCircle = true,
+            gradientActive = isLocked,
         )
         PlayerBackButton(
             onClick = onBack,
             containerColor = Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
-            buttonSize = 48.dp,
-            iconSize = 24.dp,
+            buttonSize = 46.dp,
+            iconSize = 25.dp,
             contentDescription = PlayerStrings.CLOSE_PLAYER,
         )
     }
@@ -115,6 +121,7 @@ internal fun PlayerControlActions(
     onStreamInfoClick: (() -> Unit)?,
     onSubmitIntroClick: (() -> Unit)?,
     onInteraction: () -> Unit,
+    activeActionId: String? = null,
 ) {
     val actions = playerControlActions(
         playbackSnapshot = playbackSnapshot,
@@ -140,20 +147,10 @@ internal fun PlayerControlActions(
     // sides. 48dp buttons whenever they fit (landscape phone, typical
     // 8 actions = 384dp); shrinks toward 36dp only on narrow widths
     // with many actions (11 max). No scrolling.
-    // (v2.1.30 owner pick, preview #4 "Gradient Active Pop") Circular
-    // glass buttons, no dock: inactive = white 9% fill + white 12%
-    // border; active = red→orange gradient (#ff2d20→#ff7a18) with
-    // orange glow; the last-tapped button also pops to 1.14× scale.
-    // Persistent on-states available here (speed ≠ 1.0, resize ≠ Fit)
-    // wear the gradient while on; sheet-opening actions have no
-    // persistent state, so for them the gradient+pop is last-tapped
-    // focus feedback. rememberSaveable so the focus survives the
-    // controls hiding/showing.
-    var lastTappedId by rememberSaveable { mutableStateOf<String?>(null) }
-    val onStateIds = buildSet {
-        if (playbackSnapshot.playbackSpeed != 1f) add("speed")
-        if (resizeMode != PlayerResizeMode.Fit) add("resize")
-    }
+    // (v2.1.43 owner pick, preview Design 3) Only the button whose
+    // popup is open wears the white active fill (preview .on); Resize
+    // and Speed never stay white after a tap, and there is no
+    // last-tapped pop. Press feedback is the preview scale(.88).
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerTimelineContentInset),
@@ -163,13 +160,13 @@ internal fun PlayerControlActions(
             // buttons — 8dp felt cramped; 16dp reads professional.
             // Adaptive buttonSize below still shrinks on narrow
             // widths so the centred row never reaches the time.
-            val buttonGap = 16.dp
+            val buttonGap = 9.dp
             val availableForRow = (maxWidth - timeReserve * 2).coerceAtLeast(0.dp)
             val buttonSize = if (actions.isEmpty()) {
-                48.dp
+                44.dp
             } else {
                 ((availableForRow - buttonGap * (actions.size - 1)) / actions.size)
-                    .coerceIn(36.dp, 48.dp)
+                    .coerceIn(36.dp, 44.dp)
             }
             Row(
                 modifier = Modifier.align(Alignment.Center),
@@ -180,7 +177,6 @@ internal fun PlayerControlActions(
                     PlayerAction(
                         description = action.description,
                         onClick = {
-                            lastTappedId = action.id
                             onInteraction()
                             action.onClick()
                         },
@@ -189,8 +185,7 @@ internal fun PlayerControlActions(
                         iconSize = buttonSize * 0.55f,
                         buttonSize = buttonSize,
                         glassCircle = true,
-                        gradientActive = action.id == lastTappedId || action.id in onStateIds,
-                        popped = action.id == lastTappedId,
+                        gradientActive = action.id == activeActionId,
                     )
                 }
             }
@@ -230,7 +225,6 @@ private fun PlayerAction(
     // = gradient fill + glow; popped = 1.14× scale (last-tapped).
     glassCircle: Boolean = false,
     gradientActive: Boolean = false,
-    popped: Boolean = false,
 ) {
     // Box + clickable, not IconButton: M3 IconButton enforces a 48dp
     // minimum interactive size in layout, which would defeat the
@@ -241,19 +235,20 @@ private fun PlayerAction(
         animationSpec = tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "playerActionActive",
     )
-    val popAnim by animateFloatAsState(
-        targetValue = if (popped) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 600f),
-        label = "playerActionPop",
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressAnim by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 700f),
+        label = "playerActionPress",
     )
-    // Pop is a graphicsLayer scale: layout (centering, gaps, time
-    // clearance) never shifts; the 8dp gap absorbs the ≤3.4dp visual
-    // overflow on each side.
+    // Preview press scale(.88) as a graphicsLayer scale: layout
+    // (centering, gaps, time clearance) never shifts.
     Box(
         modifier = Modifier
             .size(buttonSize)
             .graphicsLayer {
-                val scale = 1f + 0.14f * popAnim
+                val scale = 1f - 0.12f * pressAnim
                 scaleX = scale
                 scaleY = scale
             }
@@ -302,7 +297,7 @@ private fun PlayerAction(
                         .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                 },
             )
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         // (v2.1.30 B&W) Selected button is a white fill — its icon
@@ -337,7 +332,7 @@ internal fun playerControlActions(
         onNextEpisodeClick?.let {
             PlayerControlAction(
                 PlayerStrings.NEXT_EPISODE, it,
-                icon = Icons.Outlined.SkipNext, iconSize = 40.dp, id = "next",
+                icon = PlayerIcons.next, id = "next",
             )
         },
         PlayerControlAction(
@@ -354,12 +349,12 @@ internal fun playerControlActions(
         // sites). Lists Auto + the stream's real renditions.
         PlayerControlAction(
             PlayerStrings.INFO_QUALITY, onQualityClick,
-            icon = Icons.Outlined.HighQuality, id = "quality",
+            icon = PlayerIcons.quality, id = "quality",
         ),
         onChaptersClick?.let {
             PlayerControlAction(
                 PlayerStrings.CHAPTERS, it,
-                icon = Icons.AutoMirrored.Outlined.Toc, id = "chapters",
+                icon = PlayerIcons.episodes, id = "chapters",
             )
         },
         // (2026-12-16 owner order) No separate Servers button:
@@ -372,17 +367,18 @@ internal fun playerControlActions(
         },
         PlayerControlAction(
             "${PlayerStrings.SPEED} ${formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed)}",
-            onSpeedClick, icon = Icons.Outlined.Speed, id = "speed",
+            onSpeedClick, icon = PlayerIcons.speed, id = "speed",
         ),
         // (v2.1.42 owner order) Resize never opens a popup: each tap
-        // cycles Fit -> Fill -> Zoom exactly as before, and the icon
+        // cycles Fit -> Fill -> Zoom -> Stretch (preview order), and the icon
         // itself changes to show the current mode.
         PlayerControlAction(
             resizeMode.label, onResizeModeClick,
             icon = when (resizeMode) {
-                PlayerResizeMode.Fit -> PlayerIcons.aspectRatio
-                PlayerResizeMode.Fill -> Icons.Outlined.Crop
-                PlayerResizeMode.Zoom -> Icons.Outlined.ZoomIn
+                PlayerResizeMode.Fit -> PlayerIcons.resizeFit
+                PlayerResizeMode.Fill -> PlayerIcons.resizeFill
+                PlayerResizeMode.Zoom -> PlayerIcons.resizeZoom
+                PlayerResizeMode.Stretch -> PlayerIcons.resizeStretch
             },
             id = "resize",
         ),
@@ -391,13 +387,13 @@ internal fun playerControlActions(
         onOpenInExternalPlayer?.let {
             PlayerControlAction(
                 PlayerStrings.OPEN_EXTERNAL_PLAYER, it,
-                icon = Icons.AutoMirrored.Outlined.OpenInNew, id = "external",
+                icon = PlayerIcons.external, id = "external",
             )
         },
         onStreamInfoClick?.let {
             PlayerControlAction(
                 PlayerStrings.STREAM_INFO, it,
-                icon = Icons.Outlined.Info, id = "info",
+                icon = PlayerIcons.info, id = "info",
             )
         },
         onSubmitIntroClick?.let {
