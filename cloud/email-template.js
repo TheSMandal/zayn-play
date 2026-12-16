@@ -14,11 +14,11 @@ const BRAND = {
   name: 'Zayn Play',
   background: '#0a0a0c',
   card: '#17171b',
-  border: '#2a2a31',
+  border: '#3d3d47',
   text: '#ffffff',
-  lead: '#a7a7b0',
-  muted: '#8e8e96',
-  footer: '#8a8a8e',
+  lead: '#d9d9e1',
+  muted: '#c9c9d2',
+  footer: '#b8b8c1',
 };
 
 function escapeHtml(value) {
@@ -64,32 +64,35 @@ export function otpEmailHtml(code, logoUrl) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
 <td align="center" style="text-align:center;">
-<img src="${safeLogo}" width="62" height="62" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:12px;">
+<img src="${safeLogo}" width="96" height="96" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:50%;">
 </td>
 </tr>
 <tr>
-<td align="center" style="padding:20px 0 7px 0;text-align:center;font-family:${font};font-size:21px;line-height:26px;font-weight:800;color:${text};">Your login code</td>
+<td align="center" style="padding:14px 0 0 0;text-align:center;font-family:${font};font-size:20px;line-height:24px;font-weight:800;letter-spacing:0.18em;color:${text};">ZAYN PLAY</td>
 </tr>
 <tr>
-<td align="center" style="text-align:center;font-family:${font};font-size:13.5px;line-height:1.55;color:${lead};">Use this code to sign in to your ${name} account.</td>
+<td align="center" style="padding:18px 0 8px 0;text-align:center;font-family:${font};font-size:25px;line-height:30px;font-weight:800;color:${text};">Your login code</td>
+</tr>
+<tr>
+<td align="center" style="text-align:center;font-family:${font};font-size:16px;line-height:1.6;color:${lead};">Use this code to sign in to your ${name} account.</td>
 </tr>
 <tr>
 <td align="center" style="padding:22px 0 0 0;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 <tr>
-<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;border-radius:16px;padding:16px 6px;padding-left:calc(6px + 0.34em);text-align:center;font-family:${font};font-size:30px;line-height:36px;font-weight:800;letter-spacing:0.34em;color:#000000;">${safeCode}</td>
+<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;border-radius:16px;padding:20px 6px;padding-left:calc(6px + 0.28em);text-align:center;font-family:${font};font-size:38px;line-height:44px;font-weight:800;letter-spacing:0.28em;color:#000000;">${safeCode}</td>
 </tr>
 </table>
 </td>
 </tr>
 <tr>
-<td align="center" style="padding:16px 0 0 0;text-align:center;font-family:${font};font-size:13px;line-height:19px;color:${muted};">This code expires in <b style="color:${text};">10 minutes</b>.</td>
+<td align="center" style="padding:16px 0 0 0;text-align:center;font-family:${font};font-size:15px;line-height:21px;color:${muted};">This code expires in <b style="color:${text};">10 minutes</b>.</td>
 </tr>
 </table>
 </td>
 </tr>
 <tr>
-<td align="center" style="padding:18px 0 0 0;text-align:center;font-family:${font};font-size:11.5px;line-height:1.6;color:${footer};">Never share this code with anyone.<br>&copy; ${name}</td>
+<td align="center" style="padding:18px 0 0 0;text-align:center;font-family:${font};font-size:13px;line-height:1.65;color:${footer};">Never share this code with anyone.<br>&copy; ${name}</td>
 </tr>
 </table>
 </td>
