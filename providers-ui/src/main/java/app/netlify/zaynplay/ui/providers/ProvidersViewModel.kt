@@ -105,7 +105,7 @@ class ProvidersViewModel(
 
     companion object {
         private const val MAX_BACK_STACK = 50
-        private const val RECENT_TOGGLE_MS = 5_000L
+        private const val RECENT_TOGGLE_MS = 60_000L
         private const val REPO_PROVIDERS_CHUNK = 4
     }
 
@@ -495,7 +495,8 @@ class ProvidersViewModel(
                 }.awaitAll().filterNotNull().toMap()
             }
             if (byRepo.isEmpty() || seq != catalogSeq.get()) return repos
-            val merged = _uiState.value.providersByRepo + byRepo
+            val merged = _uiState.value.providersByRepo +
+                byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
             _uiState.update { it.copy(repos = repos, providersByRepo = merged) }
         } catch (e: CancellationException) {
             throw e
@@ -505,24 +506,34 @@ class ProvidersViewModel(
         return repos
     }
 
-    private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
+    /** (v2.1.39 provider auto-OFF fix) One toggle guard for EVERY
+     * paint path. Only applyCatalog had it: the snapshot paint
+     * (paintLocalCatalog) and ensureRepoLoaded replaced rows
+     * unguarded, so a stale snapshot row (plugin-name row whose
+     * Room row was deleted by ON-expansion) painted the switch
+     * OFF seconds after the owner turned it ON, until the network
+     * catalog landed. The mark also wins by TIME now: the old
+     * catalogSeq test never matched a loadCatalog started after
+     * the toggle (it increments the seq first), leaving only a
+     * 5 s window while downloads run far longer. */
+    private fun guardRows(rows: List<ProviderRow>, seq: Long = catalogSeq.get()): List<ProviderRow> {
         val now = System.currentTimeMillis()
-        val guarded = byRepo.mapValues { (_, rows) ->
-            rows.map { row ->
-                val mark = toggleMarks[row.key]
-                if (mark != null && mark.catalogSeq >= seq) {
-                    // Fetch started before (or at) this toggle: the
-                    // toggled value wins, however old the reply is.
-                    row.copy(on = mark.on, autoOff = mark.autoOff)
-                } else {
-                    val t = recentToggle[row.key]
-                    if (t != null && now - t < RECENT_TOGGLE_MS) {
-                        val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
-                        if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
-                    } else row
-                }
+        return rows.map { row ->
+            val mark = toggleMarks[row.key]
+            if (mark != null && (mark.catalogSeq >= seq || now - mark.atMs < RECENT_TOGGLE_MS)) {
+                row.copy(on = mark.on, autoOff = mark.autoOff)
+            } else {
+                val t = recentToggle[row.key]
+                if (t != null && now - t < RECENT_TOGGLE_MS) {
+                    val old = _uiState.value.providersByRepo[row.repoId]?.firstOrNull { it.key == row.key }
+                    if (old != null) row.copy(on = old.on, autoOff = old.autoOff) else row
+                } else row
             }
         }
+    }
+
+    private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
+        val guarded = byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
         _uiState.update {
             it.copy(
                 catalogLoading = false,
@@ -583,7 +594,7 @@ class ProvidersViewModel(
                 )
                 if (localRows.isNotEmpty()) {
                     _uiState.update {
-                        it.copy(providersByRepo = it.providersByRepo + (repoId to localRows))
+                        it.copy(providersByRepo = it.providersByRepo + (repoId to guardRows(localRows)))
                     }
                 }
             } catch (e: CancellationException) {
@@ -596,7 +607,7 @@ class ProvidersViewModel(
                 val rows = parseProviders(repoId, callData("repoProviders", JSONObject().put("repoId", repoId)))
                 _uiState.update {
                     it.copy(
-                        providersByRepo = it.providersByRepo + (repoId to rows),
+                        providersByRepo = it.providersByRepo + (repoId to guardRows(rows)),
                         loadingRepoIds = it.loadingRepoIds - repoId,
                         repoDead = it.repoDead - repoId,
                     )
