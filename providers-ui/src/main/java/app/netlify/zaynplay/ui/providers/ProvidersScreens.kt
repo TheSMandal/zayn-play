@@ -84,7 +84,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 Column {
                     Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent)) {
+                    Button(onClick = { vm.loadCatalog() }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted)) {
                         Text(ProvidersStrings.retry(bn), color = pal.onAccent)
                     }
                 }
@@ -147,6 +147,14 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         checkedTrackColor = pal.gradient1,
                         checkedThumbColor = pal.onAccent,
                         checkedBorderColor = Color.Transparent,
+                        uncheckedTrackColor = pal.card,
+                        uncheckedThumbColor = pal.muted,
+                        uncheckedBorderColor = pal.muted,
+                        disabledCheckedTrackColor = pal.muted,
+                        disabledCheckedThumbColor = pal.card,
+                        disabledUncheckedTrackColor = pal.card,
+                        disabledUncheckedThumbColor = pal.muted,
+                        disabledUncheckedBorderColor = pal.muted,
                     ),
                 )
             }
@@ -171,15 +179,19 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         focusedBorderColor = pal.accent,
                         unfocusedBorderColor = pal.border,
                         cursorColor = pal.accent,
+                        disabledTextColor = pal.muted,
+                        disabledPlaceholderColor = pal.muted,
+                        disabledBorderColor = pal.muted.copy(alpha = 0.55f),
+                        disabledLabelColor = pal.muted,
                     ),
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = { vm.addRepo() },
                     enabled = !state.addRepoBusy && state.addRepoInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
                 ) {
-                    Text(ProvidersStrings.add(bn), color = pal.onAccent)
+                    Text(ProvidersStrings.add(bn), color = if (!state.addRepoBusy && state.addRepoInput.isNotBlank()) pal.onAccent else pal.muted)
                 }
             }
         }
@@ -189,9 +201,9 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 onClick = { vm.runPluginUpdateCheck() },
                 enabled = !state.updateChecking,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.card, contentColor = pal.text),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.card, contentColor = pal.text, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
             ) {
-                Text(if (state.updateChecking) ProvidersStrings.updating(bn) else "⟳ ${ProvidersStrings.update(bn)}", color = pal.text)
+                Text(if (state.updateChecking) ProvidersStrings.updating(bn) else "⟳ ${ProvidersStrings.update(bn)}", color = if (state.updateChecking) pal.muted else pal.text)
             }
         }
         // Test All card (inline results — HTML:13077, testAllInlineHtml).
@@ -205,7 +217,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         vm.runTestAll()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
                 ) {
                     Text(ProvidersStrings.testAll(bn), color = pal.onAccent)
                 }
@@ -213,7 +225,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 if (ta.total > 0) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, RoundedCornerShape(99.dp))) {
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.muted.copy(alpha = 0.35f), RoundedCornerShape(99.dp))) {
                         Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.accent, RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
@@ -249,7 +261,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 Column {
                     Text(ProvidersStrings.extensions(bn), color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(12.dp))
-                    Box(Modifier.fillMaxWidth().height(8.dp).background(pal.border, RoundedCornerShape(4.dp))) {
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(pal.muted.copy(alpha = 0.35f), RoundedCornerShape(4.dp))) {
                         Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).background(pal.accent, RoundedCornerShape(4.dp)))
                     }
                     Text(
@@ -376,13 +388,13 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                     onClick = { vm.moveProvider(repoId, row.name, shown[index - 1].name) },
                                     enabled = index > 0,
                                 ) {
-                                    Text("↑", color = pal.muted, fontSize = 14.sp)
+                                    Text("↑", color = if (index > 0) pal.text else pal.muted.copy(alpha = 0.55f), fontSize = 14.sp)
                                 }
                                 TextButton(
                                     onClick = { vm.moveProvider(repoId, row.name, shown[index + 1].name) },
                                     enabled = index < shown.size - 1,
                                 ) {
-                                    Text("↓", color = pal.muted, fontSize = 14.sp)
+                                    Text("↓", color = if (index < shown.size - 1) pal.text else pal.muted.copy(alpha = 0.55f), fontSize = 14.sp)
                                 }
                             }
                             val icon = iconUrl96(row.iconUrl)
@@ -428,7 +440,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 TextButton(onClick = { vm.testProvider(repoId, row.name) }, enabled = !testing) {
-                                    Text(ProvidersStrings.test(bn), color = pal.accentText, fontSize = 13.sp)
+                                    Text(ProvidersStrings.test(bn), color = if (testing) pal.muted else pal.accentText, fontSize = 13.sp)
                                 }
                                 Switch(
                                     checked = row.on && !row.autoOff,
@@ -438,6 +450,14 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                         checkedTrackColor = pal.gradient1,
                                         checkedThumbColor = pal.onAccent,
                                         checkedBorderColor = Color.Transparent,
+                                        uncheckedTrackColor = pal.card,
+                                        uncheckedThumbColor = pal.muted,
+                                        uncheckedBorderColor = pal.muted,
+                                        disabledCheckedTrackColor = pal.muted,
+                                        disabledCheckedThumbColor = pal.card,
+                                        disabledUncheckedTrackColor = pal.card,
+                                        disabledUncheckedThumbColor = pal.muted,
+                                        disabledUncheckedBorderColor = pal.muted,
                                     ),
                                 )
                             }
@@ -474,7 +494,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             Button(
                                 onClick = { vm.navigateTo(ProvidersDestination.AddSite(repoId)) },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
                             ) {
                                 Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
                             }
@@ -482,7 +502,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             Button(
                                 onClick = { vm.deleteRepo(repoId) },
                                 modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = pal.danger),
+                                colors = ButtonDefaults.buttonColors(containerColor = pal.danger, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
                             ) {
                                 Text(if (armed) ProvidersStrings.deleteConfirm(bn) else ProvidersStrings.delete(bn), color = pal.onAccent)
                             }
