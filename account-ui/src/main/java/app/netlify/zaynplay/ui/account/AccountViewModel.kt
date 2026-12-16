@@ -227,6 +227,8 @@ class AccountViewModel(
      * tell Home — restored ON providers sat in the store while Home
      * stayed on "No provider selected" until Try Again / restart. */
     var onProvidersRestored: (() -> Unit)? = null
+    /** Profile switch/delete: Home must drop the old profile's tabs/feed at once. */
+    var onProfileSwitched: (() -> Unit)? = null
 
     private var cloudPushJob: Job? = null
     private var startPullDone = false
@@ -272,6 +274,18 @@ class AccountViewModel(
                 -1
             }
             if (localOn != 0) return@launch
+            // (profile isolation fix) With sub-profiles, zero ON
+            // providers can be intentional (a new profile starts
+            // empty) — never pull the account snapshot over it.
+            val profileCount = try {
+                callData("profilesState", JSONObject())
+                    .optJSONObject("state")?.optJSONArray("profiles")?.length() ?: 1
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                1
+            }
+            if (profileCount > 1) return@launch
             restoreOrUpload()
             if (restoreFailedInSession) retrySync()
         }
@@ -445,6 +459,7 @@ class AccountViewModel(
             is AccountDestination.Backup, is AccountDestination.Restore -> loadSettings()
             is AccountDestination.WhoIsWatching,
             is AccountDestination.Profiles,
+            is AccountDestination.ManageProfiles,
             is AccountDestination.ProfileEdit,
             is AccountDestination.ProfilePin -> loadProfiles()
             else -> Unit
@@ -1023,7 +1038,7 @@ class AccountViewModel(
             "profileSwitch",
             JSONObject().put("id", id).put("pin", pin),
         ) {
-            onProvidersRestored?.invoke()
+            onProfileSwitched?.invoke()
             onOk()
         }
     }
@@ -1034,13 +1049,17 @@ class AccountViewModel(
             JSONObject().put("id", id)
                 .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" }),
         ) {
-            onProvidersRestored?.invoke()
+            onProfileSwitched?.invoke()
             onOk()
         }
     }
 
-    fun setDefaultSubProfile(id: String) {
-        profileCall("profileSetDefault", JSONObject().put("id", id))
+    fun setDefaultSubProfile(id: String, pin: String = "", onOk: () -> Unit = {}) {
+        profileCall(
+            "profileSetDefault",
+            JSONObject().put("id", id)
+                .put("pin", pin.ifBlank { verifiedProfilePins[id] ?: "" }),
+        ) { onOk() }
     }
 
     fun setAskOnOpen(ask: Boolean) {
