@@ -136,7 +136,7 @@ class EngineStore(private val context: Context) : HomeSettings {
             "seekAmt" to 10,
             "bufDisk" to "100 MB",
             "buffer" to "normal",
-            "theme" to "dark", // (v2.1.30 B&W) Dark default; legacy "system" reads as Dark
+            "theme" to "system", // (v2.1.33) System default (follows phone); saved dark/light kept
             // (v1.0.18 P17-13) Default is "auto": MainActivity's
             // formFactor() detects phone/tablet/TV until the user picks
             // one. A "phone" default would force phone layout on tablets.
@@ -537,7 +537,7 @@ class EngineStore(private val context: Context) : HomeSettings {
         }
         val n = prefs.setWrappersBatch(entries)
         try {
-            ThemePrefs.store(context, getSettingString("theme", "dark"))
+            ThemePrefs.store(context, getSettingString("theme", "system"))
         } catch (e: Exception) {
         }
         return n
