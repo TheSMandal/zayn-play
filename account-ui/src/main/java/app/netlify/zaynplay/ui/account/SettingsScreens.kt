@@ -537,6 +537,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         ),
     )
     val rows = listOf(
+        // (v2.1.36 sub-profiles) Switch/add/edit profiles, default,
+        // PIN lock, ask-on-open.
+        HubMenu(
+            if (bn) "প্রোফাইলসমূহ" else "Profiles",
+            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
+            "profiles", SmokyIconKind.USERS,
+            onClick = { vm.navigateTo(AccountDestination.Profiles) },
+        ),
         HubMenu(
             if (bn) "লুক" else "Look",
             if (bn) "লেআউট, পোস্টার, হোম সারি" else "Layout, posters, home rows",
@@ -610,6 +618,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
         entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
         entry("Profile", "প্রোফাইল", "Profile", "প্রোফাইল", "profile name photo email প্রোফাইল", "profile"),
+        entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
     )
     val q = query.trim()
@@ -724,6 +733,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                                     if (state.signedIn) AccountDestination.Profile else AccountDestination.Login,
                                                 )
                                                 "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
+                                                "profiles" -> vm.navigateTo(AccountDestination.Profiles)
                                                 else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
                                             }
                                         }
