@@ -38,7 +38,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,15 +99,15 @@ data class SmokyBrowseTokens(
 
 /** The preview's exact dark Smoky tokens. Call only in dark mode. */
 fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
-    meshBase = Color(0xFF000000),
-    blobEmber = Color(0xFF000000),
-    blobDeep = Color(0xFF000000),
-    blobDark = Color(0xFF000000),
+    meshBase = Color(0xFF060607),
+    blobEmber = Color(0xFF1B1B1F),
+    blobDeep = Color(0xFF111114),
+    blobDark = Color(0xFF060607),
     ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFD9D9DE),
+    muted = Color(0xFFC9C9CF),
     desc = Color(0xFFD9D9DE),
-    glassCard = Color(0xFF161618),
-    line = Color(0xFF2B2B30),
+    glassCard = Color(0xFF232329),
+    line = Color(0xFF34343B),
     lineStrong = Color.White.copy(alpha = 0.16f),
     line20 = Color.White.copy(alpha = 0.20f),
     amber = Color(0xFFFFFFFF),
@@ -115,16 +117,16 @@ fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
     badgeRed2 = Color(0xFFFFFFFF),
     solidRed = Color(0xFFFFFFFF),
     star = Color(0xFFFFFFFF),
-    providerBlue = Color(0xFF262626),
+    providerBlue = Color(0xFF26262C),
 )
 
 /** The Smoky colours as a BrowsePalette (dark mode only). bg is
  * Transparent: the mesh is drawn behind the screen. */
 fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
     BrowsePalette(
-        bg = Color(0xFF000000),
+        bg = Color(0xFF060607),
         panel = tokens.glassCard,
-        panel2 = Color(0xFF222226),
+        panel2 = Color(0xFF26262C),
         line = tokens.line,
         ink = tokens.ink,
         ink2 = tokens.muted,
@@ -132,39 +134,34 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         // (v2.1.23 Fix 7) Home's dark value (White .18), NOT
         // tokens.lineStrong (.16) — the pill must match Home's
         // SearchButton border exactly.
-        lineStrong = Color(0xFF2B2B30),
+        lineStrong = Color(0xFF3A3A41),
         gradient1 = tokens.redOrange1,
-        gradient2 = tokens.redOrange2,
-        onGradient = Color(0xFF000000),
+        gradient2 = Color(0xFFA9A9B3),
+        onGradient = Color(0xFF0A0A0B),
     )
 
-/** Gradient mesh background: base #0a0a0f + the three preview radial
- * blobs, each fading to transparent at 70%. */
+/** (Gradient Look) Preview screen background highlights: radial
+ * glow top-right + bottom-left over the root gradBgBrush gradient
+ * (Dark #1b1b1f->#060607->#111114 / Light inverse), both modes. */
 @Composable
-fun SmokyBrowseMeshBackground(tokens: SmokyBrowseTokens, modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxSize().background(tokens.meshBase)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            fun blob(cxF: Float, cyF: Float, rw: Dp, rh: Dp, color: Color) {
-                val cx = w * cxF
-                val cy = h * cyF
-                val radius = maxOf(rw.toPx(), rh.toPx())
-                val brush = Brush.radialGradient(
-                    colors = listOf(color, Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = radius,
-                )
-                drawOval(
-                    brush = brush,
-                    topLeft = Offset(cx - rw.toPx(), cy - rh.toPx()),
-                    size = Size(rw.toPx() * 2f, rh.toPx() * 2f),
-                )
-            }
-            blob(0.20f, 0.05f, 160.dp, 110.dp, tokens.blobEmber)
-            blob(0.85f, 0.30f, 150.dp, 100.dp, tokens.blobDeep)
-            blob(0.50f, 0.95f, 140.dp, 110.dp, tokens.blobDark)
-        }
+fun SmokyBrowseMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val glow1 = if (dark) Color(0xFF1B1B1F) else Color.White
+        val glow2 = if (dark) Color(0xFF111114) else Color(0xFFF7F7FA)
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(glow1.copy(alpha = 0.85f), Color.Transparent),
+                center = Offset(size.width * 0.85f, -60f),
+                radius = size.width * 0.95f,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(glow2.copy(alpha = 0.8f), Color.Transparent),
+                center = Offset(-80f, size.height * 0.55f),
+                radius = size.width * 0.9f,
+            ),
+        )
     }
 }
 
@@ -176,7 +173,7 @@ fun SmokyGlassCard(tokens: SmokyBrowseTokens, modifier: Modifier = Modifier, con
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(tokens.glassCard, RoundedCornerShape(16.dp))
+            .background(gradCardBrushForDark(isSystemInDarkTheme()), RoundedCornerShape(16.dp))
             .border(1.dp, tokens.line, RoundedCornerShape(16.dp))
             .padding(16.dp),
     ) { content() }
@@ -185,6 +182,102 @@ fun SmokyGlassCard(tokens: SmokyBrowseTokens, modifier: Modifier = Modifier, con
 /** Dark-mode gate for the Smoky theme (existing mechanism). */
 @Composable
 fun isSmokyBrowseDark(): Boolean = isSystemInDarkTheme()
+
+// ---- Gradient Look (owner preview zayn-play-gradient-look-preview,
+// 2026-12-16): every surface is a soft B&W gradient, Dark and Light
+// inverse. Tokens verbatim from the preview CSS variables:
+//  Dark  bg #1b1b1f->#060607->#111114, card #2e2e34->#19191d->#232329,
+//        chip #26262c->#151518, selected #ffffff->#dedee4->#a9a9b3
+//        (black text), nav rgba(52,52,60,.92)->rgba(18,18,21,.94),
+//        heading text #ffffff->#d9d9de->#8f8f98
+//  Light bg #ffffff->#ececf0->#f7f7fa, card #ffffff->#ededf1->#f7f7fa,
+//        chip #ffffff->#e7e7ec, selected #3a3a41->#141417->#000000
+//        (white text), nav rgba(255,255,255,.94)->rgba(225,225,231,.95),
+//        heading text #050506->#2c2c31->#76767f
+// Dark is read from the palette ink (white ink = Dark palette), so
+// every existing call site keeps working unchanged. forceDark is for
+// the fixed-dark long-press overlay, dark in both modes.
+val BrowsePalette.isDarkGrad: Boolean get() = ink.red > 0.5f
+
+private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
+    val c = { hex: Long -> Color(hex) }
+    return when (kind) {
+        "bg" -> if (dark) arrayOf(0f to c(0xFF1B1B1F), 0.52f to c(0xFF060607), 1f to c(0xFF111114))
+            else arrayOf(0f to c(0xFFFFFFFF), 0.52f to c(0xFFECECF0), 1f to c(0xFFF7F7FA))
+        "card" -> if (dark) arrayOf(0f to c(0xFF2E2E34), 0.58f to c(0xFF19191D), 1f to c(0xFF232329))
+            else arrayOf(0f to c(0xFFFFFFFF), 0.58f to c(0xFFEDEDF1), 1f to c(0xFFF7F7FA))
+        "chip" -> if (dark) arrayOf(0f to c(0xFF26262C), 1f to c(0xFF151518))
+            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFE7E7EC))
+        "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFDEDEE4), 1f to c(0xFFA9A9B3))
+            else arrayOf(0f to c(0xFF3A3A41), 0.55f to c(0xFF141417), 1f to c(0xFF000000))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF34343C).copy(alpha = 0.92f), 1f to Color(0xFF121215).copy(alpha = 0.94f))
+            else arrayOf(0f to Color.White.copy(alpha = 0.94f), 1f to Color(0xFFE1E1E7).copy(alpha = 0.95f))
+        "tile" -> if (dark) arrayOf(0f to c(0xFF38383F), 0.6f to c(0xFF19191D), 1f to c(0xFF2A2A31))
+            else arrayOf(0f to c(0xFF3D3D45), 0.55f to c(0xFF151518), 1f to c(0xFF000000))
+        "track" -> if (dark) arrayOf(0f to c(0xFF3A3A41), 1f to c(0xFF1D1D21))
+            else arrayOf(0f to c(0xFFD7D7DE), 1f to c(0xFFECECF0))
+        else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
+    }
+}
+
+private fun gradBrush(dark: Boolean, kind: String): Brush =
+    Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
+
+fun gradBgBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "bg")
+fun gradCardBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "card")
+fun gradChipBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "chip")
+fun gradSelectedBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "selected")
+fun gradNavBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "nav")
+fun gradTileBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "tile")
+fun gradTrackBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "track")
+fun gradCardBrushForDark(dark: Boolean): Brush = gradBrush(dark, "card")
+
+/** Sheet/dialog surface: card gradient at 97% so text over posters
+ * stays fully readable (same reason sheetBg existed). */
+fun gradSheetBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush {
+    val stops = gradStops(forceDark || pal.isDarkGrad, "card")
+        .map { it.first to it.second.copy(alpha = 0.97f) }.toTypedArray()
+    return Brush.linearGradient(*stops, start = Offset.Zero, end = Offset.Infinite)
+}
+
+/** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
+fun gradAvatarRingBrush(pal: BrowsePalette): Brush = Brush.sweepGradient(
+    if (pal.isDarkGrad) listOf(
+        Color.White, Color(0xFF8A8A93), Color(0xFF2C2C31), Color(0xFFD9D9DE), Color.White,
+    ) else listOf(
+        Color(0xFF101013), Color(0xFF8A8A93), Color(0xFFE3E3E8), Color(0xFF3A3A41), Color(0xFF101013),
+    ),
+)
+
+/** Heading text gradient (preview .gt): white->#d9d9de->#8f8f98 in
+ * Dark, black->grey in Light. Headings only — body/card text stays
+ * solid ink for contrast. */
+fun gradHeadingStyle(
+    pal: BrowsePalette,
+    size: TextUnit,
+    weight: FontWeight,
+    forceDark: Boolean = false,
+): TextStyle = TextStyle(
+    brush = Brush.verticalGradient(
+        *(if (forceDark || pal.isDarkGrad) arrayOf(
+            0f to Color.White, 0.55f to Color(0xFFD9D9DE), 1f to Color(0xFF8F8F98),
+        ) else arrayOf(
+            0f to Color(0xFF050506), 0.55f to Color(0xFF2C2C31), 1f to Color(0xFF76767F),
+        )),
+    ),
+    fontSize = size,
+    fontWeight = weight,
+)
+
+/** Muted companion gradient (preview .gm) for the PLAY wordmark half. */
+fun gradMutedStyle(pal: BrowsePalette, size: TextUnit, weight: FontWeight): TextStyle = TextStyle(
+    brush = Brush.verticalGradient(
+        if (pal.isDarkGrad) listOf(Color(0xFFC9C9CF), Color(0xFF8A8A92))
+        else listOf(Color(0xFF4A4A52), Color(0xFF8A8A93)),
+    ),
+    fontSize = size,
+    fontWeight = weight,
+)
 
 // ---- Exact Feather icons (preview SVGs, verbatim path data) ----
 // Same approach as account-ui/SmokyNoir.kt: the preview's Feather
@@ -353,7 +446,9 @@ fun SmokyBrowseDock(
     // (v2.1.30 B&W) Light mode: light glass pill, dark icons/labels,
     // grey active pill — same shape as dark.
     val dark = isSystemInDarkTheme()
-    val dockBg = if (dark) Color(0xFF1C1C1F).copy(alpha = 0.92f) else Color(0xFFFFFFFF).copy(alpha = 0.92f)
+    // (Gradient Look) Nav pill gradient (preview --nav1/--nav2);
+    // dockBg stays as the solid mid-tone for the Settings knob fill.
+    val dockBg = if (dark) Color(0xFF232329) else Color(0xFFF2F2F4)
     val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
     Box(
         modifier = Modifier
@@ -366,22 +461,23 @@ fun SmokyBrowseDock(
                 .fillMaxWidth()
                 .shadow(14.dp, RoundedCornerShape(999.dp))
                 .clip(RoundedCornerShape(999.dp))
-                .background(dockBg, RoundedCornerShape(999.dp))
+                .background(gradNavBrush(pal), RoundedCornerShape(999.dp))
                 .border(1.dp, dockBorder, RoundedCornerShape(999.dp))
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SmokyBrowseDockItem("Home", SmokyBrowseIconKind.HOME, current == "home", dark, dockBg, onHome)
-            SmokyBrowseDockItem("Search", SmokyBrowseIconKind.SEARCH, current == "search", dark, dockBg, onSearch)
-            SmokyBrowseDockItem("Downloads", SmokyBrowseIconKind.DOWNLOADS, current == "downloads", dark, dockBg, onDownloads)
-            SmokyBrowseDockItem("Library", SmokyBrowseIconKind.LIBRARY, current == "library", dark, dockBg, onLibrary)
-            SmokyBrowseDockItem("Settings", SmokyBrowseIconKind.SETTINGS, current == "settings", dark, dockBg, onSettings)
+            SmokyBrowseDockItem(pal, "Home", SmokyBrowseIconKind.HOME, current == "home", dark, dockBg, onHome)
+            SmokyBrowseDockItem(pal, "Search", SmokyBrowseIconKind.SEARCH, current == "search", dark, dockBg, onSearch)
+            SmokyBrowseDockItem(pal, "Downloads", SmokyBrowseIconKind.DOWNLOADS, current == "downloads", dark, dockBg, onDownloads)
+            SmokyBrowseDockItem(pal, "Library", SmokyBrowseIconKind.LIBRARY, current == "library", dark, dockBg, onLibrary)
+            SmokyBrowseDockItem(pal, "Settings", SmokyBrowseIconKind.SETTINGS, current == "settings", dark, dockBg, onSettings)
         }
     }
 }
 
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.SmokyBrowseDockItem(
+    pal: BrowsePalette,
     label: String,
     icon: SmokyBrowseIconKind,
     active: Boolean,
@@ -389,12 +485,13 @@ private fun androidx.compose.foundation.layout.RowScope.SmokyBrowseDockItem(
     knobBg: Color,
     onClick: () -> Unit,
 ) {
-    val fg = if (dark) { if (active) Color.White else Color(0xFF7C7C7C) } else { if (active) Color.Black else Color(0xFFA8A8A8) }
+    val fg = if (active) pal.onGradient else if (dark) Color(0xFFA7A7AE) else Color(0xFF5C5C64)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(999.dp))
+            .then(if (active) Modifier.background(gradSelectedBrush(pal), RoundedCornerShape(999.dp)) else Modifier)
             .clickable { onClick() }
             .padding(vertical = 7.dp),
     ) {
