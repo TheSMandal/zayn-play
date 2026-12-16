@@ -64,14 +64,14 @@ data class ProvidersPalette(
 
 val ProvidersLightPalette = ProvidersPalette(
     bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF2F2F4),
+    card = Color(0xFFF4F4F6),
     text = Color(0xFF0A0A0B),
-    muted = Color(0xFF3D3D44),
+    muted = Color(0xFF4C4C54),
     accent = Color(0xFF000000),
     accentText = Color(0xFF000000),
     danger = Color(0xFF000000),
     success = Color(0xFF000000),
-    border = Color(0xFFE3E3E7),
+    border = Color(0xFFE0E0E5),
     gradient1 = Color(0xFF0A0A0B),
     gradient2 = Color(0xFF0A0A0B),
     onAccent = Color(0xFFFFFFFF),
@@ -81,12 +81,12 @@ val ProvidersDarkPalette = ProvidersPalette(
     bg = Color(0xFF000000),
     card = Color(0xFF161618),
     text = Color(0xFFFFFFFF),
-    muted = Color(0xFFD9D9DE),
+    muted = Color(0xFFB5B5BC),
     accent = Color(0xFFFFFFFF),
     accentText = Color(0xFFFFFFFF),
     danger = Color(0xFFFFFFFF),
     success = Color(0xFFFFFFFF),
-    border = Color.White.copy(alpha = 0.14f),
+    border = Color(0xFF2A2A2F),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color(0xFFFFFFFF),
     onAccent = Color(0xFF000000),
@@ -121,12 +121,14 @@ fun ProvidersHeader(pal: ProvidersPalette, title: String) {
     //     now top, content height, title centre and total height all
     //     match Home's AppBar exactly. Title stays 20sp Bold.
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp).defaultMinSize(minHeight = 40.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp).defaultMinSize(minHeight = 42.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
             color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -143,11 +145,11 @@ fun ProvidersCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(pal.card, RoundedCornerShape(18.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(pal.card, RoundedCornerShape(24.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(14.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         content()
     }
