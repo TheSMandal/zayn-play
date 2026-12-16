@@ -217,13 +217,11 @@ private val OPT_BUFFER = OptionSpec(
     listOf("খুব কম", "কম", "স্বাভাবিক", "বেশি", "খুব বেশি"), default = "normal",
 )
 private val OPT_BUF_DISK = OptionSpec("bufDisk", "Disk buffer size", "ডিস্ক বাফারের আকার", listOf("100 MB", "250 MB", "500 MB", "1 GB"), default = "100 MB")
-// Look page (rLook).
-// (v2.1.30 B&W + v2.1.33 System) Three modes: Dark (black) /
-// Light (white) / System (follows the phone, the default).
-private val OPT_THEME = OptionSpec(
-    "theme", "Theme", "থিম", listOf("dark", "light", "system"),
-    listOf("Dark", "Light", "System"), listOf("ডার্ক", "লাইট", "সিস্টেম"), default = "system",
-)
+// (v2.1.39 owner) No Look page and no Theme row any more: the
+// Dark/Light toggle at the top-right of the Settings hub is the
+// one theme control (Dark by default). The old Look options that
+// are not theme (layout, posters, home rows) live on General now,
+// so nothing the owner had is lost.
 private val OPT_LAYOUT = OptionSpec(
     "layout", "App layout", "অ্যাপের লেআউট", listOf("auto", "phone", "tablet", "tv"),
     listOf("Auto", "Phone", "Tablet", "TV"), listOf("অটো", "ফোন", "ট্যাবলেট", "টিভি"), default = "auto",
@@ -275,7 +273,7 @@ private val OPTION_SPEC_BY_KEY = listOf(
     OPT_SUB_LANG, OPT_SUB_FILTER, OPT_SUB_SIZE, OPT_SUB_COLOR,
     OPT_SUB_STYLE, OPT_SUB_POS_V, OPT_SUB_POS_H,
     OPT_BUFFER, OPT_BUF_DISK,
-    OPT_THEME, OPT_LAYOUT, OPT_POSTER_UI,
+    OPT_LAYOUT, OPT_POSTER_UI,
     OPT_BACKUP_FREQ, OPT_BACKUP_FOLDER,
     OPT_DL_QUALITY, OPT_DNS,
     OPT_MEDIA,
@@ -545,7 +543,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         Tab("play-gesture", "Gestures", "জেসচার", SmokyIconKind.SLIDERS),
         Tab("play-cache", "Cache", "ক্যাশ", SmokyIconKind.DOWNLOADS),
         Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM),
-        Tab("g-look", "Look", "লুক", SmokyIconKind.EYE),
         Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
         Tab("updater", "Update", "আপডেট", SmokyIconKind.DOWNLOADS),
         Tab("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.DOWNLOADS),
@@ -692,6 +689,62 @@ fun SettingsScaffold(
     }
 }
 
+/**
+ * (v2.1.39 owner) Dark/Light toggle at the top-right of the
+ * Settings hub — the ONE theme control (the Look page and its
+ * Theme row are removed). Dark is the default: anything that is
+ * not a saved "light" (unset, or a legacy "system" from an old
+ * snapshot) shows and applies as Dark. Tapping writes the same
+ * EngineStore `theme` setting as before, so it syncs to the
+ * account and recreates the app in the new mode at once.
+ */
+@Composable
+private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
+    val bn = vm.uiState.value.isBengali
+    val dark = vm.settingString("theme", "dark") != "light"
+    Row(
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(true, false).forEach { optionDark ->
+            val selected = dark == optionDark
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clickable {
+                        if (!selected) vm.setSetting("theme", if (optionDark) "dark" else "light")
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SmokyIcon(
+                    if (optionDark) SmokyIconKind.MOON else SmokyIconKind.SUN,
+                    if (selected) pal.onAccent else pal.text,
+                    size = 16.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        optionDark && bn -> "ডার্ক"
+                        optionDark -> "Dark"
+                        bn -> "লাইট"
+                        else -> "Light"
+                    },
+                    color = if (selected) pal.onAccent else pal.text,
+                    fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val dark = isSmokyDark()
@@ -746,11 +799,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
             "profiles", SmokyIconKind.USERS,
             onClick = { vm.navigateTo(AccountDestination.Profiles) },
-        ),
-        HubMenu(
-            if (bn) "লুক" else "Look",
-            if (bn) "লেআউট, পোস্টার, হোম সারি" else "Layout, posters, home rows",
-            "g-look", SmokyIconKind.EYE,
         ),
         HubMenu(
             if (bn) "ভাষা" else "Language",
@@ -812,10 +860,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Server selection", "সার্ভার বাছাই", "Playback", "প্লেব্যাক", "server auto manual সার্ভার", "opt:mode"),
         entry("Source priority", "সোর্সের অগ্রাধিকার", "Playback", "প্লেব্যাক", "source priority quality speed", "opt:srcPrio"),
         entry("Resume playback", "রিজিউম প্লেব্যাক", "Playback", "প্লেব্যাক", "resume playback", "g-play"),
-        entry("Theme", "থিম", "Look", "লুক", "theme dark light black white mode থিম ডার্ক লাইট", "opt:theme"),
-        entry("App layout", "অ্যাপের লেআউট", "Look", "লুক", "layout phone tablet tv লেআউট", "opt:layout"),
-        entry("What posters show", "পোস্টারে যা দেখাবে", "Look", "লুক", "poster rating year পোস্টার", "opt:posterUI"),
-        entry("Continue Watching row", "Continue Watching সারি", "Look", "লুক", "continue watching row trending home", "g-look"),
+        entry("App layout", "অ্যাপের লেআউট", "General", "সাধারণ", "layout phone tablet tv লেআউট", "opt:layout"),
+        entry("What posters show", "পোস্টারে যা দেখাবে", "General", "সাধারণ", "poster rating year পোস্টার", "opt:posterUI"),
+        entry("Continue Watching row", "Continue Watching সারি", "General", "সাধারণ", "continue watching row trending home", "g-gen"),
         entry("Preferred Media", "পছন্দের মিডিয়া", "Preferred Media", "পছন্দের মিডিয়া", "media movie anime nsfw মিডিয়া", "g-media"),
         entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
         entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
@@ -846,6 +893,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // behind it, bottom padding clears the pill.
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
+                // (v2.1.39 owner) Theme toggle, top-right.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) { ThemeToggle(spal, vm) }
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable {
                         if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
@@ -913,7 +965,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     listOf(
                         "v$versionName" to (if (bn) "ভার্সন" else "Version"),
                         "$mediaCount" to (if (bn) "মিডিয়া" else "Media"),
-                        OPT_THEME.displayLabel(currentPickValue(vm, OPT_THEME), bn) to (if (bn) "থিম" else "Theme"),
+                        (if (vm.settingString("theme", "dark") == "light") {
+                            if (bn) "লাইট" else "Light"
+                        } else {
+                            if (bn) "ডার্ক" else "Dark"
+                        }) to (if (bn) "থিম" else "Theme"),
                     ),
                 )
                 if (q.isNotBlank()) {
@@ -1100,7 +1156,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "play-subs" -> if (bn) "সাবটাইটেল" else "Subtitles"
         "play-gesture" -> if (bn) "জেসচার" else "Gestures"
         "play-cache" -> if (bn) "ক্যাশ" else "Cache"
-        "g-look" -> if (bn) "লুক" else "Look"
+        "g-look" -> if (bn) "সাধারণ" else "General" // legacy Look link lands on General
         "g-lang" -> if (bn) "ভাষা" else "Language"
         "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
         "g-gen" -> if (bn) "সাধারণ" else "General"
@@ -1114,7 +1170,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val subtitle = when (page) {
         "g-play" -> if (bn) "প্লেয়ার, সাবটাইটেল, জেসচার" else "Player, subtitles, gestures"
-        "g-look" -> if (bn) "লেআউট, পোস্টার, হোম সারি" else "Layout, posters, home rows"
+        "g-look" -> if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history"
         "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
         "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
         "g-gen" -> if (bn) "ডাউনলোড, DNS, ইতিহাস" else "Downloads, DNS, history"
@@ -1128,7 +1184,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "play-subs" -> SubtitlesPage(fpal, vm)
             "play-gesture" -> GesturePage(fpal, vm)
             "play-cache" -> CachePage(fpal, vm)
-            "g-look" -> LookPage(fpal, vm)
+            "g-look" -> GeneralPage(fpal, vm) // legacy Look link; options moved here
             "g-lang" -> LanguagePage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
             "g-gen" -> GeneralPage(fpal, vm)
@@ -1332,23 +1388,24 @@ private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
     }
 }
 
+/**
+ * (v2.1.39 owner) The non-theme options of the removed Look page,
+ * now a section on General: layout, poster titles/badges and the
+ * Home rows. Same keys, same defaults — only the home moved.
+ */
 @Composable
-private fun LookPage(pal: AccountPalette, vm: AccountViewModel) {
+private fun HomeLookContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
-        Column {
-            PickRow(pal, vm, OPT_THEME)
-            AccountDivider(pal)
-            PickRow(pal, vm, OPT_LAYOUT)
-            AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "পোস্টারের নিচে শিরোনাম" else "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
-            AccountDivider(pal)
-            MultiRow(pal, vm, OPT_POSTER_UI)
-            AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "ট্রেন্ডিং সারি" else "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
-            AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "দেখা চালিয়ে যান সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
-        }
+    Column {
+        PickRow(pal, vm, OPT_LAYOUT)
+        AccountDivider(pal)
+        AccountToggleRow(pal, if (bn) "পোস্টারের নিচে শিরোনাম" else "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
+        AccountDivider(pal)
+        MultiRow(pal, vm, OPT_POSTER_UI)
+        AccountDivider(pal)
+        AccountToggleRow(pal, if (bn) "ট্রেন্ডিং সারি" else "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
+        AccountDivider(pal)
+        AccountToggleRow(pal, if (bn) "দেখা চালিয়ে যান সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
     }
 }
 
@@ -1528,6 +1585,10 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
                     }
                 },
             )
+            // (v2.1.39 owner) Former Look options (minus theme,
+            // which is the hub's top-right Dark/Light toggle).
+            SettingsSectionTitle(pal, if (bn) "হোম ও পোস্টার" else "Home & posters")
+            HomeLookContent(pal, vm)
         }
     }
 }
