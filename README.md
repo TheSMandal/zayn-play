@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.41-E8261C.svg" alt="Version 2.1.41" />
+  <img src="https://img.shields.io/badge/version-2.1.42-E8261C.svg" alt="Version 2.1.42" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.42
+
+- **Smoked Black player** — every player button, popup and panel now uses the smoked-black glass design: deep black translucent glass with a fine white border and white icons, strictly black-and-white with no colour. Popups rise smoothly into place, the centre play/seek buttons sit in matching glass circles, and the brightness/volume drag indicator is a smoked glass pill whose level and percentage glide smoothly. Seek and speed feedback use the same pill.
+- **Resize icon shows the mode** — the Resize button still never opens a popup; each tap cycles Fit, Fill and Zoom as before, and the button icon itself now changes to match the current mode.
 
 ## What's new in v2.1.41
 
