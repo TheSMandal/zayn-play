@@ -287,6 +287,10 @@ class ZaynEngine(
         // for a SOURCE_NOT_FOUND / LINK_EXPIRED failure in this session —
         // never spend it twice (never replay the failed URL).
         @Volatile var sourceReresolved: Boolean = false,
+        // (v2.1.38 playback-error audit) A fresh re-resolve spent once
+        // for a DECODE/UNSUPPORTED failure on the LAST ranked link —
+        // a new list may carry a different encode/server.
+        @Volatile var decodeReresolved: Boolean = false,
         // (v2.1.12) Tried-URL set: every URL this session has attempted.
         // retryNextLink / reresolveAndRetry skip these, so a re-resolve
         // can never replay a dead URL.
@@ -311,7 +315,14 @@ class ZaynEngine(
     // keeps its one fresh re-resolve from v1.0.6 R1). Attempts only grow,
     // and each play consumes a distinct URL (triedUrls), so the retry
     // loop always terminates: attempts <= max ranked size ever seen.
-    private fun maxPlayAttemptsFor(ap: ActivePlay): Int = maxOf(ap.ranked.size, 2)
+    // (v2.1.38 playback-error audit) Floor raised 2 -> 4: with one or
+    // two ranked links the old floor spent the whole budget on the
+    // first failure + one retry, so a transient provider hiccup (or
+    // an auth expiry followed by one bad fresh link) went straight to
+    // the error overlay while a second fresh resolve would have
+    // worked. triedUrls still forbids replaying a dead URL and every
+    // play increments attempts, so the loop still always terminates.
+    private fun maxPlayAttemptsFor(ap: ActivePlay): Int = maxOf(ap.ranked.size, 4)
     // (v2.1.12) Per-title failed-URL memory: URLs that died mid-playback,
     // keyed by content key (url + provider + episode), 10 min TTL. A
     // banner Retry re-runs a fresh auto-play — without this it could
@@ -547,6 +558,7 @@ class ZaynEngine(
                 ap.attempts = 1
                 ap.authReresolved = false
                 ap.sourceReresolved = false
+                ap.decodeReresolved = false
                 ap.sameSourceRetries = 0
                 val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
                 ap.triedUrls.retainAll(setOfNotNull(currentUrl))
@@ -715,6 +727,16 @@ class ZaynEngine(
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     launchRetry(ap) { retryNextLink(ap) }
                     true
+                } else if (!ap.decodeReresolved) {
+                    // (v2.1.38 playback-error audit) Last ranked link
+                    // failed to decode: a fresh re-resolve may return a
+                    // different encode or a server missing from the
+                    // first batch — spend one resolve on it instead of
+                    // failing while the attempt budget remains.
+                    ap.decodeReresolved = true
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
+                    launchRetry(ap) { reresolveAndRetry(ap) }
+                    true
                 } else {
                     if (activePlay === ap) activePlay = null
                     playbackFailed = true
@@ -745,15 +767,21 @@ class ZaynEngine(
                     true
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DRM_ERROR) {
-                // (v2.1.12) DRM_ERROR alone fails fast: a DRM failure cannot
-                // be fixed by another link or a new token. OTHER (the
-                // UNKNOWN fallback) NO LONGER fails fast — the user asked
-                // that any failure try the next server, so OTHER rides the
-                // generic next-link / fresh-resolve path below like NETWORK.
-                if (activePlay === ap) activePlay = null
-                playbackFailed = true
-                EngineLogger.log("player", "recovery errorClass=$errorClass action=fail attempts=${ap.attempts} session=${ap.session}")
-                false
+                // (v2.1.38 playback-error audit) DRM used to fail fast,
+                // but a DIFFERENT server often serves the same title
+                // without DRM: move to the next ranked link (retry
+                // probing already skips DRM links), else one fresh
+                // re-resolve. Only when nothing else exists does the
+                // overlay show — with the DRM reason.
+                if (ap.index + 1 < ap.ranked.size) {
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
+                    launchRetry(ap) { retryNextLink(ap) }
+                    true
+                } else {
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
+                    launchRetry(ap) { reresolveAndRetry(ap) }
+                    true
+                }
             } else if (ap.index + 1 < ap.ranked.size) {
                 // (v1.0.13 P4-B / v2.1.12) MANIFEST_HTTP / NETWORK /
                 // NETWORK_TIMEOUT / PLAYBACK_INTERRUPTED / STALLED — and,
@@ -919,8 +947,20 @@ class ZaynEngine(
         // restart an old title.
         if (activePlay !== ap) return
         EngineLogger.log("player", "retry re-resolving links (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
-        val (resolved, _) = resolveLinks(ap.params)
+        var (resolved, _) = resolveLinks(ap.params)
         if (activePlay !== ap) return
+        if (resolved == null || resolved.links.isEmpty()) {
+            // (v2.1.38 playback-error audit) An empty resolve is often
+            // a transient provider/network hiccup, not proof the title
+            // is gone: one more resolve after a short pause before
+            // giving up (bounded — this runs at most twice per call,
+            // and the attempt budget caps the plays that follow).
+            EngineLogger.log("player", "retry re-resolve empty — one more resolve after pause (session=${ap.session})")
+            delay(1_500)
+            if (activePlay !== ap) return
+            resolved = resolveLinks(ap.params).first
+            if (activePlay !== ap) return
+        }
         if (resolved == null || resolved.links.isEmpty()) {
             failPlaySession(ap, "retry re-resolve found no links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
@@ -990,7 +1030,19 @@ class ZaynEngine(
             break
         }
         if (candidate == null) {
-            failPlaySession(ap, "retry exhausted — no playable link left in session ${ap.session}")
+            // (v2.1.38 playback-error audit) No untried link in THIS
+            // list is not the end while attempts remain: auth/source
+            // second failures land here with budget left, and a fresh
+            // resolve (new tokens, maybe new servers) is exactly what
+            // they need. reresolveAndRetry fails the session itself
+            // when nothing playable comes back; every play it makes
+            // increments attempts, so this cannot loop forever.
+            if (ap.attempts < maxPlayAttemptsFor(ap)) {
+                EngineLogger.log("player", "retry list exhausted — fresh re-resolve (attempts=${ap.attempts} session=${ap.session})")
+                reresolveAndRetry(ap)
+            } else {
+                failPlaySession(ap, "retry exhausted — no playable link left in session ${ap.session}")
+            }
             return
         }
         playRetryLink(ap, ap.ranked, next, candidate)
