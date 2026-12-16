@@ -38,7 +38,7 @@ function escapeHtml(value) {
  * @param {string} logoUrl - Logo reference for the <img>: a "cid:..."
  *   Content-ID for the embedded attachment (preferred — no remote
  *   image is fetched), or an https:// URL. The ORIGINAL Zayn Play
- *   app icon (red gradient tile with white Z and play triangle).
+ *   app icon (monochrome ZAYN wordmark, play triangle as the A).
  * @returns {string} Complete HTML email document.
  */
 export function otpEmailHtml(code, logoUrl) {
