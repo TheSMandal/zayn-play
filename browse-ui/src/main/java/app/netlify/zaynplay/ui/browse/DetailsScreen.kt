@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.PosterLoader
+import kotlinx.coroutines.delay
 
 /**
  * (Phase 2 native Browse) Details — movie + series in ONE screen (audit §4).
@@ -121,6 +125,22 @@ fun DetailsScreen(
     val playEpKey = if (playTarget?.episode != null) "E${playTarget.episode}" else ""
     val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
+    // (v2.1.34 speed) "More Like This" sits below the fold, so its
+    // LazyRow is not composed (and its posters not fetched) until the
+    // user scrolls there. Warm the first few card posters into the
+    // shared memory/disk cache shortly after details paint —
+    // sequential and delayed so the hero/episode thumbs win the
+    // network first. Cache-only: no UI state, nothing fake.
+    val appContext = LocalContext.current.applicationContext
+    val recPosterKey = details.recommendations.take(8).joinToString("|") { it.poster }
+    LaunchedEffect(details.item.id, recPosterKey) {
+        if (recPosterKey.isBlank()) return@LaunchedEffect
+        delay(400)
+        for (rec in details.recommendations.take(8)) {
+            if (rec.poster.isNotBlank()) PosterLoader.load(appContext, rec.poster)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(pal.bg),
         contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
@@ -134,7 +154,11 @@ fun DetailsScreen(
                     .height(300.dp),
             ) {
                 PosterImage(
-                    url = item.poster,
+                    // (v2.1.34) Real wide backdrop when the provider
+                    // gives one; otherwise the poster, as before.
+                    url = details.backgroundPoster
+                        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?: item.poster,
                     contentDescription = item.title.ifBlank { "Poster" },
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
@@ -211,6 +235,9 @@ fun DetailsScreen(
                                     listOf(pal.gradient1, tokens?.badgeRed2 ?: pal.gradient2),
                                 ),
                             )
+                            // (v2.1.34) Type badge tap: this provider's
+                            // Movies / Series list.
+                            .clickable { viewModel.openTypeList(item.type) }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
@@ -231,29 +258,124 @@ fun DetailsScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 12.dp),
                 )
+                // (v2.1.34) Alternate titles (eng/jap/synonyms), small
+                // under the title — only real ones, never the main
+                // title repeated (parseDetails already dedupes).
+                val altTitles = details.synonyms.filter {
+                    it.isNotBlank() && !it.equals("null", ignoreCase = true) &&
+                        !it.equals(item.title, ignoreCase = true)
+                }
+                if (altTitles.isNotEmpty()) {
+                    // (v2.1.34) Each alternate title is tappable:
+                    // matching content from this provider.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        altTitles.forEachIndexed { index, alt ->
+                            Text(
+                                text = if (index == 0) alt else "•  $alt",
+                                color = pal.ink2, fontSize = 13.sp, lineHeight = 18.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.openAltTitleSearch(alt) }
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 // Meta (`.dmeta`): gap 14, margin-top 10, muted 14px;
-                // star #fbbf24/800.
-                if (item.year.isNotBlank() || item.rating != null) {
-                    Text(
-                        text = buildAnnotatedString {
-                            if (item.year.isNotBlank()) append(item.year)
+                // star #fbbf24/800. (v2.1.34) Real values only, in
+                // order: year • ★rating • runtime • content rating •
+                // Coming Soon / show status. Absent parts hide, so
+                // the line never shows "null" or a fake runtime.
+                val runtimeText = formatRuntimeMin(details.durationMin)
+                val statusText = when {
+                    details.comingSoon -> "Coming Soon"
+                    details.showStatus.isNotBlank() &&
+                        !details.showStatus.equals("null", ignoreCase = true) -> details.showStatus
+                    else -> ""
+                }
+                val contentRatingText = details.contentRating
+                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+                if (item.year.isNotBlank() || item.rating != null || runtimeText != null ||
+                    contentRatingText.isNotBlank() || statusText.isNotBlank()
+                ) {
+                    // (v2.1.34) Year is tappable (matching content
+                    // from this provider); rating / runtime /
+                    // content rating / status stay display-only —
+                    // searching them would be meaningless.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 10.dp),
+                    ) {
+                        var needSep = false
+                        if (item.year.isNotBlank()) {
+                            Text(
+                                text = item.year,
+                                color = pal.ink2, fontSize = 14.sp, lineHeight = 20.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.openYearSearch(item.year) }
+                                    .padding(vertical = 2.dp),
+                            )
+                            needSep = true
+                        }
+                        val rest = buildAnnotatedString {
                             if (item.rating != null) {
-                                if (item.year.isNotBlank()) append("  •  ")
+                                if (needSep) append("  •  ")
                                 withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
                                     append("★")
                                 }
                                 append(" %.1f".format(item.rating))
+                                needSep = true
                             }
-                        },
-                        color = pal.ink2, fontSize = 14.sp,
-                        modifier = Modifier.padding(top = 10.dp),
+                            if (runtimeText != null) {
+                                if (needSep) append("  •  ")
+                                append(runtimeText)
+                                needSep = true
+                            }
+                            if (contentRatingText.isNotBlank()) {
+                                if (needSep) append("  •  ")
+                                append(contentRatingText)
+                                needSep = true
+                            }
+                            if (statusText.isNotBlank()) {
+                                if (needSep) append("  •  ")
+                                append(statusText)
+                            }
+                        }
+                        if (rest.isNotEmpty()) {
+                            Text(
+                                text = rest,
+                                color = pal.ink2, fontSize = 14.sp, lineHeight = 20.sp,
+                            )
+                        }
+                    }
+                }
+                // (v2.1.34) Next airing, only when the provider gave a
+                // real episode/date (preformatted in parseDetails).
+                if (details.nextAiringText.isNotBlank()) {
+                    Text(
+                        text = details.nextAiringText,
+                        color = pal.ink, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
                 }
                 // Provider (`.dsrc`): gap 9, margin-top 14, muted 13.5px;
                 // 26px initial tile #0ea5e9, white 14px/800.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 14.dp),
+                    modifier = Modifier
+                        .padding(top = 14.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        // (v2.1.34) Provider row tap: this provider's
+                        // featured content list.
+                        .clickable { viewModel.openProviderList() }
+                        .padding(vertical = 2.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -438,7 +560,9 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
-                    itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }) { _, member -> CastFigure(pal, member) }
+                    itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }) { _, member ->
+                        CastFigure(pal, member) { viewModel.openCastSearch(member.name) }
+                    }
                 }
             }
         } else if (!details.loading && details.error == null) {
