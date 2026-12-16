@@ -29,6 +29,8 @@
 ## What's new in v2.1.38
 
 - **Home logo colours fixed** — the round logo on Home now matches the preview: a white gradient circle with a black wordmark in Dark mode, and a black gradient circle with a white wordmark in Light mode.
+- **Player buttons spaced out** — the player's bottom buttons now have comfortable gaps between them for a cleaner, more professional look.
+- **Faster loading** — posters download in parallel with a bigger cache and prefetch, and genre/filter results stream in batch by batch while the full scan continues in the background.
 
 ## What's new in v2.1.37
 
