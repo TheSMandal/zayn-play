@@ -51,10 +51,10 @@ import java.util.concurrent.TimeUnit
  * small loader on the already-pinned OkHttp 4.12.0 + BitmapFactory — the
  * vendored `ImageLoader.kt:27-58` pattern, adapted to Compose.
  *
- * Own OkHttp disk cache (`cacheDir/compose-posters`, 50 MB cap, 5 s per
- * URL, 5 MB per file — the same bounds as ZaynPosterCache) in its own
- * directory: sharing ZaynPosterCache's directory with a second Cache
- * instance would corrupt its journal. In-memory cache is byte-bounded
+ * Own OkHttp disk cache (`cacheDir/compose-posters`, 100 MB cap,
+ * 5 MB per file) in its own directory — a second Cache instance on
+ * the same directory would corrupt its journal, so the client (and
+ * its Cache) is a process-wide singleton here. In-memory cache is byte-bounded
  * (32 MB, LRU by bytes, cleared on memory pressure — D9) and bitmaps are
  * downsampled to at most 1200 px on the long edge. In-flight fetches are
  * deduplicated (D14). Failures render the grey placeholder, never a
@@ -71,6 +71,25 @@ object PosterLoader {
 
     @Volatile
     private var client: OkHttpClient? = null
+
+    /** (cache audit) The disk Cache behind [client], kept so
+     * [clearDiskCache] can evict it properly instead of the folder
+     * being deleted under the live client. */
+    @Volatile
+    private var diskCache: Cache? = null
+
+    /** (cache audit) Settings Clear cache: evict every poster from
+     * disk + memory. evictAll() keeps the journal/directory valid
+     * for the live client; the old cacheClear deleted the
+     * compose-posters folder recursively under this still-open
+     * Cache, corrupting its journal until process restart. */
+    fun clearDiskCache() {
+        clearMemCache()
+        try {
+            diskCache?.evictAll()
+        } catch (t: Throwable) {
+        }
+    }
 
     /** In-memory entry: bitmap + its native allocation size (bytes). */
     private data class CachedBitmap(val image: ImageBitmap, val bytes: Long)
@@ -127,7 +146,10 @@ object PosterLoader {
     private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
-                .cache(Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L))
+                .cache(
+                    Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L)
+                        .also { diskCache = it },
+                )
                 // (v2.1.38 perf) OkHttp defaults allow only 5 requests
                 // per host — a rail of posters from one CDN queued
                 // 5-at-a-time (owner: photos load slowly). Posters are
