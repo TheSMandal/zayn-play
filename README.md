@@ -28,6 +28,7 @@
 
 ## What's new in v2.1.39
 
+- **Account restore fixed** — clearing the app and signing in again now restores your repositories, providers and the exact profile you left, without re-adding anything by hand. Repository add/delete also syncs to your account right away.
 - **Splash loading dots fixed** — the five wave dots on the splash are no longer cut in half while they rise; they now show fully in both Dark and Light.
 - **External player and Info back at the bottom** — those two buttons moved from the top row back into the bottom options row; the top row now keeps only Lock and Back.
 - **Continue Watching remove fixed** — removing a title now clears it under every stored identity (including older blank-url rows) and stays removed after sync, instead of some cards coming back.
