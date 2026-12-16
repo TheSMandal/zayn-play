@@ -570,10 +570,11 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
         }
     }
     // (Gradient Look) Conic gradient ring (preview .ava): outer
-    // size stays 40dp, 3dp ring, gradient tile / photo inside.
+    // size 50dp — same as the Home logo box (owner 2026-12-16:
+    // left logo and right profile boxes equal), 3dp ring.
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(50.dp)
             .clip(CircleShape)
             .background(gradAvatarRingBrush(pal))
             .clickable { viewModel.openProfile() }
@@ -596,7 +597,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
                     contentScale = ContentScale.Crop,
                 )
             } else {
-                Text(text = state.avatarLetter, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                Text(text = state.avatarLetter, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
