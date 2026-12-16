@@ -46,7 +46,9 @@ class TitleEnricher(
     private val onHealed: (HomeItem) -> Unit,
 ) {
     companion object {
-        private const val CONCURRENCY = 8
+        // (v2.1.38 perf) 4, not 8: details calls are heavy and competed
+        // with feed + poster downloads for bandwidth/CPU.
+        private const val CONCURRENCY = 4
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
