@@ -302,7 +302,7 @@ fun BrowseGrid(
         if (header != null) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
         }
-        items(items, key = { it.id }) { item ->
+        items(items, key = { it.id }, contentType = { "poster" }) { item ->
             BrowseContentCard(
                 pal = pal, sizes = sizes, item = item, showTitle = showTitle, isTv = isTv,
                 onClick = { onOpen(item) },
@@ -763,7 +763,7 @@ fun SeasonPills(
         contentPadding = PaddingValues(horizontal = 18.dp),
         modifier = Modifier.padding(top = 12.dp),
     ) {
-        itemsIndexed(options, key = { _, opt -> opt }) { _, opt ->
+        itemsIndexed(options, key = { _, opt -> opt }, contentType = { _, _ -> "chip" }) { _, opt ->
             val selected = details.seasonSel == opt
             val label = when (opt) {
                 "other" -> BrowseStrings.OTHER_EPISODES
@@ -910,9 +910,9 @@ fun LongPressMenu(
         ) {
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn(tween(250)) +
+                enter = fadeIn(tween(200)) +
                     slideInVertically(
-                        tween(320, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.05f)),
+                        tween(240, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.05f)),
                     ) { it / 4 },
             ) {
                 Column(
