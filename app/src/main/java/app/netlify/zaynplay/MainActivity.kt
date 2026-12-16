@@ -259,6 +259,11 @@ class MainActivity : AppCompatActivity() {
     // re-applied after every rotation / focus change / resume, because the
     // window re-layout on configuration change drops the hidden bars.
     private var isPlayerFullscreen = false
+    // (v2.1.33 System theme) Night state at create; a live flip
+    // (phone Dark/Light changed while theme=System) recreates so
+    // night resources reload — never mid-playback.
+    private var createdNight: Boolean? = null
+    private var pendingNightRecreate = false
     private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
     private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
 
@@ -283,12 +288,14 @@ class MainActivity : AppCompatActivity() {
         EngineLogger.coldStartT0Ms = SystemClock.elapsedRealtime()
         // (v1.0.28 item 8) Fatal-only crash handler.
         ZaynCrashHandler.install(this)
-        // FIX 5: follow the STORED app theme choice (System/Dark/Light);
-        // FOLLOW_SYSTEM only when nothing is stored yet. The UI then
-        // follows the app theme, and the in-app theme setting switches
-        // the UI live.
+        // (v2.1.33) Stored theme choice (Dark/Light/System); unset
+        // defaults to System = follow the phone. Applied before
+        // super.onCreate so the splash + first frame already match
+        // the resolved mode.
         ThemePrefs.applyStoredNightMode(this)
         super.onCreate(savedInstanceState)
+        createdNight = (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         // (Phase 3 native Account & Settings) Restore file picker + profile
         // photo picker for the Compose Account screens (same
         // register-before-STARTED rule).
@@ -1089,6 +1096,21 @@ class MainActivity : AppCompatActivity() {
         // Night mode changed (theme switch): the bars stay transparent
         // (content runs full-bleed under them); only the system icon
         // contrast flips with the mode.
+        // (v2.1.33 System theme) uiMode is handled in-app, so a live
+        // phone Dark/Light flip does not recreate by itself and
+        // night resources (splash tile, logo mark) would stay stale:
+        // recreate on a real night flip — deferred while the player
+        // is fullscreen so playback is never interrupted.
+        val nightNow = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        if (createdNight != null && nightNow != createdNight) {
+            if (isPlayerFullscreen) {
+                pendingNightRecreate = true
+            } else {
+                recreate()
+                return
+            }
+        }
         if (isPlayerFullscreen) {
             reassertNativeStage()
         } else {
@@ -1404,6 +1426,12 @@ class MainActivity : AppCompatActivity() {
         attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = attrs
         isPlayerFullscreen = false
+        // (v2.1.33 System theme) Phone mode flipped during playback:
+        // apply the deferred re-theme now that playback has ended.
+        if (pendingNightRecreate) {
+            pendingNightRecreate = false
+            window.decorView.post { recreate() }
+        }
         requestedOrientation = formOrientation(formFactor())
         setImmersiveMode(false)
         playerSurface.visibility = View.GONE
