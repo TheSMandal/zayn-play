@@ -231,6 +231,8 @@ fun gradNavBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "nav")
 fun gradTileBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "tile")
 fun gradTrackBrush(pal: BrowsePalette): Brush = gradBrush(pal.isDarkGrad, "track")
 fun gradCardBrushForDark(dark: Boolean): Brush = gradBrush(dark, "card")
+fun gradTileBrushForDark(dark: Boolean): Brush = gradBrush(dark, "tile")
+fun gradSelectedBrushForDark(dark: Boolean): Brush = gradBrush(dark, "selected")
 
 /** Sheet/dialog surface: card gradient at 97% so text over posters
  * stays fully readable (same reason sheetBg existed). */
