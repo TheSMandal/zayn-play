@@ -3749,19 +3749,27 @@ class ZaynEngine(
         // (v1.0.23 D) Title diagnostic counters (see loop below).
         var titledItems = 0
         var firstTitleLen = -1
-        for (resp in sections) {
+        for ((respIndex, resp) in sections.withIndex()) {
             if (resp == null) continue
             hasNext = hasNext || resp.hasNext
             for (list in resp.items) {
                 val items = JSONArray()
                 // (v2.1.29 E-58) Cap items per section.
-                for (item in list.list.filter { mediaAllowed(it) }.take(100)) {
+                for (item in list.list.filter { mediaAllowed(it) }.take(500)) {
                     if (firstTitleLen < 0) firstTitleLen = item.name.length
                     if (item.name.isNotBlank()) titledItems++
-                    items.put(searchItemJson(item))
+                    items.put(searchItemJson(item, api.mainUrl))
                     totalItems++
                 }
-                arr.put(JSONObject().put("name", list.name).put("items", items))
+                arr.put(
+                    JSONObject().put("name", list.name).put("items", items)
+                        // (v2.1.34) Raw mainPage index + per-section
+                        // hasNext: UI paging must address the exact
+                        // section (name-index guessing paged the wrong
+                        // category) and know if more pages exist.
+                        .put("sectionIndex", if (respIndex in api.mainPage.indices) respIndex else -1)
+                        .put("hasNext", resp.hasNext),
+                )
             }
         }
         // (v1.0.2) Empty success is a failure (upstream HomeViewModel:
@@ -3834,19 +3842,27 @@ class ZaynEngine(
         // (v1.0.23 D) Title diagnostic counters (see loop below).
         var titledItems = 0
         var firstTitleLen = -1
-        for (resp in sections) {
+        for ((respIndex, resp) in sections.withIndex()) {
             if (resp == null) continue
             hasNext = hasNext || resp.hasNext
             for (list in resp.items) {
                 val items = JSONArray()
                 // (v2.1.29 E-58) Cap items per section.
-                for (item in list.list.filter { mediaAllowed(it) }.take(100)) {
+                for (item in list.list.filter { mediaAllowed(it) }.take(500)) {
                     if (firstTitleLen < 0) firstTitleLen = item.name.length
                     if (item.name.isNotBlank()) titledItems++
-                    items.put(searchItemJson(item))
+                    items.put(searchItemJson(item, api.mainUrl))
                     totalItems++
                 }
-                arr.put(JSONObject().put("name", list.name).put("items", items))
+                arr.put(
+                    JSONObject().put("name", list.name).put("items", items)
+                        // (v2.1.34) Raw mainPage index + per-section
+                        // hasNext: UI paging must address the exact
+                        // section (name-index guessing paged the wrong
+                        // category) and know if more pages exist.
+                        .put("sectionIndex", sectionIndex)
+                        .put("hasNext", resp.hasNext),
+                )
             }
         }
         if (totalItems == 0 && page <= 1) {
@@ -3921,10 +3937,10 @@ class ZaynEngine(
             val arr = JSONArray()
             var titledItems = 0
             var firstTitleLen = -1
-            for (item in list.items.filter { mediaAllowed(it) }.take(100)) {
+            for (item in list.items.filter { mediaAllowed(it) }.take(500)) {
                 if (firstTitleLen < 0) firstTitleLen = item.name.length
                 if (item.name.isNotBlank()) titledItems++
-                arr.put(searchItemJson(item))
+                arr.put(searchItemJson(item, api.mainUrl))
             }
             // (v2.1.29 E-44) No search query in logs.
             EngineLogger.logPerf("perf", "search ok ms=${searchMs()} providers=1/1 timedOut=0 items=${arr.length()} titled=$titledItems firstTitleLen=$firstTitleLen")
@@ -4118,7 +4134,7 @@ class ZaynEngine(
                 } else {
                     hasNext = hasNext || list.hasNext
                     perProvider.put(JSONObject().put("provider", name).put("count", list.items.size))
-                    for (item in list.items.filter { mediaAllowed(it) }.take(100)) results.put(searchItemJson(item))
+                    for (item in list.items.filter { mediaAllowed(it) }.take(500)) results.put(searchItemJson(item))
                 }
             } else if (started.contains("$repoId|$name")) {
                 partial = true
@@ -4186,7 +4202,7 @@ class ZaynEngine(
         // supply a real name (TRACE-1.0.23-TITLE §5.4)? Presence and
         // length only — never the title text, never a URL.
         EngineLogger.log("bridge", "details titleProbe provider=$providerName titlePresent=${resp.name.isNotBlank()} titleLen=${resp.name.length} elapsedMs=${System.currentTimeMillis() - _detailsT0}")
-        return ok(detailsJson(resp))
+        return ok(detailsJson(resp, api.mainUrl))
     }
 
     // ---- E26 / E27 (settingsGet is inline in call(); settingsSet here) ----
@@ -7463,7 +7479,32 @@ class ZaynEngine(
         return null
     }
 
-    private fun searchItemJson(r: SearchResponse): JSONObject {
+    /**
+     * (v2.1.34) Poster URL normalisation at the source. Providers
+     * hand back relative ("/img/x.jpg", "img/x.jpg") and
+     * protocol-relative ("//cdn/x.jpg") poster URLs that the image
+     * loader cannot fetch (OkHttp rejects non-absolute URLs) — those
+     * cards painted the grey placeholder forever. Resolve against
+     * the provider mainUrl; blank/"null" stays absent.
+     */
+    private fun normalizePosterUrl(url: String?, mainUrl: String?): String? {
+        val u = realStrOrNull(url)?.trim() ?: return null
+        if (u.startsWith("data:")) return u
+        if (u.startsWith("//")) return "https:$u"
+        if (u.startsWith("http://") || u.startsWith("https://")) return u
+        val base = realStrOrNull(mainUrl)?.trimEnd('/') ?: return null
+        return if (u.startsWith("/")) base + u else "$base/$u"
+    }
+
+    private fun posterHeadersJson(headers: Map<String, String>?): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in headers ?: emptyMap()) {
+            if (k.isNotBlank() && v.isNotBlank()) o.put(k, v)
+        }
+        return o
+    }
+
+    private fun searchItemJson(r: SearchResponse, mainUrl: String? = null): JSONObject {
         val year = when (r) {
             is MovieSearchResponse -> r.year
             is TvSeriesSearchResponse -> r.year
@@ -7485,7 +7526,10 @@ class ZaynEngine(
             .put("id", "${r.apiName}|${r.url}")
             .put("title", title)
             .put("type", r.type?.name ?: JSONObject.NULL)
-            .put("poster", r.posterUrl ?: JSONObject.NULL)
+            .put("poster", normalizePosterUrl(r.posterUrl, mainUrl) ?: JSONObject.NULL)
+            // (v2.1.34) Provider poster headers (Referer etc.) were
+            // dropped, so hotlink-protected posters 403'd.
+            .put("posterHeaders", posterHeadersJson(r.posterHeaders))
             .put("year", year ?: JSONObject.NULL)
             .put("rating", r.score?.toDouble(10) ?: JSONObject.NULL)
             .put("url", r.url)
@@ -7510,7 +7554,7 @@ class ZaynEngine(
         // of flattened away: "subbed" | "dubbed" | absent (unknown).
         .put("dub", dub ?: JSONObject.NULL)
 
-    private fun detailsJson(resp: LoadResponse): JSONObject {
+    private fun detailsJson(resp: LoadResponse, mainUrl: String? = null): JSONObject {
         val episodes = JSONArray()
         val seasonNames = JSONArray()
         var data: Any? = JSONObject.NULL
@@ -7545,7 +7589,7 @@ class ZaynEngine(
             else -> data = resp.url
         }
         val recs = JSONArray()
-        for (r in resp.recommendations ?: emptyList()) recs.put(searchItemJson(r))
+        for (r in resp.recommendations ?: emptyList()) recs.put(searchItemJson(r, mainUrl))
         val cast = JSONArray()
         // (v1.0.16 P12-06) Cast photos + roles were dropped by the old
         // names-only bridge; carry them (null image = initials placeholder
@@ -7584,7 +7628,8 @@ class ZaynEngine(
         return JSONObject()
             .put("title", title)
             .put("type", resp.type.name)
-            .put("poster", resp.posterUrl ?: JSONObject.NULL)
+            .put("poster", normalizePosterUrl(resp.posterUrl, mainUrl) ?: JSONObject.NULL)
+            .put("posterHeaders", posterHeadersJson(resp.posterHeaders))
             .put("year", resp.year ?: JSONObject.NULL)
             .put("rating", resp.score?.toDouble(10) ?: JSONObject.NULL)
             .put("plot", resp.plot ?: JSONObject.NULL)
@@ -7599,8 +7644,8 @@ class ZaynEngine(
             .put("apiName", resp.apiName)
             // (v2.1.34) Real LoadResponse fields previously dropped
             // by the bridge. Blank/"null" strings read as absent.
-            .put("backgroundPosterUrl", realStrOrNull(resp.backgroundPosterUrl) ?: JSONObject.NULL)
-            .put("logoUrl", realStrOrNull(resp.logoUrl) ?: JSONObject.NULL)
+            .put("backgroundPosterUrl", normalizePosterUrl(resp.backgroundPosterUrl, mainUrl) ?: JSONObject.NULL)
+            .put("logoUrl", normalizePosterUrl(resp.logoUrl, mainUrl) ?: JSONObject.NULL)
             .put("contentRating", realStrOrNull(resp.contentRating) ?: JSONObject.NULL)
             .put("comingSoon", resp.comingSoon)
             .put("showStatus", showStatus?.name ?: JSONObject.NULL)
