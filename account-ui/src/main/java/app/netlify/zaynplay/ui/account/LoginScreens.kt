@@ -82,7 +82,7 @@ import app.netlify.zaynplay.accountui.R
  * Behaviour is UNCHANGED: same auth flow, same OTP logic, same bridge
  * calls, same boot routing, same double-back-to-exit (system Back).
  * Only the visuals of the 4 login screens (Welcome/Login/Signup/OTP)
- * are restyled. The logo is ic_logo_mark (L6 "Spotlight Stage",
+ * are restyled. The logo is ic_logo_mark (ZAYN Wordmark tile,
  * copied byte-identical from :app into this module's res/drawable).
  *
  * Deliberate, owner-visible deviations from the static gallery mock
@@ -236,11 +236,11 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
             Image(
                 painter = painterResource(R.drawable.ic_logo_mark),
                 contentDescription = "Zayn Play logo",
-                modifier = Modifier.size(96.dp),
+                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)),
             )
-            Spacer(Modifier.height(12.dp))
-            Text("Zayn Play", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
+            // (v2.1.33) No separate "Zayn Play" text: the wordmark
+            // tile above already carries the name.
+            Spacer(Modifier.height(14.dp))
             Text(
                 "ONE APPS EVERY UNIVERSE",
                 color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
