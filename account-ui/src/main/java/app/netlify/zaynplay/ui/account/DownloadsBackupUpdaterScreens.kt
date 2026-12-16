@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.accountui.R
+
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.Image
