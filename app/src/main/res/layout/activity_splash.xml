@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Splash design No.4 "Halo Ring" (owner pick 2026-12-16, preview
      zayn-play-splash-b-w-professional): plain solid black (Dark) /
-     white (Light) background, centred round gradient logo with a
-     static faint halo ring + animated expanding ring, tagline,
+     white (Light) background, centred transparent logo (white
+     artwork in Dark, black in Light) with a static faint halo
+     ring + animated expanding ring, tagline,
      5 wave dots, DESIGN BY SAMIM pinned near the bottom.
      Shown as overlay in MainActivity while providers load (~3 s). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
