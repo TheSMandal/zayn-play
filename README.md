@@ -34,6 +34,7 @@
 - **Selected provider in view** — Home opens with your selected provider tab scrolled into view, so it is never hidden off the side.
 - **Dark, Light or System theme** — Settings → Look now offers Dark, Light and System; System follows your phone automatically and is the default.
 - **Downloads in your Download folder** — finished downloads are saved in your phone's Download/Zayn Play folder, so you can find them in your file manager too. They still play offline in the app.
+- **Long-press options on Home** — long-press any movie, series or Continue Watching card on Home and a small options popup opens right there: details, play, start from beginning, add/remove library, mark as watched, and Remove from Continue Watching (which now removes instantly and stays removed after sync).
 
 ## What's new in v2.1.32
 
