@@ -76,6 +76,8 @@ data class ProvidersUiState(
     val testAll: TestAllState = TestAllState(),
     val testingKeys: Set<String> = emptySet(),
     val togglingKeys: Set<String> = emptySet(),
+    /** (v2.1.39) Repo-detail All ON/OFF in flight: repoId -> target on. */
+    val bulkToggleByRepo: Map<String, Boolean> = emptyMap(),
     val loadingRepoIds: Set<String> = emptySet(),
     val confirmDeleteRepoId: String? = null,
     val addRepoInput: String = "",
@@ -710,6 +712,8 @@ class ProvidersViewModel(
     fun toggleProvider(repoId: String, providerName: String, nowOn: Boolean) {
         val key = "$repoId|$providerName"
         if (key in _uiState.value.togglingKeys) return
+        // (v2.1.39) No single toggle racing an All ON/OFF run.
+        if (repoId in _uiState.value.bulkToggleByRepo) return
         // (v2.1.24 B5) Cancel only this provider's previous toggle, never
         // another provider's in-flight toggle.
         toggleJobs[key]?.cancel()
@@ -788,6 +792,101 @@ class ProvidersViewModel(
         }
         toggleJobs[key] = job
         job.invokeOnCompletion { if (toggleJobs[key] === job) toggleJobs.remove(key) }
+    }
+
+    /**
+     * (v2.1.39 owner ask) Repo-detail "All providers ON / OFF": every
+     * provider in THIS repo, whatever category filter is showing —
+     * the category strip only filters the list, it never scopes the
+     * bulk action. Paints instantly (same toggle marks as a single
+     * tap, so no refresh can flip switches back), then one
+     * providerSetOn per provider that actually needs changing.
+     * A collapsed plugin-name row covers its API rows (the engine
+     * expands it), so those APIs are not toggled twice; if ANY row
+     * of such a group needs changing the plugin row is the target.
+     * Failures revert only their own rows and are counted honestly;
+     * account sync fires once at the end, then the catalog reloads.
+     */
+    fun setAllProviders(repoId: String, nowOn: Boolean) {
+        val state = _uiState.value
+        if (repoId in state.bulkToggleByRepo) return
+        if (state.togglingKeys.any { it.startsWith("$repoId|") }) return
+        val rows = (state.providersByRepo[repoId] ?: emptyList()).distinctBy { it.name }
+        if (rows.isEmpty()) return
+        fun needsChange(row: ProviderRow): Boolean =
+            if (nowOn) !(row.on && !row.autoOff) else row.on
+        val collapsedPlugins = rows
+            .filter { it.pluginName.isNotBlank() && it.name == it.pluginName }
+            .map { it.pluginName }
+            .filter { plugin -> rows.any { it.pluginName == plugin && it.name != plugin } }
+            .toSet()
+        // Target name -> row keys its reply paints/reverts.
+        val targets = mutableListOf<Pair<String, List<String>>>()
+        for (row in rows) {
+            when {
+                row.pluginName in collapsedPlugins && row.name == row.pluginName -> {
+                    val group = rows.filter { it.pluginName == row.pluginName }
+                    if (group.any { needsChange(it) }) {
+                        targets.add(row.name to group.map { it.key })
+                    }
+                }
+                row.pluginName in collapsedPlugins -> Unit // covered above
+                needsChange(row) -> targets.add(row.name to listOf(row.key))
+            }
+        }
+        if (targets.isEmpty()) return
+        val before = rows.associate { it.key to (it.on to it.autoOff) }
+        val allKeys = rows.map { it.key }
+        val tapSeq = catalogSeq.get()
+        for (k in allKeys) {
+            recentToggle[k] = System.currentTimeMillis()
+            toggleMarks[k] = ToggleMark(nowOn, false, tapSeq, System.currentTimeMillis())
+        }
+        applyLocalOn(allKeys, nowOn, false)
+        _uiState.update { it.copy(bulkToggleByRepo = it.bulkToggleByRepo + (repoId to nowOn)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var failed = 0
+            try {
+                for ((name, keys) in targets) {
+                    try {
+                        val data = callData(
+                            "providerSetOn",
+                            JSONObject().put("repoId", repoId).put("providerName", name).put("on", nowOn),
+                        )
+                        val ddOn = data.optBoolean("on", nowOn)
+                        val ddAutoOff = data.optBoolean("autoOff", false)
+                        for (k in keys) {
+                            recentToggle[k] = System.currentTimeMillis()
+                            toggleMarks[k] = ToggleMark(ddOn, ddAutoOff, catalogSeq.get(), System.currentTimeMillis())
+                        }
+                        applyLocalOn(keys, ddOn, ddAutoOff)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                        for (k in keys) {
+                            val prev = before[k] ?: (false to false)
+                            toggleMarks[k] = ToggleMark(prev.first, prev.second, catalogSeq.get(), System.currentTimeMillis())
+                            applyLocalOn(listOf(k), prev.first, prev.second)
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(bulkToggleByRepo = it.bulkToggleByRepo - repoId) }
+            }
+            // One account sync for the whole run, then fresh rows.
+            onProviderToggled?.invoke()
+            loadCatalog()
+            if (nowOn) onProviderLoadFinished?.invoke()
+            val bn = _uiState.value.isBengali
+            toast(
+                when {
+                    failed > 0 -> ProvidersStrings.allProvidersPartial(bn, failed)
+                    nowOn -> ProvidersStrings.allProvidersOnDone(bn)
+                    else -> ProvidersStrings.allProvidersOffDone(bn)
+                },
+            )
+        }
     }
 
     /** Poll providerLoadState for one provider (500 ms, ~110 s cap —
