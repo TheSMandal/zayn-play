@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.34-E8261C.svg" alt="Version 2.1.34" />
+  <img src="https://img.shields.io/badge/version-2.1.35-E8261C.svg" alt="Version 2.1.35" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.35
+
+- **Home Filter** — a Filter button beside the Home search bar opens a panel to find content inside the provider you have selected: Type (Movie, Web Series, Video, Anime, Live TV, 18+), Genre, Year, Language, Quality, minimum Rating and Sort (Latest, Rating, A-Z). Active filters show as chips under the provider tabs and clear with one tap. Results load more as you scroll.
 
 ## What's new in v2.1.34
 
@@ -113,10 +117,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.34`).
-3. Download the APK file (for example `ZaynPlay-2.1.34-universal.apk`).
+2. Open the latest release (for example `v2.1.35`).
+3. Download the APK file (for example `ZaynPlay-2.1.35-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.34` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.35` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
