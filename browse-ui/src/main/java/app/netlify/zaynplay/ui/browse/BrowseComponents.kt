@@ -425,6 +425,7 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
  * "1. Name" 14 Bold + meta "S1 · E1 · 59m" 11.5 + 2-line synopsis
  * 12.5 + watched/progress + 38dp download circle. Real values only:
  * absent meta/synopsis parts hide, never invented. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeRowView(
     pal: BrowsePalette,
@@ -757,6 +758,7 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
  * rows — no fake "Season 1" label. Horizontally scrollable so many
  * seasons stay reachable.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SeasonPills(
     pal: BrowsePalette,
