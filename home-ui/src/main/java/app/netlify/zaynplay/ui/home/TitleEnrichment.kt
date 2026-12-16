@@ -51,12 +51,12 @@ class TitleEnricher(
         // to heal (owner: "Untitled" returned on many contents);
         // the per-attempt timeout below stops one hung provider
         // load() from holding a worker for the engine's 120 s cap.
-        private const val CONCURRENCY = 8
-        private const val ATTEMPT_TIMEOUT_MS = 30_000L
+        private const val CONCURRENCY = 12 // (v2.1.43 perf)
+        private const val ATTEMPT_TIMEOUT_MS = 20_000L // (v2.1.43 perf)
         /** Drain in chunks so a newer screen's blanks (enqueued at
          * the front) are not stuck behind a previous provider's
          * whole feed. */
-        private const val DRAIN_CHUNK = 48
+        private const val DRAIN_CHUNK = 64 // (v2.1.43 perf)
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
@@ -213,7 +213,7 @@ class TitleEnricher(
             return
         }
         rounds[item.id] = round
-        val backoffMs = if (round == 1) 5_000L else 15_000L
+        val backoffMs = if (round == 1) 2_000L else 6_000L // (v2.1.43 perf)
         scope.launch(Dispatchers.IO) {
             delay(backoffMs)
             synchronized(lock) {
