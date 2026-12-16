@@ -371,6 +371,17 @@ class HomeViewModel(
     @Volatile
     private var healedLoaded = false
     private val healedLoadLock = Any()
+    // (v2.1.43) Cross-ViewModel healed visibility: the store was
+    // read ONCE per VM, so titles Browse healed (or vice versa)
+    // stayed invisible here — duplicate probes + "Untitled" on
+    // cards the other surface had already healed. Re-read when the
+    // last attempt is >30 s old (checked on applyHealed/enqueue);
+    // attempt time is stamped synchronously under the lock so a
+    // per-item applyHealed storm cannot fan out into many reads.
+    @Volatile
+    private var healedLoadAttemptAtMs = 0L
+    @Volatile
+    private var healedLoadInFlight = false
 
     /**
      * (v2.1.30) Blank-title enrichment queue (see TitleEnrichment.kt).
@@ -456,19 +467,28 @@ class HomeViewModel(
     }
 
     private fun loadHealedIfNeeded() {
-        if (healedLoaded || healedRead == null) return
+        if (healedRead == null) return
+        val now = System.currentTimeMillis()
         synchronized(healedLoadLock) {
-            if (healedLoaded) return
-            healedLoaded = true
+            if (healedLoadInFlight) return
+            // First load always; after that, re-read only when the
+            // last attempt is stale (>30 s) so heals written by
+            // Browse become visible here without a restart.
+            if (healedLoaded && now - healedLoadAttemptAtMs < 30_000L) return
+            if (!healedLoaded && healedLoadAttemptAtMs != 0L &&
+                now - healedLoadAttemptAtMs < 30_000L
+            ) return
+            healedLoadInFlight = true
+            healedLoadAttemptAtMs = now
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = healedRead?.invoke()
                 if (data == null) {
                     // (v2.1.30) A failed/empty read must not disable
-                    // healing for the whole session: allow a retry on
-                    // the next applyHealed.
-                    healedLoaded = false
+                    // healing for the whole session: healedLoaded
+                    // stays as-is and the 30 s attempt throttle
+                    // above bounds the retry rate.
                     return@launch
                 }
                 val keys = data.keys()
@@ -477,19 +497,28 @@ class HomeViewModel(
                     val e = data.optJSONObject(k) ?: continue
                     val t = e.str("t", "")
                     if (t.isBlank()) continue
-                    healed[k] = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0))
+                    val entry = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0))
+                    // Merge, never clobber a fresher in-memory heal
+                    // with an older stored row (same format as before).
+                    val prev = healed[k]
+                    if (prev == null || entry.at >= prev.at) healed[k] = entry
                 }
+                healedLoaded = true
                 // (v2.1.30) The store may land after the first feed
                 // paint (cold-start race): re-heal what is on screen
                 // from the store and queue whatever is still blank.
+                // Same on every stale re-read: newly visible heals
+                // paint at once, remaining blanks re-queue (the
+                // enricher dedupes/cools down what it already did).
                 healStateFromStore()
                 scheduleEnrichment()
             } catch (e: CancellationException) {
-                healedLoaded = false
                 throw e
             } catch (e: Exception) {
-                // Healing is best-effort; a failed read retries later.
-                healedLoaded = false
+                // Healing is best-effort; a failed read retries
+                // after the 30 s attempt throttle.
+            } finally {
+                healedLoadInFlight = false
             }
         }
     }
@@ -1518,6 +1547,12 @@ class HomeViewModel(
      * that consumed all blanks and enriched only the first 32.
      */
     private fun scheduleEnrichment() {
+        // Enqueue is a re-read trigger: if Browse healed titles
+        // since our last store read (>30 s), pull them in before
+        // queueing probes for blanks that may already be healed.
+        // (Async: fetchTitle re-checks the store at attempt time,
+        // and the re-read's healStateFromStore repaints.)
+        loadHealedIfNeeded()
         val state = _uiState.value
         titleEnricher.enqueue(
             state.heroItems + state.trending + state.series + state.movies +
@@ -1868,12 +1903,15 @@ class HomeViewModel(
 
     /** Popup: Play (CW entry resumes; plain item resumes via progress). */
     fun lpPlay(item: HomeItem, cw: CwEntry?) {
+        // Foreground priority: enrichment parks while play loads.
+        TitleEnricher.noteForegroundActivity()
         dismissItemMenu()
         if (cw != null) playCw(cw) else onNavigate(HomeNav.Play(item, resumeSecFor(item)))
     }
 
     /** Popup: Start from beginning — clears progress first, then plays at 0. */
     fun lpPlayFromBeginning(item: HomeItem, cw: CwEntry) {
+        TitleEnricher.noteForegroundActivity()
         dismissItemMenu()
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2072,9 +2110,22 @@ class HomeViewModel(
 
     // ---- navigation (out to MainActivity) ----
 
-    fun openDetails(item: HomeItem) = onNavigate(HomeNav.Details(item))
-    fun playHero(item: HomeItem) = onNavigate(HomeNav.Play(item, resumeSecFor(item)))
-    fun playCw(entry: CwEntry) = onNavigate(HomeNav.PlayCw(entry))
+    fun openDetails(item: HomeItem) {
+        // Browse details-open re-notes with an owner token and
+        // clears on settle; this covers the tap-to-open gap.
+        TitleEnricher.noteForegroundActivity()
+        onNavigate(HomeNav.Details(item))
+    }
+
+    fun playHero(item: HomeItem) {
+        TitleEnricher.noteForegroundActivity()
+        onNavigate(HomeNav.Play(item, resumeSecFor(item)))
+    }
+
+    fun playCw(entry: CwEntry) {
+        TitleEnricher.noteForegroundActivity()
+        onNavigate(HomeNav.PlayCw(entry))
+    }
     fun openSearch() = onNavigate(HomeNav.Go("psearch"))
     fun openSettings() = onNavigate(HomeNav.Go("settings"))
     // (v2.1.29 Bug 34 seams) Labelled entry points go to their real
