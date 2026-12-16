@@ -395,6 +395,13 @@ class MainActivity : AppCompatActivity() {
         val form = formFactor()
         requestedOrientation = formOrientation(form)
         setContentView(R.layout.activity_main)
+        // (v2.1.34) Status bar must be visible on normal screens.
+        // SplashTheme used to set windowFullscreen, and MainActivity
+        // keeps that theme for its whole life, so the status bar
+        // stayed hidden everywhere (owner report v2.1.33). Clear the
+        // flag defensively; the splash overlay hides the bar only
+        // while it shows and restores it when it fades.
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         setupSplashOverlay()
 
         // (v2.1.31) Re-assert the transparent nav bar after the content
@@ -983,6 +990,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSplashOverlay() {
+        // Clean splash: hide ONLY the status bar while it shows
+        // (restored in hideSplashOverlay). The navigation bar is
+        // untouched, so the bottom stays full-screen with no strip.
+        WindowInsetsControllerCompat(window, window.decorView)
+            .hide(WindowInsetsCompat.Type.statusBars())
         // The 3 s counts from when the splash is actually on screen
         // (first frame), not from onCreate start.
         splashStartMs = SystemClock.elapsedRealtime()
@@ -1023,6 +1035,12 @@ class MainActivity : AppCompatActivity() {
             .withEndAction {
                 overlay.visibility = View.GONE
                 overlay.alpha = 1f
+                // Splash done: status bar back, icon colour per mode.
+                if (!isPlayerFullscreen) {
+                    WindowInsetsControllerCompat(window, window.decorView)
+                        .show(WindowInsetsCompat.Type.statusBars())
+                    applySystemBarAppearance()
+                }
                 if (!bootLoginActive && ::composeHomeView.isInitialized &&
                     composeHomeView.visibility == View.VISIBLE
                 ) {
@@ -1166,7 +1184,14 @@ class MainActivity : AppCompatActivity() {
         // swiped in, or after another app) must not leave the status bar
         // visible over fullscreen video.
         if (isPlayerFullscreen) setImmersiveMode(true)
-        // (v1.0.12 §8) Activity state for the diagnostics lines.
+        // (v2.1.34) Safety: outside the player and after the splash,
+        // the status bar is always visible with mode-correct icons.
+        if (!isPlayerFullscreen && splashOverlay?.visibility != View.VISIBLE) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            WindowInsetsControllerCompat(window, window.decorView)
+                .show(WindowInsetsCompat.Type.statusBars())
+            applySystemBarAppearance()
+        }
         if (::zaynPlayer.isInitialized) zaynPlayer.activityState = "resumed"
         // (v1.0.12 §9) Activity-resume recovery: returning from another app
         // must not leave the hole closed — re-assert it and re-report the
