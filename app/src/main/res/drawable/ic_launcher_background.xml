@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher background: black edge colour. The foreground PNG
-     carries the logo tile inside the 66dp adaptive-icon safe zone
-     of the 108dp canvas, so no launcher mask crops its sides. -->
+<!-- Launcher background: the original Design 40 tile gradient, full
+     bleed. The foreground carries ONLY the original logo artwork
+     (antenna, TV frame, ZAYN PLAY, orbit) at 60dp of the 108dp
+     canvas — inside the 66dp safe zone so no launcher mask crops it,
+     and ~83% of the visible 72dp mask so the text reads big with
+     little empty space around it. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#050507" />
+    <gradient
+        android:startColor="#26262B"
+        android:endColor="#050507"
+        android:angle="270" />
 </shape>
