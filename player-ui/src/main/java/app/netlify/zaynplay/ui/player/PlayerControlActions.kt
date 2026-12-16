@@ -68,10 +68,8 @@ internal fun PlayerToolbar(
     onPartyClick: (() -> Unit)? = null,
     partyActive: Boolean = false,
     onSwitchEngineClick: (() -> Unit)? = null,
-    // (2026-12-16 owner order) External player + Info live in the
-    // top row after Lock: Lock, External, Info, Back.
-    onOpenInExternalPlayer: (() -> Unit)? = null,
-    onStreamInfoClick: (() -> Unit)? = null,
+    // (2026-12-16 owner order) External player + Info moved back to
+    // the bottom options row; the top row keeps Lock + Back only.
 ) {
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.weight(1f))
@@ -95,20 +93,6 @@ internal fun PlayerToolbar(
             icon = if (isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
             onClick = onLockToggle,
         )
-        if (onOpenInExternalPlayer != null) {
-            PlayerAction(
-                description = PlayerStrings.OPEN_EXTERNAL_PLAYER,
-                icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                onClick = onOpenInExternalPlayer,
-            )
-        }
-        if (onStreamInfoClick != null) {
-            PlayerAction(
-                description = PlayerStrings.STREAM_INFO,
-                icon = Icons.Outlined.Info,
-                onClick = onStreamInfoClick,
-            )
-        }
         PlayerBackButton(
             onClick = onBack,
             containerColor = Color.Black.copy(alpha = 0.55f),
@@ -400,8 +384,20 @@ internal fun playerControlActions(
             resizeMode.label, onResizeModeClick,
             icon = PlayerIcons.aspectRatio, id = "resize",
         ),
-        // (2026-12-16 owner order) External + Info moved to the
-        // top toolbar after Lock.
+        // (2026-12-16 owner order) External + Info back in the
+        // bottom options row, like before.
+        onOpenInExternalPlayer?.let {
+            PlayerControlAction(
+                PlayerStrings.OPEN_EXTERNAL_PLAYER, it,
+                icon = Icons.AutoMirrored.Outlined.OpenInNew, id = "external",
+            )
+        },
+        onStreamInfoClick?.let {
+            PlayerControlAction(
+                PlayerStrings.STREAM_INFO, it,
+                icon = Icons.Outlined.Info, id = "info",
+            )
+        },
         onSubmitIntroClick?.let {
             PlayerControlAction(
                 PlayerStrings.SUBMIT_INTRO, it,
