@@ -234,7 +234,7 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean) {
             // tile above already carries the name.
             Spacer(Modifier.height(14.dp))
             Text(
-                "ONE APPS EVERY UNIVERSE",
+                "WATCH ANYWHERE. ANYTIME.",
                 style = pal.accountPal().gradientHeadingStyle(
                     11.sp, FontWeight.Bold, letterSpacing = 3.sp,
                 ),
