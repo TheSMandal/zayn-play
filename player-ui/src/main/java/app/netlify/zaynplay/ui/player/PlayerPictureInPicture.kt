@@ -51,17 +51,30 @@ class ZaynPictureInPictureManager(
         if (receiver != null) return
         PipRemoteActionReceiver.onTogglePlayback = onTogglePlayback
         val receiver = PipRemoteActionReceiver()
-        this.receiver = receiver
-        ContextCompat.registerReceiver(
-            activity,
-            receiver,
-            IntentFilter(PipRemoteActionReceiver.ACTION_TOGGLE_PLAYBACK),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
+        // (stability audit) Only remember the receiver once it is
+        // actually registered: if registerReceiver throws, the old
+        // order left a non-null receiver that unregister() then
+        // threw IllegalArgumentException on during onDestroy.
+        try {
+            ContextCompat.registerReceiver(
+                activity,
+                receiver,
+                IntentFilter(PipRemoteActionReceiver.ACTION_TOGGLE_PLAYBACK),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            this.receiver = receiver
+        } catch (e: Exception) {
+            PipRemoteActionReceiver.onTogglePlayback = null
+        }
     }
 
     fun unregister() {
-        receiver?.let { activity.unregisterReceiver(it) }
+        try {
+            receiver?.let { activity.unregisterReceiver(it) }
+        } catch (e: Exception) {
+            // Already unregistered (system teardown race) — onDestroy
+            // must never crash on PiP bookkeeping.
+        }
         receiver = null
         PipRemoteActionReceiver.onTogglePlayback = null
     }
@@ -95,9 +108,17 @@ class ZaynPictureInPictureManager(
     fun enterPictureInPicture(videoWidth: Int, videoHeight: Int, isPlaying: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val aspectRatio = if (videoWidth > 0 && videoHeight > 0) {
-            Rational(videoWidth, videoHeight).let {
-                // Clamp to 2.39 (Nuvio verbatim — the OS rejects wider).
-                if (videoWidth.toFloat() / videoHeight > 2.39f) Rational(239, 100) else it
+            // Clamp BOTH ends to [1/2.39, 2.39]: the OS rejects a
+            // ratio outside that range with IllegalArgumentException
+            // from setAspectRatio — the wide end was clamped (Nuvio
+            // verbatim) but a portrait/tall video (e.g. 720x1280,
+            // ratio 0.56 is fine; 480x1280 = 0.375 is not) crashed
+            // onUserLeaveHint.
+            val ratio = videoWidth.toFloat() / videoHeight
+            when {
+                ratio > 2.39f -> Rational(239, 100)
+                ratio < 1f / 2.39f -> Rational(100, 239)
+                else -> Rational(videoWidth, videoHeight)
             }
         } else {
             Rational(16, 9)
@@ -117,7 +138,13 @@ class ZaynPictureInPictureManager(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             paramsBuilder.setAutoEnterEnabled(true)
         }
-        activity.enterPictureInPictureMode(paramsBuilder.build())
+        // (stability audit) PiP entry can throw IllegalStateException
+        // when the activity is finishing / PiP is disallowed by the
+        // device policy — leaving the app must never crash it.
+        try {
+            activity.enterPictureInPictureMode(paramsBuilder.build())
+        } catch (e: Exception) {
+        }
     }
 
     fun updateActions(isPlaying: Boolean) {
