@@ -110,42 +110,48 @@ val ProvidersDarkPalette = ProvidersPalette(
 // other): Dark bg #1b1b1f->#060607, cards #2e2e34->#19191d, chips
 // #26262c->#151518, selected #fff->#dedee4->#a9a9b3 black text,
 // heading #fff->#d9d9de->#8f8f98; Light inverse.
-fun ProvidersPalette.gradientBgBrush(): Brush = Brush.linearGradient(
+// (v2.1.41 smooth) Gradient brushes are size-independent: cache by
+// palette+kind instead of allocating on every recomposition.
+private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
+private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
+    gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
+
+fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
     0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
     1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun ProvidersPalette.gradientCardBrush(): Brush = Brush.linearGradient(
+fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
     0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
     1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun ProvidersPalette.gradientChipBrush(): Brush = Brush.linearGradient(
+fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
         if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
         if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
     ),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun ProvidersPalette.gradientSelectedBrush(): Brush = Brush.linearGradient(
+fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
     0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
     0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
     1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
-fun ProvidersPalette.gradientTrackBrush(): Brush = Brush.linearGradient(
+fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
         if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
         if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
     ),
     start = Offset.Zero, end = Offset.Infinite,
-)
+) }
 
 fun ProvidersPalette.gradientHeadingStyle(
     fontSize: TextUnit, fontWeight: FontWeight,
