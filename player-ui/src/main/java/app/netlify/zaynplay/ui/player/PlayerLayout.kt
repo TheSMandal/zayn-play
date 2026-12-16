@@ -137,7 +137,8 @@ internal fun PlayerResizeMode.next(): PlayerResizeMode =
     when (this) {
         PlayerResizeMode.Fit -> PlayerResizeMode.Fill
         PlayerResizeMode.Fill -> PlayerResizeMode.Zoom
-        PlayerResizeMode.Zoom -> PlayerResizeMode.Fit
+        PlayerResizeMode.Zoom -> PlayerResizeMode.Stretch
+        PlayerResizeMode.Stretch -> PlayerResizeMode.Fit
     }
 
 internal val PlayerResizeMode.label: String
@@ -145,6 +146,7 @@ internal val PlayerResizeMode.label: String
         PlayerResizeMode.Fit -> PlayerStrings.RESIZE_FIT
         PlayerResizeMode.Fill -> PlayerStrings.RESIZE_FILL
         PlayerResizeMode.Zoom -> PlayerStrings.RESIZE_ZOOM
+        PlayerResizeMode.Stretch -> PlayerStrings.RESIZE_STRETCH
     }
 
 internal fun formatPlaybackTime(positionMs: Long): String {
