@@ -1308,8 +1308,13 @@ class HomeViewModel(
         val missing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
         }
-        for (i in missing) {
-            if (sequential && delayMs > 0) delay(delayMs)
+        // (v2.1.38 perf) Retries follow the provider's own rule:
+        // sequential providers retry one-by-one with their delay
+        // (unchanged); parallel providers retry under the same
+        // semaphore as the first pass instead of one-by-one — a
+        // feed with several failed sections used to stack their
+        // latencies (and hold feedLoading) serially.
+        suspend fun retrySection(i: Int) {
             try {
                 val data = callData(
                     "homeFeedSection",
@@ -1317,12 +1322,27 @@ class HomeViewModel(
                 )
                 verifyFeedProvider(data, provider)
                 val secs = parseFeedSections(data, provider)
-                if (secs.any { it.items.isNotEmpty() }) byIndex[i] = secs
+                if (secs.any { it.items.isNotEmpty() }) {
+                    synchronized(byIndex) { byIndex[i] = secs }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Still failing: category stays absent this load,
                 // next refresh retries. Never kills the feed.
+            }
+        }
+        if (sequential) {
+            for (i in missing) {
+                if (delayMs > 0) delay(delayMs)
+                retrySection(i)
+            }
+        } else if (missing.isNotEmpty()) {
+            coroutineScope {
+                val sem = Semaphore(6)
+                missing.map { i ->
+                    async { sem.withPermit { retrySection(i) } }
+                }.forEach { it.await() }
             }
         }
         return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
@@ -1523,15 +1543,28 @@ class HomeViewModel(
      * a stale candidate copy must never overwrite fresher fields). */
     private fun applyTitleToState(item: HomeItem) {
         _uiState.update { s ->
-            fun healList(list: List<HomeItem>) = list.map {
-                if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+            // (v2.1.38 perf) Reference-preserving: a list/section
+            // with no blank copy of this item is returned as-is
+            // instead of a fresh equal copy. Enrichment heals
+            // 100+ titles per feed and every heal used to remap
+            // every rail + section, so Compose saw all-new lists
+            // and recomposed the whole Home per heal; now only
+            // the rail(s) actually containing the title change.
+            fun healList(list: List<HomeItem>): List<HomeItem> {
+                if (list.none { sameItem(it, item) && it.title.isBlank() }) return list
+                return list.map {
+                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                }
             }
             s.copy(
                 heroItems = healList(s.heroItems),
                 trending = healList(s.trending),
                 series = healList(s.series),
                 movies = healList(s.movies),
-                dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
+                dynamicSections = s.dynamicSections.map { sec ->
+                    val healed = healList(sec.items)
+                    if (healed === sec.items) sec else sec.copy(items = healed)
+                },
                 // (v2.1.30) BYW copies were missed: enriched titles
                 // never reached the Because You Watched rail.
                 byw = healList(s.byw),
@@ -1539,13 +1572,21 @@ class HomeViewModel(
                 // rows are built only from titled progress today,
                 // but a blank CW title must still paint on heal
                 // instead of sitting on "Untitled".
-                cw = s.cw.map {
-                    if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
-                        (it.providerName == item.providerName || it.providerName == item.apiName)
-                    ) {
-                        it.copy(title = item.title)
-                    } else {
-                        it
+                cw = if (s.cw.none {
+                        it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            (it.providerName == item.providerName || it.providerName == item.apiName)
+                    }
+                ) {
+                    s.cw
+                } else {
+                    s.cw.map {
+                        if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            (it.providerName == item.providerName || it.providerName == item.apiName)
+                        ) {
+                            it.copy(title = item.title)
+                        } else {
+                            it
+                        }
                     }
                 },
                 lpItem = s.lpItem?.let {
