@@ -2,6 +2,9 @@ package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -57,15 +60,12 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
             // children must be laid out in a Column, never stacked.
             Column {
-                Button(
-                    onClick = { vm.runTestAll() },
+                ProvidersPrimaryButton(
+                    pal,
+                    if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn),
                     enabled = !ta.running,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                    shape = RoundedCornerShape(999.dp),
-                ) {
-                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = if (ta.running) pal.muted else pal.onAccent)
-                }
+                ) { vm.runTestAll() }
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { vm.cancelTestAll() }) {
@@ -75,8 +75,8 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 if (ta.total > 0) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.border, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.accent, androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.gradientTrackBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.gradientSelectedBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
                     for ((_, row) in testAllJobs(state)) {
@@ -139,6 +139,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                             disabledPlaceholderColor = pal.muted,
                             disabledBorderColor = pal.muted.copy(alpha = 0.55f),
                             disabledLabelColor = pal.muted,
+                            focusedContainerColor = pal.card,
+                            unfocusedContainerColor = pal.card,
+                            disabledContainerColor = pal.card,
                         ),
                     )
                 TextButton(
@@ -149,7 +152,11 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = provMenuOpen,
                     onDismissRequest = { provMenuOpen = false },
-                    containerColor = pal.card,
+                    containerColor = Color.Transparent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(pal.gradientCardBrush(), RoundedCornerShape(16.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
                 ) {
                     for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
@@ -254,6 +261,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                             disabledPlaceholderColor = pal.muted,
                             disabledBorderColor = pal.muted.copy(alpha = 0.55f),
                             disabledLabelColor = pal.muted,
+                            focusedContainerColor = pal.card,
+                            unfocusedContainerColor = pal.card,
+                            disabledContainerColor = pal.card,
                     ),
                 )
                 TextButton(
@@ -263,7 +273,11 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = langMenuOpen,
                     onDismissRequest = { langMenuOpen = false },
-                    containerColor = pal.card,
+                    containerColor = Color.Transparent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(pal.gradientCardBrush(), RoundedCornerShape(16.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
                 ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
@@ -285,15 +299,11 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 Text(state.siteError!!, color = pal.danger, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = { vm.submitSite(repoId) },
+            ProvidersPrimaryButton(
+                pal, ProvidersStrings.addSite(bn),
                 enabled = !state.siteBusy,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
-                shape = RoundedCornerShape(999.dp),
-            ) {
-                Text(ProvidersStrings.addSite(bn), color = if (state.siteBusy) pal.muted else pal.onAccent)
-            }
+            ) { vm.submitSite(repoId) }
             } // Column (v2.1.26 Fix 3 audit)
         }
         Spacer(Modifier.height(24.dp))
