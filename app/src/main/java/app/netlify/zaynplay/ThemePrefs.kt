@@ -12,7 +12,7 @@ import androidx.appcompat.app.AppCompatDelegate
  * like every other setting. Legacy stored "system" (the old
  * default, when the app was forced dark) maps to Dark, so existing
  * users see no surprise flip. applyStoredNightMode() runs before
- * super.onCreate (MainActivity + SplashActivity); changing the
+ * super.onCreate (MainActivity); changing the
  * setting recreates the activity (AccountViewModel ReloadApp, the
  * layout-pick pattern), so the whole app re-themes at once.
  *
