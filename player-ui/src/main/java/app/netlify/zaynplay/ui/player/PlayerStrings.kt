@@ -162,7 +162,7 @@ internal object PlayerStrings {
     fun playbackErrorReason(errorClass: String?, bengali: Boolean): String =
         if (bengali) {
             when (errorClass) {
-                "NETWORK", "NETWORK_TIMEOUT", "STALLED" ->
+                "NETWORK", "NETWORK_TIMEOUT", "STALLED", "PLAYBACK_INTERRUPTED" ->
                     "নেটওয়ার্ক সমস্যার কারণে ভিডিওটি চলতে পারল না। সংযোগ দেখে আবার চেষ্টা করো।"
                 "MANIFEST_AUTH", "LINK_EXPIRED" ->
                     "এই সার্ভারের লিংকটির মেয়াদ শেষ হয়ে গেছে। আবার চেষ্টা করলে নতুন লিংক আসবে।"
@@ -177,7 +177,7 @@ internal object PlayerStrings {
             }
         } else {
             when (errorClass) {
-                "NETWORK", "NETWORK_TIMEOUT", "STALLED" ->
+                "NETWORK", "NETWORK_TIMEOUT", "STALLED", "PLAYBACK_INTERRUPTED" ->
                     "The video could not load because of a network problem. Check your connection and retry."
                 "MANIFEST_AUTH", "LINK_EXPIRED" ->
                     "This server link has expired. Retry to get a fresh link."
