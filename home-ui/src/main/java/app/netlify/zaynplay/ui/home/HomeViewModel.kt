@@ -785,7 +785,7 @@ class HomeViewModel(
         // whole load a failure (see the throw below).
         val succeeded = Collections.synchronizedSet(mutableSetOf<String>())
         coroutineScope {
-            val sem = Semaphore(6) // (v2.1.38 perf) sections paint sooner
+            val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.38 perf) sections paint sooner
             val jobs: List<Deferred<List<HomeProvider>>> = (0 until repos.length()).mapNotNull { i ->
                 val repo = repos.optJSONObject(i) ?: return@mapNotNull null
                 val repoId = repo.str("id", "")
@@ -1273,7 +1273,7 @@ class HomeViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(6) // (v2.1.38 perf) sections paint sooner
+                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.38 perf) sections paint sooner
                 val jobs = (0 until sectionCount).map { i ->
                     async {
                         sem.withPermit {
@@ -1341,7 +1341,7 @@ class HomeViewModel(
             }
         } else if (missing.isNotEmpty()) {
             coroutineScope {
-                val sem = Semaphore(6)
+                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out
                 missing.map { i ->
                     async { sem.withPermit { retrySection(i) } }
                 }.forEach { it.await() }
