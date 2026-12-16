@@ -803,7 +803,10 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             pal = pal,
             label = if (bn) "জন্ম তারিখ" else "Date of birth",
             value = state.dob,
-            onValueChange = { vm.setLoginField(state.copy(dob = it)) },
+            // (v2.1.48) Auto-slash while typing: DD/MM/YYYY. The
+            // number keyboard has no "/" key and dobToIso requires
+            // slashes, so raw digits could never validate.
+            onValueChange = { vm.setLoginField(state.copy(dob = AccountStrings.formatDobInput(it))) },
             placeholder = "DD / MM / YYYY",
             keyboardType = KeyboardType.Number,
             icon = "calendar",
