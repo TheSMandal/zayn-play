@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.animateColorAsState
@@ -246,10 +247,23 @@ fun HomeScreen(viewModel: HomeViewModel) {
     val prefetchKey = state.selectedKey + "|" + (state.heroItems.firstOrNull()?.poster ?: "")
     LaunchedEffect(prefetchKey) {
         if (state.heroItems.isEmpty()) return@LaunchedEffect
-        val urls = (state.heroItems.map { it.poster } +
-            state.dynamicSections.take(4).flatMap { sec -> sec.items.take(12).map { it.poster } })
-            .filter { it.isNotBlank() }.distinct().take(56)
-        PosterLoader.prefetch(prefetchContext, urls)
+        // (v2.1.42 perf) Hero posters prefetch at the hero's real
+        // 1200px decode size (the old card-size prefetch never
+        // warmed the hero bitmap and only stole bandwidth), cards
+        // at card size, both with their poster headers. Fewer,
+        // nearer cards so visible posters win the network first.
+        PosterLoader.prefetch(
+            prefetchContext,
+            state.heroItems.map { it.poster to it.posterHeaders }
+                .filter { it.first.isNotBlank() }.distinctBy { it.first },
+            maxPx = 1200,
+        )
+        PosterLoader.prefetch(
+            prefetchContext,
+            state.dynamicSections.take(4)
+                .flatMap { sec -> sec.items.take(8).map { it.poster to it.posterHeaders } }
+                .filter { it.first.isNotBlank() }.distinctBy { it.first }.take(32),
+        )
     }
     // TV: initial focus on the hero Play action once the feed arrives.
     val feedReady = heroCount > 0
@@ -926,12 +940,12 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 // (v2.1.29 P6) Tab colours animate 150 ms on switch.
                 val tabTextColor by animateColorAsState(
                     targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(120),
+                    animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     label = "tabText",
                 )
                 val tabDotColor by animateColorAsState(
                     targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(120),
+                    animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     label = "tabDot",
                 )
                 Row(
@@ -1010,7 +1024,7 @@ private fun Hero(
     var dragTotal by remember(hero.id) { mutableStateOf(0f) }
     Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)) {
         // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
-        Crossfade(targetState = hero, animationSpec = tween(220), label = "hero") { h ->
+        Crossfade(targetState = hero, animationSpec = tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), label = "hero") { h ->
             val resumeSecH = viewModel.resumeSecFor(h)
         Box(
             modifier = Modifier
@@ -1633,7 +1647,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                     val dragging = provider.key == draggingKey
                     Row(
                         modifier = Modifier
-                            .animateItem(placementSpec = tween(180))
+                            .animateItem(placementSpec = tween(220, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)))
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                             .onSizeChanged { rowHeightPx = it.height }
