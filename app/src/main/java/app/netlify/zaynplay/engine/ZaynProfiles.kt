@@ -202,10 +202,27 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             EngineStore.KEY_PROGRESS,
             bundle.optJSONObject("progress") ?: JSONObject(),
         )
-        return store.applyProfileProviderState(
+        val changed = store.applyProfileProviderState(
             bundle.optJSONObject("provOn") ?: JSONObject(),
             bundle.optJSONObject("provOnAt") ?: JSONObject(),
-        )
+        ).toMutableList()
+        // (v2.1.44 profile isolation) Self-repair a polluted
+        // bundle: providers of repos hidden in THIS profile must
+        // be OFF here even if the bundle carried them ON (sync
+        // merge / older leak) — otherwise search fan-out and
+        // tabs included another profile's repo. No decision
+        // stamp: this is repair, not a user toggle.
+        val hiddenArr = settings.optJSONArray("hiddenRepos")
+        if (hiddenArr != null) {
+            for (i in 0 until hiddenArr.length()) {
+                val rid = hiddenArr.str(i)
+                if (rid.isBlank()) continue
+                for (k in store.turnOffRepoProviders(rid, stampDecision = false)) {
+                    if (k !in changed) changed += k
+                }
+            }
+        }
+        return changed
     }
 
     // ---- PIN ----
@@ -641,6 +658,21 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 settings.put("hiddenRepos", hidden)
                 p.put("updatedAt", System.currentTimeMillis())
                 changed = true
+            }
+            // (v2.1.44 profile isolation) Also force this repo's
+            // providers OFF inside the other profile's bundle, so
+            // the bundle itself is clean — visibility hiding alone
+            // left ON rows that search/tabs could still read.
+            val provOn = bundle.optJSONObject("provOn")
+            if (provOn != null) {
+                val keys = provOn.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.startsWith("$repoId|") && provOn.optBoolean(k, false)) {
+                        provOn.put(k, false)
+                        changed = true
+                    }
+                }
             }
         }
         if (changed) {
