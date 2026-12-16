@@ -1441,13 +1441,8 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             // Settings; its options live here in General instead.
             // The Downloads page itself stays on the bottom navbar.
             SettingsSectionTitle(pal, if (bn) "ডাউনলোড" else "Downloads")
-            AccountRow(
-                pal,
-                if (bn) "ডাউনলোড খুলুন" else "Open downloads",
-                if (bn) "ডাউনলোড করা ভিডিও দেখুন" else "See your downloaded videos",
-                onClick = { vm.navigateAsRoot(AccountDestination.Downloads) },
-            )
-            AccountDivider(pal)
+            // (v2.1.40 owner) No "Open downloads" row here; the
+            // Downloads page itself stays on the bottom navbar.
             PickRow(pal, vm, OPT_DL_QUALITY)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
