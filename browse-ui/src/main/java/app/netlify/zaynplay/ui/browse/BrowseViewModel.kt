@@ -2435,6 +2435,7 @@ class BrowseViewModel(
         // Resume episode: newest progress row for this title with a
         // real, unfinished position and an episode key.
         var resumeEpNum: Int? = null
+        var resumeSeason: Int? = null
         var resumeAt = -1L
         for (p in progressRows) {
             if (p.str("url", "").isNotBlank() && item.url.isNotBlank() &&
@@ -2446,8 +2447,14 @@ class BrowseViewModel(
                 p.str("providerName", "") != item.providerName
             ) continue
             val ep = p.str("ep", "")
-            val num = ep.removePrefix("E").toIntOrNull() ?: continue
-            if (!ep.startsWith("E")) continue
+            // (v2.1.43 season fix) "S<season>E<n>" is the key now;
+            // legacy "E<n>" rows carry no season (season stays null
+            // and the visible-season preference below applies).
+            val seMatch = Regex("^S(\\d+)E(\\d+)$").matchEntire(ep)
+            val num = seMatch?.groupValues?.get(2)?.toIntOrNull()
+                ?: ep.removePrefix("E").toIntOrNull() ?: continue
+            if (seMatch == null && !ep.startsWith("E")) continue
+            val seasonNum = seMatch?.groupValues?.get(1)?.toIntOrNull()
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (pos <= 10) continue
@@ -2456,13 +2463,23 @@ class BrowseViewModel(
             if (at >= resumeAt) {
                 resumeAt = at
                 resumeEpNum = num
+                resumeSeason = seasonNum
             }
         }
         val visible = episodesForSeason(details)
         if (resumeEpNum != null) {
-            // Prefer the visible season's row when seasons share E<n>.
-            val inVisible = visible.firstOrNull { it.episode == resumeEpNum }
-            val target = inVisible ?: details.episodes.firstOrNull { it.episode == resumeEpNum }
+            // (v2.1.43 season fix) A season-keyed resume row names
+            // its exact episode — never another season's same-number
+            // row. Legacy season-less rows keep the visible-season
+            // preference.
+            val target = if (resumeSeason != null) {
+                details.episodes.firstOrNull {
+                    it.season == resumeSeason && it.episode == resumeEpNum
+                }
+            } else {
+                visible.firstOrNull { it.episode == resumeEpNum }
+                    ?: details.episodes.firstOrNull { it.episode == resumeEpNum }
+            }
             if (target != null) return target to details.episodes.indexOf(target)
         }
         val first = visible.firstOrNull() ?: details.episodes.first()
@@ -2479,7 +2496,7 @@ class BrowseViewModel(
         val target = playTargetEpisode(details)
         if (target != null) {
             val (ep, index) = target
-            val epKey = if (ep.episode != null) "E${ep.episode}" else ""
+            val epKey = ep.progressKey()
             onNavigate(
                 BrowseNav.Play(
                     item, resumeSecFor(item, epKey), ep.data.ifBlank { null }, epKey,
@@ -2915,7 +2932,7 @@ class BrowseViewModel(
     fun playEpisode(ep: EpisodeRow) {
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
-        val epKey = if (ep.episode != null) "E${ep.episode}" else ""
+        val epKey = ep.progressKey()
         onNavigate(
             BrowseNav.Play(
                 details.item, resumeSecFor(details.item, epKey), ep.data.ifBlank { null }, epKey,
@@ -4683,7 +4700,14 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
             if (p.str("title", "") != item.title) continue
             if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
             if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
-            if (epKey.isNotBlank() && p.str("ep", "") != epKey) continue
+            // (v2.1.43 season fix) Legacy "E<n>" progress is adopted
+            // only by season 1 (its overwhelmingly likely owner);
+            // later seasons must never inherit it.
+            val legacyKey = Regex("^S1E(\\d+)$").matchEntire(epKey)
+                ?.let { "E${it.groupValues[1]}" }
+            if (epKey.isNotBlank() && p.str("ep", "") != epKey &&
+                p.str("ep", "") != legacyKey
+            ) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (pos <= 10) continue
@@ -4697,14 +4721,16 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
      * fraction watched (null = none/unknown) + finished flag, from
      * the same progress rows resume uses. Nothing invented. */
     fun episodeWatchState(item: HomeItem, ep: EpisodeRow): Pair<Float?, Boolean> {
-        val epKey = if (ep.episode != null) "E${ep.episode}" else return null to false
+        val epKey = ep.progressKey().ifBlank { return null to false }
+        // Legacy season-less progress belongs to season 1 only.
+        val legacyKey = if (ep.season == 1 && ep.episode != null) "E${ep.episode}" else null
         var fraction: Float? = null
         var watched = false
         for (p in progressRows) {
             if (p.str("title", "") != item.title) continue
             if (p.str("url", "").isNotBlank() && item.url.isNotBlank() && p.str("url", "") != item.url) continue
             if (p.str("providerName", "").isNotBlank() && p.str("providerName", "") != item.providerName) continue
-            if (p.str("ep", "") != epKey) continue
+            if (p.str("ep", "") != epKey && p.str("ep", "") != legacyKey) continue
             val pos = p.optInt("posSec", 0)
             val dur = p.optInt("durSec", 0)
             if (p.optBoolean("completed", false) || (dur > 0 && pos >= dur - 30 && pos > 10)) {
