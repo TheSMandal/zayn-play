@@ -35,8 +35,20 @@ object ZaynHeaderManager {
      * `::<epoch-seconds>::` token segment (INVESTIGATION-4 §5.1). */
     fun isSignedUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
-        return url.contains("?in=") || url.contains("&in=") ||
-            Regex("::\\d{9,11}::").containsMatchIn(url)
+        if (Regex("::\\d{9,11}::").containsMatchIn(url)) return true
+        // (v2.1.45 MovieBoxIN 429) `sign=`/`t=` links were not
+        // recognised as signed, so the ranged probe spent server
+        // quota before play and the dead links were cached as
+        // reusable. Recognise the common signed-query keys.
+        val query = url.substringAfter("?", "").substringBefore("#")
+        if (query.isBlank()) return false
+        val signedKeys = setOf(
+            "in", "sign", "signature", "token", "auth", "expires",
+            "x-amz-signature", "x-amz-credential", "x-goog-signature",
+        )
+        return query.split("&").any { part ->
+            part.substringBefore("=").lowercase() in signedKeys
+        }
     }
 
     /** Request Cache-Control for a manifest fetch: "no-store" for signed
