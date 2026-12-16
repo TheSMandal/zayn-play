@@ -10,7 +10,7 @@
     <!-- Splash (owner pick: design 4, Light) -->
     <color name="splash_wm">#0A0A0B</color>
     <color name="splash_play">#0A0A0B</color>
-    <color name="splash_tag">#8C0A0A0B</color>
-    <color name="splash_credit">#8C0A0A0B</color>
+    <color name="splash_tag">#94000000</color>
+    <color name="splash_credit">#94000000</color>
     <color name="splash_credit_b">#0A0A0B</color>
 </resources>
