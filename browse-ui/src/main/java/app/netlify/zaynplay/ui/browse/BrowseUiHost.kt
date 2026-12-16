@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
 import android.widget.Toast
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -93,10 +94,10 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             AnimatedContent(
                 targetState = dest,
                 transitionSpec = {
-                    (fadeIn(tween(200)) + slideInHorizontally(tween(200)) {
+                    (fadeIn(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideInHorizontally(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) {
                         if (forward) slidePx else -slidePx
                     }) togetherWith
-                        (fadeOut(tween(140)) + slideOutHorizontally(tween(140)) {
+                        (fadeOut(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideOutHorizontally(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) {
                             if (forward) -slidePx else slidePx
                         })
                 },
