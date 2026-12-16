@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.32-E8261C.svg" alt="Version 2.1.32" />
+  <img src="https://img.shields.io/badge/version-2.1.33-E8261C.svg" alt="Version 2.1.33" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,12 @@
 </p>
 
 ---
+
+## What's new in v2.1.33
+
+- **One clean splash screen** — a new black-and-white splash design (black in Dark mode, white in Light mode, with a wave-dots loading animation); no black screen and no second splash. Providers load while the splash shows, then the app opens ready.
+- **Easy updates** — the update popup has Install and Later; Install downloads in the app with real progress, then the install screen opens automatically.
+- **New icon everywhere** — the professional ZAYN wordmark icon is now on the launcher, Home header, login, splash and OTP email.
 
 ## What's new in v2.1.32
 
@@ -93,10 +99,10 @@ Zayn Play is an extension-based streaming app. **The app itself provides no vide
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/zayn-play/releases).
-2. Open the latest release (for example `v2.1.32`).
-3. Download the APK file (for example `ZaynPlay-2.1.32-universal.apk`).
+2. Open the latest release (for example `v2.1.33`).
+3. Download the APK file (for example `ZaynPlay-2.1.33-universal.apk`).
 
-> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.32` artifact).
+> You can also get the APK from the latest successful **Actions** run ("Build Zayn Play APK" → the `zayn-play-2.1.33` artifact).
 
 Each release has five APKs: one universal APK (~38 MB) that works on all phones, plus one per device type (~27 MB each).
 
