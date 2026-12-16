@@ -126,6 +126,11 @@ data class BrowseUiState(
     /** (v2.1.29) Recent searches (`searchHistory` setting, newest
      * first, cap 10) — recorded on result tap only. */
     val searchHistory: List<String> = emptyList(),
+    /** (v2.1.38) Per-episode (+ "movie") live download states on
+     * Details, keyed by episodeDownloadKey. */
+    val episodeDownloads: Map<String, EpisodeDownloadState> = emptyMap(),
+    val seasonDownload: SeasonDownloadUi? = null,
+    val movieDownloadSheet: MovieDownloadSheetUi? = null,
 )
 
 class BrowseViewModel(
@@ -185,6 +190,8 @@ class BrowseViewModel(
     private var searchHistoryWritesPending = 0
     private val planToggleInFlight = Collections.synchronizedSet(mutableSetOf<String>())
     private val downloadInFlight = Collections.synchronizedSet(mutableSetOf<String>())
+    private var detailsDownloadPollJob: Job? = null
+    private var seasonDownloadJob: Job? = null
     private var listJob: Job? = null
     private var libraryJob: Job? = null
     // (v2.1.24 B4) Atomic: incremented and read from Dispatchers.IO jobs —
@@ -733,20 +740,38 @@ class BrowseViewModel(
         val missing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
         }
-        for (i in missing) {
-            if (sequential && delayMs > 0) delay(delayMs)
+        // (v2.1.38 perf) Same retry rule as Home: sequential
+        // providers retry one-by-one with their delay (unchanged);
+        // parallel providers retry under the first pass's semaphore
+        // instead of stacking failed-section latencies serially.
+        suspend fun retrySection(i: Int) {
             try {
                 val data = callData(
                     "homeFeedSection",
                     JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                 )
                 val secs = parseFeedSections(data, provider)
-                if (secs.any { it.items.isNotEmpty() }) byIndex[i] = secs
+                if (secs.any { it.items.isNotEmpty() }) {
+                    synchronized(byIndex) { byIndex[i] = secs }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Still failing: category stays absent this load,
                 // next refresh retries. Never kills the feed.
+            }
+        }
+        if (sequential) {
+            for (i in missing) {
+                if (delayMs > 0) delay(delayMs)
+                retrySection(i)
+            }
+        } else if (missing.isNotEmpty()) {
+            coroutineScope {
+                val sem = Semaphore(4)
+                missing.map { i ->
+                    async { sem.withPermit { retrySection(i) } }
+                }.forEach { it.await() }
             }
         }
         return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
@@ -956,16 +981,25 @@ class BrowseViewModel(
             } else {
                 v.item
             }
-            val healedRecs = v.recommendations.map {
-                if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+            // (v2.1.38 perf) Reference-preserving, as in Home: an
+            // unchanged recommendations list stays the same object
+            // instead of a fresh equal copy per heal.
+            val healedRecs = if (v.recommendations.none { sameItem(it, item) && it.title.isBlank() }) {
+                v.recommendations
+            } else {
+                v.recommendations.map {
+                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                }
             }
-            if (healedItem !== v.item || healedRecs != v.recommendations) {
+            if (healedItem !== v.item || healedRecs !== v.recommendations) {
                 detailsCache[k] = v.copy(item = healedItem, recommendations = healedRecs)
             }
         }
         _uiState.update { s ->
-            fun healList(list: List<HomeItem>) =
-                list.map { if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it }
+            fun healList(list: List<HomeItem>): List<HomeItem> {
+                if (list.none { sameItem(it, item) && it.title.isBlank() }) return list
+                return list.map { if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it }
+            }
             // Library/history rows carry only providerName, which
             // may hold either name form of the healed item.
             fun providerMatches(providerName: String) =
@@ -985,22 +1019,38 @@ class BrowseViewModel(
                     recommendations = healList(det.recommendations),
                 ),
                 library = s.library.copy(
-                    entries = s.library.entries.map {
-                        if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
-                            providerMatches(it.providerName)
-                        ) {
-                            it.copy(title = item.title)
-                        } else {
-                            it
+                    entries = if (s.library.entries.none {
+                            it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                                providerMatches(it.providerName)
+                        }
+                    ) {
+                        s.library.entries
+                    } else {
+                        s.library.entries.map {
+                            if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                                providerMatches(it.providerName)
+                            ) {
+                                it.copy(title = item.title)
+                            } else {
+                                it
+                            }
                         }
                     },
-                    history = s.library.history.map {
-                        if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
-                            providerMatches(it.providerName)
-                        ) {
-                            it.copy(title = item.title)
-                        } else {
-                            it
+                    history = if (s.library.history.none {
+                            it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                                providerMatches(it.providerName)
+                        }
+                    ) {
+                        s.library.history
+                    } else {
+                        s.library.history.map {
+                            if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                                providerMatches(it.providerName)
+                            ) {
+                                it.copy(title = item.title)
+                            } else {
+                                it
+                            }
                         }
                     },
                 ),
@@ -2243,45 +2293,424 @@ class BrowseViewModel(
         }
     }
 
-    /** (v2.1.22) Details Download: mirrors playDetails()' first-episode
-     * pre-seed (series) + AccountViewModel.redownload()'s params shape,
-     * calling the EXISTING engine `downloadStart` arm
-     * (ZaynEngine.kt:1041, resolveLinks honours the `dlQuality` setting
-     * and refuses DRM/torrent and < 100 MB free space). No new engine
-     * arm, no fake button.
-     * (v2.1.23 Fix 9) The URL MUST be the title's page URL (item.url),
-     * exactly like Play's buildPlayParams — NOT item.mainUrl: mainUrl
-     * is the PROVIDER's base URL (providerRowJson puts api.mainUrl in
-     * the row; parseItem copies it onto every HomeItem), so sending
-     * it made downloadStart load the provider homepage instead of
-     * the title page, and resolveLinkData found no playable data
-     * ("no_data" toast) for every title whose provider is loaded. */
-    fun downloadDetails() {
+    // ---- (v2.1.38) Episode / season / movie downloads ----
+    // Owner order 2026-12-16: every episode/part individually
+    // downloadable, whole season in one tap, and movie download with
+    // clear server/quality choice + progress/state. Engine queue
+    // already existed (MAX_CONCURRENT=2, queued rows pumped oldest
+    // first); what was missing was per-episode entry points, season
+    // queueing, and any state on Details (the old Download button
+    // silently queued only the FIRST episode).
+
+    fun episodeDownloadKey(ep: EpisodeRow): String =
+        "${ep.season ?: -1}|${ep.episode ?: -1}|${ep.data.hashCode()}"
+
+    private fun episodeSeLabel(ep: EpisodeRow): String {
+        val se = listOfNotNull(ep.season?.let { "S$it" }, ep.episode?.let { "E$it" })
+            .joinToString(" ")
+        return se.ifBlank { ep.name.ifBlank { "Episode" } }
+    }
+
+    private fun episodeDownloadTitle(item: HomeItem, ep: EpisodeRow): String =
+        "${item.title} ${episodeSeLabel(ep)}".trim()
+
+    /** Same deterministic id the engine derives in downloadStart
+     * (SHA-256 of title|url|episodeData, first 16 hex, "dl-" prefix),
+     * so Details can match its episodes to engine download rows. */
+    private fun downloadIdFor(title: String, url: String, episodeData: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$title|$url|$episodeData".toByteArray(Charsets.UTF_8))
+        return "dl-" + digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /** Refresh per-episode/movie states from the engine `downloads`
+     * arm. Legacy first-episode rows (pre-v2.1.38 title-only id) are
+     * matched too, so an old download still shows on its episode. */
+    private suspend fun refreshDetailsDownloads() {
         val details = _uiState.value.details ?: return
         val item = details.item
-        // (v2.1.29 Bug 30) Double-tap must not start two downloads.
-        val dlKey = "${item.url}|${item.providerName}"
-        if (!downloadInFlight.add(dlKey)) return
+        val data = try {
+            callData("downloads", JSONObject())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        val rows = HashMap<String, JSONObject>()
+        val arr = data.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            rows[o.str("id", "")] = o
+        }
+        fun stateOf(id: String): EpisodeDownloadState? {
+            val o = rows[id] ?: return null
+            return EpisodeDownloadState(
+                id = id,
+                status = o.str("status", ""),
+                pct = o.optInt("progressPct", o.optInt("pct", 0)),
+                downloadedBytes = o.optLong("downloadedBytes", 0L),
+                totalBytes = o.optLong("totalBytes", -1L),
+                error = o.str("errorDetail", "").ifBlank { o.str("error", "") },
+            )
+        }
+        val map = HashMap<String, EpisodeDownloadState>()
+        stateOf(downloadIdFor(item.title, item.url, ""))?.let { map["movie"] = it }
+        details.episodes.forEachIndexed { index, ep ->
+            val id = downloadIdFor(episodeDownloadTitle(item, ep), item.url, ep.data)
+            var st = stateOf(id)
+            if (st == null && index == 0) {
+                st = stateOf(downloadIdFor(item.title, item.url, ep.data))
+            }
+            if (st != null) map[episodeDownloadKey(ep)] = st
+        }
+        // Only publish when Details still shows the same title.
+        if (_uiState.value.details?.item?.url == item.url) {
+            _uiState.update { it.copy(episodeDownloads = map) }
+        }
+    }
+
+    /** Poll download states while Details is visible and anything is
+     * active (2 s, same cadence as the Downloads screen). */
+    fun startDetailsDownloadPolling() {
+        detailsDownloadPollJob?.cancel()
+        detailsDownloadPollJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                refreshDetailsDownloads()
+                val st = _uiState.value
+                val active = st.episodeDownloads.values.any {
+                    it.status == "downloading" || it.status == "queued"
+                } || st.seasonDownload?.active == true
+                if (!active) break
+                delay(2_000L)
+            }
+        }
+    }
+
+    fun stopDetailsDownloadPolling() {
+        detailsDownloadPollJob?.cancel()
+        detailsDownloadPollJob = null
+    }
+
+    /** Queue ONE episode. Returns true when queued/resumed/already
+     * present, false on a real failure (season loop counts those). */
+    private suspend fun queueEpisodeDownload(
+        details: DetailsData,
+        ep: EpisodeRow,
+        toast: Boolean,
+    ): Boolean {
+        val item = details.item
+        val key = episodeDownloadKey(ep)
+        val existing = _uiState.value.episodeDownloads[key]
+        when (existing?.status) {
+            "done" -> {
+                if (toast) showToast(BrowseStrings.dlAlready(isBengali()))
+                return true
+            }
+            "downloading", "queued" -> return true
+            "paused" -> {
+                return try {
+                    callData(
+                        "downloadControl",
+                        JSONObject().put("id", existing.id).put("action", "resume"),
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+            }
+        }
+        val dlKey = "${item.url}|${item.providerName}|$key"
+        if (!downloadInFlight.add(dlKey)) return true
+        return try {
+            val params = JSONObject()
+                .put("title", episodeDownloadTitle(item, ep))
+                .put("groupTitle", item.title)
+                .put("url", item.url)
+                .put("type", "series")
+                .put("providerName", item.providerName)
+                .put("poster", ep.posterUrl.ifBlank { item.poster })
+                .put("episodeData", ep.data)
+                .put("episodeName", ep.name)
+            ep.season?.let { params.put("season", it) }
+            ep.episode?.let { params.put("episode", it) }
+            callData("downloadStart", params)
+            if (toast) {
+                showToast(
+                    if (isBengali()) "${episodeSeLabel(ep)} ডাউনলোডে যোগ হয়েছে"
+                    else "${episodeSeLabel(ep)} queued for download",
+                )
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (toast) {
+                showToast(e.message?.ifBlank { null } ?: BrowseStrings.DOWNLOAD_FAILED)
+            }
+            false
+        } finally {
+            downloadInFlight.remove(dlKey)
+        }
+    }
+
+    /** Per-episode download button (owner 2026-12-16). */
+    fun downloadEpisode(ep: EpisodeRow) {
+        val details = _uiState.value.details ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            queueEpisodeDownload(details, ep, toast = true)
+            startDetailsDownloadPolling()
+        }
+    }
+
+    /** Pause/resume/cancel/retry one episode from its row. */
+    fun controlEpisodeDownload(ep: EpisodeRow, action: String) {
+        val st = _uiState.value.episodeDownloads[episodeDownloadKey(ep)] ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                callData(
+                    "downloadControl",
+                    JSONObject().put("id", st.id).put("action", action),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(BrowseStrings.DOWNLOAD_FAILED)
+            }
+            startDetailsDownloadPolling()
+        }
+    }
+
+    /** Whole visible season in one tap: episodes are queued in
+     * order (E1, E2, …); the engine downloads 2 at a time and the
+     * rest wait visibly in queue. Already done/active episodes are
+     * skipped, paused ones resumed, failed ones retried. Adding can
+     * be cancelled — episodes already queued stay queued. */
+    fun downloadSeason() {
+        val details = _uiState.value.details ?: return
+        if (seasonDownloadJob?.isActive == true) return
+        val episodes = episodesForSeason(details)
+        if (episodes.isEmpty()) return
+        val label = when (details.seasonSel) {
+            "all" -> BrowseStrings.ALL_SEASONS
+            "other" -> BrowseStrings.OTHER_EPISODES
+            else -> BrowseStrings.seasonLabel(details.seasonSel.toIntOrNull() ?: 1)
+        }
+        seasonDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            refreshDetailsDownloads()
+            var added = 0
+            var skipped = 0
+            var failed = 0
+            _uiState.update {
+                it.copy(
+                    seasonDownload = SeasonDownloadUi(
+                        active = true, label = label, total = episodes.size,
+                        added = 0, skipped = 0, failed = 0, currentLabel = "",
+                    ),
+                )
+            }
+            startDetailsDownloadPolling()
+            try {
+                for (ep in episodes) {
+                    val before = _uiState.value.episodeDownloads[episodeDownloadKey(ep)]?.status
+                    _uiState.update { st ->
+                        st.copy(
+                            seasonDownload = st.seasonDownload?.copy(
+                                currentLabel = episodeSeLabel(ep),
+                                added = added, skipped = skipped, failed = failed,
+                            ),
+                        )
+                    }
+                    val ok = queueEpisodeDownload(details, ep, toast = false)
+                    when {
+                        !ok -> failed++
+                        before == "done" || before == "downloading" || before == "queued" -> skipped++
+                        else -> added++
+                    }
+                    refreshDetailsDownloads()
+                }
+                showToast(BrowseStrings.seasonQueued(added, failed, isBengali()))
+            } catch (e: CancellationException) {
+                showToast(
+                    if (isBengali()) "যোগ করা থামানো হয়েছে — যোগ হওয়াগুলো ডাউনলোড হবে"
+                    else "Stopped adding — queued episodes will still download",
+                )
+                throw e
+            } finally {
+                _uiState.update { st ->
+                    st.copy(
+                        seasonDownload = st.seasonDownload?.copy(
+                            active = false, added = added,
+                            skipped = skipped, failed = failed, currentLabel = "",
+                        ),
+                    )
+                }
+                startDetailsDownloadPolling()
+            }
+        }
+    }
+
+    fun cancelSeasonDownload() {
+        seasonDownloadJob?.cancel()
+    }
+
+    // ---- movie download: server + quality choice sheet ----
+
+    fun openMovieDownloadSheet() {
+        val details = _uiState.value.details ?: return
+        val item = details.item
+        val existing = _uiState.value.episodeDownloads["movie"]
+        if (existing?.status == "done") {
+            showToast(BrowseStrings.dlAlready(isBengali()))
+            return
+        }
+        if (existing?.status == "downloading" || existing?.status == "queued") {
+            showToast(
+                if (isBengali()) "ডাউনলোড চলছে — Downloads-এ দেখুন"
+                else "Already downloading — see Downloads",
+            )
+            return
+        }
+        _uiState.update { it.copy(movieDownloadSheet = MovieDownloadSheetUi(loading = true)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val data = callData(
+                    "links",
+                    JSONObject()
+                        .put("url", item.url)
+                        .put("providerName", item.providerName)
+                        .put("title", item.title),
+                )
+                val arr = data.optJSONArray("links") ?: JSONArray()
+                val options = mutableListOf<DownloadLinkOption>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val type = o.str("type", "")
+                    // Same honest refusals as downloadStart.
+                    if (type == "TORRENT" || type == "MAGNET" || type == "DASH") continue
+                    val source = o.str("source", "").ifBlank { item.providerName }
+                    val quality = o.optInt("quality", 0)
+                    val label = o.str("qualityLabel", "")
+                        .ifBlank { if (quality > 0) "${quality}p" else "Auto" }
+                    val opt = DownloadLinkOption(source, quality, label)
+                    if (opt !in options) options.add(opt)
+                }
+                if (options.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            movieDownloadSheet = MovieDownloadSheetUi(
+                                loading = false,
+                                error = BrowseStrings.dlNoLinks(isBengali()),
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+                val firstSource = options.first().source
+                val bestQuality = options.filter { it.source == firstSource }
+                    .maxOf { it.quality }
+                _uiState.update {
+                    it.copy(
+                        movieDownloadSheet = MovieDownloadSheetUi(
+                            loading = false, options = options,
+                            selectedSource = firstSource,
+                            selectedQuality = bestQuality,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        movieDownloadSheet = MovieDownloadSheetUi(
+                            loading = false,
+                            error = e.message?.ifBlank { null }
+                                ?: BrowseStrings.dlNoLinks(isBengali()),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectMovieDownloadSource(source: String) {
+        _uiState.update { st ->
+            val sheet = st.movieDownloadSheet ?: return@update st
+            val best = sheet.options.filter { it.source == source }
+                .maxOfOrNull { it.quality } ?: 0
+            st.copy(
+                movieDownloadSheet = sheet.copy(
+                    selectedSource = source, selectedQuality = best,
+                ),
+            )
+        }
+    }
+
+    fun selectMovieDownloadQuality(quality: Int) {
+        _uiState.update { st ->
+            val sheet = st.movieDownloadSheet ?: return@update st
+            st.copy(movieDownloadSheet = sheet.copy(selectedQuality = quality))
+        }
+    }
+
+    fun closeMovieDownloadSheet() {
+        _uiState.update { it.copy(movieDownloadSheet = null) }
+    }
+
+    fun confirmMovieDownload() {
+        val details = _uiState.value.details ?: return
+        val sheet = _uiState.value.movieDownloadSheet ?: return
+        if (sheet.starting) return
+        val item = details.item
+        _uiState.update {
+            it.copy(movieDownloadSheet = sheet.copy(starting = true))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val qualityLabel = sheet.options.firstOrNull {
+                    it.source == sheet.selectedSource && it.quality == sheet.selectedQuality
+                }?.qualityLabel ?: ""
                 val params = JSONObject()
                     .put("title", item.title)
+                    .put("groupTitle", item.title)
                     .put("url", item.url)
                     .put("type", item.type)
                     .put("providerName", item.providerName)
                     .put("poster", item.poster)
-                if (item.type == "series" && details.episodes.isNotEmpty()) {
-                    params.put("episodeData", details.episodes.first().data)
+                    .put("server", sheet.selectedSource)
+                if (qualityLabel.isNotBlank() && qualityLabel != "Auto") {
+                    params.put("quality", qualityLabel)
                 }
                 callData("downloadStart", params)
+                _uiState.update { it.copy(movieDownloadSheet = null) }
                 showToast(BrowseStrings.DOWNLOAD_STARTED)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showToast(e.message?.ifBlank { null } ?: BrowseStrings.DOWNLOAD_FAILED)
-            } finally {
-                downloadInFlight.remove(dlKey)
+                _uiState.update { st ->
+                    st.copy(
+                        movieDownloadSheet = st.movieDownloadSheet?.copy(
+                            starting = false,
+                            error = e.message?.ifBlank { null }
+                                ?: BrowseStrings.DOWNLOAD_FAILED,
+                        ),
+                    )
+                }
             }
+            startDetailsDownloadPolling()
+        }
+    }
+
+    /** Details Download button: series = whole visible season,
+     * movie = server/quality sheet. (Was: silently first episode.) */
+    fun downloadDetails() {
+        val details = _uiState.value.details ?: return
+        if (details.item.type == "series" && details.episodes.isNotEmpty()) {
+            downloadSeason()
+        } else {
+            openMovieDownloadSheet()
         }
     }
 
@@ -3481,7 +3910,17 @@ class BrowseViewModel(
                 )
             }
             try {
-                val data = callData("library", JSONObject())
+                // (v2.1.38 perf) Library + progress are independent
+                // local Room reads; they ran strictly one after the
+                // other on every Search/Details/List/Library entry.
+                // Fetch both at once (progressLoaded reset first, so
+                // the progress re-read rule above is unchanged).
+                progressLoaded = false
+                val (data, _) = coroutineScope {
+                    val libraryDeferred = async { callData("library", JSONObject()) }
+                    val progressDeferred = async { loadProgressRows() }
+                    libraryDeferred.await() to progressDeferred.await()
+                }
                 // (v2.1.30) Stored rows saved while the provider title
                 // was blank heal from the store, then enrich if still
                 // blank — Library/History never sit on "Untitled".
@@ -3493,8 +3932,6 @@ class BrowseViewModel(
                         e
                     }
                 }
-                progressLoaded = false
-                loadProgressRows()
                 val history = buildHistory().map { e ->
                     if (e.title.isBlank()) {
                         val h = healed["${e.providerName}|${e.url}"]
