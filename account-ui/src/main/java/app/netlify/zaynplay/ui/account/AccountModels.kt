@@ -54,7 +54,7 @@ sealed class AccountNav {
     data class PlayDownload(val downloadId: String) : AccountNav()
     /** Settings General battery row -> MainActivity opens the system battery settings. */
     object OpenBatterySettings : AccountNav()
-    /** Settings Look layout pick -> MainActivity restarts the activity (reloadApp). */
+    /** Settings layout/theme pick -> MainActivity restarts the activity (reloadApp). */
     object ReloadApp : AccountNav()
     /** Restore screen: ask MainActivity to open the system file picker. */
     object PickRestoreFile : AccountNav()
