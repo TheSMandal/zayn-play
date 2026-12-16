@@ -57,7 +57,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val PROFILE_SETTING_KEYS = listOf(
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "providerOrder", "providerOrderAt", "savedProvider",
-            "searchHistory", "media",
+            "searchHistory", "media", "hiddenRepos",
         )
 
         const val MAX_NAME = 40
@@ -178,7 +178,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 // (new/imported profile) must not inherit the
                 // outgoing profile's value.
                 when (k) {
-                    "providerOrder", "searchHistory", "media" ->
+                    "providerOrder", "searchHistory", "media", "hiddenRepos" ->
                         store.setSetting(k, JSONArray())
                     "providerOrderAt" -> store.setSetting(k, 0L)
                     "profileName", "profilePhoto" -> Unit // set below
@@ -317,6 +317,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 .put("savedProvider", "")
                 .put("searchHistory", JSONArray())
                 .put("media", store.settingsSnapshot().optJSONArray("media") ?: JSONArray())
+                .put("hiddenRepos", JSONArray())
             val profile = JSONObject()
                 .put("id", id)
                 .put("name", cleanName)
@@ -578,6 +579,37 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         JSONObject()
             .put("entry", "home")
             .put("changedProviders", JSONArray(changed))
+    }
+
+    /**
+     * (v2.1.38 profile provider delete) True when deleting [repoId]
+     * must stay inside the active profile: some OTHER profile has
+     * not deleted (hidden) this repo, so a real uninstall would
+     * delete the providers from that profile too (owner on-phone
+     * 2026-12-16). A real uninstall is allowed only with a single
+     * profile, or once every other profile has hidden the repo.
+     */
+    fun repoDeleteIsPerProfile(repoId: String): Boolean = synchronized(LOCK) {
+        val doc = docLocked()
+        val arr = profilesOf(doc)
+        if (arr.length() <= 1) return false
+        captureActiveLocked(doc)
+        val activeId = doc.str("activeId", "")
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            if (p.str("id", "") == activeId) continue
+            val hidden = p.optJSONObject("bundle")
+                ?.optJSONObject("settings")
+                ?.optJSONArray("hiddenRepos")
+            var isHidden = false
+            if (hidden != null) {
+                for (j in 0 until hidden.length()) {
+                    if (hidden.str(j) == repoId) isHidden = true
+                }
+            }
+            if (!isHidden) return true
+        }
+        false
     }
 
     // ---- sync export / import ----
