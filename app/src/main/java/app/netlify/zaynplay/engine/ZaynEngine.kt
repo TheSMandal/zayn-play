@@ -2477,7 +2477,15 @@ class ZaynEngine(
             } ?: JSONObject.NULL)
             .put("hasSettings", (loadedPlugin as? Plugin)?.openSettings != null)
             .put("mainUrl", api?.mainUrl ?: JSONObject.NULL)
-            .put("types", JSONArray(p.tvTypes ?: emptyList<String>()))
+            // (v2.1.39 NSFW category) Manifest tvTypes alone missed
+            // providers whose manifest omits/misspells the type; the
+            // loaded API's supportedTypes is authoritative (incl.
+            // NSFW), so union both — repo-detail category counts and
+            // filtering (NSFW chip) then match reality.
+            .put("types", JSONArray(
+                ((p.tvTypes ?: emptyList()) + (api?.supportedTypes?.map { it.name } ?: emptyList()))
+                    .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            ))
             // (v0.2.11) Target 16: full provider details, same fields as
             // upstream PluginAdapter rows — original icon, description,
             // authors, version (already) and file size in bytes.
