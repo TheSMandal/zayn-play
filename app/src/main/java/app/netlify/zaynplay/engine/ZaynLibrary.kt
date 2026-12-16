@@ -347,6 +347,12 @@ class ZaynLibrary(private val store: EngineStore) {
             if (existing?.optBoolean("completed", false) == true) {
                 return JSONObject().put("saved", true)
             }
+            // (v2.1.33) Keep a Remove tombstone until a real position
+            // (>10s) overwrites it — deleting it here would let a
+            // stale cloud snapshot resurrect the removed row.
+            if (existing?.optBoolean("deleted", false) == true) {
+                return JSONObject().put("saved", true)
+            }
             store.removeMapEntry(EngineStore.KEY_PROGRESS, key)
             return JSONObject().put("saved", true)
         }
@@ -419,8 +425,26 @@ class ZaynLibrary(private val store: EngineStore) {
     fun clearProgress(title: String, url: String = "", providerName: String = "", ep: String = "") {
         // (v1.0.14 G1) Clear the content key AND the legacy title key, so
         // no stale entry can resurrect the position through the fallback.
+        // (v2.1.33) The content key keeps a TOMBSTONE row (posSec 0,
+        // deleted=true, fresh updatedAt) instead of vanishing: cloud
+        // sync merges progress by updatedAt, so a plain delete was
+        // resurrected by the next pull of a stale snapshot — Remove
+        // from Continue Watching appeared to do nothing. CW/history
+        // builders skip posSec<=0 and progressGet reads 0, so the
+        // tombstone is invisible everywhere except the merge.
         val key = progressKey(url, providerName, ep)
-        if (key.isNotBlank()) store.removeMapEntry(EngineStore.KEY_PROGRESS, key)
+        if (key.isNotBlank()) {
+            store.putMapEntry(
+                EngineStore.KEY_PROGRESS,
+                key,
+                JSONObject()
+                    .put("posSec", 0).put("durSec", 0)
+                    .put("title", title).put("url", url)
+                    .put("providerName", providerName).put("ep", ep)
+                    .put("deleted", true)
+                    .put("updatedAt", System.currentTimeMillis()),
+            )
+        }
         val legacyKey = legacyProgressKey(url, providerName, ep)
         if (legacyKey.isNotBlank() && legacyKey != key) {
             store.removeMapEntry(EngineStore.KEY_PROGRESS, legacyKey)
