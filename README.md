@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.43-E8261C.svg" alt="Version 2.1.43" />
+  <img src="https://img.shields.io/badge/version-2.1.44-E8261C.svg" alt="Version 2.1.44" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,12 @@
 </p>
 
 ---
+
+## What's new in v2.1.44
+
+- **Repo providers stay ON and reach Home** — some providers turned themselves OFF right after being switched ON and never appeared on Home, even though the same repo works in CloudStream. When a plugin's name and its provider name differed only by spacing, case or punctuation, switching it ON expanded to the provider name on the same stored row and then deleted that row as the old plugin-name row. Provider state writes now move the row to the exact provider name, and deleting the old plugin-name row can no longer delete the provider's ON row, so ON stays ON and the Home tab appears.
+- **Details long-press menu** — press and hold the Play button, a season, or an episode on the Details page and a menu opens with Play, Play in external player, Start from beginning (when resuming), Download, Add/Remove from library and Mark as watched, the same options as long-pressing content in a list. External play opens that exact movie or episode in your chosen external player (VLC / MX Player / Just Player) without changing your player setting.
+- **Profile search isolation** — search now only searches the current profile's providers. A repo that belongs to another profile (or was deleted in this profile) no longer appears in Home tabs, provider lists or all-provider search, switching profiles clears the previous profile's search results, title pool, feeds, filter caches, library and progress from memory, and a profile bundle that somehow carried another profile's providers ON is repaired on switch.
 
 ## What's new in v2.1.43
 
