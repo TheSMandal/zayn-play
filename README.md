@@ -28,12 +28,16 @@
 
 ## What's new in v2.1.37
 
+- **Splash logo blends in** — the splash wordmark now sits directly on the background with no tile edge: white on black in Dark, black on white in Light.
+
+- **Settings redesigned** — every Settings page now matches the Home design: black-and-white Dark and Light themes, rounded cards, clean rows with clear readable text, pill buttons, grouped menu cards and a circular back button with a centred title on every page.
+
 - **Genre, cast and year pages find everything** — tapping a genre, cast member, year or alternate title on a details page now searches the provider's entire content, so all matching movies and series keep loading in, not just a few.
 
 - **Filter in Search** — the same Filter (type, genre, year, language, quality, rating, sort) is now on the Search tab too, searching the entire content of all your providers. Results keep loading until every provider is fully searched, latest first. It also works together with your search text.
 - **New bottom bar icons** — clean iOS-style line icons for Home, Search, Downloads, Library and Settings, with the selected tab shown brighter and bolder. No dots, no extra pill — just the icons.
 - **Settings without middle pages** — tapping any Settings entry now opens its options directly. Option rows expand in place, Preferred Media shows every type with priority reorder controls, and Subtitles, Gestures, Cache, Backup, Restore, App log and Disclaimer all live on their parent page.
-- **Profiles, Who's watching style** — Settings → Profiles now opens the Who's watching screen with big circular profiles; tap one to switch (PIN asked when locked), and Manage Profiles below lets you edit, make default, remove PIN, delete and add profiles.
+- **Profiles, Who's watching style** — Settings → Profiles now opens the Who's watching screen with big circular profiles; tap one to switch (PIN asked when locked), and Manage Profiles below lets you edit, make default, remove PIN, delete and add profiles. The default profile is always shown first.
 
 ## What's new in v2.1.36
 
