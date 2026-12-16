@@ -1051,7 +1051,7 @@ class ZaynPlayer(
     // (v1.0.22 C ITEM 7) Aspect ratio on the live ExoPlayer frame.
     fun setAspectRatio(mode: String): Boolean {
         val m = mode.lowercase()
-        if (m != "fit" && m != "fill" && m != "zoom" && m != "169" && m != "43") {
+        if (m != "fit" && m != "fill" && m != "zoom" && m != "stretch" && m != "169" && m != "43") {
             EngineLogger.log("player", "setAspectRatio rejected unknown mode=$mode")
             return false
         }
@@ -1113,6 +1113,13 @@ class ZaynPlayer(
                     // the stretch and cropped the sides.
                     sx = 1f
                     sy = 1f
+                    matrix.setScale(sx, sy, vw / 2f, vh / 2f)
+                }
+                "stretch" -> {
+                    // (v2.1.43 preview Design 3) Preview Stretch:
+                    // scale(1.08, 1.3) over the identity frame.
+                    sx = 1.08f
+                    sy = 1.3f
                     matrix.setScale(sx, sy, vw / 2f, vh / 2f)
                 }
                 "zoom" -> {
