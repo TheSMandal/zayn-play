@@ -117,28 +117,35 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
 /** (gradient look) Accent brush: subtle white -> light-grey B&W
  *  gradient (dark player, black text/icons on top). Used by the
  *  seekbar active track, selected chips/buttons and level bars. */
-internal fun PlayerTokens.accentBrush(): Brush = Brush.linearGradient(
+private val accentBrushCached: Brush = Brush.linearGradient(
     colors = listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)),
 )
+internal fun PlayerTokens.accentBrush(): Brush = accentBrushCached
 
 /** (gradient look) Panel/popup surface: subtle charcoal gradient,
  *  white text stays fully readable over video. */
-internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush = Brush.linearGradient(
-    colors = listOf(
-        Color(0xFF2B2B30).copy(alpha = alpha),
-        Color(0xFF111113).copy(alpha = alpha),
-    ),
-)
+private val panelBrushCache = java.util.concurrent.ConcurrentHashMap<Float, Brush>()
+internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush =
+    panelBrushCache.getOrPut(alpha) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF2B2B30).copy(alpha = alpha),
+                Color(0xFF111113).copy(alpha = alpha),
+            ),
+        )
+    }
 
 /** (gradient look) Unselected chip/button glass: faint white gradient. */
-internal fun PlayerTokens.glassBrush(): Brush = Brush.linearGradient(
+private val glassBrushCached: Brush = Brush.linearGradient(
     colors = listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f)),
 )
+internal fun PlayerTokens.glassBrush(): Brush = glassBrushCached
 
 /** (gradient look) Selected row/chip wash inside a panel. */
-internal fun PlayerTokens.selectedBrush(): Brush = Brush.linearGradient(
+private val selectedBrushCached: Brush = Brush.linearGradient(
     colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.10f)),
 )
+internal fun PlayerTokens.selectedBrush(): Brush = selectedBrushCached
 
 /**
  * Nuvio's gradientMask (core/ui/Gradients.kt): draws the content, then
