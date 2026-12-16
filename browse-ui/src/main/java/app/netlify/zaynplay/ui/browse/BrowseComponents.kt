@@ -385,7 +385,7 @@ fun BrowseDock(
  * but did nothing. C5 chip spec: radius 999, pad 15/9, 13.5sp
  * SemiBold, muted text. */
 @Composable
-fun GenreChip(pal: BrowsePalette, text: String, onClick: (() -> Unit)? = null) {
+fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClick: (() -> Unit)? = null) {
     // (v2.1.22) Preview `.dchip`: padding 8/15px, radius 999px,
     // border rgba(255,255,255,.2), bg rgba(255,255,255,.05),
     // 13.5px weight 600 — in dark mode. Light mode keeps the
@@ -394,14 +394,18 @@ fun GenreChip(pal: BrowsePalette, text: String, onClick: (() -> Unit)? = null) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(gradChipBrush(pal))
+            // (v2.1.40 Design 1) Preview `.chip`: bg #1d1d22 /
+            // border #2c2c33; quality chips `.chip.q` sit one
+            // step lighter (#26262e / #3f3f48) — the card brush
+            // is that step in the B&W gradient system.
+            .background(if (quality) gradCardBrush(pal) else gradChipBrush(pal))
             .border(1.dp, pal.line, RoundedCornerShape(999.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            text = text, color = pal.ink2,
-            fontSize = 13.5.sp,
+            text = text, color = pal.ink,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
