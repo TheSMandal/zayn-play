@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.browse
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,7 +107,7 @@ import kotlinx.coroutines.delay
  * Light mode keeps the standard light palette (the preview is
  * dark-only; no light Smoky tokens are invented).
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun DetailsScreen(
     pal: BrowsePalette,
