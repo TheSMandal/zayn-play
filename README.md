@@ -31,6 +31,7 @@
 - **One clean splash screen** — a new black-and-white splash design (black in Dark mode, white in Light mode, with a wave-dots loading animation); no black screen and no second splash. Providers load while the splash shows, then the app opens ready.
 - **Easy updates** — the update popup has Install and Later; Install downloads in the app with real progress, then the install screen opens automatically.
 - **New icon everywhere** — the professional ZAYN wordmark icon is now on the launcher, Home header, login, splash and OTP email.
+- **Selected provider in view** — Home opens with your selected provider tab scrolled into view, so it is never hidden off the side.
 
 ## What's new in v2.1.32
 
