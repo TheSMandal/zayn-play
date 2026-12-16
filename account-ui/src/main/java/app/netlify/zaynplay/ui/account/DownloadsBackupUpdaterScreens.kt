@@ -558,7 +558,7 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     val dark = isSmokyDark()
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
-    SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync") {
+    SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
@@ -620,7 +620,7 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val dark = isSmokyDark()
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
-    SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync") {
+    SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
@@ -717,7 +717,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     // (v2.1.27 Fix 5) The direct Update screen: Settings → Update
     // lands here (see FIX5-REPORT.md for the one-line hub change in
     // SettingsScreens.kt) with the "Check for updates" option on it.
-    SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true, subtitle = if (bn) "আপডেট দেখুন" else "Check for updates") {
+    SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true, subtitle = if (bn) "আপডেট দেখুন" else "Check for updates", currentTab = "updater") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 // (v2.1.36 owner: update popup/screen must match the
