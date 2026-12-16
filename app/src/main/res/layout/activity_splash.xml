@@ -16,10 +16,12 @@
         android:orientation="vertical">
 
         <!-- Enlarged 168dp -> 210dp (owner 2026-12-16: splash
-             logo looked too small). Transparent wordmark
-             (ic_logo_splash): no tile, background blends seamlessly
-             with the splash in Dark (white on black) and Light
-             (black on white) — owner 2026-12-16. -->
+             logo looked too small). (gradient look) Round gradient
+             logo (ic_logo_splash): Dark = white gradient circle +
+             black wordmark on the charcoal gradient background;
+             Light = black gradient circle + white wordmark on the
+             white gradient background. Transparent corners blend
+             into the splash background. -->
         <ImageView
             android:layout_width="210dp"
             android:layout_height="210dp"
