@@ -20,7 +20,10 @@
         <item name="android:windowBackground">@color/app_bg</item>
         <item name="android:windowSplashScreenBackground">@color/app_bg</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_transparent</item>
-        <item name="android:windowFullscreen">true</item>
+        <!-- NOT windowFullscreen: MainActivity keeps this theme for
+             its whole life, so fullscreen here hid the status bar
+             on every screen (owner report v2.1.33). The splash
+             overlay hides the status bar only while it shows. -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
