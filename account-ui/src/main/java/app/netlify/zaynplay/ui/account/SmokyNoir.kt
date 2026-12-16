@@ -29,6 +29,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -561,17 +562,22 @@ private fun androidx.compose.foundation.layout.RowScope.SmokyDockItem(
     // (Gradient look) Active item = selected-gradient pill with
     // onAccent icon/label (preview .nav button.on).
     val fg = if (active) pal.onAccent else pal.muted
+    // (v2.1.41 smooth) Active pill fades in the draw phase only.
+    val pillAlpha = androidx.compose.animation.core.animateFloatAsState(
+        if (active) 1f else 0f, tween(180), label = "dockPill",
+    )
+    val pillBrush = pal.gradientSelectedBrush()
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (active) pal.gradientSelectedBrush() else Brush.linearGradient(
-                    listOf(Color.Transparent, Color.Transparent),
-                ),
-                RoundedCornerShape(999.dp),
-            )
+            .drawBehind {
+                if (pillAlpha.value > 0f) drawRoundRect(
+                    brush = pillBrush, alpha = pillAlpha.value,
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
+                )
+            }
             .clickable { onClick() }
             .padding(vertical = 7.dp),
     ) {
