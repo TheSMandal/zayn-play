@@ -164,7 +164,30 @@ data class EpisodeRow(
     val runTimeMin: Int? = null,
     /** (v2.1.34) Real air date, epoch ms (engine `date`); null = absent. */
     val dateMs: Long? = null,
-)
+) {
+    /**
+     * (v2.1.43 season fix) Progress/resume identity MUST carry the
+     * season: the old "E<n>" key made S4E1 and S1E1 the same content
+     * everywhere it was used (resume position, watch state, last-link
+     * reuse, failed-URL memory, server stash), so a later season
+     * inherited season 1's state. Season-less rows keep "E<n>".
+     */
+    fun progressKey(): String = when {
+        episode == null -> ""
+        season != null -> "S${season}E${episode}"
+        else -> "E${episode}"
+    }
+
+    /** Real air year of THIS episode (UTC), or null when the
+     * provider gave no date — never the series' first-season year. */
+    fun airYear(): Int? {
+        val ms = dateMs ?: return null
+        if (ms <= 0) return null
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        cal.timeInMillis = ms
+        return cal.get(java.util.Calendar.YEAR).takeIf { it in 1900..2100 }
+    }
+}
 
 
 /** (v2.1.38) Live download state for one episode (or the movie,
