@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.42-E8261C.svg" alt="Version 2.1.42" />
+  <img src="https://img.shields.io/badge/version-2.1.43-E8261C.svg" alt="Version 2.1.43" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,13 @@
 </p>
 
 ---
+
+## What's new in v2.1.43
+
+- **Faster, more reliable play start** — playback no longer waits for a provider to finish resolving every server after playable links are already found: a short grace window collects the alternatives that arrive right behind the first link, then play starts instead of waiting out the full timeout (and its retry) on providers whose later extractor stages hang. A background link-warming job no longer competes with a real play for the same provider, stream validation probes use a tighter budget, and if the probe budget runs out with untried servers remaining the first untried server is tried instead of erroring after a long wait.
+- **Bigger app icon** — the launcher icon now shows the original logo artwork itself, large inside the icon with the ZAYN PLAY text much bigger and far less empty space around it, on the original dark tile gradient. The artwork stays inside the adaptive-icon safe zone, so no launcher shape crops the antenna, frame or orbit.
+
+- **Smoked Black player, exact preview** — the player now matches the picked Design 3 preview same to same: the exact preview icons inside the player (lock/unlock, back chevron, play/pause, circular 10-second seek, Next, CC, Audio, HD, Episodes, Speed, Resize, External and Info), every button press shrinking like the preview, and only the button whose popup is open turning white. Every option popup opens exactly like the preview — a compact smoked-black popup at the bottom-right rising from its button with the preview animation, uppercase header, grey selected row and check mark — including a new Speed popup with 0.5x to 2x. Resize cycles Fit, Fill, Zoom and Stretch with the preview icon changing each tap and no popup. The brightness/volume indicator and toast match the preview position, size and icons.
 
 ## What's new in v2.1.42
 
