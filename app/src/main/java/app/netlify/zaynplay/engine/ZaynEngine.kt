@@ -15,7 +15,9 @@ import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.EpisodeResponse
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -7367,21 +7369,131 @@ class ZaynEngine(
 
     // ---- mapping helpers ----
 
+    /** (v2.1.34) A provider string that is a real value, or null:
+     * blank and the literal "null" some providers emit are absent,
+     * never a title/value to display. */
+    private fun realStrOrNull(v: String?): String? =
+        v?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+    /**
+     * (v2.1.34) Extract a REAL title from a provider url/data string
+     * that is itself JSON (LoadData/Id-style payloads many providers
+     * pass as the item url: {"title":…,"url":…} and nested variants).
+     * This is the source fix for feeds full of "Untitled": providers
+     * such as CNC/MovieBox-style feeds return a blank SearchResponse
+     * name with a real poster+url, and the title was sitting inside
+     * that url JSON all along — the UI then had to run a full
+     * provider load() per blank card to recover it. Only JSON title
+     * fields count; a title is NEVER invented from a URL slug or a
+     * poster filename. Returns null when the string is not JSON or
+     * carries no real title field.
+     */
+    private fun titleFromDataString(s: String?, reject: String? = null): String? {
+        val t = s?.trim() ?: return null
+        if (t.length > 512 * 1024) return null
+        if (!t.startsWith("{") && !t.startsWith("[")) return null
+        val found = try {
+            if (t.startsWith("{")) titleFromJsonObject(JSONObject(t), 0)
+            else titleFromJsonValue(JSONArray(t), 0)
+        } catch (e: Exception) {
+            null
+        }
+        // A payload whose only "name" is the provider/site name is
+        // not a title — every card would read as the provider.
+        if (found != null && reject != null && found.equals(reject.trim(), ignoreCase = true)) {
+            return null
+        }
+        return found
+    }
+
+    private fun titleFromJsonValue(v: Any?, depth: Int): String? = when (v) {
+        is JSONObject -> titleFromJsonObject(v, depth)
+        is JSONArray -> {
+            var found: String? = null
+            var i = 0
+            while (found == null && i < minOf(v.length(), 3)) {
+                found = titleFromJsonValue(v.opt(i), depth)
+                i++
+            }
+            found
+        }
+        // Stringified JSON nested inside a field ({"data":"{…}"}).
+        is String -> if (depth < 4) titleFromDataString(v) else null
+        else -> null
+    }
+
+    private fun titleFromJsonObject(o: JSONObject, depth: Int): String? {
+        // Title fields in priority order, at this level first.
+        for (key in listOf("title", "name", "originalTitle", "engName", "original_name", "japName")) {
+            when (val v = o.opt(key)) {
+                is String -> {
+                    val t = realStrOrNull(v)
+                    // A URL or a bare numeric id in a name field is
+                    // not a title.
+                    if (t != null && !t.contains("://") && !t.all { it.isDigit() }) return t
+                }
+                // AniList-style title object:
+                // {"title":{"english":…,"romaji":…,"native":…}}.
+                is JSONObject -> {
+                    for (sub in listOf("english", "romaji", "userPreferred", "native", "original")) {
+                        realStrOrNull(v.opt(sub) as? String)?.let { return it }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        // Alternate names are real provider-supplied titles too.
+        val synonyms = o.optJSONArray("synonyms")
+        if (synonyms != null) {
+            for (i in 0 until synonyms.length()) {
+                realStrOrNull(synonyms.opt(i) as? String)?.let { return it }
+            }
+        }
+        if (depth >= 4) return null
+        // Recurse only into known container shapes — never into
+        // arbitrary objects, so a cast/genre/season "name" nested
+        // in the payload can never be mistaken for the title.
+        for (key in listOf(
+            "data", "item", "result", "movie", "show", "series",
+            "anime", "media", "info", "details", "content", "entry",
+            "post", "video", "loadData",
+        )) {
+            titleFromJsonValue(o.opt(key), depth + 1)?.let { return it }
+        }
+        return null
+    }
+
     private fun searchItemJson(r: SearchResponse): JSONObject {
         val year = when (r) {
             is MovieSearchResponse -> r.year
             is TvSeriesSearchResponse -> r.year
+            // (v2.1.34) Anime year was dropped (only Movie/Tv carried).
+            is AnimeSearchResponse -> r.year
             else -> null
         }
+        val otherName = (r as? AnimeSearchResponse)?.otherName
+        // (v2.1.34) Blank/"null" provider name: recover the real
+        // title from the url JSON (or the anime otherName) at the
+        // source instead of shipping a blank the UI must enrich
+        // with a full load() per card. Still blank only when the
+        // provider genuinely supplies no title anywhere.
+        val title = realStrOrNull(r.name)
+            ?: titleFromDataString(r.url, r.apiName)
+            ?: realStrOrNull(otherName)
+            ?: ""
         return JSONObject()
             .put("id", "${r.apiName}|${r.url}")
-            .put("title", r.name)
+            .put("title", title)
             .put("type", r.type?.name ?: JSONObject.NULL)
             .put("poster", r.posterUrl ?: JSONObject.NULL)
             .put("year", year ?: JSONObject.NULL)
             .put("rating", r.score?.toDouble(10) ?: JSONObject.NULL)
             .put("url", r.url)
             .put("apiName", r.apiName)
+            // (v2.1.34) Real fields previously dropped: search
+            // quality label (HD/Cam/FourK/…) and anime otherName.
+            .put("quality", r.quality?.name ?: JSONObject.NULL)
+            .put("otherName", realStrOrNull(otherName) ?: JSONObject.NULL)
     }
 
     private fun episodeJson(e: Episode, dub: String? = null): JSONObject = JSONObject()
@@ -7446,8 +7558,31 @@ class ZaynEngine(
                     .put("role", a.roleString ?: a.role?.name ?: JSONObject.NULL),
             )
         }
+        // (v2.1.34) Blank/"null" LoadResponse name: recover the
+        // real title from the url / dataUrl JSON, then the anime
+        // engName/japName/synonyms — the same source fix as
+        // searchItemJson, so a details/enrichment reply is not
+        // blank-titled when the provider did supply a title.
+        val anime = resp as? AnimeLoadResponse
+        val title = realStrOrNull(resp.name)
+            ?: titleFromDataString(resp.url, resp.apiName)
+            ?: titleFromDataString(data as? String, resp.apiName)
+            ?: realStrOrNull(anime?.engName)
+            ?: realStrOrNull(anime?.japName)
+            ?: anime?.synonyms?.firstNotNullOfOrNull { realStrOrNull(it) }
+            ?: ""
+        val showStatus = when (resp) {
+            is TvSeriesLoadResponse -> resp.showStatus
+            is AnimeLoadResponse -> resp.showStatus
+            else -> null
+        }
+        val nextAiring = (resp as? EpisodeResponse)?.nextAiring
+        val synonyms = JSONArray()
+        for (s in anime?.synonyms ?: emptyList()) {
+            realStrOrNull(s)?.let { synonyms.put(it) }
+        }
         return JSONObject()
-            .put("title", resp.name)
+            .put("title", title)
             .put("type", resp.type.name)
             .put("poster", resp.posterUrl ?: JSONObject.NULL)
             .put("year", resp.year ?: JSONObject.NULL)
@@ -7462,6 +7597,27 @@ class ZaynEngine(
             .put("trailer", resp.trailers.firstOrNull()?.extractorUrl ?: JSONObject.NULL)
             .put("data", data ?: JSONObject.NULL)
             .put("apiName", resp.apiName)
+            // (v2.1.34) Real LoadResponse fields previously dropped
+            // by the bridge. Blank/"null" strings read as absent.
+            .put("backgroundPosterUrl", realStrOrNull(resp.backgroundPosterUrl) ?: JSONObject.NULL)
+            .put("logoUrl", realStrOrNull(resp.logoUrl) ?: JSONObject.NULL)
+            .put("contentRating", realStrOrNull(resp.contentRating) ?: JSONObject.NULL)
+            .put("comingSoon", resp.comingSoon)
+            .put("showStatus", showStatus?.name ?: JSONObject.NULL)
+            .put(
+                "nextAiring",
+                if (nextAiring == null) {
+                    JSONObject.NULL
+                } else {
+                    JSONObject()
+                        .put("episode", nextAiring.episode)
+                        .put("season", nextAiring.season ?: JSONObject.NULL)
+                        .put("unixTime", nextAiring.unixTime)
+                },
+            )
+            .put("synonyms", synonyms)
+            .put("engName", realStrOrNull(anime?.engName) ?: JSONObject.NULL)
+            .put("japName", realStrOrNull(anime?.japName) ?: JSONObject.NULL)
     }
 
     /** The loadLinks input for a LoadResponse (movie / episode / live). */
