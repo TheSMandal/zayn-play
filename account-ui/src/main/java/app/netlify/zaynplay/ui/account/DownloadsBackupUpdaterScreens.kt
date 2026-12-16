@@ -722,15 +722,15 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
             Column {
                 // (v2.1.36 owner: update popup/screen must match the
                 // app UI and look stylish) Same header as the update
-                // popup: centred wordmark logo tile, centred title
+                // popup: centred transparent logo, centred title
                 // and installed-version line.
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Logo Design 40 "TV Orbit Clean": white tile
-                    // in Dark, black tile in Light, shown whole
-                    // with no clip cutting its sides.
+                    // Logo Design 40 "TV Orbit Clean", transparent:
+                    // white artwork in Dark, black in Light, no
+                    // tile/circle/border, shown whole.
                     AccountGradientLogo(spal, 80.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
