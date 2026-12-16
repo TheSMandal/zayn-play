@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
 import android.widget.Toast
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -85,8 +86,8 @@ fun AccountScreen(viewModel: AccountViewModel) {
                 targetState = dest,
                 transitionSpec = {
                     val dir = if (forward) 1 else -1
-                    (fadeIn(tween(200)) + slideInHorizontally(tween(200)) { dir * slidePx }) togetherWith
-                        (fadeOut(tween(140)) + slideOutHorizontally(tween(140)) { -dir * slidePx })
+                    (fadeIn(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideInHorizontally(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) { dir * slidePx }) togetherWith
+                        (fadeOut(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideOutHorizontally(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) { -dir * slidePx })
                 },
                 label = "accountDest",
             ) { target ->
