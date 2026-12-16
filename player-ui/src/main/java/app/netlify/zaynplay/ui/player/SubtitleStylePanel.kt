@@ -146,7 +146,7 @@ internal fun SubtitleStylePanel(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.08f),
+                                    if (isSelected) ZaynPlayerTokens.accentBrush() else ZaynPlayerTokens.glassBrush(),
                                 )
                                 .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
                                 .padding(vertical = 10.dp),
@@ -170,7 +170,7 @@ internal fun SubtitleStylePanel(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (style.bold) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.08f),
+                            if (style.bold) ZaynPlayerTokens.accentBrush() else ZaynPlayerTokens.glassBrush(),
                         )
                         .clickable { onStyleChange(style.copy(bold = !style.bold)) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
