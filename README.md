@@ -33,6 +33,7 @@
 - **Episode runtimes** — each episode shows its runtime (and air date and rating when supplied) beside the episode name.
 - **Faster details** — details paint instantly from the card, refresh without losing your season, and recommendation posters warm up in the background.
 - **Tap to explore** — on the details page, tap a genre, a cast member, the year, an alternate title, the Movie/Series badge or the provider name to open matching content from the same provider.
+- **All categories, all content** — every category a provider offers now shows on Home (failed categories retry automatically), category rails and See All keep loading more pages as you scroll until the provider runs out, and posters that were blank (relative links, hotlink protection) now load.
 - **Status bar visible** — the phone status bar (time, battery, notifications) shows again on normal screens in Dark and Light mode; the bottom stays full-screen with no strip, and the player still hides the bars for fullscreen video.
 
 ## What's new in v2.1.33
