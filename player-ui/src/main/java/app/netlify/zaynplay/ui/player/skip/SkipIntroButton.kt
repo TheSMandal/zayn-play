@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.player.skip
 
 import app.netlify.zaynplay.ui.player.Icons
+import app.netlify.zaynplay.ui.player.PlayerIcons
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedVisibility
