@@ -73,7 +73,7 @@ internal fun SkipIntroButton(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onSkip)
                 .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
