@@ -910,9 +910,9 @@ fun LongPressMenu(
         ) {
             AnimatedVisibility(
                 visible = visible,
-                enter = fadeIn(tween(200)) +
+                enter = fadeIn(tween(200, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) +
                     slideInVertically(
-                        tween(240, easing = CubicBezierEasing(0.2f, 0.9f, 0.3f, 1.05f)),
+                        tween(260, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     ) { it / 4 },
             ) {
                 Column(
