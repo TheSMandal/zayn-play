@@ -1190,7 +1190,7 @@ class MainActivity : AppCompatActivity() {
         // contrast flips with the mode.
         // (v2.1.33 System theme) uiMode is handled in-app, so a live
         // phone Dark/Light flip does not recreate by itself and
-        // night resources (splash tile, logo mark) would stay stale:
+        // night resources (splash/logo artwork) would stay stale:
         // recreate on a real night flip — deferred while the player
         // is fullscreen so playback is never interrupted.
         val nightNow = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -2723,7 +2723,7 @@ class MainActivity : AppCompatActivity() {
      * background, left-aligned text, system text buttons, no logo)
      * is replaced by the app's own black-and-white design: a
      * centred rounded card (Dark #161618 / Light white, 1dp app
-     * border), the ZAYN Wordmark logo tile centred on top, centred
+     * border), the transparent ZAYN logo centred on top, centred
      * title + version pill, What's new inside an inner surface
      * card, a rounded accent progress bar, and full-width
      * Install / Later buttons in the exact app button style
@@ -2795,16 +2795,10 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // Logo Design 40 tile, centred — same as login/Home.
+        // Transparent Logo Design 40, centred — same as login/Home.
         val logo = ImageView(this).apply {
-            // Logo Design 40 "TV Orbit Clean", same asset as splash.
+            // White artwork in Dark, black in Light; no tile/border.
             setImageResource(R.drawable.ic_logo_splash)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dip(18).toFloat()
-                setColor(Color.TRANSPARENT)
-                setStroke(dip(1), borderColor)
-            }
             contentDescription = "Zayn Play"
         }
         content.addView(logo, LinearLayout.LayoutParams(dip(80), dip(80)).apply {
