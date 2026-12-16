@@ -1596,8 +1596,8 @@ class MainActivity : AppCompatActivity() {
         ) {
             view.animate().cancel()
             view.alpha = 0f
-            view.animate().alpha(1f).setDuration(150)
-                .setInterpolator(android.view.animation.DecelerateInterpolator())
+            view.animate().alpha(1f).setDuration(180)
+                .setInterpolator(android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f))
                 .withEndAction { view.alpha = 1f }.start()
         } else {
             view.animate().cancel()
