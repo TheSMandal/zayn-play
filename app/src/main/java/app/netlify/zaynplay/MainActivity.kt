@@ -2580,38 +2580,134 @@ class MainActivity : AppCompatActivity() {
     /** (Phase 3) Downscale a picked profile photo to the same shape as
      * before: max ~256 px JPEG data URL, tried at qualities 0.85 / 0.7 /
      * 0.6, must fit in 200,000 chars. Null when undecodable (stages
-     * nothing). */
+     * nothing).
+     *
+     * (v2.1.32 photo fix) Owner report: picking ANY gallery photo
+     * toasted "Could not read that photo". The old shape opened the
+     * picker URI stream TWICE (bounds, then sampled decode) and relied
+     * on BitmapFactory alone. That fails whole classes of normal
+     * photos: HEIC/HEIF (the default camera format on many Vivo
+     * phones — BitmapFactory cannot decode it on those devices, so
+     * bounds came back -1 and we returned null) and providers whose
+     * stream cannot be opened twice. Now: read the bytes ONCE
+     * (capped), decode with ImageDecoder on API 28+ (HEIC/HEIF, WebP,
+     * GIF first frame, EXIF orientation applied), BitmapFactory +
+     * EXIF rotation as the API 26-27 / fallback path. */
     private fun downscaleProfilePhoto(uri: android.net.Uri): String? {
         return try {
-            // (v2.1.28 Fix 3) Bounds first, then a sampled decode: the
-            // old shape read the whole file and decoded the FULL
-            // bitmap (a 50 MP photo = ~200 MB) before scaling — an
-            // OutOfMemoryError there is an Error, escaped the
-            // Exception catch, and crashed the app on photo pick.
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use {
-                android.graphics.BitmapFactory.decodeStream(it, null, bounds)
-            } ?: return null
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
-            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = contentResolver.openInputStream(uri)?.use {
-                android.graphics.BitmapFactory.decodeStream(it, null, opts)
-            } ?: return null
+            val bytes = readUriBytesCapped(uri, 64 * 1024 * 1024)
+                ?: run {
+                    EngineLogger.log("profile", "photo read failed: no stream or over cap")
+                    return null
+                }
+            val bmp = decodeProfilePhotoBitmap(bytes)
+                ?: run {
+                    EngineLogger.log("profile", "photo decode failed: ${bytes.size} bytes, head=${bytes.take(12).joinToString("") { "%02x".format(it) }}")
+                    return null
+                }
+            // Flatten onto white: JPEG has no alpha, and a transparent
+            // PNG/WebP would otherwise compress with black fringes.
             val scale = 256f / maxOf(bmp.width, bmp.height).toFloat()
             val w = maxOf(1, (bmp.width * scale).toInt())
             val h = maxOf(1, (bmp.height * scale).toInt())
-            val small = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true)
-            for (q in listOf(85, 70, 60)) {
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, w, h, true)
+            val small = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(small).apply {
+                drawColor(android.graphics.Color.WHITE)
+                drawBitmap(scaled, 0f, 0f, null)
+            }
+            for (q in listOf(85, 70, 60, 45)) {
                 val out = java.io.ByteArrayOutputStream()
                 small.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
                 val dataUrl = "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
                 if (dataUrl.length <= 200_000) return dataUrl
             }
+            EngineLogger.log("profile", "photo encode over size cap at every quality")
             null
         } catch (t: Throwable) {
+            EngineLogger.log("profile", "photo pick threw ${t.javaClass.simpleName}: ${ZaynLogRedactor.redactText(t.message)}")
             null
+        }
+    }
+
+    /** Read a picker URI fully, once, stopping at [capBytes].
+     * Null on no stream / over cap / IO failure. */
+    private fun readUriBytesCapped(uri: android.net.Uri, capBytes: Int): ByteArray? = try {
+        contentResolver.openInputStream(uri)?.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                if (out.size() + read > capBytes) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** Decode picked photo bytes to a bitmap with longest side
+     * <= ~512 px, EXIF orientation applied. ImageDecoder first
+     * (API 28+: HEIC/HEIF/WebP/GIF + orientation), BitmapFactory
+     * sampled decode + manual EXIF rotation as fallback. */
+    private fun decodeProfilePhotoBitmap(bytes: ByteArray): android.graphics.Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+                return android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val longest = maxOf(info.size.width, info.size.height)
+                    if (longest > 512) {
+                        val s = 512f / longest.toFloat()
+                        decoder.setTargetSize(
+                            maxOf(1, (info.size.width * s).toInt()),
+                            maxOf(1, (info.size.height * s).toInt()),
+                        )
+                    }
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } catch (t: Throwable) {
+                EngineLogger.log("profile", "ImageDecoder failed, trying BitmapFactory: ${t.javaClass.simpleName}")
+            }
+        }
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                ?: return null
+            rotateByExif(bytes, bmp)
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** Apply EXIF orientation (JPEG) to a BitmapFactory-decoded
+     * bitmap. Returns the bitmap unchanged when no rotation. */
+    private fun rotateByExif(bytes: ByteArray, bmp: android.graphics.Bitmap): android.graphics.Bitmap {
+        val orientation = try {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+        } catch (t: Throwable) {
+            android.media.ExifInterface.ORIENTATION_NORMAL
+        }
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return bmp
+        }
+        return try {
+            android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        } catch (t: Throwable) {
+            bmp
         }
     }
 
