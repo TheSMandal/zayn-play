@@ -1437,14 +1437,18 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
+            // (v2.1.40 owner) General order: Secure DNS first,
+            // then Battery / Clear history / Reset, then the
+            // full Home & posters section, then Downloads,
+            // then Cache last.
+            PickRow(pal, vm, OPT_DNS)
+            AccountDivider(pal)
             AccountRow(
                 pal,
                 if (bn) "ব্যাটারি সেটিংস" else "Battery settings",
                 if (bn) "সিস্টেমের ব্যাটারি সেটিংস খুলুন" else "Open system battery settings",
                 onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) },
             )
-            AccountDivider(pal)
-            PickRow(pal, vm, OPT_DNS)
             AccountDivider(pal)
             var clearArmed by remember { mutableStateOf(false) }
             AccountRow(
