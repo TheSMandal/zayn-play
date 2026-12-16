@@ -189,6 +189,8 @@ data class DownloadRow(
     val source: String = "",
     val quality: Int = 0,
     val queueSeq: Long = 0L,
+    // (v2.1.43) HLS total MB is a measured estimate until done.
+    val totalEstimated: Boolean = false,
 )
 
 /** Profile fields, in the standing display order (audit §4.2):
