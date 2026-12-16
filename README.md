@@ -30,6 +30,8 @@
 
 - **Seek playback error fixed** — seeking early in a video, backwards, or within 30 seconds of a previous hiccup no longer drops straight to the "Playback error" screen when earlier start-up retries were already spent. A seek now starts a fresh bounded recovery at the exact seek position (same server first, then the next server), and seek fetch failures show the real network reason instead of the generic message.
 
+- **Smoother, faster-feeling app** — screen changes, tab switches, the bottom-bar pill, posters, popups and player controls now animate on short, smooth timings, and the loading shimmer/halo/level animations no longer recompose the screen every frame. Lists reuse item layouts and gradient brushes are cached, so scrolling and switching feel quicker with no visual change.
+
 - **New logo everywhere** — the new TV Orbit Clean logo (glossy tile, TV frame with antenna, ZAYN PLAY and orbit swoosh) is now the app icon and appears on Home, login, sign-up, Who's watching, splash, the update screen and popup, the OTP email and this README, in high resolution. On Home and the splash (and login/update) Dark mode shows the white logo and Light mode the black logo, shown whole with no round crop cutting its sides. Settings → About shows no logo. The old round logo is removed.
 
 ## What's new in v2.1.40
