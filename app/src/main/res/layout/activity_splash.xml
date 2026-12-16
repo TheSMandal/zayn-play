@@ -15,6 +15,8 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:gravity="center"
         android:orientation="vertical">
 
@@ -55,12 +57,19 @@
             android:textStyle="bold" />
 
         <!-- 5 wave dots, 6dp, 7dp gaps; MainActivity runs the
-             1.6s rising wave (alpha/translate/scale, .15s stagger). -->
+             1.6s rising wave (alpha/translate/scale, .15s stagger).
+             The 18dp row (marginTop reduced by 6dp so the dot
+             centre stays put) plus clipChildren/clipToPadding off
+             give the -4dp rise and 1.15x scale room: a wrap_content
+             6dp row clipped the raised dots in half (owner
+             screenshot 2026-12-16, both Dark and Light). -->
         <LinearLayout
             android:id="@+id/splash_dots"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
+            android:layout_height="18dp"
+            android:layout_marginTop="16dp"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center"
             android:orientation="horizontal">
 
