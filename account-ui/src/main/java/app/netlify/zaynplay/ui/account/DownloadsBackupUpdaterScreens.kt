@@ -728,8 +728,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // (Gradient look) Round logo: white gradient
-                    // in Dark, black gradient in Light.
+                    // Logo Design 40 "TV Orbit Clean": white tile
+                    // in Dark, black tile in Light, shown whole
+                    // with no clip cutting its sides.
                     AccountGradientLogo(spal, 80.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
