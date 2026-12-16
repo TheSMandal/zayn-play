@@ -71,28 +71,44 @@ internal fun ZaynPlayerScreen(
     val density = LocalDensity.current
 
     // ---- Auto-hide (Effects.kt:523) ----
+    // (2026-12-16 auto-hide fix, owner report: touch shows the menu
+    // and it never hides again) Proven cause: this effect's keys did
+    // not include controlsVisible and a surface tap never bumped the
+    // activity tick, so after the first hide, tap-to-show never
+    // re-armed the timer. Now keyed on controlsVisible + tick (tap
+    // and every control interaction bump it), and it hides while
+    // paused too (owner order: 3-4 s after touch), except with a
+    // panel open, controls locked, scrubbing, or an error showing.
     LaunchedEffect(
-        snapshot.isPlaying,
+        runtime.controlsVisible,
         runtime.controlsActivityTick,
         runtime.playerControlsLocked,
         runtime.isPanelOpen,
+        runtime.isScrubbingTimeline,
+        runtime.errorMessage,
     ) {
-        if (!snapshot.isPlaying || runtime.playerControlsLocked || runtime.isPanelOpen) return@LaunchedEffect
-        if (!runtime.controlsVisible) return@LaunchedEffect
+        if (!runtime.controlsVisible || runtime.playerControlsLocked ||
+            runtime.isPanelOpen || runtime.isScrubbingTimeline ||
+            runtime.errorMessage != null
+        ) {
+            return@LaunchedEffect
+        }
         delay(PlayerControlsAutoHideMs)
-        if (snapshot.isPlaying && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
+        if (!runtime.playerControlsLocked && !runtime.isPanelOpen &&
+            !runtime.isScrubbingTimeline && runtime.errorMessage == null
+        ) {
             runtime.controlsVisible = false
         }
     }
 
     // ---- Pause overlay (Effects.kt:544) ----
-    LaunchedEffect(snapshot.isPlaying, runtime.controlsVisible) {
-        if (snapshot.isPlaying || !runtime.controlsVisible) {
+    LaunchedEffect(snapshot.isPlaying) {
+        if (snapshot.isPlaying) {
             runtime.pausedOverlayVisible = false
             return@LaunchedEffect
         }
         delay(PlayerPausedOverlayDelayMs)
-        if (!snapshot.isPlaying && runtime.controlsVisible) {
+        if (!snapshot.isPlaying) {
             runtime.pausedOverlayVisible = true
         }
     }
@@ -260,10 +276,7 @@ internal fun ZaynPlayerScreen(
                             runtime.refreshTracks()
                             runtime.showAudioModal = true
                         },
-                        onQualityClick = {
-                            runtime.refreshTracks()
-                            runtime.showQualityModal = true
-                        },
+                        onQualityClick = { runtime.requestQualityPanel() },
                         onSourcesClick = if (runtime.sourcesAvailable) {
                             { runtime.requestSourcesPanel() }
                         } else {
@@ -494,6 +507,11 @@ internal fun ZaynPlayerScreen(
                         selectedIndex = runtime.selectedVideoIndex,
                         onSelect = { runtime.selectQualityTrack(it) },
                         onDismiss = { runtime.showQualityModal = false },
+                        sources = runtime.sourceLinks,
+                        sourcesLoading = runtime.sourcesLoading,
+                        selectedServerUrl = runtime.selectedServerUrl,
+                        serverSwitching = runtime.serverSwitching,
+                        onSelectServer = { runtime.selectServer(it) },
                     )
                 }
                 PlayerOverlayScaffold(
