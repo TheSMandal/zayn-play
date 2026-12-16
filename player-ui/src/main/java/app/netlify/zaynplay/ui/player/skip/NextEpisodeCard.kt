@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,7 @@ import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.NextEpisodeInfo
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
-import app.netlify.zaynplay.ui.player.accentBrush
+import app.netlify.zaynplay.ui.player.glassBrush
 import app.netlify.zaynplay.ui.player.localizedEpisodeTitle
 import app.netlify.zaynplay.ui.player.panelBrush
 
@@ -124,13 +125,14 @@ internal fun NextEpisodeCard(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(ZaynPlayerTokens.accentBrush()),
+                                .background(ZaynPlayerTokens.glassBrush())
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = PlayerIcons.play,
                                 contentDescription = PlayerStrings.PLAY_NEXT_EPISODE,
-                                tint = Color.Black,
+                                tint = Color.White,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
