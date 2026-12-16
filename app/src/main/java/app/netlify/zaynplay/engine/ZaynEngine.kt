@@ -1228,6 +1228,8 @@ class ZaynEngine(
                         params.str("apkSha256", "").ifBlank { null },
                     ),
                 ) }
+                // (v2.1.33) Real download progress for the Update screen bar.
+                "appUpdateProgress" -> ok(updater.downloadProgress())
                 "appUpdateInstall" -> ok(
                     updater.installDownloadedApk(
                         params.str("apkSha256", "").ifBlank { null },
