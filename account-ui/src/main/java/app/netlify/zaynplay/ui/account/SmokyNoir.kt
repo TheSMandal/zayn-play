@@ -262,7 +262,7 @@ private const val FEATHER_INFO =
 
 enum class SmokyIconKind {
     HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
-    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO,
+    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS,
 }
 
 private fun SmokyIconKind.pathData(): String = when (this) {
@@ -278,6 +278,11 @@ private fun SmokyIconKind.pathData(): String = when (this) {
     SmokyIconKind.EYE -> FEATHER_EYE
     SmokyIconKind.GLOBE -> FEATHER_GLOBE
     SmokyIconKind.INFO -> FEATHER_INFO
+    // (v2.1.36 sub-profiles) Feather "users".
+    SmokyIconKind.USERS ->
+        "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 " +
+            "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z " +
+            "M23 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75"
 }
 
 /** One Feather stroke icon, exact preview geometry. */
