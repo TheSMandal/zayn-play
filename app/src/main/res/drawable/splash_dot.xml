@@ -1,10 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (gradient look) Loading dot, Light: black B&W gradient. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <gradient
-        android:angle="315"
-        android:startColor="#3A3A40"
-        android:endColor="#000000"
-        android:type="linear" />
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <solid android:color="#FF000000" />
 </shape>
