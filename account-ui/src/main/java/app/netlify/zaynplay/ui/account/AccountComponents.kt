@@ -273,7 +273,12 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
                 checkedBorderColor = Color.Transparent,
                 uncheckedTrackColor = pal.card,
                 uncheckedThumbColor = pal.muted,
-                uncheckedBorderColor = pal.border,
+                uncheckedBorderColor = pal.muted,
+                disabledCheckedTrackColor = pal.muted,
+                disabledCheckedThumbColor = pal.card,
+                disabledUncheckedTrackColor = pal.card,
+                disabledUncheckedThumbColor = pal.muted,
+                disabledUncheckedBorderColor = pal.muted,
             ),
         )
     }
@@ -293,7 +298,13 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
     Button(
         onClick = onClick,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
+        // Explicit disabled colours: M3 defaults put black onAccent
+        // text on a near-black disabled container in Dark (owner
+        // screenshot: "Testing..."/"Add" near-invisible).
+        colors = ButtonDefaults.buttonColors(
+            containerColor = pal.accent, contentColor = pal.onAccent,
+            disabledContainerColor = pal.border, disabledContentColor = pal.muted,
+        ),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
@@ -309,12 +320,13 @@ fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean =
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        border = BorderStroke(1.dp, pal.border),
+        border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
         Text(
-            text, color = pal.accentText, fontSize = 15.sp,
+            text, color = if (enabled) pal.accentText else pal.muted, fontSize = 15.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -325,12 +337,13 @@ fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = tr
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        border = BorderStroke(1.dp, pal.border),
+        border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
         Text(
-            text, color = pal.danger, fontSize = 15.sp,
+            text, color = if (enabled) pal.danger else pal.muted, fontSize = 15.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
