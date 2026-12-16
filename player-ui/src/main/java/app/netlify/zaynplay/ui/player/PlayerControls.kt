@@ -201,6 +201,8 @@ internal fun PlayerControlsShell(
                     onBack = onBack,
                     onPartyClick = null,
                     onSwitchEngineClick = null,
+                    onOpenInExternalPlayer = onOpenInExternalPlayer,
+                    onStreamInfoClick = onStreamInfoClick,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
