@@ -88,7 +88,16 @@ object ZaynBackup {
         }
         val repos = JSONArray()
         for (repo in com.lagradost.cloudstream3.plugins.RepositoryManager.getRepositories()) {
-            repos.put(JSONObject().put("name", repo.name).put("url", repo.url))
+            // (v2.1.39 sync audit) icon/description ride too, so a
+            // restore can store the full repo record offline
+            // instead of re-fetching the manifest at login.
+            repos.put(
+                JSONObject()
+                    .put("name", repo.name)
+                    .put("url", repo.url)
+                    .put("iconUrl", repo.iconUrl ?: JSONObject.NULL)
+                    .put("description", repo.description ?: JSONObject.NULL),
+            )
         }
         return JSONObject()
             .put("format", FORMAT)
