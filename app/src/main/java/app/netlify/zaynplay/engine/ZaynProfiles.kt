@@ -1,0 +1,728 @@
+package app.netlify.zaynplay.engine
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+
+/**
+ * (v2.1.36) Sub-profiles: unlimited profiles inside ONE account.
+ *
+ * Design (no-regression swap model): the ACTIVE profile's data lives
+ * in the existing stores exactly as before this feature — library /
+ * progress Room maps, provider ON/OFF rows, and the profile-scoped
+ * settings subset. Every other profile is a stored "bundle" of the
+ * same shape. Switching captures the live stores into the outgoing
+ * profile's bundle, then applies the incoming bundle to the live
+ * stores. All existing logic (provider decision merge, library,
+ * Continue Watching, Home) therefore runs unchanged for whichever
+ * profile is active.
+ *
+ * The profiles document lives in the DataStore prefs under
+ * `zayn/profiles` (NOT a setting: it must stay out of the settings
+ * schema / reset / settings UI, and its PIN hashes + photos must
+ * never ride a shareable file backup — export strips them there;
+ * the account-private cloud snapshot carries them so a reinstall +
+ * login restores every profile).
+ *
+ * Document shape:
+ * {
+ *   version: 1, activeId, defaultId, askOnOpen, metaUpdatedAt,
+ *   userManaged: Boolean,   // false until the user touches profiles
+ *   profiles: [ { id, name, avatar, photo, pinHash, pinSalt,
+ *                 createdAt, updatedAt,
+ *                 bundle: { settings, library, progress,
+ *                           provOn, provOnAt } } ],
+ *   tombstones: [ { id, deletedAt } ]
+ * }
+ *
+ * Migration: no document -> the existing live data becomes the first
+ * (and default) profile automatically; nothing is moved or lost.
+ *
+ * PINs are stored only as SHA-256(salt + PIN) with a per-profile
+ * random salt — never plain, never logged.
+ */
+class ZaynProfiles(context: Context, private val store: EngineStore) {
+
+    companion object {
+        private const val KEY = "zayn/profiles"
+        private val LOCK = Any()
+
+        /** Settings that belong to a profile (swapped on switch).
+         * Everything else (language, player prefs, cloud identity,
+         * downloads config...) stays account/device level. Theme is
+         * per profile; the splash uses the last active profile's. */
+        val PROFILE_SETTING_KEYS = listOf(
+            "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
+            "providerOrder", "providerOrderAt", "savedProvider",
+            "searchHistory", "media",
+        )
+
+        const val MAX_NAME = 40
+        const val MAX_PHOTO_CHARS = 200_000
+    }
+
+    private val prefs = ZaynPrefsStore.get(context)
+
+    // ---- document load/save ----
+
+    private fun loadDoc(): JSONObject? {
+        val raw = prefs.getWrapper(KEY) ?: return null
+        return try {
+            JSONObject(raw).optJSONObject("v")
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun saveDoc(doc: JSONObject): Boolean =
+        prefs.setWrapper(KEY, JSONObject().put("v", doc).toString())
+
+    /** Load, creating the first profile from live data when absent. */
+    fun doc(): JSONObject = synchronized(LOCK) { docLocked() }
+
+    private fun docLocked(): JSONObject {
+        loadDoc()?.let { existing ->
+            if (profilesOf(existing).length() > 0) return existing
+        }
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val name = store.getSettingString("profileName", "Zayn").ifBlank { "Zayn" }
+        val profile = JSONObject()
+            .put("id", id)
+            .put("name", name)
+            .put("avatar", "")
+            .put("photo", store.getSettingString("profilePhoto", ""))
+            .put("pinHash", "")
+            .put("pinSalt", "")
+            .put("createdAt", now)
+            .put("updatedAt", now)
+            .put("bundle", captureBundle())
+        val doc = JSONObject()
+            .put("version", 1)
+            .put("activeId", id)
+            .put("defaultId", id)
+            .put("askOnOpen", false)
+            .put("metaUpdatedAt", now)
+            .put("userManaged", false)
+            .put("profiles", JSONArray().put(profile))
+            .put("tombstones", JSONArray())
+        saveDoc(doc)
+        EngineLogger.log("profiles", "first profile created from existing data")
+        return doc
+    }
+
+    private fun profilesOf(doc: JSONObject): JSONArray =
+        doc.optJSONArray("profiles") ?: JSONArray().also { doc.put("profiles", it) }
+
+    private fun find(doc: JSONObject, id: String): JSONObject? {
+        val arr = profilesOf(doc)
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            if (p.str("id", "") == id) return p
+        }
+        return null
+    }
+
+    private fun activeOf(doc: JSONObject): JSONObject? =
+        find(doc, doc.str("activeId", "")) ?: profilesOf(doc).optJSONObject(0)
+
+    private fun touchMeta(doc: JSONObject) {
+        doc.put("metaUpdatedAt", System.currentTimeMillis())
+        doc.put("userManaged", true)
+    }
+
+    // ---- bundle capture / apply (the swap) ----
+
+    private fun captureBundle(): JSONObject {
+        val snap = store.settingsSnapshot()
+        val settings = JSONObject()
+        for (k in PROFILE_SETTING_KEYS) {
+            if (snap.has(k)) settings.put(k, snap.opt(k))
+        }
+        return JSONObject()
+            .put("settings", settings)
+            .put("library", store.readJsonMap(EngineStore.KEY_LIBRARY))
+            .put("progress", store.readJsonMap(EngineStore.KEY_PROGRESS))
+            .put("provOn", store.readJsonMap("zayn/provOn"))
+            .put("provOnAt", store.providerDecisionMap())
+    }
+
+    /** Refresh the active profile's bundle + meta from the live
+     * stores. Bumps updatedAt only when something really changed, so
+     * sync merge timestamps stay honest. */
+    private fun captureActiveLocked(doc: JSONObject) {
+        val active = activeOf(doc) ?: return
+        val bundle = captureBundle()
+        val name = store.getSettingString("profileName", active.str("name", "Zayn"))
+            .ifBlank { active.str("name", "Zayn") }
+        val photo = store.getSettingString("profilePhoto", "")
+        val changed = bundle.toString() != (active.optJSONObject("bundle")?.toString() ?: "") ||
+            name != active.str("name", "") || photo != active.str("photo", "")
+        active.put("bundle", bundle)
+        active.put("name", name)
+        active.put("photo", photo)
+        if (changed) active.put("updatedAt", System.currentTimeMillis())
+    }
+
+    /** Apply a profile bundle to the live stores. Returns provider
+     * keys whose ON/OFF changed (caller makes plugins match). */
+    private fun applyBundleLocked(profile: JSONObject): List<String> {
+        val bundle = profile.optJSONObject("bundle") ?: JSONObject()
+        val settings = bundle.optJSONObject("settings") ?: JSONObject()
+        for (k in PROFILE_SETTING_KEYS) {
+            if (!settings.has(k)) continue
+            // Profile meta wins for name/photo (edit screen writes
+            // there first); bundle settings carry the rest.
+            if (k == "profileName") continue
+            if (k == "profilePhoto") continue
+            store.setSetting(k, settings.opt(k))
+        }
+        store.setSetting("profileName", profile.str("name", "Zayn").ifBlank { "Zayn" })
+        store.setSetting("profilePhoto", profile.str("photo", ""))
+        store.writeJsonMap(
+            EngineStore.KEY_LIBRARY,
+            bundle.optJSONObject("library") ?: JSONObject(),
+        )
+        store.writeJsonMap(
+            EngineStore.KEY_PROGRESS,
+            bundle.optJSONObject("progress") ?: JSONObject(),
+        )
+        return store.applyProfileProviderState(
+            bundle.optJSONObject("provOn") ?: JSONObject(),
+            bundle.optJSONObject("provOnAt") ?: JSONObject(),
+        )
+    }
+
+    // ---- PIN ----
+
+    private fun hashPin(salt: String, pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$salt:$pin".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun newSalt(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun pinOk(profile: JSONObject, pin: String): Boolean {
+        val hash = profile.str("pinHash", "")
+        if (hash.isBlank()) return true
+        return hashPin(profile.str("pinSalt", ""), pin) == hash
+    }
+
+    fun hasPin(id: String): Boolean = synchronized(LOCK) {
+        find(docLocked(), id)?.str("pinHash", "")?.isNotBlank() == true
+    }
+
+    private fun validPin(pin: String): Boolean =
+        pin.length in 4..8 && pin.all { it.isDigit() }
+
+    // ---- public state for the UI (never carries hashes/bundles) ----
+
+    fun publicState(): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val activeId = doc.str("activeId", "")
+        val defaultId = doc.str("defaultId", "")
+        val out = JSONArray()
+        val arr = profilesOf(doc)
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val isActive = p.str("id", "") == activeId
+            out.put(
+                JSONObject()
+                    .put("id", p.str("id", ""))
+                    // The active profile's live name/photo are truth.
+                    .put(
+                        "name",
+                        if (isActive) {
+                            store.getSettingString("profileName", p.str("name", ""))
+                                .ifBlank { p.str("name", "") }
+                        } else {
+                            p.str("name", "")
+                        },
+                    )
+                    .put("avatar", p.str("avatar", ""))
+                    .put(
+                        "photo",
+                        if (isActive) store.getSettingString("profilePhoto", p.str("photo", ""))
+                        else p.str("photo", ""),
+                    )
+                    .put("hasPin", p.str("pinHash", "").isNotBlank())
+                    .put("isDefault", p.str("id", "") == defaultId)
+                    .put("isActive", isActive)
+                    .put("createdAt", p.optLong("createdAt", 0L)),
+            )
+        }
+        JSONObject()
+            .put("activeId", activeId)
+            .put("defaultId", defaultId)
+            .put("askOnOpen", doc.optBoolean("askOnOpen", false))
+            .put("profiles", out)
+    }
+
+    private fun ok(extra: JSONObject = JSONObject()): JSONObject =
+        extra.put("ok", true).put("state", publicStateLocked())
+
+    private fun publicStateLocked(): JSONObject {
+        // publicState() synchronizes on LOCK (reentrant for the same
+        // thread in Kotlin/Java monitors), so this is safe.
+        return publicState()
+    }
+
+    private fun err(code: String, message: String): JSONObject =
+        JSONObject().put("ok", false).put("code", code).put("message", message)
+
+    // ---- operations (bridge arms) ----
+
+    fun create(name: String, avatar: String, photo: String, pin: String): JSONObject =
+        synchronized(LOCK) {
+            val cleanName = name.trim().take(MAX_NAME)
+            if (cleanName.isBlank()) return err("invalid_name", "Name cannot be blank")
+            if (photo.length > MAX_PHOTO_CHARS) return err("photo_too_large", "Photo is too large")
+            if (pin.isNotBlank() && !validPin(pin)) {
+                return err("invalid_pin", "PIN must be 4 to 8 digits")
+            }
+            val doc = docLocked()
+            captureActiveLocked(doc)
+            val now = System.currentTimeMillis()
+            val id = UUID.randomUUID().toString()
+            // A new profile starts clean: no library/CW, no providers
+            // ON (the user turns on what this profile watches), the
+            // account's current Preferred Media as its starting point.
+            val settings = JSONObject()
+                .put("profileName", cleanName)
+                .put("profilePhoto", photo)
+                .put("profilePhotoSource", if (photo.isNotBlank()) "manual" else "")
+                .put("profileBg", store.getSettingString("profileBg", ""))
+                .put("providerOrder", JSONArray())
+                .put("providerOrderAt", 0L)
+                .put("savedProvider", "")
+                .put("searchHistory", JSONArray())
+                .put("media", store.settingsSnapshot().optJSONArray("media") ?: JSONArray())
+            val profile = JSONObject()
+                .put("id", id)
+                .put("name", cleanName)
+                .put("avatar", avatar)
+                .put("photo", photo)
+                .put("pinHash", "")
+                .put("pinSalt", "")
+                .put("createdAt", now)
+                .put("updatedAt", now)
+                .put(
+                    "bundle",
+                    JSONObject()
+                        .put("settings", settings)
+                        .put("library", JSONObject())
+                        .put("progress", JSONObject())
+                        .put("provOn", JSONObject())
+                        .put("provOnAt", JSONObject()),
+                )
+            if (pin.isNotBlank()) {
+                val salt = newSalt()
+                profile.put("pinSalt", salt)
+                profile.put("pinHash", hashPin(salt, pin))
+            }
+            profilesOf(doc).put(profile)
+            touchMeta(doc)
+            if (!saveDoc(doc)) return err("write_failed", "Could not save the profile")
+            EngineLogger.log("profiles", "profile created")
+            ok(JSONObject().put("id", id))
+        }
+
+    /** Edit name/avatar/photo. photo == null keeps, "" clears.
+     * Editing a PIN-locked profile that is not active needs its PIN. */
+    fun update(
+        id: String,
+        name: String,
+        avatar: String,
+        photo: String?,
+        pin: String,
+    ): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val profile = find(doc, id) ?: return err("not_found", "Profile not found")
+        val isActive = doc.str("activeId", "") == id
+        if (!isActive && !pinOk(profile, pin)) {
+            return err("pin_required", "Enter this profile's PIN")
+        }
+        val cleanName = name.trim().take(MAX_NAME)
+        if (cleanName.isBlank()) return err("invalid_name", "Name cannot be blank")
+        if (photo != null && photo.length > MAX_PHOTO_CHARS) {
+            return err("photo_too_large", "Photo is too large")
+        }
+        if (isActive) captureActiveLocked(doc)
+        profile.put("name", cleanName)
+        profile.put("avatar", avatar)
+        if (photo != null) profile.put("photo", photo)
+        profile.put("updatedAt", System.currentTimeMillis())
+        touchMeta(doc)
+        if (isActive) {
+            store.setSetting("profileName", cleanName)
+            if (photo != null) {
+                store.setSetting("profilePhoto", photo)
+                store.setSetting("profilePhotoSource", if (photo.isNotBlank()) "manual" else "")
+            }
+        }
+        if (!saveDoc(doc)) return err("write_failed", "Could not save the profile")
+        ok()
+    }
+
+    /** Set/change/remove PIN. Changing or removing needs the current
+     * PIN; setting a first PIN on a non-active profile is allowed
+     * from Settings (the account holder is already inside). */
+    fun setPin(id: String, currentPin: String, newPin: String): JSONObject =
+        synchronized(LOCK) {
+            val doc = docLocked()
+            val profile = find(doc, id) ?: return err("not_found", "Profile not found")
+            if (profile.str("pinHash", "").isNotBlank() && !pinOk(profile, currentPin)) {
+                return err("wrong_pin", "Wrong PIN")
+            }
+            if (newPin.isNotBlank() && !validPin(newPin)) {
+                return err("invalid_pin", "PIN must be 4 to 8 digits")
+            }
+            if (newPin.isBlank()) {
+                profile.put("pinHash", "")
+                profile.put("pinSalt", "")
+            } else {
+                val salt = newSalt()
+                profile.put("pinSalt", salt)
+                profile.put("pinHash", hashPin(salt, newPin))
+            }
+            profile.put("updatedAt", System.currentTimeMillis())
+            touchMeta(doc)
+            if (!saveDoc(doc)) return err("write_failed", "Could not save the PIN")
+            ok()
+        }
+
+    /** Clear a forgotten PIN. Only called by the UI after the account
+     * email OTP has been verified (account-holder recovery). */
+    fun clearPinAfterOtp(id: String): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val profile = find(doc, id) ?: return err("not_found", "Profile not found")
+        profile.put("pinHash", "")
+        profile.put("pinSalt", "")
+        profile.put("updatedAt", System.currentTimeMillis())
+        touchMeta(doc)
+        if (!saveDoc(doc)) return err("write_failed", "Could not clear the PIN")
+        ok()
+    }
+
+    fun verifyPin(id: String, pin: String): Boolean = synchronized(LOCK) {
+        val profile = find(docLocked(), id) ?: return false
+        pinOk(profile, pin)
+    }
+
+    /** Switch the active profile. Returns changed provider keys in
+     * the reply so the engine can load/unload plugins to match. */
+    fun switchTo(id: String, pin: String): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val target = find(doc, id) ?: return err("not_found", "Profile not found")
+        if (doc.str("activeId", "") == id) return ok()
+        if (!pinOk(target, pin)) return err("wrong_pin", "Wrong PIN")
+        captureActiveLocked(doc)
+        val changed = applyBundleLocked(target)
+        doc.put("activeId", id)
+        touchMeta(doc)
+        if (!saveDoc(doc)) return err("write_failed", "Could not switch profile")
+        EngineLogger.log("profiles", "profile switched")
+        ok(JSONObject().put("changedProviders", JSONArray(changed)))
+    }
+
+    /**
+     * Delete a profile (tombstoned so sync does not resurrect it).
+     * Rules: the last profile cannot be deleted; a locked profile
+     * needs its PIN; deleting the active profile moves to the
+     * default (or first unlocked) profile — if every remaining
+     * profile is PIN-locked, switch manually first. Deleting the
+     * default moves default to the active/first remaining profile.
+     */
+    fun delete(id: String, pin: String): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val arr = profilesOf(doc)
+        if (arr.length() <= 1) {
+            return err("last_profile", "The last profile cannot be deleted")
+        }
+        val profile = find(doc, id) ?: return err("not_found", "Profile not found")
+        val isActive = doc.str("activeId", "") == id
+        if (!isActive && !pinOk(profile, pin)) {
+            return err("pin_required", "Enter this profile's PIN")
+        }
+        var changed = emptyList<String>()
+        if (isActive) {
+            // Pick an unlocked replacement before deleting anything.
+            var replacement: JSONObject? = null
+            val defaultId = doc.str("defaultId", "")
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                if (p.str("id", "") == id) continue
+                if (p.str("pinHash", "").isNotBlank()) continue
+                if (p.str("id", "") == defaultId) {
+                    replacement = p
+                    break
+                }
+                if (replacement == null) replacement = p
+            }
+            if (replacement == null) {
+                return err(
+                    "switch_first",
+                    "Switch to another profile first — the others are PIN-locked",
+                )
+            }
+            changed = applyBundleLocked(replacement)
+            doc.put("activeId", replacement.str("id", ""))
+        } else {
+            captureActiveLocked(doc)
+        }
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            if (p.str("id", "") != id) kept.put(p)
+        }
+        doc.put("profiles", kept)
+        if (doc.str("defaultId", "") == id) {
+            val fallback = find(doc, doc.str("activeId", ""))
+                ?: kept.optJSONObject(0)
+            doc.put("defaultId", fallback?.str("id", "") ?: "")
+        }
+        val tombstones = doc.optJSONArray("tombstones") ?: JSONArray()
+        tombstones.put(
+            JSONObject().put("id", id).put("deletedAt", System.currentTimeMillis()),
+        )
+        // Keep the tombstone list bounded (newest 50).
+        val trimmed = JSONArray()
+        val from = maxOf(0, tombstones.length() - 50)
+        for (i in from until tombstones.length()) {
+            tombstones.optJSONObject(i)?.let { trimmed.put(it) }
+        }
+        doc.put("tombstones", trimmed)
+        touchMeta(doc)
+        if (!saveDoc(doc)) return err("write_failed", "Could not delete the profile")
+        EngineLogger.log("profiles", "profile deleted")
+        ok(JSONObject().put("changedProviders", JSONArray(changed)))
+    }
+
+    fun setDefault(id: String): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        if (find(doc, id) == null) return err("not_found", "Profile not found")
+        captureActiveLocked(doc)
+        doc.put("defaultId", id)
+        touchMeta(doc)
+        if (!saveDoc(doc)) return err("write_failed", "Could not save")
+        ok()
+    }
+
+    fun setAskOnOpen(ask: Boolean): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        captureActiveLocked(doc)
+        doc.put("askOnOpen", ask)
+        touchMeta(doc)
+        if (!saveDoc(doc)) return err("write_failed", "Could not save")
+        ok()
+    }
+
+    /**
+     * Boot decision helper: what should happen on app open?
+     * "home" (auto-open default, already active or switched),
+     * "who" (ask Who's watching), "pin" (default is PIN-locked —
+     * PIN screen for the default profile). Switching to an unlocked
+     * default happens here; changed provider keys ride the reply.
+     */
+    fun bootEntry(): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        val arr = profilesOf(doc)
+        if (arr.length() <= 1) return JSONObject().put("entry", "home")
+        if (doc.optBoolean("askOnOpen", false)) {
+            return JSONObject().put("entry", "who")
+        }
+        val defaultId = doc.str("defaultId", "")
+        val target = find(doc, defaultId) ?: activeOf(doc)
+            ?: return JSONObject().put("entry", "home")
+        if (doc.str("activeId", "") == target.str("id", "")) {
+            // Already on the default: if it is PIN-locked, a fresh
+            // app open still asks the PIN (that is the lock's point).
+            return if (target.str("pinHash", "").isNotBlank()) {
+                JSONObject().put("entry", "pin").put("id", target.str("id", ""))
+            } else {
+                JSONObject().put("entry", "home")
+            }
+        }
+        if (target.str("pinHash", "").isNotBlank()) {
+            return JSONObject().put("entry", "pin").put("id", target.str("id", ""))
+        }
+        captureActiveLocked(doc)
+        val changed = applyBundleLocked(target)
+        doc.put("activeId", target.str("id", ""))
+        saveDoc(doc)
+        JSONObject()
+            .put("entry", "home")
+            .put("changedProviders", JSONArray(changed))
+    }
+
+    // ---- sync export / import ----
+
+    /**
+     * The profiles document for a snapshot. [includeSecrets] true =
+     * account-private cloud snapshot (PIN hashes + photos ride, so
+     * reinstall+login restores locks and pictures); false =
+     * shareable file backup (hashes and photos stripped).
+     */
+    fun exportDoc(includeSecrets: Boolean): JSONObject = synchronized(LOCK) {
+        val doc = docLocked()
+        captureActiveLocked(doc)
+        saveDoc(doc)
+        val copy = JSONObject(doc.toString())
+        if (!includeSecrets) {
+            val arr = profilesOf(copy)
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                p.put("pinHash", "")
+                p.put("pinSalt", "")
+                p.put("photo", "")
+                p.optJSONObject("bundle")?.optJSONObject("settings")
+                    ?.put("profilePhoto", "")
+            }
+        }
+        copy
+    }
+
+    /**
+     * Merge an imported profiles document (cloud pull / file
+     * restore). Per profile, the newer updatedAt wins; tombstones
+     * delete older copies; default/askOnOpen follow the newer
+     * metaUpdatedAt. The local active profile stays active (its live
+     * data was already merged by the top-level import); if the local
+     * document was never user-managed (fresh install) and the import
+     * carries profiles, the import replaces it wholesale and the
+     * default profile becomes active — that is the reinstall+login
+     * restore. Returns changed provider keys when the active bundle
+     * was (re)applied.
+     */
+    fun mergeImported(incoming: JSONObject?): List<String> = synchronized(LOCK) {
+        if (incoming == null) return emptyList()
+        val incomingProfiles = incoming.optJSONArray("profiles") ?: return emptyList()
+        if (incomingProfiles.length() == 0) return emptyList()
+        val doc = docLocked()
+
+        if (!doc.optBoolean("userManaged", false) &&
+            profilesOf(doc).length() <= 1
+        ) {
+            // Fresh device: take the account's profiles as-is.
+            val adopted = JSONObject(incoming.toString())
+            val defaultId = adopted.str("defaultId", "")
+            val target = find(adopted, defaultId)
+                ?: find(adopted, adopted.str("activeId", ""))
+                ?: profilesOf(adopted).optJSONObject(0)
+                ?: return emptyList()
+            adopted.put("activeId", target.str("id", ""))
+            adopted.put("userManaged", true)
+            val changed = applyBundleLocked(target)
+            saveDoc(adopted)
+            EngineLogger.log("profiles", "profiles adopted from account snapshot")
+            return changed
+        }
+
+        captureActiveLocked(doc)
+        val localById = HashMap<String, JSONObject>()
+        val localArr = profilesOf(doc)
+        for (i in 0 until localArr.length()) {
+            val p = localArr.optJSONObject(i) ?: continue
+            localById[p.str("id", "")] = p
+        }
+        // Tombstones: union, newest deletedAt per id.
+        val tombById = HashMap<String, Long>()
+        fun readTombstones(src: JSONObject) {
+            val t = src.optJSONArray("tombstones") ?: return
+            for (i in 0 until t.length()) {
+                val row = t.optJSONObject(i) ?: continue
+                val id = row.str("id", "")
+                val at = row.optLong("deletedAt", 0L)
+                if (id.isNotBlank() && at > (tombById[id] ?: 0L)) tombById[id] = at
+            }
+        }
+        readTombstones(doc)
+        readTombstones(incoming)
+
+        val activeId = doc.str("activeId", "")
+        for (i in 0 until incomingProfiles.length()) {
+            val inc = incomingProfiles.optJSONObject(i) ?: continue
+            val id = inc.str("id", "")
+            if (id.isBlank()) continue
+            val deletedAt = tombById[id] ?: 0L
+            if (deletedAt > inc.optLong("updatedAt", 0L)) continue
+            val local = localById[id]
+            when {
+                local == null -> localById[id] = JSONObject(inc.toString())
+                inc.optLong("updatedAt", 0L) > local.optLong("updatedAt", 0L) -> {
+                    if (id == activeId) {
+                        // Active profile: live stores already merged
+                        // by the top-level import; take only meta
+                        // (name/avatar/PIN) from the newer copy.
+                        local.put("name", inc.str("name", local.str("name", "")))
+                        local.put("avatar", inc.str("avatar", ""))
+                        if (inc.str("pinHash", "").isNotBlank() ||
+                            local.str("pinHash", "").isBlank()
+                        ) {
+                            local.put("pinHash", inc.str("pinHash", ""))
+                            local.put("pinSalt", inc.str("pinSalt", ""))
+                        }
+                        if (inc.str("photo", "").isNotBlank()) {
+                            local.put("photo", inc.str("photo", ""))
+                        }
+                    } else {
+                        val adopted = JSONObject(inc.toString())
+                        // A shareable file backup strips PIN hashes
+                        // and photos: restoring one must not wipe a
+                        // lock or picture this device already has.
+                        if (adopted.str("pinHash", "").isBlank() &&
+                            local.str("pinHash", "").isNotBlank()
+                        ) {
+                            adopted.put("pinHash", local.str("pinHash", ""))
+                            adopted.put("pinSalt", local.str("pinSalt", ""))
+                        }
+                        if (adopted.str("photo", "").isBlank() &&
+                            local.str("photo", "").isNotBlank()
+                        ) {
+                            adopted.put("photo", local.str("photo", ""))
+                        }
+                        localById[id] = adopted
+                    }
+                }
+            }
+        }
+        // Apply tombstones to local copies (never the active one —
+        // deleting the profile in use from another device waits
+        // until it is no longer active here).
+        val kept = JSONArray()
+        for ((id, p) in localById) {
+            val deletedAt = tombById[id] ?: 0L
+            if (deletedAt > p.optLong("updatedAt", 0L) && id != activeId) continue
+            kept.put(p)
+        }
+        if (kept.length() == 0) return emptyList()
+        doc.put("profiles", kept)
+        val tombArr = JSONArray()
+        for ((id, at) in tombById) {
+            tombArr.put(JSONObject().put("id", id).put("deletedAt", at))
+        }
+        doc.put("tombstones", tombArr)
+        if (incoming.optLong("metaUpdatedAt", 0L) > doc.optLong("metaUpdatedAt", 0L)) {
+            val incDefault = incoming.str("defaultId", "")
+            if (find(doc, incDefault) != null) doc.put("defaultId", incDefault)
+            doc.put("askOnOpen", incoming.optBoolean("askOnOpen", false))
+            doc.put("metaUpdatedAt", incoming.optLong("metaUpdatedAt", 0L))
+        }
+        if (find(doc, doc.str("defaultId", "")) == null) {
+            doc.put("defaultId", activeId)
+        }
+        // Re-capture active so its bundle matches the merged live data.
+        captureActiveLocked(doc)
+        saveDoc(doc)
+        EngineLogger.log("profiles", "profiles merged from snapshot")
+        emptyList()
+    }
+}
