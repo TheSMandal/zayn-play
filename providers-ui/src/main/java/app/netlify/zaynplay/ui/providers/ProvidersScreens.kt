@@ -49,12 +49,13 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * (v2.1.39) Repo section exactly as the approved preview
  * (zayn-play-repo-section-preview) + owner additions: NSFW
  * category, per-repo Edit/Delete, "+" add-new-repo button.
- * List: title/subtitle + "+", 3-stat summary, ADDED REPOS cards
+ * List: title/subtitle + "+", 3-stat summary, Update / Test all
+ * repos (owner ask, v2.1.40), ADDED REPOS cards
  * (icon, name, URL, providers/ON pills, edit, delete, chevron),
  * dashed Add Repository. Detail: repo name/URL, All providers
  * ON/OFF, search, category strip with counts (zero-count hidden,
  * NSFW last), Showing N + X/Y ON, provider rows
- * icon/name/category·language/ON-OFF/switch. No other options.
+ * icon/name/category·language/ON-OFF/switch.
  */
 
 @Composable
@@ -169,6 +170,34 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     )
                     Text(label, color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+        // (v2.1.40) Manual Update + Test all repos (owner ask).
+        // Update forces a fresh manifest fetch for every repo and
+        // downloads newer ON plugins even when auto-update is on;
+        // Test all repos opens the Test All page and starts the
+        // real sequential provider test immediately.
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ProvidersPrimaryButton(
+                pal,
+                if (state.updateChecking) ProvidersStrings.updating(bn)
+                else ProvidersStrings.update(bn),
+                enabled = !state.updateChecking && state.repos.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) { vm.runPluginUpdateCheck() }
+            ProvidersSecondaryButton(
+                pal,
+                if (state.testAll.running) ProvidersStrings.testing(bn)
+                else ProvidersStrings.testAllRepos(bn),
+                enabled = !state.testAll.running && allRows.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) {
+                vm.navigateTo(ProvidersDestination.TestAll)
+                vm.runTestAll()
             }
         }
         if (state.catalogLoading && state.repos.isEmpty()) {
