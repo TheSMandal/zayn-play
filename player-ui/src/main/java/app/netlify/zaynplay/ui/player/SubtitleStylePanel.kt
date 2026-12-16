@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -143,13 +144,15 @@ internal fun SubtitleStylePanel(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (isSelected) ZaynPlayerTokens.accentBrush() else ZaynPlayerTokens.glassBrush(),
+                                    // (v2.1.43 owner order) Selected = grey wash
+                                    // like popup rows, never white fill.
+                                    if (isSelected) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                                 )
                                 .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(text = label, color = if (isSelected) Color.Black else Color.White, style = MaterialTheme.typography.bodyMedium)
+                            Text(text = label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
             }
@@ -167,14 +170,14 @@ internal fun SubtitleStylePanel(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (style.bold) ZaynPlayerTokens.accentBrush() else ZaynPlayerTokens.glassBrush(),
+                            if (style.bold) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                         )
                         .clickable { onStyleChange(style.copy(bold = !style.bold)) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
                         text = if (style.bold) PlayerStrings.ON else PlayerStrings.OFF,
-                        color = if (style.bold) Color.Black else Color.White,
+                        color = Color.White,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
