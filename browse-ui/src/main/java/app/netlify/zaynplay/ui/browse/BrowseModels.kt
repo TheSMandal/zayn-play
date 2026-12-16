@@ -110,6 +110,7 @@ fun itemToJson(item: HomeItem): JSONObject = JSONObject()
     .put("rating", item.rating ?: JSONObject.NULL).put("url", item.url)
     .put("apiName", item.apiName).put("providerName", item.providerName)
     .put("mainUrl", item.mainUrl)
+    .put("rawType", item.rawType).put("quality", item.quality)
 
 /** (v2.1.34) Literal "null" in restored/provider JSON is absent,
  * never a title/poster/url shown or fetched. */
@@ -127,6 +128,8 @@ fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
     apiName = cleanNullStr(o.str("apiName", "")),
     providerName = cleanNullStr(o.str("providerName", "")),
     mainUrl = cleanNullStr(o.str("mainUrl", "")),
+    rawType = cleanNullStr(o.str("rawType", "")),
+    quality = cleanNullStr(o.str("quality", "")),
 )
 
 /** Healed-titles store bridge (Q4 decision (i)): the store lives in the
