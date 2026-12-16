@@ -707,9 +707,14 @@ class ZaynPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastPlaying = isPlaying
-            // (v2.1.41) Playback resumed: the seek succeeded, so a
-            // later unrelated error must not claim its fresh budget.
-            if (isPlaying) seekAwaitingPlaybackMs = -1L
+            // (v2.1.42 seek recheck) Do NOT clear the seek marker
+            // the instant isPlaying flips true: ExoPlayer can resume
+            // briefly from buffered data at the seek target and then
+            // fail on the next segment fetch — clearing here lost
+            // the fresh recovery budget and the exact target, which
+            // is the returning seek error. The marker is one-shot
+            // and already expires after 90 s in
+            // consumeSeekAwaitingPlaybackMs().
             // (v1.0.29) Single funnel for real playback state: keep the
             // screen on while playing (incl. buffering), release on
             // pause/end/error so the phone's timeout setting applies.
@@ -1916,7 +1921,10 @@ class ZaynPlayer(
                 "seek" -> {
                     val target = ((value ?: 0.0) * 1000).toLong()
                     val dur = p?.duration ?: 0L
-                    p?.seekTo(target.coerceIn(0, if (dur > 0) dur else target))
+                    val clamped = target.coerceIn(0, if (dur > 0) dur else target)
+                    seekAwaitingPlaybackMs = clamped
+                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    p?.seekTo(clamped)
                 }
                 "rate" -> {
                     val r = (value ?: 1.0).toFloat().coerceIn(0.25f, 4f)
