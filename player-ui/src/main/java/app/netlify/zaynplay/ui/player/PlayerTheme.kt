@@ -15,6 +15,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
@@ -201,7 +207,7 @@ internal fun PlayerBackButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            imageVector = PlayerIcons.back,
             contentDescription = contentDescription,
             tint = contentColor,
             modifier = Modifier.size(iconSize),
@@ -209,17 +215,283 @@ internal fun PlayerBackButton(
     }
 }
 
-/** Nuvio's appIconPainter replacements: the custom vector icons Nuvio
- *  draws for play/pause/subtitles/audio/source/episodes/aspect. Zayn uses
- *  Material extended icons for the same slots (see PlayerControls.kt). */
+/**
+ * (v2.1.43 owner pick, preview Design 3 "Smoked Black") The exact
+ * preview icon set: the same 24x24 SVG geometry, stroke widths, round
+ * caps/joins and filled shapes the owner tapped through in
+ * zayn-play-player-glass-preview — NOT Material icons. CC / HD / "10"
+ * lettering is drawn as stroke paths (ImageVector has no text), and
+ * the Resize-Fill grey lines are even-odd slots so they read as the
+ * preview's cut lines on both the smoked and white-active button.
+ */
+private fun previewVector(
+    name: String,
+    fillPaths: List<String> = emptyList(),
+    strokePaths: List<String> = emptyList(),
+    strokeWidth: Float = 2f,
+    evenOddFillPaths: List<String> = emptyList(),
+): ImageVector {
+    val builder = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+    fillPaths.forEach { data ->
+        builder.addPath(
+            pathData = PathParser().parsePathString(data).toNodes(),
+            fill = SolidColor(Color.Black),
+        )
+    }
+    evenOddFillPaths.forEach { data ->
+        builder.addPath(
+            pathData = PathParser().parsePathString(data).toNodes(),
+            pathFillType = PathFillType.EvenOdd,
+            fill = SolidColor(Color.Black),
+        )
+    }
+    strokePaths.forEach { data ->
+        builder.addPath(
+            pathData = PathParser().parsePathString(data).toNodes(),
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = strokeWidth,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+    }
+    return builder.build()
+}
+
 internal object PlayerIcons {
-    val play = Icons.Outlined.PlayArrow
-    val pause = Icons.Outlined.Pause
-    val subtitles = Icons.Outlined.ClosedCaption
-    val audio = Icons.Outlined.Audiotrack
-    val source = Icons.Outlined.Dns
-    val episodes = Icons.Outlined.Movie
-    val aspectRatio = Icons.Outlined.AspectRatio
+    val lock by lazy {
+        previewVector(
+            "preview-lock",
+            fillPaths = listOf("M10.4 15.5a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0"),
+            strokePaths = listOf(
+                "M7 10.5h10a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1 -2.5 2.5H7a2.5 2.5 0 0 1 -2.5-2.5v-5A2.5 2.5 0 0 1 7 10.5z",
+                "M8 10.5V7.5a4 4 0 0 1 8 0v3",
+            ),
+        )
+    }
+    val unlock by lazy {
+        previewVector(
+            "preview-unlock",
+            fillPaths = listOf("M10.4 15.5a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0"),
+            strokePaths = listOf(
+                "M7 10.5h10a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1 -2.5 2.5H7a2.5 2.5 0 0 1 -2.5-2.5v-5A2.5 2.5 0 0 1 7 10.5z",
+                "M8 10.5V7.5a4 4 0 0 1 7.8-1.2",
+            ),
+        )
+    }
+    val back by lazy {
+        previewVector("preview-back", strokePaths = listOf("M15 5l-7 7 7 7"), strokeWidth = 2.4f)
+    }
+    val play by lazy {
+        previewVector(
+            "preview-play",
+            fillPaths = listOf("M8 5.2v13.6c0 .8.9 1.3 1.6.9l10-6.8c.6-.4.6-1.4 0 -1.8l-10-6.8c-.7-.4-1.6.1 -1.6.9z"),
+        )
+    }
+    val pause by lazy {
+        previewVector(
+            "preview-pause",
+            fillPaths = listOf(
+                "M6 5h4.2v14H6z",
+                "M13.8 5H18v14h-4.2z",
+            ),
+        )
+    }
+    val rew10 by lazy {
+        previewVector(
+            "preview-rew10",
+            strokePaths = listOf(
+                "M4.5 9a8 8 0 1 1-.6 5",
+                "M4 4v5h5",
+                "M9.2 9.8l1.1-.8v5.5",
+                "M14.8 9.8a1.9 2.7 0 1 0 .1 5.4a1.9 2.7 0 1 0 -.1 -5.4",
+            ),
+        )
+    }
+    val fwd10 by lazy {
+        previewVector(
+            "preview-fwd10",
+            strokePaths = listOf(
+                "M19.5 9a8 8 0 1 0 .6 5",
+                "M20 4v5h-5",
+                "M9.2 9.8l1.1-.8v5.5",
+                "M14.8 9.8a1.9 2.7 0 1 0 .1 5.4a1.9 2.7 0 1 0 -.1 -5.4",
+            ),
+        )
+    }
+    val next by lazy {
+        previewVector(
+            "preview-next",
+            fillPaths = listOf(
+                "M6 5.8v12.4c0 .7.8 1.2 1.4.8l8-6.2c.5-.4.5-1.2 0 -1.6l-8-6.2c-.6-.4-1.4.1 -1.4.8z",
+                "M17 5h2.6v14H17z",
+            ),
+        )
+    }
+    val subtitles by lazy {
+        previewVector(
+            "preview-cc",
+            strokePaths = listOf(
+                "M6 5.5h12a3 3 0 0 1 3 3v7a3 3 0 0 1 -3 3H6a3 3 0 0 1 -3-3v-7a3 3 0 0 1 3-3z",
+                "M10.3 9.5a2.5 2.5 0 1 0 0 5",
+                "M17.3 9.5a2.5 2.5 0 1 0 0 5",
+            ),
+            strokeWidth = 1.9f,
+        )
+    }
+    val audio by lazy {
+        previewVector(
+            "preview-audio",
+            strokePaths = listOf(
+                "M9 18.5V6l10-2v11.5",
+                "M3.7 18.5a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0",
+                "M13.7 15.5a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0",
+            ),
+        )
+    }
+    val quality by lazy {
+        previewVector(
+            "preview-hd",
+            strokePaths = listOf(
+                "M6 5.5h12a3 3 0 0 1 3 3v7a3 3 0 0 1 -3 3H6a3 3 0 0 1 -3-3v-7a3 3 0 0 1 3-3z",
+                "M7 9v6M10.5 9v6M7 12h3.5",
+                "M13.5 9v6M13.5 9h1.8a3 3 0 0 1 0 6h-1.8",
+            ),
+            strokeWidth = 1.9f,
+        )
+    }
+    val episodes by lazy {
+        previewVector(
+            "preview-eps",
+            strokePaths = listOf("M4 6.5h16M4 12h16M4 17.5h10"),
+        )
+    }
+    val speed by lazy {
+        previewVector(
+            "preview-speed",
+            fillPaths = listOf("M10.4 14.5a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0"),
+            strokePaths = listOf(
+                "M4.5 19a9 9 0 1 1 15 0",
+                "M12 14.5l4-5",
+            ),
+        )
+    }
+    val resizeFit by lazy {
+        previewVector(
+            "preview-resize-fit",
+            fillPaths = listOf("M7.5 9h9v6h-9z"),
+            strokePaths = listOf("M5.5 5h13a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1 -2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9A2.5 2.5 0 0 1 5.5 5z"),
+        )
+    }
+    val resizeFill by lazy {
+        previewVector(
+            "preview-resize-fill",
+            evenOddFillPaths = listOf(
+                "M5.5 5h13a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1 -2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9A2.5 2.5 0 0 1 5.5 5z M8.5 8.7h7v1.6h-7z M8.5 13.7h7v1.6h-7z",
+            ),
+        )
+    }
+    val resizeZoom by lazy {
+        previewVector(
+            "preview-resize-zoom",
+            strokePaths = listOf(
+                "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
+                "M4 4l5.5 5.5M20 4l-5.5 5.5M4 20l5.5-5.5M20 20l-5.5-5.5",
+            ),
+            strokeWidth = 2.1f,
+        )
+    }
+    val resizeStretch by lazy {
+        previewVector(
+            "preview-resize-stretch",
+            strokePaths = listOf(
+                "M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4",
+                "M12 5v2.5M12 10.75v2.5M12 16.5V19",
+            ),
+            strokeWidth = 2.1f,
+        )
+    }
+    val pip by lazy {
+        previewVector(
+            "preview-pip",
+            fillPaths = listOf("M12.5 12h6v4.6h-6z"),
+            strokePaths = listOf("M6 5h12a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3H6a3 3 0 0 1 -3-3V8a3 3 0 0 1 3-3z"),
+        )
+    }
+    val external by lazy {
+        previewVector(
+            "preview-external",
+            strokePaths = listOf(
+                "M5 5h9M5 5v14h14v-9",
+                "M13 5h6v6M19 5l-7 7",
+            ),
+        )
+    }
+    val info by lazy {
+        previewVector(
+            "preview-info",
+            fillPaths = listOf("M10.6 7.8a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0 -2.8 0"),
+            strokePaths = listOf(
+                "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0",
+                "M12 11v5.5",
+            ),
+        )
+    }
+    val sun by lazy {
+        previewVector(
+            "preview-sun",
+            strokePaths = listOf(
+                "M7.8 12a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0 -8.4 0",
+                "M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4" +
+                    "M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7",
+            ),
+        )
+    }
+    val volume by lazy {
+        previewVector(
+            "preview-volume",
+            fillPaths = listOf("M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"),
+            strokePaths = listOf("M15.5 9.5a3.6 3.6 0 0 1 0 5M18 7a7 7 0 0 1 0 10"),
+        )
+    }
+    val volumeMuted by lazy {
+        previewVector(
+            "preview-volume-muted",
+            fillPaths = listOf("M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"),
+            strokePaths = listOf("M15.5 9.5l5 5M20.5 9.5l-5 5"),
+        )
+    }
+    val check by lazy {
+        previewVector(
+            "preview-check",
+            strokePaths = listOf("M4.5 12.5l5 5 10-11"),
+            strokeWidth = 2.6f,
+        )
+    }
+    val close by lazy {
+        previewVector(
+            "preview-close",
+            strokePaths = listOf("M6 6l12 12M18 6L6 18"),
+            strokeWidth = 2.2f,
+        )
+    }
+    val add by lazy {
+        previewVector("preview-add", strokePaths = listOf("M12 5v14M5 12h14"), strokeWidth = 2.2f)
+    }
+    val remove by lazy {
+        previewVector("preview-remove", strokePaths = listOf("M5 12h14"), strokeWidth = 2.2f)
+    }
+    val source by lazy {
+        previewVector(
+            "preview-source",
+            fillPaths = listOf(
+                "M6.4 7.5a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0 -2.2 0",
+                "M6.4 16.5a1.1 1.1 0 1 0 2.2 0a1.1 1.1 0 1 0 -2.2 0",
+            ),
+            strokePaths = listOf("M3.5 4.5h17v7h-17z", "M3.5 12.5h17v7h-17z"),
+        )
+    }
+    // Legacy aliases kept for existing call sites.
+    val aspectRatio get() = resizeFit
 }
 
 /**
