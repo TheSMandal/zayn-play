@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- (gradient look) Splash background, Dark: subtle charcoal-to-black
-     B&W gradient. Round logo on top is the inverse: white gradient
-     circle, black wordmark (ic_logo_splash, night variant). -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <gradient
-        android:angle="270"
-        android:startColor="#1C1C20"
-        android:endColor="#000000"
-        android:type="linear" />
+<!-- Splash design No.4 "Halo Ring" (owner pick 2026-12-16): plain solid background, no gradient/glow. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#000000" />
 </shape>
