@@ -287,7 +287,7 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
             .fillMaxWidth()
             .padding(top = 16.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) pal.cta else pal.cta.copy(alpha = 0.5f))
+            .background(if (enabled) pal.cta else pal.cta.copy(alpha = 0.65f))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
         contentAlignment = Alignment.Center,
