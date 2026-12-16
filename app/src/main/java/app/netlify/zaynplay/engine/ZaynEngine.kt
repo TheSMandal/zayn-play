@@ -1549,10 +1549,10 @@ class ZaynEngine(
     // (v2.1.29 E-41) repoAdd check+add single-flight.
     private val repoAddMutex = Mutex()
 
-    private suspend fun repoAdd(input: String): JSONObject =
-        repoAddMutex.withLock { repoAddLocked(input) }
+    private suspend fun repoAdd(input: String, isolate: Boolean = true): JSONObject =
+        repoAddMutex.withLock { repoAddLocked(input, isolate) }
 
-    private suspend fun repoAddLocked(input: String): JSONObject {
+    private suspend fun repoAddLocked(input: String, isolate: Boolean = true): JSONObject {
         if (input.isBlank()) return err("invalid_input", "Enter a repository link or code")
         val url = try {
             RepositoryManager.parseRepoUrl(input.trim())
@@ -1598,6 +1598,11 @@ class ZaynEngine(
             return err("unknown", "Could not save that repository")
         }
         EngineLogger.log("bridge", "repoAdd installed ${repo.name} url=$url id=${repoId(url)}")
+        // (v2.1.38 profile provider leak) New repo belongs to the
+        // profile that added it: hide it in every other profile.
+        // Snapshot restore passes isolate=false — bundle hiddenRepos
+        // already say which profiles have which repos.
+        if (isolate) profiles.hideRepoInOtherProfiles(repoId(url))
         return ok(repoJsonFast(repo))
     }
 
@@ -7070,7 +7075,7 @@ class ZaynEngine(
                     restoredRepos++
                     continue
                 }
-                val added = repoAdd(url)
+                val added = repoAdd(url, isolate = false)
                 if (added.optBoolean("ok", false)) restoredRepos++
             }
         }
