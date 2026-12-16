@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,31 +69,37 @@ data class AccountPalette(
     // (v2.1.30 B&W) Text/icon colour ON the accent (white pill in
     // dark -> black; black pill in light -> white).
     val onAccent: Color = Color(0xFF000000),
+    // (Settings redesign preview) card2 = icon-tile/chip surface,
+    // faint = section titles/chevrons.
+    val card2: Color = Color(0xFF1E1E21),
+    val faint: Color = Color(0xFF8E8E96),
 )
 
 val AccountLightPalette = AccountPalette(
     bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF2F2F4),
-    text = Color(0xFF0A0A0B),
-    muted = Color(0xFF3D3D44),
+    card = Color(0xFFF4F4F6),
+    text = Color(0xFF000000),
+    muted = Color(0xFF4C4C54),
     accent = Color(0xFF000000),
     accentText = Color(0xFF000000),
     danger = Color(0xFF000000),
     green = Color(0xFF000000),
-    border = Color(0xFFE3E3E7),
+    border = Color(0xFFE0E0E5),
     onAccent = Color(0xFFFFFFFF),
+    card2 = Color(0xFFECECEF),
+    faint = Color(0xFF71717A),
 )
 
 val AccountDarkPalette = AccountPalette(
     bg = Color(0xFF000000),
     card = Color(0xFF161618),
     text = Color(0xFFFFFFFF),
-    muted = Color(0xFFD9D9DE),
+    muted = Color(0xFFB5B5BC),
     accent = Color(0xFFFFFFFF),
     accentText = Color(0xFFFFFFFF),
     danger = Color(0xFFFFFFFF),
     green = Color(0xFFFFFFFF),
-    border = Color.White.copy(alpha = 0.14f),
+    border = Color(0xFF2A2A2F),
     onAccent = Color(0xFF000000),
 )
 
@@ -114,19 +122,43 @@ fun contentWidthModifier(formFactor: String): Modifier =
  * 40dp TextButtons forced the Row to 40dp and centred the title
  * ~8dp lower. Bottom stays 12dp, horizontal stays 16dp. */
 @Composable
-fun AccountHeader(pal: AccountPalette, title: String) {
+fun AccountHeader(
+    pal: AccountPalette, title: String,
+    onBack: (() -> Unit)? = null, subtitle: String? = null,
+) {
+    // (Settings redesign preview) Circular back button, centred
+    // title + muted subtitle, balanced 42dp side slots.
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp)
-            .defaultMinSize(minHeight = 40.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        if (onBack != null) {
+            Box(
+                modifier = Modifier.size(42.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(pal.card, androidx.compose.foundation.shape.CircleShape)
+                    .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) { Text("\u2190", color = pal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+        } else {
+            Spacer(Modifier.width(42.dp))
+        }
+        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                title, color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    subtitle, color = pal.muted, fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(42.dp))
     }
 }
 
@@ -221,13 +253,13 @@ fun AccountRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
-                if (highlight) pal.accent.copy(alpha = 0.12f) else Color.Transparent,
-                RoundedCornerShape(10.dp),
+                if (highlight) pal.card2 else Color.Transparent,
+                RoundedCornerShape(14.dp),
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 10.dp, horizontal = 8.dp),
+            .padding(vertical = 13.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -240,7 +272,7 @@ fun AccountRow(
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle, color = pal.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    subtitle, color = pal.muted, fontSize = 13.sp, lineHeight = 18.sp,
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -250,7 +282,7 @@ fun AccountRow(
             trailing()
         } else if (onClick != null) {
             // (v2.1.25 Fix 3) 19sp — the hub list-row chevron size.
-            Text("›", color = pal.muted, fontSize = 19.sp)
+            Text("›", color = pal.faint, fontSize = 19.sp)
         }
     }
 }
@@ -271,9 +303,9 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
                 checkedTrackColor = pal.accent,
                 checkedThumbColor = pal.onAccent,
                 checkedBorderColor = Color.Transparent,
-                uncheckedTrackColor = pal.card,
-                uncheckedThumbColor = pal.muted,
-                uncheckedBorderColor = pal.muted,
+                uncheckedTrackColor = pal.border,
+                uncheckedThumbColor = pal.faint,
+                uncheckedBorderColor = Color.Transparent,
                 disabledCheckedTrackColor = pal.muted,
                 disabledCheckedThumbColor = pal.card,
                 disabledUncheckedTrackColor = pal.card,
@@ -287,9 +319,10 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
 @Composable
 fun AccountSectionTitle(pal: AccountPalette, title: String) {
     Text(
-        title,
-        color = pal.accentText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, bottom = 4.dp),
+        title.uppercase(),
+        color = pal.faint, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.4.sp,
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 18.dp, bottom = 9.dp),
     )
 }
 
@@ -305,11 +338,11 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
             containerColor = pal.accent, contentColor = pal.onAccent,
             disabledContainerColor = pal.border, disabledContentColor = pal.muted,
         ),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        shape = RoundedCornerShape(999.dp),
     ) {
         Text(
-            text, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            text, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -322,8 +355,8 @@ fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean =
         enabled = enabled,
         border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        shape = RoundedCornerShape(999.dp),
     ) {
         Text(
             text, color = if (enabled) pal.accentText else pal.muted, fontSize = 15.sp,
@@ -339,8 +372,8 @@ fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = tr
         enabled = enabled,
         border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        shape = RoundedCornerShape(999.dp),
     ) {
         Text(
             text, color = if (enabled) pal.danger else pal.muted, fontSize = 15.sp,
