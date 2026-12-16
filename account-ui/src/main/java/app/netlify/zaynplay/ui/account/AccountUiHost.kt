@@ -55,7 +55,7 @@ fun AccountScreen(viewModel: AccountViewModel) {
 
     val dest = state.backStack.lastOrNull()
     if (dest == null) {
-        Box(modifier = Modifier.fillMaxSize().background(pal.bg))
+        Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush()))
         return
     }
 
@@ -79,7 +79,7 @@ fun AccountScreen(viewModel: AccountViewModel) {
     val forward = state.backStack.size >= prevStackSize
     LaunchedEffect(state.backStack.size) { prevStackSize = state.backStack.size }
     val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
-    Column(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+    Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
         Box(modifier = Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = dest,
