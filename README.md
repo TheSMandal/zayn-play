@@ -28,7 +28,7 @@
 
 ## What's new in v2.1.40
 
-- **General Settings cleaned up** — the "Open downloads" row is removed from General Settings, the Downloads section now sits near the bottom of General, and the Cache section sits below it as the very last section. Download quality and Wi-Fi only downloads stay in General, and the Downloads page itself stays on the bottom navbar.
+- **General Settings cleaned up** — the "Open downloads" row is removed from General Settings. General now opens with Secure DNS, then Battery settings, Clear watch history and Reset settings, then the full Home & posters section, then Downloads, with Cache as the very last section. Download quality and Wi-Fi only downloads stay in General, and the Downloads page itself stays on the bottom navbar.
 
 ## What's new in v2.1.39
 
