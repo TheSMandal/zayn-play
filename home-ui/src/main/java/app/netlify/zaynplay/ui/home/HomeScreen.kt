@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -1097,8 +1098,21 @@ private fun Hero(
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp)
+                            // (v2.1.39) High contrast in both modes
+                            // (owner screenshot, Light mode): near-solid
+                            // black/white gradient + shadow + a border
+                            // that separates the button from the hero
+                            // poster/scrim behind it — white edge on the
+                            // black Light button, dark edge on the white
+                            // Dark button.
+                            .shadow(10.dp, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
-                            .background(gradSelectedBrush(pal))
+                            .background(gradHeroWatchBrush(pal))
+                            .border(
+                                1.5.dp,
+                                if (pal.isDarkGrad) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.9f),
+                                RoundedCornerShape(12.dp),
+                            )
                             .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { playFocused = it.isFocused }
                             .focusRequester(focusRequester)
@@ -1108,9 +1122,10 @@ private fun Hero(
                     ) {
                         Text(
                             text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
-                            color = pal.onGradient,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+                            color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.2.sp,
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
