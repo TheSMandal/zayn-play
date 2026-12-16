@@ -32,7 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -71,37 +76,235 @@ data class AccountPalette(
     val onAccent: Color = Color(0xFF000000),
     // (Settings redesign preview) card2 = icon-tile/chip surface,
     // faint = section titles/chevrons.
-    val card2: Color = Color(0xFF1E1E21),
-    val faint: Color = Color(0xFF8E8E96),
+    val card2: Color = Color(0xFF26262C),
+    val faint: Color = Color(0xFF6E6E76),
+    // (Gradient look) Which preview token set the brushes below use.
+    val dark: Boolean = true,
 )
 
 val AccountLightPalette = AccountPalette(
-    bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF4F4F6),
-    text = Color(0xFF000000),
-    muted = Color(0xFF4C4C54),
-    accent = Color(0xFF000000),
-    accentText = Color(0xFF000000),
-    danger = Color(0xFF000000),
-    green = Color(0xFF000000),
-    border = Color(0xFFE0E0E5),
+    bg = Color(0xFFECECF0),
+    card = Color(0xFFF7F7FA),
+    text = Color(0xFF101013),
+    muted = Color(0xFF5C5C64),
+    accent = Color(0xFF141417),
+    accentText = Color(0xFF101013),
+    danger = Color(0xFF101013),
+    green = Color(0xFF101013),
+    border = Color(0xFF101013).copy(alpha = 0.12f),
     onAccent = Color(0xFFFFFFFF),
-    card2 = Color(0xFFECECEF),
-    faint = Color(0xFF71717A),
+    card2 = Color(0xFFE7E7EC),
+    faint = Color(0xFF9A9AA2),
+    dark = false,
 )
 
 val AccountDarkPalette = AccountPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF161618),
-    text = Color(0xFFFFFFFF),
-    muted = Color(0xFFB5B5BC),
-    accent = Color(0xFFFFFFFF),
+    bg = Color(0xFF060607),
+    card = Color(0xFF19191D),
+    text = Color(0xFFF5F5F7),
+    muted = Color(0xFFA7A7AE),
+    accent = Color(0xFFDEDEE4),
     accentText = Color(0xFFFFFFFF),
-    danger = Color(0xFFFFFFFF),
-    green = Color(0xFFFFFFFF),
-    border = Color(0xFF2A2A2F),
-    onAccent = Color(0xFF000000),
+    danger = Color(0xFFF5F5F7),
+    green = Color(0xFFF5F5F7),
+    border = Color.White.copy(alpha = 0.13f),
+    onAccent = Color(0xFF0A0A0B),
+    card2 = Color(0xFF26262C),
+    faint = Color(0xFF6E6E76),
+    dark = true,
 )
+
+// ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
+// Dark: bg #1b1b1f->#060607, cards #2e2e34->#19191d, chips
+// #26262c->#151518, selected/primary #fff->#dedee4->#a9a9b3 with
+// black text, heading text #fff->#d9d9de->#8f8f98. Light is the
+// preview inverse. Flat palette fields above are the mid stops, for
+// the few M3 slots that only accept a Color (slider, text fields).
+fun AccountPalette.gradientBgBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
+    0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
+    1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun AccountPalette.gradientCardBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
+    0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
+    1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun AccountPalette.gradientChipBrush(): Brush = Brush.linearGradient(
+    listOf(
+        if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
+        if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
+    ),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun AccountPalette.gradientSelectedBrush(): Brush = Brush.linearGradient(
+    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
+    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
+    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+fun AccountPalette.gradientTrackBrush(): Brush = Brush.linearGradient(
+    listOf(
+        if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
+        if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
+    ),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+/** Round-logo fill: white gradient in Dark, black gradient in Light. */
+fun AccountPalette.gradientLogoBrush(): Brush = Brush.radialGradient(
+    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3D3D45),
+    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF151518),
+    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+)
+
+/** Conic profile-picture ring (preview .ava). */
+fun AccountPalette.gradientRingBrush(): Brush = Brush.sweepGradient(
+    if (dark) {
+        listOf(Color(0xFFFFFFFF), Color(0xFF8A8A93), Color(0xFF2C2C31), Color(0xFFD9D9DE), Color(0xFFFFFFFF))
+    } else {
+        listOf(Color(0xFF101013), Color(0xFF8A8A93), Color(0xFFE3E3E8), Color(0xFF3A3A41), Color(0xFF101013))
+    },
+)
+
+fun AccountPalette.gradientHeadingBrush(): Brush = Brush.verticalGradient(
+    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
+    0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
+    1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
+)
+
+fun AccountPalette.gradientMutedBrush(): Brush = Brush.verticalGradient(
+    listOf(
+        if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
+        if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
+    ),
+)
+
+fun AccountPalette.gradientHeadingStyle(
+    fontSize: TextUnit, fontWeight: FontWeight,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = gradientHeadingBrush(), fontSize = fontSize,
+    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
+fun AccountPalette.gradientMutedStyle(
+    fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = gradientMutedBrush(), fontSize = fontSize,
+    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
+/** Gradient toggle (preview .tog): selected-gradient track + dark
+ * thumb when ON, track-gradient + grey thumb when OFF. Same
+ * checked/onCheckedChange contract as the M3 Switch it replaces. */
+@Composable
+fun AccountGradientToggle(
+    pal: AccountPalette, checked: Boolean, enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                RoundedCornerShape(999.dp),
+            )
+            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        when {
+                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
+                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
+                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                        },
+                        start = Offset.Zero, end = Offset.Infinite,
+                    ),
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+        )
+    }
+}
+
+/** Gradient dialog surface (preview .dlg): card-gradient box in a
+ * plain Dialog, same slots/dismiss contract as the AlertDialogs. */
+@Composable
+fun AccountGradientDialog(
+    pal: AccountPalette,
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable (() -> Unit)? = null,
+) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
+                .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                .padding(24.dp),
+        ) {
+            title()
+            Spacer(Modifier.height(12.dp))
+            text()
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (dismissButton != null) dismissButton()
+                confirmButton()
+            }
+        }
+    }
+}
+
+/** Round gradient logo (preview .logo): white gradient + black
+ * wordmark in Dark, black gradient + white wordmark in Light. */
+@Composable
+fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.size(size)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(pal.gradientLogoBrush(), androidx.compose.foundation.shape.CircleShape)
+            .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "Z\u25B6YN", color = pal.onAccent,
+                fontSize = (size.value * 0.25f).sp, fontWeight = FontWeight.Black,
+                letterSpacing = 0.5.sp, maxLines = 1,
+            )
+            Text(
+                "PLAY", color = pal.onAccent.copy(alpha = 0.75f),
+                fontSize = (size.value * 0.105f).sp, fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (size.value * 0.04f).sp, maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
 
 @Composable
 fun accountPalette(): AccountPalette =
@@ -137,7 +340,7 @@ fun AccountHeader(
             Box(
                 modifier = Modifier.size(42.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(pal.card, androidx.compose.foundation.shape.CircleShape)
+                    .background(pal.gradientChipBrush(), androidx.compose.foundation.shape.CircleShape)
                     .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
@@ -147,12 +350,12 @@ fun AccountHeader(
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                title, color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                title, style = pal.gradientHeadingStyle(20.sp, FontWeight.Bold),
                 textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    subtitle, color = pal.muted, fontSize = 12.5.sp,
+                    subtitle, style = pal.gradientMutedStyle(12.5.sp),
                     textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -170,7 +373,11 @@ fun AccountDivider(pal: AccountPalette) {
         modifier = Modifier.fillMaxWidth()
             .padding(start = 8.dp, end = 8.dp)
             .height(1.dp)
-            .background(pal.border),
+            .background(
+                Brush.horizontalGradient(
+                    listOf(pal.border.copy(alpha = 0.35f), pal.border, pal.border.copy(alpha = 0.35f)),
+                ),
+            ),
     )
 }
 
@@ -255,7 +462,9 @@ fun AccountRow(
             .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(
-                if (highlight) pal.card2 else Color.Transparent,
+                if (highlight) pal.gradientChipBrush() else Brush.linearGradient(
+                    listOf(Color.Transparent, Color.Transparent),
+                ),
                 RoundedCornerShape(14.dp),
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
@@ -264,15 +473,17 @@ fun AccountRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                title, color = pal.text, fontSize = 15.sp,
-                fontWeight = if (highlight) FontWeight.Bold else FontWeight.SemiBold,
+                title,
+                style = pal.gradientHeadingStyle(
+                    15.sp, if (highlight) FontWeight.Bold else FontWeight.SemiBold,
+                ),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle, color = pal.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                    subtitle, style = pal.gradientMutedStyle(13.sp, lineHeight = 18.sp),
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -282,7 +493,7 @@ fun AccountRow(
             trailing()
         } else if (onClick != null) {
             // (v2.1.25 Fix 3) 19sp — the hub list-row chevron size.
-            Text("›", color = pal.faint, fontSize = 19.sp)
+            Text("›", style = pal.gradientMutedStyle(19.sp))
         }
     }
 }
@@ -296,23 +507,7 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
         // Settings toggle. Checked track is the palette accent (amber
         // #fb923c in dark Smoky); unchecked stays M3 default, as on
         // the Providers switches.
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = pal.accent,
-                checkedThumbColor = pal.onAccent,
-                checkedBorderColor = Color.Transparent,
-                uncheckedTrackColor = pal.border,
-                uncheckedThumbColor = pal.faint,
-                uncheckedBorderColor = Color.Transparent,
-                disabledCheckedTrackColor = pal.muted,
-                disabledCheckedThumbColor = pal.card,
-                disabledUncheckedTrackColor = pal.card,
-                disabledUncheckedThumbColor = pal.muted,
-                disabledUncheckedBorderColor = pal.muted,
-            ),
-        )
+        AccountGradientToggle(pal, checked, onChange = onChange)
     }
 }
 
@@ -320,64 +515,74 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
 fun AccountSectionTitle(pal: AccountPalette, title: String) {
     Text(
         title.uppercase(),
-        color = pal.faint, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
-        letterSpacing = 1.4.sp,
+        style = pal.gradientMutedStyle(12.sp, FontWeight.ExtraBold, letterSpacing = 1.4.sp),
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 18.dp, bottom = 9.dp),
     )
 }
 
 @Composable
 fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        // Explicit disabled colours: M3 defaults put black onAccent
-        // text on a near-black disabled container in Dark (owner
-        // screenshot: "Testing..."/"Add" near-invisible).
-        colors = ButtonDefaults.buttonColors(
-            containerColor = pal.accent, contentColor = pal.onAccent,
-            disabledContainerColor = pal.border, disabledContentColor = pal.muted,
-        ),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        shape = RoundedCornerShape(999.dp),
+    // (Gradient look) Selected/primary gradient surface; disabled
+    // falls to the track gradient with muted text (contrast kept).
+    Box(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                RoundedCornerShape(999.dp),
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            text, color = if (enabled) pal.onAccent else pal.muted,
+            fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
 fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        shape = RoundedCornerShape(999.dp),
+    Box(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
+            .border(
+                1.dp,
+                if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f),
+                RoundedCornerShape(999.dp),
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) pal.accentText else pal.muted, fontSize = 15.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
 fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        border = BorderStroke(1.dp, if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f)),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = pal.text, disabledContentColor = pal.muted),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        shape = RoundedCornerShape(999.dp),
+    Box(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
+            .border(
+                1.dp,
+                if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f),
+                RoundedCornerShape(999.dp),
+            )
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) pal.danger else pal.muted, fontSize = 15.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
 }
@@ -392,7 +597,7 @@ fun ErrorText(pal: AccountPalette, text: String?) {
 @Composable
 fun StatusText(pal: AccountPalette, text: String?) {
     if (!text.isNullOrBlank()) {
-        Text(text, color = pal.muted, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        Text(text, style = pal.gradientMutedStyle(14.sp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
     }
 }
 
