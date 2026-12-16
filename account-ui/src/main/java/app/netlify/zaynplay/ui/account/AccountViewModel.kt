@@ -627,7 +627,12 @@ class AccountViewModel(
         _uiState.update { it.copy(login = it.login.copy(busy = true)) }
         if (isSignup) {
             body.put("name", login.name)
-                .put("mobile", login.mobile)
+                // (v2.1.48) Server validateSignupProfile requires
+                // "mobile_number"; sending "mobile" made EVERY signup
+                // OTP request fail 400 invalid_mobile_number — no OTP
+                // was ever sent (login has no profile fields, so it
+                // worked).
+                .put("mobile_number", login.mobile)
                 .put("sex", login.sex)
                 .put("birth_date", AccountStrings.dobToIso(login.dob))
             if (login.name.isBlank()) {
@@ -722,7 +727,7 @@ class AccountViewModel(
             try {
                 val body = JSONObject().put("email", otp.email).put("purpose", otp.purpose)
                 if (otp.isSignup) {
-                    body.put("name", otp.signupName).put("mobile", otp.signupMobile)
+                    body.put("name", otp.signupName).put("mobile_number", otp.signupMobile)
                         .put("sex", otp.signupSex).put("birth_date", otp.signupDobIso)
                 }
                 val params = JSONObject()
