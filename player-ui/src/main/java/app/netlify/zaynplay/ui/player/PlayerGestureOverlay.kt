@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -86,8 +87,8 @@ internal fun PlayerGestureOverlay(
 ) {
     AnimatedVisibility(
         visible = currentFeedback != null,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(140)),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (useLegacyLayout) {
@@ -128,7 +129,7 @@ private fun PlayerGestureFeedback(
                     val description = if (isBrightness) PlayerStrings.BRIGHTNESS else PlayerStrings.VOLUME
                     val level = feedback.level?.coerceIn(0f, 1f) ?: 0f
                     val trackHeight = minOf(maxHeight / 4, 104.dp)
-                    val animatedLevel by animateFloatAsState(level, tween(80), label = "playerGestureLevel")
+                    val animatedLevel = animateFloatAsState(level, tween(80), label = "playerGestureLevel")
                     val percent = (level * 100f).roundToInt()
                     Column(
                         modifier = Modifier
@@ -168,7 +169,11 @@ private fun PlayerGestureFeedback(
                                 Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .fillMaxHeight(animatedLevel)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        scaleY = animatedLevel.value
+                                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                                    }
                                     .background(ZaynPlayerTokens.accentBrush()),
                             )
                         }
