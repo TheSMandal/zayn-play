@@ -1,7 +1,6 @@
 package app.netlify.zaynplay.ui.providers
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,9 +60,9 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                     onClick = { vm.runTestAll() },
                     enabled = !ta.running,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
                 ) {
-                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = pal.onAccent)
+                    Text(if (ta.running) ProvidersStrings.testing(bn) else ProvidersStrings.testAll(bn), color = if (ta.running) pal.muted else pal.onAccent)
                 }
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
@@ -134,6 +132,10 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                             focusedBorderColor = pal.accent,
                             unfocusedBorderColor = pal.border,
                             cursorColor = pal.accent,
+                            disabledTextColor = pal.muted,
+                            disabledPlaceholderColor = pal.muted,
+                            disabledBorderColor = pal.muted.copy(alpha = 0.55f),
+                            disabledLabelColor = pal.muted,
                         ),
                     )
                 TextButton(
@@ -144,7 +146,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = provMenuOpen,
                     onDismissRequest = { provMenuOpen = false },
-                    containerColor = if (isSystemInDarkTheme()) Color(0xFF1A1A1A) else pal.card,
+                    containerColor = pal.card,
                 ) {
                     for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
@@ -192,6 +194,10 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     focusedBorderColor = pal.accent,
                     unfocusedBorderColor = pal.border,
                     cursorColor = pal.accent,
+                    disabledTextColor = pal.muted,
+                    disabledPlaceholderColor = pal.muted,
+                    disabledBorderColor = pal.muted.copy(alpha = 0.55f),
+                    disabledLabelColor = pal.muted,
                 ),
             )
             Spacer(Modifier.height(12.dp))
@@ -213,6 +219,10 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     focusedBorderColor = pal.accent,
                     unfocusedBorderColor = pal.border,
                     cursorColor = pal.accent,
+                    disabledTextColor = pal.muted,
+                    disabledPlaceholderColor = pal.muted,
+                    disabledBorderColor = pal.muted.copy(alpha = 0.55f),
+                    disabledLabelColor = pal.muted,
                 ),
             )
             Spacer(Modifier.height(12.dp))
@@ -234,6 +244,10 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                         focusedBorderColor = pal.accent,
                         unfocusedBorderColor = pal.border,
                         cursorColor = pal.accent,
+                            disabledTextColor = pal.muted,
+                            disabledPlaceholderColor = pal.muted,
+                            disabledBorderColor = pal.muted.copy(alpha = 0.55f),
+                            disabledLabelColor = pal.muted,
                     ),
                 )
                 TextButton(
@@ -243,7 +257,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 DropdownMenu(
                     expanded = langMenuOpen,
                     onDismissRequest = { langMenuOpen = false },
-                    containerColor = if (isSystemInDarkTheme()) Color(0xFF1A1A1A) else pal.card,
+                    containerColor = pal.card,
                 ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
@@ -269,9 +283,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 onClick = { vm.submitSite(repoId) },
                 enabled = !state.siteBusy,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accent),
+                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent, disabledContainerColor = pal.border, disabledContentColor = pal.muted),
             ) {
-                Text(ProvidersStrings.addSite(bn), color = pal.onAccent)
+                Text(ProvidersStrings.addSite(bn), color = if (state.siteBusy) pal.muted else pal.onAccent)
             }
             } // Column (v2.1.26 Fix 3 audit)
         }
