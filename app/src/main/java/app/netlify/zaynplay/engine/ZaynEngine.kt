@@ -6680,7 +6680,10 @@ class ZaynEngine(
         noSessionSameSourceRetries = 0
         noSessionLastIncidentPosSec = -1
         val link = ZaynPlayer.PlayLink(
-            url = Uri.fromFile(File(path)).toString(),
+            // (v2.1.33) Published downloads play from their public
+            // Download-folder content URI; app-folder files as before.
+            url = if (path.startsWith("content://")) path
+                else Uri.fromFile(File(path)).toString(),
             source = "Downloads",
             qualityLabel = "",
             audio = null,
@@ -7042,7 +7045,9 @@ class ZaynEngine(
                         newEntry.put("status", "paused")
                     } else if (st == "done") {
                         val path = newEntry.str("path", "")
-                        if (path.isBlank() || !File(path).exists()) {
+                        // (v2.1.33) Published downloads are content
+                        // URIs — File.exists() would wrongly pause them.
+                        if (path.isBlank() || !downloads.pathExists(path)) {
                             newEntry.put("status", "paused")
                             newEntry.put(
                                 "errorDetail",
