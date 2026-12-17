@@ -28,7 +28,7 @@
 
 ## What's new in v2.1.62
 
-- The Home top-left logo is now a transparent, larger gradient Z with no dark tile behind it, sized to match the profile picture on the right in both Dark and Light mode. The same transparent, larger gradient Z is also on the splash screen and on the update screen and update popup. The ZAYN PLAY wordmark and everything else stay unchanged.
+- The Z inside the app icon is bigger everywhere: launcher icon, Home top-left (now sized to match the profile picture), splash, update screen and popup, login/sign-up/OTP, profiles, the GitHub README logo, the website and the OTP email. The dark tile stays as picked (not transparent) and everything else is unchanged.
 
 ## What's new in v2.1.61
 
