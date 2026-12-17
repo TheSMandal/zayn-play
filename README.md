@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.62-FF3B30.svg" alt="Version 2.1.62" />
+  <img src="https://img.shields.io/badge/version-2.1.63-FF3B30.svg" alt="Version 2.1.63" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.63
+
+- The Z inside the app icon is a little smaller again (it was made too big in v2.1.62), everywhere: launcher icon, Home top-left, splash, update screen and popup, login/sign-up/OTP, profiles, the GitHub README logo, the website and the OTP email. The dark tile and everything else are unchanged.
+- The player watermark now uses exactly the Home header colours: ZAYN in white and PLAY in the same pink-to-red-to-orange gradient. Size, position and opacity are unchanged.
 
 ## What's new in v2.1.62
 
