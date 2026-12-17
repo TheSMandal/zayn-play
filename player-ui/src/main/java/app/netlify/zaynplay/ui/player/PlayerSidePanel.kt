@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -113,12 +113,13 @@ internal fun PlayerPanelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
-                RoundedCornerShape(20.dp),
+                RoundedCornerShape(16.dp),
             )
-            .then(if (selected) Modifier.border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(20.dp)) else Modifier)
+            .then(if (selected) Modifier.border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(16.dp)) else Modifier)
             .clickableIncludingFlingStop(onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -154,6 +155,10 @@ internal fun PlayerPanelRow(
 
 @Composable
 internal fun PlayerPanelDivider() {
-    // Preview option rows have no divider lines.
-    HorizontalDivider(color = Color.Transparent, modifier = Modifier.padding(vertical = 0.dp))
+    // (Liquid Glass v6) Inset hairline between flat grouped rows.
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp)
+            .height(1.dp)
+            .background(Color.White.copy(alpha = 0.14f)),
+    )
 }
