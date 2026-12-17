@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.71-FF3B30.svg" alt="Version 2.1.71" />
+  <img src="https://img.shields.io/badge/version-2.1.72-FF3B30.svg" alt="Version 2.1.72" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.72
+
+- Providers whose streams are DRM-protected DASH (such as SonyLIV) can now play: the player understands ClearKey-protected streams, and Widevine/PlayReady streams with a license URL, instead of reporting that no playable link was found. Downloads and external players still cannot use DRM streams.
 
 ## What's new in v2.1.71
 
