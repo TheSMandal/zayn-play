@@ -315,13 +315,13 @@ private fun iosLineNavPaths(kind: SmokyHomeIconKind): Triple<String, String, Str
         null,
     )
     SmokyHomeIconKind.SEARCH -> Triple(
-        "M4.4 10.8a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0-12.8 0z M15.6 15.6 L20.5 20.5",
+        "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0z M16.2 16.2 L21 21",
         "",
         null,
     )
     SmokyHomeIconKind.DOWNLOADS -> Triple(
-        "M3.4 12a8.6 8.6 0 1 0 17.2 0a8.6 8.6 0 1 0-17.2 0z",
-        "M12 7.2 V15.2 M8.6 11.8 L12 15.4 L15.4 11.8",
+        "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z",
+        "M12 7.5 V15 M8.8 12 L12 15.2 L15.2 12",
         null,
     )
     SmokyHomeIconKind.LIBRARY -> Triple(
@@ -330,11 +330,11 @@ private fun iosLineNavPaths(kind: SmokyHomeIconKind): Triple<String, String, Str
         null,
     )
     SmokyHomeIconKind.SETTINGS -> Triple(
-        "M4.5 7 H19.5 M4.5 12 H19.5 M4.5 17 H19.5",
+        "M4 7h8.8 M17.2 7H20 M4 12h2.8 M11.2 12H20 M4 17h10.8 M19.2 17H20",
         "",
-        "M12.7 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
+        "M12.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M6.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z",
     )
     else -> Triple("", "", null)
 }
@@ -353,7 +353,7 @@ private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color,
             pathData = PathParser().parsePathString(main).toNodes(),
             pathFillType = PathFillType.NonZero,
             stroke = SolidColor(color),
-            strokeLineWidth = 1.65f,
+            strokeLineWidth = 2f,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
         )
@@ -362,7 +362,7 @@ private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color,
                 pathData = PathParser().parsePathString(detail).toNodes(),
                 pathFillType = PathFillType.NonZero,
                 stroke = SolidColor(color),
-                strokeLineWidth = 1.4025f,
+                strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )
@@ -373,7 +373,7 @@ private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color,
                 pathFillType = PathFillType.NonZero,
                 fill = SolidColor(knobBg),
                 stroke = SolidColor(color),
-                strokeLineWidth = 1.65f,
+                strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )
@@ -412,137 +412,136 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF161619).copy(alpha = 0.82f) else Color(0xFFF2F2F4).copy(alpha = 0.88f)
+    val dockBg = if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8)
     val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
-        else Brush.verticalGradient(listOf(Color(0xFF2A2A2E), Color.Black))
+    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color.White))
+        else Brush.verticalGradient(listOf(Color(0xFF101014), Color(0xFF101014)))
     Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-                .shadow(12.dp, RoundedCornerShape(26.dp))
-                .clip(RoundedCornerShape(26.dp))
-                .background(dockBg, RoundedCornerShape(26.dp))
-                .border(1.dp, dockBorder, RoundedCornerShape(26.dp))
-                .padding(4.dp),
+            modifier = Modifier.fillMaxWidth().height(58.dp)
+                .shadow(10.dp, RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(999.dp))
+                .background(dockBg, RoundedCornerShape(999.dp))
+                .padding(5.dp),
         ) {
             val slot = (maxWidth) / 5
             Box(
-                modifier = Modifier.width(slot).height(44.dp)
+                modifier = Modifier.width(slot).height(48.dp)
                     .offset(x = slot * slide.value)
                     .shadow(4.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
                     .background(pillBrush, RoundedCornerShape(999.dp)),
             )
-            Row(modifier = Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                 run {
                     val fg by animateColorAsState(
-                        if ("home" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("home" == "home") (if (dark) Color.Black else Color.White)
+                        else if (dark) Color(0xFFA7A7B3) else Color(0xFF6E6E79),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("home" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { if ("home" != "home") viewModel.openDock("home") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.HOME, fg, if ("home" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
+                            IosLineNavIcon(SmokyHomeIconKind.HOME, fg, if ("home" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Home", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("home" == "home") FontWeight.Bold else FontWeight.Medium,
+                        Text("Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("search" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("search" == "home") (if (dark) Color.Black else Color.White)
+                        else if (dark) Color(0xFFA7A7B3) else Color(0xFF6E6E79),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("search" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { if ("search" != "home") viewModel.openDock("search") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SEARCH, fg, if ("search" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
+                            IosLineNavIcon(SmokyHomeIconKind.SEARCH, fg, if ("search" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Search", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("search" == "home") FontWeight.Bold else FontWeight.Medium,
+                        Text("Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("downloads" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("downloads" == "home") (if (dark) Color.Black else Color.White)
+                        else if (dark) Color(0xFFA7A7B3) else Color(0xFF6E6E79),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("downloads" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { if ("downloads" != "home") viewModel.openDock("downloads") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.DOWNLOADS, fg, if ("downloads" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
+                            IosLineNavIcon(SmokyHomeIconKind.DOWNLOADS, fg, if ("downloads" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Downloads", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("downloads" == "home") FontWeight.Bold else FontWeight.Medium,
+                        Text("Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("library" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("library" == "home") (if (dark) Color.Black else Color.White)
+                        else if (dark) Color(0xFFA7A7B3) else Color(0xFF6E6E79),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("library" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { if ("library" != "home") viewModel.openDock("library") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.LIBRARY, fg, if ("library" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
+                            IosLineNavIcon(SmokyHomeIconKind.LIBRARY, fg, if ("library" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Library", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("library" == "home") FontWeight.Bold else FontWeight.Medium,
+                        Text("Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("settings" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("settings" == "home") (if (dark) Color.Black else Color.White)
+                        else if (dark) Color(0xFFA7A7B3) else Color(0xFF6E6E79),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("settings" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { if ("settings" != "home") viewModel.openDock("settings") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SETTINGS, fg, if ("settings" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
+                            IosLineNavIcon(SmokyHomeIconKind.SETTINGS, fg, if ("settings" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Settings", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("settings" == "home") FontWeight.Bold else FontWeight.Medium,
+                        Text("Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false)
                     }
                 }
