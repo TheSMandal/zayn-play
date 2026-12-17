@@ -476,7 +476,8 @@ class HomeViewModel(
             val providers = _uiState.value.providers
             val idx = providers.indexOfFirst { it.key == selectedKey }
             if (idx < 0 || providers.size < 2) return@launch
-            val next = (1..1).map // (v2.1.90) next provider only { providers[(idx + it) % providers.size] }
+            // (v2.1.90) next provider only
+            val next = (1..1).map { providers[(idx + it) % providers.size] }
                 .distinctBy { it.key }
                 .filter { it.key != selectedKey }
             val sem = Semaphore(1)
