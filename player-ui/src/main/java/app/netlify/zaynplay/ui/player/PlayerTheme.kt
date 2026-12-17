@@ -25,6 +25,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.shape.CircleShape
+import app.netlify.zaynplay.ui.home.glassBrush as homeGlassBrush
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (Phase 5B native Player) Theme + shared bits, standing in for Nuvio's
@@ -59,7 +62,8 @@ import androidx.compose.foundation.shape.CircleShape
 // (v2.1.22) Smoky Noir accent. ZaynPlayerRed keeps its name (it is
 // referenced by the loading indicator + focus ring) but is now the
 // preview's amber accent #fb923c.
-internal val ZaynPlayerRed = Color(0xFFFFFFFF) // (v2.1.30 B&W) player accent is white
+internal val ZaynPlayerRed = Color(0xFFFFD60A) // (Liquid Glass v6) player value gold
+internal val PlayerGold = Color(0xFFFFD60A)
 
 internal data class PlayerTokens(
     val accent: Color,
@@ -76,25 +80,23 @@ internal data class PlayerTokens(
     val background: Color,
 )
 
-internal val ZaynPlayerTokens = PlayerTokens(
-    accent = ZaynPlayerRed,
-    onAccent = Color(0xFF000000),
-    textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFD9D9DE),
-    textMuted = Color(0xFFD9D9DE),
-    // (v2.1.42 owner pick, preview Design 3 "Smoked Black") Deep
-    // smoked-black glass: black 48% fill, white 24% hairline border,
-    // white icons/text. Strict black-and-white, no colour anywhere.
-    surfaceElevated = Color.Black.copy(alpha = 0.48f),
-    surfaceCard = Color.Black.copy(alpha = 0.48f),
-    surfacePopover = Color.Black.copy(alpha = 0.48f),
-    borderDefault = Color.White.copy(alpha = 0.24f),
-    danger = Color(0xFFFFFFFF),
-    focusRing = ZaynPlayerRed,
-    background = Color(0xFF000000),
-)
+internal val ZaynPlayerTokens: PlayerTokens
+    get() = PlayerTokens(
+        accent = PlayerGold,
+        onAccent = Color(0xFF101014),
+        textPrimary = Color.White,
+        textSecondary = Color.White.copy(alpha = 0.82f),
+        textMuted = Color.White.copy(alpha = 0.66f),
+        surfaceElevated = Color.White.copy(alpha = 0.18f),
+        surfaceCard = Color.White.copy(alpha = 0.14f),
+        surfacePopover = Color(0xFF14161F).copy(alpha = 0.94f),
+        borderDefault = Color.White.copy(alpha = 0.45f),
+        danger = Color(0xFFFF453A),
+        focusRing = PlayerGold,
+        background = Color.Black,
+    )
 
-internal val PlayerRadiusXl = 16.dp
+internal val PlayerRadiusXl = 26.dp
 internal val PlayerBorderThin = 1.dp
 internal val PlayerIconLg = 24.dp
 internal val PlayerIconMd = 20.dp
@@ -105,10 +107,10 @@ internal val PlayerIconXxl = 40.dp
 internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = ZaynPlayerRed,
-            onPrimary = Color(0xFF000000),
+            primary = Color.White,
+            onPrimary = Color(0xFF101014),
             background = Color(0xFF000000),
-            surface = Color.Black.copy(alpha = 0.48f),
+            surface = Color.White.copy(alpha = 0.16f),
             onSurface = Color(0xFFFFFFFF),
         ),
         content = content,
@@ -118,38 +120,27 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
 /** (gradient look) Accent brush: subtle white -> light-grey B&W
  *  gradient (dark player, black text/icons on top). Used by the
  *  seekbar active track, selected chips/buttons and level bars. */
-private val accentBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)),
-)
-internal fun PlayerTokens.accentBrush(): Brush = accentBrushCached
+internal fun PlayerTokens.accentBrush(): Brush = Brush.linearGradient(listOf(Color.White, Color.White))
 
 /** (v2.1.42 Smoked Black) Panel/popup surface: smoked-black glass
  *  gradient (near-black top edge catching a little light, pure black
  *  below), white text fully readable over video. The alpha argument
  *  scales the smoke exactly as callers already expect. */
-private val panelBrushCache = java.util.concurrent.ConcurrentHashMap<Float, Brush>()
 internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush =
-    panelBrushCache.getOrPut(alpha) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color(0xFF141414).copy(alpha = alpha),
-                Color(0xFF000000).copy(alpha = alpha),
-            ),
-        )
-    }
+    if (alpha >= 0.99f) glassSheetBrush(forceDark = true)
+    else Brush.linearGradient(
+        listOf(
+            Color(0xFF2A2E3E).copy(alpha = 0.92f * alpha),
+            Color(0xFF14161F).copy(alpha = 0.94f * alpha),
+        ),
+    )
 
 /** (v2.1.42 Smoked Black) Button/chip/HUD glass: the preview's
  *  black 48% smoked fill. */
-private val glassBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color.Black.copy(alpha = 0.48f), Color.Black.copy(alpha = 0.42f)),
-)
-internal fun PlayerTokens.glassBrush(): Brush = glassBrushCached
+internal fun PlayerTokens.glassBrush(): Brush = homeGlassBrush(forceDark = true)
 
 /** (gradient look) Selected row/chip wash inside a panel. */
-private val selectedBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.10f)),
-)
-internal fun PlayerTokens.selectedBrush(): Brush = selectedBrushCached
+internal fun PlayerTokens.selectedBrush(): Brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.16f)))
 
 /**
  * Nuvio's gradientMask (core/ui/Gradients.kt): draws the content, then
@@ -166,7 +157,7 @@ internal fun Modifier.gradientMask(brush: Brush): Modifier = this.drawWithConten
 internal fun PlayerLoadingIndicator(modifier: Modifier = Modifier) {
     CircularProgressIndicator(
         modifier = modifier,
-        color = ZaynPlayerRed,
+        color = Color.White,
         strokeWidth = 3.dp,
     )
 }
@@ -178,30 +169,17 @@ internal fun PlayerBackButton(
     modifier: Modifier = Modifier,
     containerColor: Color = Color.Black.copy(alpha = 0.35f),
     contentColor: Color = Color.White,
-    buttonSize: Dp = 48.dp,
+    buttonSize: Dp = 44.dp,
     iconSize: Dp = 24.dp,
     contentDescription: String = PlayerStrings.CLOSE_PLAYER,
 ) {
     Box(
         modifier = modifier
             .size(buttonSize)
-            .clip(CircleShape)
-            // (gradient look) Charcoal gradient circle; a fully
-            // transparent container stays transparent (toolbar).
-            .background(
-                if (containerColor == Color.Transparent) {
-                    Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                } else {
-                    // (v2.1.42 Smoked Black) black 48% glass.
-                    ZaynPlayerTokens.glassBrush()
-                },
-            )
             .then(
-                if (containerColor == Color.Transparent) {
-                    Modifier
-                } else {
-                    Modifier.border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-                },
+                if (containerColor == Color.Transparent) Modifier
+                else Modifier.background(Color.Black.copy(alpha = 0.22f), CircleShape)
+                    .glassSurface(CircleShape, elevation = 12.dp, forceDark = true),
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
