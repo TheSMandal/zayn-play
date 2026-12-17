@@ -433,6 +433,9 @@ class MainActivity : AppCompatActivity() {
         // per mode in applySystemBarAppearance(). (The player still
         // hides the bars entirely via setImmersiveMode.)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // (v2.1.87 owner order) Whole-app highest refresh rate (120 Hz
+        // where the panel supports it) for smooth scrolling.
+        requestHighestRefreshRate()
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -2530,6 +2533,71 @@ class MainActivity : AppCompatActivity() {
      * buttons stay readable over the full-bleed content. The app theme
      * (Dark / Light) is applied as the night mode, so uiMode carries it.
      */
+    /**
+     * (v2.1.87 owner order) Request the display's highest refresh
+     * rate for the whole app (120 Hz scrolling where the panel
+     * supports it). Only modes the display itself reports are
+     * requested — never an unsupported rate — and only at the
+     * CURRENT resolution, so the picture size never changes just
+     * to gain hertz. preferredDisplayModeId (API 23+) names the
+     * exact mode; preferredRefreshRate is set alongside for OEM
+     * schedulers that read it. On a 60 Hz panel this is a no-op
+     * re-request of the current mode. The system may still cap
+     * the rate (battery saver, thermal, per-app OEM settings) —
+     * that is the device's call and is logged, not faked.
+     */
+    private fun requestHighestRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                getDisplay()
+            } else {
+                @Suppress("DEPRECATION") windowManager.defaultDisplay
+            } ?: return
+            val current = disp.mode ?: return
+            val best = disp.supportedModes
+                .filter {
+                    it.physicalWidth == current.physicalWidth &&
+                        it.physicalHeight == current.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            val attrs = window.attributes
+            attrs.preferredDisplayModeId = best.modeId
+            attrs.preferredRefreshRate = best.refreshRate
+            window.attributes = attrs
+            EngineLogger.log(
+                "display",
+                "refresh rate requested mode=${best.modeId} " +
+                    "${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate}Hz " +
+                    "current=${current.refreshRate}Hz",
+            )
+            // (v2.1.87) API 30+ frame-rate hint on the window surface
+            // too, so the compositor schedules this window at the
+            // panel rate during scroll/fling instead of the default.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.decorView.post {
+                    try {
+                        val surface = window.decorView.rootSurfaceControl
+                        if (surface != null && surface.isValid) {
+                            android.view.SurfaceControl.Transaction()
+                                .setFrameRate(
+                                    surface,
+                                    best.refreshRate,
+                                    android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                )
+                                .apply()
+                        }
+                    } catch (e: Exception) {
+                        EngineLogger.log("display", "setFrameRate hint failed ${e.javaClass.simpleName}")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("display", "refresh rate request failed ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     private fun applySystemBarAppearance() {
         val night = resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
