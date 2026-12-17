@@ -303,28 +303,41 @@ object PosterLoader {
         return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
     }
 
-    /** (v2.1.67 owner order) Provider icon by ONLINE SEARCH for
-     * every provider: search "<provider name> icon" (Google first,
-     * plain web search as fallback), find the provider's official
-     * site in the results and return that site's real original
-     * icon URL (Google favicon service). The icon is never taken
-     * from inside the provider (no manifest iconUrl, no provider
-     * mainUrl favicon). Automatic at runtime for any provider
-     * added later. A host is trusted only when it is not a
-     * search/social/store/icon-aggregator host AND shares a real
-     * name token with the provider — so a provider gets ITS icon,
-     * never a wrong/fake one; nothing trustworthy = null and the
-     * caller shows the letter tile. Results (positive 30 days,
-     * negative 3 days) are cached on disk so tiles do not
-     * re-search on every app open; concurrent lookups for the
-     * same provider share one search, at most 3 searches at once. */
+    /** (v2.1.67 owner order, v2.1.69 search fixes) Provider
+     * icon by ONLINE SEARCH for every provider: search the
+     * provider name online (DuckDuckGo first — live-tested
+     * 2026-12-17: Google's HTML search page returns no result
+     * links to this client at all, so Google is only the last
+     * resort), find the provider's official site in the results
+     * and return that site's real original icon URL (Google
+     * favicon service). The icon is never taken from inside the
+     * provider (no manifest iconUrl, no provider mainUrl
+     * favicon). Automatic at runtime for any provider added
+     * later. A host is trusted only when it is not a
+     * search/social/store/icon-aggregator host AND really
+     * matches the provider name (scored, best match wins) — so
+     * a provider gets ITS icon, never a wrong/fake one; nothing
+     * trustworthy = null and the caller shows the letter tile.
+     * Positive results cache 30 days and a genuine "searched,
+     * nothing trustworthy" 3 days on disk, but a BLOCKED or
+     * failed search (DuckDuckGo answers HTTP 202 under load)
+     * is never negative-cached to disk — it retries once with
+     * backoff and otherwise only pauses a few minutes in
+     * memory, so a transient block cannot hide a provider's
+     * icon for days. Concurrent lookups for the same provider
+     * share one search, at most 2 searches at once (3 parallel
+     * searches tripped DuckDuckGo's rate limit on device). */
     private val iconSearchCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val iconSearchInFlight = ConcurrentHashMap<String, Deferred<String?>>()
-    private val iconSearchSemaphore = Semaphore(3)
+    private val iconSearchBlockedUntil = ConcurrentHashMap<String, Long>()
+    private val iconSearchSemaphore = Semaphore(2)
     @Volatile private var iconCacheLoaded = false
 
     private fun iconCacheFile(appContext: Context) =
-        File(appContext.cacheDir, "provider-icon-search.tsv")
+        // v2: v2.1.67/68 negative-cached blocked searches for
+        // 3 days; that file is abandoned so those providers
+        // search again immediately on this build.
+        File(appContext.cacheDir, "provider-icon-search-v2.tsv")
 
     private fun loadIconCache(appContext: Context) {
         if (iconCacheLoaded) return
@@ -355,6 +368,10 @@ object PosterLoader {
         } catch (t: Throwable) { }
     }
 
+    /** url = found icon; answered = a search engine really
+     * answered (so "nothing found" is genuine, not a block). */
+    private class IconSearchOutcome(val url: String?, val answered: Boolean)
+
     suspend fun searchProviderIconUrl(
         context: Context,
         providerName: String,
@@ -369,22 +386,43 @@ object PosterLoader {
             val maxAge = if (url.isBlank()) 3L * 24 * 3600_000 else 30L * 24 * 3600_000
             if (System.currentTimeMillis() - ts < maxAge) return url.ifBlank { null }
         }
+        // A recent block/network failure pauses re-search for a
+        // few minutes in memory only — never days on disk.
+        if ((iconSearchBlockedUntil[key] ?: 0L) > System.currentTimeMillis()) {
+            return null
+        }
         val deferred = synchronized(iconSearchInFlight) {
             iconSearchInFlight[key] ?: fetchScope.async {
                 iconSearchSemaphore.withPermit {
-                    val found = try {
-                        searchIconOnline(appContext, name)
-                            ?: pluginName.trim().takeIf {
+                    val outcome = try {
+                        val first = searchIconOnline(appContext, name)
+                        if (first.url != null) first else {
+                            val alt = pluginName.trim().takeIf {
                                 it.length >= 2 && !it.equals(name, ignoreCase = true)
                             }?.let { searchIconOnline(appContext, it) }
+                            when {
+                                alt?.url != null -> alt
+                                alt != null -> IconSearchOutcome(
+                                    null, first.answered || alt.answered,
+                                )
+                                else -> first
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
-                        null
+                        IconSearchOutcome(null, answered = false)
                     }
-                    iconSearchCache[key] = (found ?: "") to System.currentTimeMillis()
-                    saveIconCache(appContext)
-                    found
+                    if (outcome.url != null || outcome.answered) {
+                        iconSearchCache[key] =
+                            (outcome.url ?: "") to System.currentTimeMillis()
+                        saveIconCache(appContext)
+                        iconSearchBlockedUntil.remove(key)
+                    } else {
+                        iconSearchBlockedUntil[key] =
+                            System.currentTimeMillis() + 5 * 60_000L
+                    }
+                    outcome.url
                 }
             }.also { iconSearchInFlight[key] = it }
         }
@@ -398,96 +436,171 @@ object PosterLoader {
     }
 
     /** One provider name: "<name> icon" search first (owner
-     * order), "<name> official website" only if that found no
-     * trustworthy official host. Google first, web fallback. */
-    private fun searchIconOnline(appContext: Context, name: String): String? {
+     * order), "<name> official website" if that found no
+     * trustworthy official host (live test: "icon" queries
+     * mostly return icon-aggregator sites, the official-site
+     * query is the one that returns the provider's own host).
+     * DuckDuckGo first, Google last (its HTML page returns no
+     * result links to this client). */
+    private suspend fun searchIconOnline(
+        appContext: Context,
+        name: String,
+    ): IconSearchOutcome {
+        var answered = false
         for (queryText in listOf("$name icon", "$name official website")) {
             val query = java.net.URLEncoder.encode(queryText, "UTF-8")
             for (searchUrl in listOf(
-                "https://www.google.com/search?q=$query&hl=en",
                 "https://html.duckduckgo.com/html/?q=$query",
+                "https://lite.duckduckgo.com/lite/?q=$query",
+                "https://www.google.com/search?q=$query&hl=en",
             )) {
-                val host = searchResultHosts(appContext, searchUrl)
-                    .firstOrNull { isPlausibleOfficialHost(it, name) }
+                val (hosts, ok) = searchResultHosts(appContext, searchUrl)
+                if (ok) answered = true
+                val host = hosts
+                    .map { it to officialHostScore(it, name) }
+                    .filter { it.second >= 50 }
+                    .maxByOrNull { it.second }?.first
                 if (host != null) {
-                    return "https://www.google.com/s2/favicons?domain=$host&sz=256"
+                    return IconSearchOutcome(
+                        "https://www.google.com/s2/favicons?domain=$host&sz=256",
+                        answered = true,
+                    )
                 }
+                // DuckDuckGo answered with real results: the
+                // lite mirror of the same query adds nothing.
+                if (ok && searchUrl.contains("duckduckgo")) break
             }
         }
-        return null
+        return IconSearchOutcome(null, answered)
     }
 
-    /** Hosts of result links on a search page, in result order. */
-    private fun searchResultHosts(appContext: Context, searchUrl: String): List<String> {
-        val request = Request.Builder().url(searchUrl)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+    /** Hosts of result links on a search page, in result order,
+     * plus whether the engine really answered. DuckDuckGo
+     * rate-limits with HTTP 202 and a block page: retry once
+     * after a backoff, then report not-answered so the caller
+     * does not negative-cache a transient block. */
+    private suspend fun searchResultHosts(
+        appContext: Context,
+        searchUrl: String,
+    ): Pair<List<String>, Boolean> {
+        var attempt = 0
+        while (true) {
+            attempt++
+            val request = Request.Builder().url(searchUrl)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+                )
+                .header("Accept", "text/html")
+                .build()
+            val (code, html) = try {
+                clientFor(appContext).newCall(request).execute().use { resp ->
+                    resp.code to (resp.body?.string()?.take(600_000) ?: "")
+                }
+            } catch (t: Throwable) {
+                -1 to ""
+            }
+            if (code == 202 && attempt == 1) {
+                delay(2_500)
+                continue
+            }
+            // 202 is DuckDuckGo's block page, not an answer.
+            if (code != 200) return emptyList<String>() to false
+            val hosts = linkedSetOf<String>()
+            // DuckDuckGo wraps results as
+            // //duckduckgo.com/l/?uddg=<encoded target>; Google
+            // as /url?q=<target>; both also carry plain hrefs.
+            val patterns = listOf(
+                Regex("""uddg=([^&"']+)"""),
+                Regex("""[?&]q=(https?%3A%2F%2F[^&"']+)"""),
+                Regex("href=\"(https?://[^\"]+)\""),
             )
-            .header("Accept", "text/html")
-            .build()
-        val html = clientFor(appContext).newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            resp.body?.string()?.take(600_000) ?: return emptyList()
-        }
-        val hosts = linkedSetOf<String>()
-        // Google wraps results as /url?q=<target>; DuckDuckGo as
-        // //duckduckgo.com/l/?uddg=<encoded target>; both also carry
-        // plain hrefs. Collect every candidate target in order.
-        val patterns = listOf(
-            Regex("""[?&]q=(https?%3A%2F%2F[^&"']+)"""),
-            Regex("""uddg=([^&"']+)"""),
-            Regex("href=\"(https?://[^\"]+)\""),
-        )
-        for (pattern in patterns) {
-            for (match in pattern.findAll(html)) {
-                val raw = try {
-                    java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
-                } catch (e: Exception) {
-                    match.groupValues[1]
+            for (pattern in patterns) {
+                for (match in pattern.findAll(html)) {
+                    val raw = try {
+                        java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+                    } catch (e: Exception) {
+                        match.groupValues[1]
+                    }
+                    val host = try {
+                        java.net.URI(raw).host?.lowercase()?.removePrefix("www.")
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (!host.isNullOrBlank()) hosts += host
                 }
-                val host = try {
-                    java.net.URI(raw).host?.lowercase()?.removePrefix("www.")
-                } catch (e: Exception) {
-                    null
-                }
-                if (!host.isNullOrBlank()) hosts += host
+                if (hosts.isNotEmpty()) break
             }
-            if (hosts.isNotEmpty()) break
+            // A 200 page with no result hosts is a consent/block
+            // page, not an answer.
+            return hosts.toList() to hosts.isNotEmpty()
         }
-        return hosts.toList()
     }
 
-    /** A result host is trusted as the provider's own site only
-     * when it is not a search/social/store/wiki/icon-aggregator
-     * host and its name shares a real token with the provider
-     * name — so an unknown provider gets ITS icon, never some
-     * other site's. CamelCase provider names (MovieBox, 4KHub)
-     * are split into tokens first. */
-    private fun isPlausibleOfficialHost(host: String, providerName: String): Boolean {
-        val blocked = listOf(
-            "google.", "duckduckgo.", "bing.", "yahoo.", "wikipedia.",
-            "youtube.", "facebook.", "instagram.", "twitter.", "x.com",
-            "play.google.", "apps.apple.", "github.", "reddit.",
-            "t.me", "telegram.", "amazon.", "imdb.", "justwatch.",
-            "flaticon.", "icons8.", "iconfinder.", "freepik.",
-            "pngwing.", "seeklogo.", "apkpure.", "apkcombo.",
-            "uptodown.", "softonic.", "fandom.", "themoviedb.",
-            "thetvdb.", "letterboxd.", "rottentomatoes.", "metacritic.",
+    /** How strongly a result host matches the provider's own
+     * site; 0 = not trusted. Blocked hosts match by domain
+     * suffix / whole label only — the old substring check
+     * rejected netflix.com because it contains "x.com".
+     * The name must really be IN the host: the old reverse
+     * check (provider name contains host token) trusted
+     * rog.asus.com for Rogmovies. Best score wins, so
+     * 4khdhub.in (exact) beats hdhub4u.boo (partial) for
+     * "4K HDHUB", and allmovieland.cc beats allmovie.com. */
+    private fun officialHostScore(host: String, providerName: String): Int {
+        val blockedSuffixes = listOf(
+            "x.com", "t.me", "play.google.com", "apps.apple.com",
+            "apps.microsoft.com",
         )
-        if (blocked.any { host.contains(it) }) return false
-        val hostToken = host.substringBefore('.').filter { it.isLetterOrDigit() }
-        if (hostToken.length < 3) return false
+        if (blockedSuffixes.any { host == it || host.endsWith(".$it") }) return 0
+        val blockedLabels = setOf(
+            "google", "duckduckgo", "bing", "yahoo", "wikipedia",
+            "wikimedia", "youtube", "facebook", "instagram",
+            "twitter", "github", "reddit", "telegram", "amazon",
+            "imdb", "justwatch", "flaticon", "icons8",
+            "iconfinder", "freepik", "pngwing", "seeklogo",
+            "apkpure", "apkcombo", "uptodown", "softonic",
+            "fandom", "themoviedb", "thetvdb", "letterboxd",
+            "rottentomatoes", "metacritic", "pinterest",
+            "shutterstock", "dreamstime", "iconscout", "iconbuddy",
+            "brandfetch", "iconarchive", "thenounproject",
+            "similarweb", "whois", "archive",
+        )
+        val labels = host.split('.')
+        if (labels.any { it in blockedLabels }) return 0
+        val hostToken = labels.firstOrNull()
+            ?.filter { it.isLetterOrDigit() } ?: return 0
+        if (hostToken.length < 3) return 0
+        // Icon-aggregator hosts (starwarsicons.com, icon-icons.com).
+        if (hostToken.endsWith("icon") || hostToken.endsWith("icons") ||
+            hostToken.endsWith("logo") || hostToken.endsWith("logos")
+        ) return 0
         val spaced = providerName.replace(
             Regex("(?<=[a-z0-9])(?=[A-Z])"), " ",
         )
-        val nameTokens = spaced.lowercase()
+        val tokens = spaced.lowercase()
             .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 }
-        val joined = nameTokens.joinToString("")
-        return nameTokens.any { hostToken.contains(it) || it.contains(hostToken) } ||
-            (joined.length >= 4 && hostToken.contains(joined))
+            .filter { it.length >= 2 }
+        if (tokens.isEmpty()) return 0
+        val significant = tokens.filter { it.length >= 3 }
+        val joined = tokens.joinToString("")
+        val joinedSignificant = significant.joinToString("")
+        return when {
+            hostToken == joined -> 100
+            joined.length >= 4 && hostToken.contains(joined) -> 90
+            significant.isNotEmpty() &&
+                significant.all { hostToken.contains(it) } -> 70
+            // One strong token plus a short suffix/prefix only
+            // (castleapp for Castle TV); a bare fragment of the
+            // name (rog for Rogmovies) never qualifies.
+            significant.maxByOrNull { it.length }?.let { longest ->
+                longest.length >= 6 && hostToken.contains(longest) &&
+                    hostToken.length <= longest.length + 4
+            } == true -> 50
+            joinedSignificant.length >= 4 &&
+                hostToken == joinedSignificant -> 50
+            else -> 0
+        }
     }
 
     /** (v2.1.38 perf) Warm memory+disk cache for upcoming posters
