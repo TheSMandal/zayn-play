@@ -69,6 +69,9 @@ internal fun Modifier.playerSurfaceDragGestures(
     clearLiveGestureFeedbackState: State<() -> Unit>,
     revealLockedOverlayState: State<() -> Unit>,
     commitHorizontalSeekState: State<(Long) -> Unit>,
+    // (v2.1.53 pinch zoom) Two-finger pinch steps + final commit.
+    onPinchZoomState: State<(Float) -> Unit>,
+    commitPinchZoomState: State<() -> Unit>,
 ): Modifier =
     pointerInput(
         gestureController,
@@ -83,9 +86,10 @@ internal fun Modifier.playerSurfaceDragGestures(
             if (playerControlsLockedState.value) {
                 return@awaitEachGesture
             }
-            if (!touchGesturesEnabledState.value) {
-                return@awaitEachGesture
-            }
+            // (v2.1.53 pinch zoom) Swipe toggles off must not kill
+            // pinch zoom: single-finger modes stay gated below, the
+            // two-finger path always runs.
+            val singleFingerEnabled = touchGesturesEnabledState.value
             val controller = gestureController
             val width = size.width.toFloat().takeIf { it > 0f } ?: return@awaitEachGesture
             val height = size.height.toFloat().takeIf { it > 0f } ?: return@awaitEachGesture
@@ -121,12 +125,47 @@ internal fun Modifier.playerSurfaceDragGestures(
             var totalDx = 0f
             var totalDy = 0f
             var gestureMode: PlayerGestureMode? = null
+            // (v2.1.53 pinch zoom) Once a second finger lands the
+            // gesture is a pinch: the single-finger seek/BV mode is
+            // abandoned WITHOUT committing (before, the pinch was
+            // read as a first-finger drag — zoom never moved and a
+            // stray seek/volume jump could fire on release).
+            var pinchActive = false
+            var lastPinchDistance = 0f
             var verticalGestureActivationDy = 0f
             val horizontalSeekBaselineMs = currentPositionMsState.value
             var horizontalSeekPreviewMs = horizontalSeekBaselineMs
 
             while (true) {
                 val event = awaitPointerEvent()
+                // (v2.1.53 pinch zoom) Two pressed pointers = pinch.
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size >= 2) {
+                    if (!pinchActive) {
+                        pinchActive = true
+                        gestureMode = null
+                        deactivateHoldToSpeedState.value()
+                        clearLiveGestureFeedbackState.value()
+                        lastPinchDistance = 0f
+                    }
+                    val a = pressed[0].position
+                    val b = pressed[1].position
+                    val distance = (a - b).getDistance()
+                    if (lastPinchDistance > 0f && distance > 0f) {
+                        onPinchZoomState.value(distance / lastPinchDistance)
+                    }
+                    if (distance > 0f) lastPinchDistance = distance
+                    event.changes.forEach { it.consume() }
+                    continue
+                }
+                if (pinchActive) {
+                    // Fingers back to one/none: the pinch is over.
+                    // Never fall through into a drag with the
+                    // remaining finger — wait for full release.
+                    event.changes.forEach { it.consume() }
+                    if (pressed.isEmpty()) break
+                    continue
+                }
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 if (!change.pressed) break
 
@@ -141,12 +180,14 @@ internal fun Modifier.playerSurfaceDragGestures(
                         height * PlayerVerticalGestureMinHeightFraction,
                     )
                     val horizontalDominant =
-                        !holdToSpeedActive &&
+                        singleFingerEnabled &&
+                            !holdToSpeedActive &&
                             !isInBackGestureEdge &&
                             abs(totalDx) > viewConfiguration.touchSlop &&
                             abs(totalDx) > abs(totalDy)
                     val verticalDominant =
-                        !holdToSpeedActive &&
+                        singleFingerEnabled &&
+                            !holdToSpeedActive &&
                             abs(totalDy) > verticalGestureActivationSlop &&
                             abs(totalDy) > abs(totalDx) * PlayerVerticalGestureDominanceRatio
 
@@ -224,7 +265,9 @@ internal fun Modifier.playerSurfaceDragGestures(
                 change.consume()
             }
 
-            if (gestureMode == PlayerGestureMode.HorizontalSeek && !isHoldToSpeedGestureActiveState.value) {
+            if (pinchActive) {
+                commitPinchZoomState.value()
+            } else if (gestureMode == PlayerGestureMode.HorizontalSeek && !isHoldToSpeedGestureActiveState.value) {
                 commitHorizontalSeekState.value(horizontalSeekPreviewMs)
                 clearLiveGestureFeedbackState.value()
             }
