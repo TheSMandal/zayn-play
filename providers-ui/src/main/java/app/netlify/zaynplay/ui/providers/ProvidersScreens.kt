@@ -80,7 +80,7 @@ private fun RepoAppBar(
     onAdd: (() -> Unit)? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding()
+        modifier = Modifier.fillMaxWidth()
             .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -138,7 +138,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
     val allRows = state.providersByRepo.values.flatten()
     val totalOn = allRows.count { it.on && !it.autoOff }
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        modifier = Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(bottom = 132.dp),
     ) {
         RepoAppBar(
@@ -379,7 +379,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
     }
     val onTotal = detailRows.count { it.on && !it.autoOff }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 132.dp),
     ) {
         item(key = "header") {
