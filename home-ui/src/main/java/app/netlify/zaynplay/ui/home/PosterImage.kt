@@ -597,6 +597,9 @@ fun PosterImage(
     // Default null — every existing caller is unaffected.
     onError: (() -> Unit)? = null,
     headers: Map<String, String> = emptyMap(),
+    // (v2.1.65) Provider icon tiles paint their letter tile behind
+    // the icon: no opaque placeholder box over it while loading.
+    showPlaceholder: Boolean = true,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // (v2.1.43) Headers are part of the load identity: a card that
@@ -633,7 +636,7 @@ fun PosterImage(
     )
     val dark = isSystemInDarkTheme()
     val placeholder = remember(dark) { gradCardBrushForDark(dark) }
-    Box(modifier = modifier.background(placeholder)) {
+    Box(modifier = if (showPlaceholder) modifier.background(placeholder) else modifier) {
         if (current != null) {
             Image(
                 bitmap = current,
