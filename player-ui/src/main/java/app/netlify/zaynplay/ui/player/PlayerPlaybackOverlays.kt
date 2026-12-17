@@ -38,6 +38,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
     title: String,
     onBackWithProgress: () -> Unit,
     openingProgress: Float,
+    onOpeningAnimationComplete: () -> Unit = {},
     currentGestureFeedback: GestureFeedbackState?,
     renderedGestureFeedback: GestureFeedbackState?,
     initialLoadCompleted: Boolean,
@@ -92,6 +93,7 @@ internal fun BoxScope.PlayerPlaybackOverlays(
             horizontalSafePadding = horizontalSafePadding,
             modifier = Modifier.fillMaxSize(),
             progress = openingProgress,
+            onAnimationComplete = onOpeningAnimationComplete,
         )
     }
 
