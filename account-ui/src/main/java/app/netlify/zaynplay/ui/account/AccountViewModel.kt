@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.netlify.zaynplay.ui.home.GlassThemes
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeSettings
 import kotlinx.coroutines.CancellationException
@@ -545,6 +546,14 @@ class AccountViewModel(
         // before flipping, so toggles felt stuck and could flip back
         // under a fast second tap. Honest revert (reload) on failure.
         val previous = _uiState.value.settings
+        // (TEST instant themes) Apply the picked glass theme in
+        // the same tick: GlassThemes.currentId is snapshot state,
+        // so every screen recomposes at once — the app must NOT
+        // close/reopen (no ReloadApp) for a theme pick.
+        val previousThemeId = GlassThemes.currentId
+        if (key == "theme" && value is String) {
+            GlassThemes.currentId = GlassThemes.idForPref(value)
+        }
         _uiState.update { state ->
             val snap = JSONObject(state.settings?.toString() ?: "{}")
             if (value == null) snap.remove(key) else snap.put(key, value)
@@ -570,12 +579,14 @@ class AccountViewModel(
                 // snapshot push; the ViewModel survives the
                 // recreate below, so the push still lands).
                 if (key == "theme") scheduleCloudBackup()
-                // (v2.1.30 B&W) Theme + layout picks recreate the
-                // activity so every module re-reads the mode at once.
-                if ((key == "layout" || key == "theme") && value is String) onNavigate(AccountNav.ReloadApp)
+                // (v2.1.30 B&W) Layout picks recreate the activity
+                // so every module re-reads the mode at once. Theme
+                // picks applied instantly above (TEST Liquid Glass).
+                if (key == "layout" && value is String) onNavigate(AccountNav.ReloadApp)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (key == "theme") GlassThemes.currentId = previousThemeId
                 _uiState.update { it.copy(settings = previous) }
                 toast("Could not save setting")
             }
