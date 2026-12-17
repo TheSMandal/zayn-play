@@ -638,11 +638,12 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // (v2.1.67 owner order) Provider icon by
-                        // online search, never the manifest iconUrl.
+                        // (v2.1.70) Approved inner icon first, else
+                        // JSON iconUrl, else online search.
                         Box(Modifier.alpha(if (isOn) 1f else 0.35f)) {
                             app.netlify.zaynplay.ui.home.ProviderIcon(
                                 name = row.name, size = 44.dp,
+                                iconUrl = row.iconUrl ?: "",
                             )
                         }
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
