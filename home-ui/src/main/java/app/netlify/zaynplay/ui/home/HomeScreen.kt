@@ -246,6 +246,21 @@ fun HomeScreen(viewModel: HomeViewModel) {
     // (v2.1.74) Key includes rail count so partial-section arrivals
     // re-stage the newly arrived rails (PosterLoader dedupes what
     // is already cached/in flight).
+    // (v2.1.80) Warm every provider icon the moment the provider
+    // list lands (local cache list at cold start), on the priority
+    // lane, so tabs paint with real icons instead of arriving one
+    // by one behind the poster rails.
+    val iconPrefetchKey = state.providers.joinToString(",") { it.key }
+    LaunchedEffect(iconPrefetchKey) {
+        if (state.providers.isEmpty()) return@LaunchedEffect
+        val entries = state.providers.mapNotNull { provider ->
+            providerIconPrefetchUrl(provider.name, provider.pluginName, provider.iconUrl)
+                ?.let { it to emptyMap<String, String>() }
+        }.distinctBy { it.first }
+        if (entries.isNotEmpty()) {
+            PosterLoader.prefetch(prefetchContext, entries, maxPx = 192, priority = true)
+        }
+    }
     val prefetchKey = state.selectedKey + "|" + state.feedKey + "|" +
         (state.heroItems.firstOrNull()?.poster ?: "") + "|" +
         state.dynamicSections.size
