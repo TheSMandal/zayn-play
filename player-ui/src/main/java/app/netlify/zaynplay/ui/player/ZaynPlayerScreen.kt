@@ -224,7 +224,10 @@ internal fun ZaynPlayerScreen(
                         // the runtime callbacks.
                         gestureController = runtime.dragGestureController,
                         layoutSize = runtime.layoutSize,
-                        playbackGesturesEnabled = runtime.swipeSeekEnabled || runtime.swipeBVEnabled,
+                        // (v2.1.53 pinch zoom) Always on: pinch zoom
+                        // must work even with both swipe toggles off;
+                        // single-finger modes stay gated inside.
+                        playbackGesturesEnabled = true,
                         sideGestureSystemEdgeExclusionPx = runtime.sideGestureSystemEdgeExclusionPx,
                         horizontalSeekSystemEdgeExclusionPx = runtime.horizontalSeekSystemEdgeExclusionPx,
                         playerControlsLockedState = gestureCallbacks.playerControlsLocked,
@@ -239,6 +242,8 @@ internal fun ZaynPlayerScreen(
                         clearLiveGestureFeedbackState = gestureCallbacks.clearLiveGestureFeedback,
                         revealLockedOverlayState = gestureCallbacks.revealLockedOverlay,
                         commitHorizontalSeekState = gestureCallbacks.commitHorizontalSeek,
+                        onPinchZoomState = gestureCallbacks.onPinchZoom,
+                        commitPinchZoomState = gestureCallbacks.commitPinchZoom,
                     ),
             ) {
                 // ---- Controls shell ----
