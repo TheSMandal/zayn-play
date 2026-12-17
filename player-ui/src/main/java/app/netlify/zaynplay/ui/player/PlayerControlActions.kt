@@ -3,6 +3,8 @@ package app.netlify.zaynplay.ui.player
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -16,8 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import app.netlify.zaynplay.ui.home.ZaynTiles
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -66,7 +68,6 @@ internal fun PlayerToolbar(
                 description = PlayerStrings.SWITCH_ENGINE,
                 icon = Icons.Outlined.SwapHoriz,
                 onClick = onSwitchEngineClick,
-                tileColors = ZaynTiles.providers,
             )
         }
         if (onPartyClick != null) {
@@ -74,7 +75,7 @@ internal fun PlayerToolbar(
                 description = "Party",
                 icon = Icons.Outlined.Groups,
                 onClick = onPartyClick,
-                tileColors = ZaynTiles.profiles,
+                tint = if (partyActive) MaterialTheme.colorScheme.primary else Color.White,
             )
         }
         PlayerAction(
@@ -84,7 +85,6 @@ internal fun PlayerToolbar(
             iconSize = 25.dp,
             buttonSize = 46.dp,
             glassCircle = true,
-            tileColors = ZaynTiles.general,
         )
         PlayerBackButton(
             onClick = onBack,
@@ -182,7 +182,6 @@ internal fun PlayerControlActions(
                         iconSize = buttonSize * 0.55f,
                         buttonSize = buttonSize,
                         glassCircle = true,
-                        tileColors = playerActionTileColors(action.id),
                     )
                 }
             }
@@ -217,14 +216,12 @@ private fun PlayerAction(
     iconSize: Dp = 24.dp,
     buttonSize: Dp = 48.dp,
     tint: Color = Color.White,
-    // (v2.1.52) glassCircle buttons are Settings icon tiles now:
-    // same size/position/press scale, exact tile gradient per
-    // action. No white active fill — the tile colour is constant
-    // tapped or popup-open.
+    // glassCircle = circular smoked-glass button (options row +
+    // toolbar lock). (v2.1.43 owner order) There is no white
+    // active/selected fill any more: tapped or popup-open, the
+    // button stays transparent smoked glass like every other.
     glassCircle: Boolean = false,
-    tileColors: Pair<Color, Color> = ZaynTiles.general,
 ) {
-    val tileShape = RoundedCornerShape(buttonSize * 0.31f)
     // Box + clickable, not IconButton: M3 IconButton enforces a 48dp
     // minimum interactive size in layout, which would defeat the
     // adaptive buttonSize above. Same look (circular ripple, centered
@@ -246,8 +243,35 @@ private fun PlayerAction(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(tileShape)
-            .playerTile(tileColors, tileShape)
+            .then(
+                if (glassCircle) {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(
+                            // (v2.1.42 Smoked Black) black 48% smoked
+                            // glass, always — no white fill on tap.
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.48f),
+                                    Color.Black.copy(alpha = 0.42f),
+                                ),
+                            ),
+                            CircleShape,
+                        )
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.24f),
+                            CircleShape,
+                        )
+                } else {
+                    // (v2.1.42 Smoked Black) Toolbar buttons: black
+                    // 48% smoked glass circle, white 24% border.
+                    Modifier
+                        .clip(CircleShape)
+                        .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                },
+            )
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
