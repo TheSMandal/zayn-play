@@ -153,38 +153,19 @@ private data class HeroPalette(
 
 private val HeroRed = Color(0xFF262626) // (v2.1.30 B&W) legacy name, grey now
 
-private fun heroPalette(dark: Boolean): HeroPalette =
-    // (Gradient look) Preview tokens; flat fields are mid stops,
-    // painted surfaces use the AccountPalette gradient brushes.
-    if (dark) {
-        HeroPalette(
-            pageBg = Color(0xFF000000),
-            field = Color.White.copy(alpha = 0.07f),
-            fieldBd = Color.White.copy(alpha = 0.20f),
-            text = Color(0xFFF5F5F7),
-            muted = Color.White.copy(alpha = 0.60f),
-            redText = Color(0xFFF5F5F7),
-            accent = Color(0xFFFFFFFF),
-            ok = Color(0xFFF5F5F7),
-            cta = Color(0xFFDEDEE4),
-            onCta = Color(0xFF0A0A0B),
-            dark = true,
-        )
-    } else {
-        HeroPalette(
-            pageBg = Color(0xFFFFFFFF),
-            field = Color.Black.copy(alpha = 0.045f),
-            fieldBd = Color.Black.copy(alpha = 0.18f),
-            text = Color(0xFF101013),
-            muted = Color.Black.copy(alpha = 0.56f),
-            redText = Color(0xFF101013),
-            accent = Color(0xFF101013),
-            ok = Color(0xFF101013),
-            cta = Color(0xFF141417),
-            onCta = Color(0xFFFFFFFF),
-            dark = false,
-        )
-    }
+private fun heroPalette(dark: Boolean): HeroPalette {
+    // (TEST Liquid Glass) Login follows the chosen glass theme.
+    val t = app.netlify.zaynplay.ui.home.GlassThemes.current
+    return HeroPalette(
+        pageBg = t.bg2,
+        field = t.card2.copy(alpha = 0.65f),
+        fieldBd = t.line,
+        text = t.ink, muted = t.muted, redText = t.ink,
+        accent = if (t.dark) t.accent1 else t.accent2,
+        ok = t.ink, cta = t.accent2, onCta = t.onAccent,
+        dark = t.dark,
+    )
+}
 
 private fun HeroPalette.accountPal(): AccountPalette =
     if (dark) AccountDarkPalette else AccountLightPalette
