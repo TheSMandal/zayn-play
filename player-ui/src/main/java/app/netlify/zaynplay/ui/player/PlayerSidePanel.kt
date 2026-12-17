@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,10 +22,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynLetterTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (v2.1.43 owner pick, preview Design 3 "Smoked Black") Every player
@@ -45,6 +49,10 @@ internal fun PlayerSidePanel(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     wide: Boolean = false,
+    // (v2.1.52) Settings tile beside the popup title; the smoked
+    // panel surface itself stays black over video.
+    headerGlyph: ZaynGlyph? = null,
+    headerColors: Pair<Color, Color> = ZaynTiles.playback,
     header: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -56,7 +64,7 @@ internal fun PlayerSidePanel(
             else -> minOf(272.dp, maxWidth * 0.78f)
         }
         val bottom = if (small) 46.dp else 118.dp
-        val cardShape = RoundedCornerShape(22.dp)
+        val cardShape = RoundedCornerShape(26.dp)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -73,6 +81,10 @@ internal fun PlayerSidePanel(
                 modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (headerGlyph != null) {
+                    ZaynIconTile(headerGlyph, headerColors)
+                    Spacer(Modifier.width(10.dp))
+                }
                 header()
                 Spacer(Modifier.weight(1f))
             }
@@ -101,19 +113,39 @@ internal fun PlayerPanelRow(
     title: String,
     subtitle: String? = null,
     selected: Boolean = false,
+    // (v2.1.52) Leading Settings tile (glyph or letter) per row.
+    glyph: ZaynGlyph? = null,
+    letter: String? = null,
+    tileColors: Pair<Color, Color> = ZaynTiles.playback,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(
-                if (selected) Color(0xFF808080).copy(alpha = 0.38f) else Color.Transparent,
+                if (selected) ZaynPlayerTokens.selectedBrush()
+                else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)),
             )
             .clickableIncludingFlingStop(onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        when {
+            glyph != null -> {
+                ZaynIconTile(glyph, tileColors)
+                Spacer(Modifier.width(10.dp))
+            }
+            letter != null -> {
+                ZaynLetterTile(letter, tileColors) {
+                    Text(
+                        letter, color = Color.White, fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -133,18 +165,17 @@ internal fun PlayerPanelRow(
         }
         if (selected) {
             Spacer(Modifier.width(10.dp))
-            Icon(
-                imageVector = PlayerIcons.check,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-            )
+            // Selected = green Settings check tile.
+            ZaynIconTile(ZaynGlyph.CHECK, ZaynTiles.update, size = 24.dp)
         }
     }
 }
 
 @Composable
-internal fun PlayerPanelDivider() {
-    // Preview option rows have no divider lines.
-    HorizontalDivider(color = Color.Transparent, modifier = Modifier.padding(vertical = 0.dp))
+internal fun PlayerPanelDivider(inset: androidx.compose.ui.unit.Dp = 52.dp) {
+    // (v2.1.52) Grouped-list hairline, inset past the row tile.
+    HorizontalDivider(
+        color = Color.White.copy(alpha = 0.12f),
+        modifier = Modifier.padding(start = inset, end = 10.dp),
+    )
 }
