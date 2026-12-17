@@ -3,6 +3,7 @@ package app.netlify.zaynplay.ui.browse
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.CwEntry
+import app.netlify.zaynplay.ui.home.FeedCacheCodec
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
@@ -49,7 +50,8 @@ import app.netlify.zaynplay.ui.home.str
  * Q4 decisions: (i) healed titles bridged through [HealedTitlesBridge]
  * (reads + writes; native store since Phase 6); (A) per-ViewModel
  * engine loads — List page 1 comes from a homeFeed call when shell slices
- * are absent. No prefetch in Browse v1. Double-fetch rule (§9.5):
+ * are absent. (v2.1.74) Home hero/first-rail details prefetch into
+ * detailsCache in the background. Double-fetch rule (§9.5):
  * Browse Details is the only details opener — this VM never calls
  * `details` AND the seam for the same open.
  */
@@ -271,10 +273,9 @@ class BrowseViewModel(
 
     private suspend fun detailsTitleFor(item: HomeItem, providerName: String): String {
         val d = try {
-            callData(
-                "details",
-                JSONObject().put("url", item.url).put("providerName", providerName),
-            )
+            val params = JSONObject().put("url", item.url).put("providerName", providerName)
+            if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+            callData("details", params)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -330,6 +331,108 @@ class BrowseViewModel(
     // (v2.1.24 B7) ConcurrentHashMap: read and written from IO jobs.
     private val detailsCache = ConcurrentHashMap<String, DetailsData>()
     private val detailsCacheAt = ConcurrentHashMap<String, Long>()
+
+    // (v2.1.74) Single-flight details fetches: a background prefetch
+    // and the user's tap on the same card share ONE provider load
+    // instead of racing two identical `details` calls.
+    private val detailsInFlight = ConcurrentHashMap<String, Deferred<JSONObject>>()
+    private var detailsPrefetchJob: Job? = null
+    private var feedRetryJob: Job? = null
+
+    /** (v2.1.74) Details ids whose reveal gate already opened this
+     * session, so returning from the player / a recommendation
+     * does not re-shimmer a page the user already saw. */
+    val detailsRevealedIds: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Shared details fetch (see detailsInFlight). Throws on
+     * engine error/timeout exactly like the direct call did. */
+    private suspend fun fetchDetailsShared(item: HomeItem): JSONObject {
+        val deferred = synchronized(detailsInFlight) {
+            val existing = detailsInFlight[item.id]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = viewModelScope.async(Dispatchers.IO) {
+                    withTimeoutOrNull(45_000L) {
+                        val params = JSONObject()
+                            .put("url", item.url)
+                            .put("providerName", item.providerName)
+                        if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+                        callData("details", params)
+                    } ?: throw EngineError("details_timeout", "Details timed out")
+                }
+                detailsInFlight[item.id] = created
+                created.invokeOnCompletion { detailsInFlight.remove(item.id, created) }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
+    /** (v2.1.74) Background details prefetch for Home hero +
+     * first-rail cards (max 12, concurrency 3): parks while a
+     * foreground details/play is noted, skips fresh cache entries,
+     * and a new batch supersedes the old. Failures are silent —
+     * the tap path fetches for real and reports honestly. */
+    fun prefetchDetails(items: List<HomeItem>) {
+        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(12)
+        if (targets.isEmpty()) return
+        detailsPrefetchJob?.cancel()
+        detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val sem = Semaphore(3)
+            coroutineScope {
+                targets.map { item ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                val cachedAt = detailsCacheAt[item.id] ?: 0L
+                                if (detailsCache.containsKey(item.id) &&
+                                    System.currentTimeMillis() - cachedAt < 10 * 60_000L
+                                ) {
+                                    return@withPermit
+                                }
+                                var parkedMs = 0L
+                                while (parkedMs < 60_000L &&
+                                    TitleEnricher.foregroundBusyUntilMs >
+                                        System.currentTimeMillis()
+                                ) {
+                                    delay(400L)
+                                    parkedMs += 400L
+                                }
+                                val data = fetchDetailsShared(item)
+                                var parsed = parseDetails(
+                                    applyHealed(item), data, enrichRecs = false,
+                                )
+                                if (parsed.recommendations.isEmpty()) {
+                                    val similar = similarFallback(parsed, allowNetwork = false)
+                                    if (similar.isNotEmpty()) {
+                                        parsed = parsed.copy(recommendations = similar)
+                                    }
+                                }
+                                cacheDetails(item.id, parsed)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Silent: tap path is the honest one.
+                            }
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+        }
+    }
+
+    /** Insert into detailsCache with the 64-entry cap. */
+    private fun cacheDetails(id: String, parsed: DetailsData) {
+        detailsCache[id] = parsed
+        detailsCacheAt[id] = System.currentTimeMillis()
+        while (detailsCache.size > 64) {
+            val oldest = detailsCacheAt.entries.minByOrNull { it.value }?.key ?: break
+            detailsCache.remove(oldest)
+            detailsCacheAt.remove(oldest)
+        }
+    }
 
     private var savedProviderKey: String? = null
 
@@ -616,7 +719,10 @@ class BrowseViewModel(
         }
     }
 
-    /** Saved provider from the native store (`savedProvider` setting), via MainActivity. */
+    /** Saved provider from the native store (`savedProvider` setting), via MainActivity.
+     * (v2.1.74) An absent key is remembered in savedProviderKey and
+     * restored by applyProviders when it returns; the fallback
+     * first-provider selection here never persists anywhere. */
     fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
         if (key.isNullOrBlank()) return
         savedProviderKey = key
@@ -642,12 +748,25 @@ class BrowseViewModel(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
     ): List<HomeSection> {
-        val cached = feedMem[provider.key]
+        var cached = feedMem[provider.key]
+        if (cached == null) {
+            // (v2.1.74) Disk feed (profile + provider key, shared
+            // with Home): stale paints instantly, refresh behind.
+            val disk = FeedCacheCodec.decode(
+                try { store.readFeedCache(provider.key) } catch (e: Exception) { null },
+                provider.key,
+            )
+            if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
+                cached = CachedFeed(disk.first, disk.second)
+                feedMem[provider.key] = cached
+                registerItems(disk.first.flatMap { it.items })
+            }
+        }
         if (cached != null) {
             if (System.currentTimeMillis() - cached.at >= FEED_FRESH_MS) {
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
-                        val fresh = fetchAndCacheFeed(provider)
+                        val fresh = fetchAndCacheFeed(provider, onRefreshed)
                         if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
                     } catch (e: CancellationException) {
                         throw e
@@ -658,27 +777,43 @@ class BrowseViewModel(
             }
             return cached.sections
         }
-        return fetchAndCacheFeed(provider)
+        return fetchAndCacheFeed(provider, onRefreshed)
     }
 
-    private suspend fun fetchAndCacheFeed(provider: HomeProvider): List<HomeSection> {
+    /** Memory + disk feed cache insert (empty never replaces good). */
+    private fun cacheFeed(key: String, sections: List<HomeSection>, atMs: Long) {
+        if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return
+        feedMem[key] = CachedFeed(sections, atMs)
+        while (feedMem.size > 32) {
+            val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+            feedMem.remove(oldest)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                store.writeFeedCache(key, FeedCacheCodec.encode(key, sections, atMs))
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private suspend fun fetchAndCacheFeed(
+        provider: HomeProvider,
+        onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+    ): List<HomeSection> {
         // (v2.1.24 B3) Whole-feed cap, same as Home: the fetch below can
         // otherwise stack per-section 150 s caps for many minutes.
-        val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
+        val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider, onRefreshed) }
         if (sections.isNotEmpty()) {
-            feedMem[provider.key] = CachedFeed(sections, System.currentTimeMillis())
-            // (v2.1.24 R-21) Cap the cache: evict the oldest entry when it
-            // grows past 32 provider keys.
-            while (feedMem.size > 32) {
-                val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
-                feedMem.remove(oldest)
-            }
+            cacheFeed(provider.key, sections, System.currentTimeMillis())
             registerItems(sections.flatMap { it.items })
         }
         return sections
     }
 
-    private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
+    private suspend fun fetchFeed(
+        provider: HomeProvider,
+        onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+    ): List<HomeSection> {
         // (v2.1.27 Fix 1) repoId rides along (the tab key is
         // "repoId|name") — same dead-rescue as Home's fetchFeed: without
         // it the engine's on-demand stored-.cs3 load never runs.
@@ -732,7 +867,25 @@ class BrowseViewModel(
                                     JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1)
                                         .put("sectionIndex", i),
                                 )
-                                i to parseFeedSections(data, provider)
+                                val secs = parseFeedSections(data, provider)
+                                // (v2.1.74) Cache partial sections as
+                                // they land (stale timestamp), so a
+                                // cancelled/slow load still leaves a
+                                // paintable feed for List/Similar.
+                                synchronized(byIndex) {
+                                    byIndex[i] = secs
+                                    val arrived = (0 until sectionCount)
+                                        .flatMap { byIndex[it] ?: emptyList() }
+                                    val existingItems = feedMem[provider.key]
+                                        ?.sections?.sumOf { it.items.size } ?: 0
+                                    if (arrived.sumOf { it.items.size } > existingItems) {
+                                        cacheFeed(
+                                            provider.key, arrived,
+                                            System.currentTimeMillis() - FEED_FRESH_MS,
+                                        )
+                                    }
+                                }
+                                i to secs
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -747,45 +900,72 @@ class BrowseViewModel(
                 }
             }
         }
-        // (v2.1.34) One retry for sections that failed or came back
-        // empty: a transient provider error must not permanently
-        // hide a whole category (owner: not all categories show).
+        // (v2.1.74) One retry for failed/empty sections, in the
+        // BACKGROUND (Home twin): first pass completes the feed,
+        // the retry merges into cache and repaints via onRefreshed
+        // when it lands. Inline only when every section failed —
+        // then there is no feed to complete without it.
         val missing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
         }
-        // (v2.1.38 perf) Same retry rule as Home: sequential
-        // providers retry one-by-one with their delay (unchanged);
-        // parallel providers retry under the first pass's semaphore
-        // instead of stacking failed-section latencies serially.
-        suspend fun retrySection(i: Int) {
-            try {
-                val data = callData(
-                    "homeFeedSection",
-                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
-                )
-                val secs = parseFeedSections(data, provider)
-                if (secs.any { it.items.isNotEmpty() }) {
-                    synchronized(byIndex) { byIndex[i] = secs }
+        suspend fun retrySections(
+            target: MutableMap<Int, List<HomeSection>>,
+        ) {
+            suspend fun retrySection(i: Int) {
+                try {
+                    val data = callData(
+                        "homeFeedSection",
+                        JSONObject().put("providerName", provider.name)
+                            .put("repoId", provider.repoId).put("page", 1)
+                            .put("sectionIndex", i),
+                    )
+                    val secs = parseFeedSections(data, provider)
+                    if (secs.any { it.items.isNotEmpty() }) {
+                        synchronized(target) { target[i] = secs }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Still failing: absent this load, next
+                    // refresh retries. Never kills the feed.
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Still failing: category stays absent this load,
-                // next refresh retries. Never kills the feed.
+            }
+            if (sequential) {
+                for (i in missing) {
+                    if (delayMs > 0) delay(delayMs)
+                    retrySection(i)
+                }
+            } else if (missing.isNotEmpty()) {
+                coroutineScope {
+                    val sem = Semaphore(4)
+                    missing.map { i ->
+                        async { sem.withPermit { retrySection(i) } }
+                    }.forEach { it.await() }
+                }
             }
         }
-        if (sequential) {
-            for (i in missing) {
-                if (delayMs > 0) delay(delayMs)
-                retrySection(i)
+        if (missing.isNotEmpty() && missing.size < sectionCount) {
+            val snapshot = HashMap(byIndex)
+            feedRetryJob?.cancel()
+            feedRetryJob = viewModelScope.launch(Dispatchers.IO) {
+                var parkedMs = 0L
+                while (parkedMs < 60_000L &&
+                    TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis()
+                ) {
+                    delay(400L)
+                    parkedMs += 400L
+                }
+                retrySections(snapshot)
+                val merged = (0 until sectionCount)
+                    .flatMap { snapshot[it] ?: emptyList() }
+                if (merged.any { it.items.isNotEmpty() }) {
+                    cacheFeed(provider.key, merged, System.currentTimeMillis())
+                    registerItems(merged.flatMap { it.items })
+                    onRefreshed?.invoke(merged)
+                }
             }
         } else if (missing.isNotEmpty()) {
-            coroutineScope {
-                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.42 perf) match Home feed fan-out
-                missing.map { i ->
-                    async { sem.withPermit { retrySection(i) } }
-                }.forEach { it.await() }
-            }
+            retrySections(byIndex)
         }
         return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
     }
@@ -855,6 +1035,7 @@ class BrowseViewModel(
             posterHeaders = parsePosterHeaders(o),
             rawType = cleanNull(rawType),
             quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
+            repoId = provider.repoId,
         )
         return applyHealed(item)
     }
@@ -1308,6 +1489,11 @@ class BrowseViewModel(
         psearchJob?.cancel()
         searchFilterJob?.cancel()
         detailsJob?.cancel()
+        detailsPrefetchJob?.cancel()
+        feedRetryJob?.cancel()
+        detailsInFlight.values.forEach { it.cancel() }
+        detailsInFlight.clear()
+        detailsRevealedIds.clear()
         listJob?.cancel()
         feedJob?.cancel()
         providerJob?.cancel()
@@ -1973,12 +2159,18 @@ class BrowseViewModel(
         val item = _uiState.value.details?.item
         if (item != null) {
             val match = _uiState.value.providers.firstOrNull {
-                it.name == item.apiName || it.name == item.providerName ||
-                    it.pluginName == item.providerName
+                (item.repoId.isBlank() || it.repoId == item.repoId) &&
+                    (it.name == item.apiName || it.name == item.providerName ||
+                        it.pluginName == item.providerName)
             }
             if (match != null) return match
             val name = item.apiName.ifBlank { item.providerName }
-            if (name.isNotBlank()) return HomeProvider(name, "", name, "", item.mainUrl, "", false)
+            if (name.isNotBlank()) {
+                return HomeProvider(
+                    if (item.repoId.isNotBlank()) "${item.repoId}|$name" else name,
+                    item.repoId, name, "", item.mainUrl, "", false,
+                )
+            }
         }
         return selectedProvider()
     }
@@ -2007,50 +2199,197 @@ class BrowseViewModel(
 
     // ---- details (movie + series in one screen) ----
 
+    /** (v2.1.74) Similar-row fallback: provider recommendations
+     * first (parseDetails); when the provider gives none, same-
+     * provider feed titles of the same type and/or from a section
+     * named for one of this title's genres, excluding self and
+     * duplicates, max 20. Honest empty when the feed has none —
+     * never invented titles. [allowNetwork]=false (prefetch) uses
+     * only the memory/disk feed; the open path fills it after the
+     * main reveal, below the fold. */
+    private suspend fun similarFallback(
+        parsed: DetailsData,
+        allowNetwork: Boolean,
+    ): List<HomeItem> {
+        val item = parsed.item
+        val provider = _uiState.value.providers.firstOrNull {
+            (item.repoId.isBlank() || it.repoId == item.repoId) &&
+                (it.name == item.providerName || it.name == item.apiName ||
+                    it.pluginName == item.providerName)
+        } ?: HomeProvider(
+            key = if (item.repoId.isNotBlank()) "${item.repoId}|${item.providerName}"
+                else item.providerName,
+            repoId = item.repoId,
+            name = item.providerName,
+            parent = "",
+            mainUrl = item.mainUrl,
+            lang = "",
+            healthBad = false,
+        )
+        val sections = try {
+            if (allowNetwork) {
+                withTimeoutOrNull(2_500L) { ensureFeed(provider) }
+            } else {
+                feedMem[provider.key]?.sections
+                    ?: FeedCacheCodec.decode(
+                        try { store.readFeedCache(provider.key) }
+                        catch (e: Exception) { null },
+                        provider.key,
+                    )?.first
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
+        val genres = parsed.genres.map { it.trim().lowercase() }
+            .filter { it.length >= 3 }
+        val scored = mutableListOf<Pair<Int, HomeItem>>()
+        for (sec in sections) {
+            val secName = sec.name.trim().lowercase()
+            val genreMatch = secName.length >= 3 && genres.any { g ->
+                secName.contains(g) || g.contains(secName)
+            }
+            for (candidate in sec.items) {
+                if (candidate.url.isBlank()) continue
+                if (candidate.id == item.id) continue
+                if (candidate.url == item.url &&
+                    (candidate.providerName == item.providerName ||
+                        candidate.apiName == item.apiName)
+                ) continue
+                val typeMatch = candidate.type == item.type ||
+                    (candidate.rawType.isNotBlank() &&
+                        candidate.rawType.equals(item.rawType, ignoreCase = true))
+                if (!typeMatch && !genreMatch) continue
+                val score = (if (genreMatch) 2 else 0) + (if (typeMatch) 1 else 0)
+                scored.add(score to candidate)
+            }
+        }
+        val out = scored.sortedByDescending { it.first }
+            .map { it.second }
+            .distinctBy { "${it.providerName}|${it.url}" }
+            .take(20)
+        if (out.isNotEmpty()) {
+            registerItems(out)
+            scheduleTitleEnrichment(out)
+        }
+        return out
+    }
+
+    /** (v2.1.74) Details link prefetch: resolve the Play target's
+     * links in the engine's background slot (TTL ~2.5 min, consumed
+     * on play) while the user reads the page. Target = the episode
+     * Play actually plays (resume episode, else first visible),
+     * never a guessed episode. Fire-and-forget. */
+    private fun warmLinkPrefetch(parsed: DetailsData) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadProgressRows()
+                val target = playTargetEpisode(parsed)?.first
+                val warmData = when {
+                    parsed.item.type == "series" -> target?.data ?: ""
+                    else -> parsed.episodes.firstOrNull()?.data?.ifBlank { null }
+                        ?: parsed.data
+                }
+                if (warmData.isBlank()) return@launch
+                val params = JSONObject()
+                    .put("providerName", parsed.item.providerName)
+                    .put("data", warmData)
+                    .put("episodeData", warmData)
+                    .put("url", parsed.item.url)
+                    .put("title", parsed.item.title)
+                    .put("type", parsed.item.type)
+                if (parsed.item.repoId.isNotBlank()) {
+                    params.put("repoId", parsed.item.repoId)
+                }
+                target?.progressKey()?.takeIf { it.isNotBlank() }?.let {
+                    params.put("ep", it)
+                }
+                callData("warmLinks", params)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Prefetch only; play resolves for real.
+            }
+        }
+    }
+
+    /** Suggestions load AFTER the main reveal (below the fold):
+     * fill the Similar row behind the published details. */
+    private fun fillSimilarAfterReveal(parsed: DetailsData) {
+        if (parsed.recommendations.isNotEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val similar = similarFallback(parsed, allowNetwork = true)
+                if (similar.isNotEmpty() &&
+                    _uiState.value.details?.item?.id == parsed.item.id
+                ) {
+                    val cur = _uiState.value.details ?: return@launch
+                    val shown = cur.copy(recommendations = similar)
+                    cacheDetails(parsed.item.id, shown)
+                    _uiState.update { it.copy(details = shown) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     private fun openDetailsData(item: HomeItem) {
-        // Foreground priority: title enrichment parks while this
-        // details fetch (or the play that follows) is in flight —
-        // its flood previously starved details/loadLinks outright.
-        // Cleared on settle below (owner-token checked, so a
-        // superseded fetch cannot lift a newer open's gate).
+        // Foreground priority: title enrichment + background
+        // prefetch park while this details fetch (or the play that
+        // follows) is in flight. Cleared on settle below
+        // (owner-token checked, so a superseded fetch cannot lift
+        // a newer open's gate).
         val fgToken = TitleEnricher.noteForegroundActivity()
         val cached = detailsCache[item.id]
         if (cached != null) {
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
-            // (v2.1.34) Resume labels need progress rows on the cached
-            // path too — best-effort, single-flight, never blocks paint
-            // (same fire-and-forget launch as the uncached path).
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
+            warmLinkPrefetch(cached)
+            if (cached.recommendations.isEmpty()) {
+                // Similar fallback for a cache entry parsed before
+                // it existed / without feed access: fill behind the
+                // instant paint (the row sits below the fold).
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        val similar = similarFallback(cached, allowNetwork = true)
+                        if (similar.isNotEmpty() &&
+                            _uiState.value.details?.item?.id == item.id
+                        ) {
+                            val shown = cached.copy(recommendations = similar)
+                            cacheDetails(item.id, shown)
+                            _uiState.update {
+                                it.copy(details = shown, detailsLoading = false)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                    }
+                }
+            }
             val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
             if (age < 10 * 60_000L || item.url.isBlank()) {
-                // Nothing fetching: don't hold enrichment parked.
                 TitleEnricher.clearForegroundActivity(fgToken)
                 return
             }
-            // Stale: refresh behind the instant paint (fall through
-            // to the fetch below without blanking the screen).
+            // Stale: refresh behind the instant paint.
             detailsJob?.cancel()
             detailsJob = viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    // UI timeout: a hung provider load() must not
-                    // hold the gate/screen forever (cached paint
-                    // stays either way on this path).
-                    val data = withTimeoutOrNull(45_000L) {
-                        callData(
-                            "details",
-                            JSONObject().put("url", item.url).put("providerName", item.providerName),
-                        )
-                    } ?: return@launch
+                    val data = fetchDetailsShared(item)
                     val cur = _uiState.value.details
                     if (cur?.item?.id != item.id) return@launch
                     val parsed = parseDetails(applyHealed(item), data)
                     detailsCacheAt[item.id] = System.currentTimeMillis()
-                    // (v2.1.34) Identical refresh = no re-render, and a
-                    // real refresh keeps the season the user picked.
                     if (cached.fingerprint == parsed.fingerprint) return@launch
                     val shown = parsed.copy(seasonSel = cur.seasonSel)
-                    detailsCache[item.id] = shown
+                    cacheDetails(item.id, shown)
                     _uiState.update { it.copy(details = shown, detailsLoading = false) }
+                    warmLinkPrefetch(shown)
+                    fillSimilarAfterReveal(shown)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2061,7 +2400,9 @@ class BrowseViewModel(
             }
             return
         }
-        // Instant paint from the feed item; enrich in the background.
+        // Shimmer state from the feed item until the reveal gate
+        // opens (DetailsScreen): loading=true until the parsed
+        // details + similar row are published together below.
         val healedItem = applyHealed(item)
         val initial = DetailsData(
             item = healedItem,
@@ -2073,16 +2414,6 @@ class BrowseViewModel(
             genres = emptyList(),
             trailer = null,
             data = "",
-            // (v2.1.43) loading=true until the fetch settles, even
-            // when the title is already known: DetailsScreen keys
-            // its "No episodes / No cast / Loading description"
-            // states off details.loading (it never reads
-            // detailsLoading), so title-present used to paint a
-            // blank-looking details page for the whole fetch.
-            // Instant paint is kept: known title/poster render as
-            // before (the screen only swaps a BLANK title for the
-            // loading label), skeletons fill the rest. No url = no
-            // fetch coming, so loading stays honestly false.
             loading = healedItem.url.isNotBlank(),
             fingerprint = fingerprintFor(
                 healedItem, "", emptyList(), emptyList(), emptyList(), null,
@@ -2094,65 +2425,27 @@ class BrowseViewModel(
             TitleEnricher.clearForegroundActivity(fgToken)
             return
         }
-        // (v2.1.64) Resume labels need the progress rows, but they
-        // launch AFTER the details fetch below: title/description/
-        // cast/genre are what the user is waiting on, the resume
-        // label can land a beat later.
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                // (v2.1.43) 45 s UI timeout: previously a hung
-                // provider load() left details loading forever
-                // with no error/retry. On timeout the instant
-                // paint stays and the existing error+retry state
-                // below takes over (same as a fetch failure).
-                val data = withTimeoutOrNull(45_000L) {
-                    callData(
-                        "details",
-                        JSONObject().put("url", healedItem.url).put("providerName", healedItem.providerName),
-                    )
-                } ?: throw EngineError("details_timeout", "Details timed out")
+                // Shared with any background prefetch of this card;
+                // 45 s bound inside fetchDetailsShared.
+                val data = fetchDetailsShared(healedItem)
                 if (_uiState.value.details?.item?.id != healedItem.id) return@launch
                 val parsedRaw = parseDetails(healedItem, data)
                 val parsed = parsedRaw.copy(
                     seasonSel = _uiState.value.details?.seasonSel ?: parsedRaw.seasonSel,
                 )
-                // Fingerprint-skip equivalent (v1.0.28 C-F14): identical data = no re-render.
-                val prev = detailsCache[healedItem.id]
-                if (prev != null && prev.fingerprint == parsed.fingerprint) {
-                    // Still settle the loading state: the cache was
-                    // populated while we fetched, and returning
-                    // bare left details.loading=true forever.
-                    _uiState.update { it.copy(details = parsed, detailsLoading = false) }
-                    return@launch
-                }
-                detailsCache[healedItem.id] = parsed
-                detailsCacheAt[healedItem.id] = System.currentTimeMillis()
-                while (detailsCache.size > 64) {
-                    val oldest = detailsCacheAt.entries.minByOrNull { it.value }?.key ?: break
-                    detailsCache.remove(oldest)
-                    detailsCacheAt.remove(oldest)
-                }
+                cacheDetails(healedItem.id, parsed)
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
-                // Mirror warming, fire-and-forget, never blocks details (HTML :4720).
-                launch {
-                    try {
-                        val firstEpData = parsed.episodes.firstOrNull()?.data ?: ""
-                        val warmData = if (parsed.item.type == "series") firstEpData else parsed.data
-                        callData(
-                            "warmLinks",
-                            JSONObject().put("providerName", parsed.item.providerName)
-                                .put("data", warmData).put("url", parsed.item.url)
-                                .put("title", parsed.item.title),
-                        )
-                    } catch (e: Exception) {
-                    }
-                }
+                warmLinkPrefetch(parsed)
+                // Suggestions after the main reveal, below the fold.
+                fillSimilarAfterReveal(parsed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // (v2.1.29 Bug 21) Honest error state + retry — never
-                // a fake "No description / No cast / No episodes".
+                // Honest error state + retry — never a fake
+                // "No description / No cast / No episodes".
                 if (_uiState.value.details?.item?.id == healedItem.id) {
                     _uiState.update {
                         it.copy(
@@ -2226,9 +2519,23 @@ class BrowseViewModel(
         return ms.takeIf { formatAirDate(it) != null }
     }
 
-    private fun parseDetails(base: HomeItem, d: JSONObject): DetailsData {
-        val provider = _uiState.value.providers.firstOrNull { it.name == base.providerName }
-            ?: HomeProvider(base.providerName, "", base.providerName, "", base.mainUrl, "", false)
+    private fun parseDetails(
+        base: HomeItem,
+        d: JSONObject,
+        enrichRecs: Boolean = true,
+    ): DetailsData {
+        // (v2.1.74) Repo-scoped provider match: a same-named
+        // provider in another repo must not claim these
+        // recommendations (their repoId rides into Details/play).
+        val provider = _uiState.value.providers.firstOrNull {
+            (base.repoId.isBlank() || it.repoId == base.repoId) &&
+                (it.name == base.providerName || it.name == base.apiName ||
+                    it.pluginName == base.providerName)
+        } ?: HomeProvider(
+            if (base.repoId.isNotBlank()) "${base.repoId}|${base.providerName}"
+                else base.providerName,
+            base.repoId, base.providerName, "", base.mainUrl, "", false,
+        )
         var item = base
         val plot = cleanNull(d.str("plot", ""))
         val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
@@ -2402,7 +2709,10 @@ class BrowseViewModel(
         }
         // (v2.1.30) More Like This cards with blank provider titles get
         // their real names enriched (Home's Fix 11, now in Browse too).
-        scheduleTitleEnrichment(dedupedRecs)
+        // (v2.1.74) Prefetch parses skip this: 12 prefetched titles'
+        // recommendation blanks would flood the enrichment queue
+        // for pages the user may never open.
+        if (enrichRecs) scheduleTitleEnrichment(dedupedRecs)
         val meta = listOf(
             durationMin?.toString() ?: "", contentRating, comingSoon.toString(),
             showStatus, nextAiringText, backgroundPoster, logoUrl,
