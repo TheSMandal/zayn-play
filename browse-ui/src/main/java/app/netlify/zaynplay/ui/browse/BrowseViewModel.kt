@@ -1260,8 +1260,13 @@ class BrowseViewModel(
         val recs = s.details?.let { healList(it.recommendations) }
         _uiState.update { cur ->
             cur.copy(
-                search = cur.search.copy(results = healList(cur.search.results)),
-                psearch = cur.psearch.copy(results = healList(cur.psearch.results)),
+                // (v2.1.76) Healed titles re-rank (exact first).
+                search = cur.search.copy(
+                    results = rerankSearchResults(cur.search, healList(cur.search.results), false),
+                ),
+                psearch = cur.psearch.copy(
+                    results = rerankSearchResults(cur.psearch, healList(cur.psearch.results), true),
+                ),
                 list = cur.list?.copy(items = healList(cur.list.items)),
                 details = cur.details?.copy(
                     item = applyHealed(cur.details.item),
@@ -1431,8 +1436,13 @@ class BrowseViewModel(
                     (providerName == item.providerName || providerName == item.apiName)
             val det = s.details
             s.copy(
-                search = s.search.copy(results = healList(s.search.results)),
-                psearch = s.psearch.copy(results = healList(s.psearch.results)),
+                // (v2.1.76) Healed titles re-rank (exact first).
+                search = s.search.copy(
+                    results = rerankSearchResults(s.search, healList(s.search.results), false),
+                ),
+                psearch = s.psearch.copy(
+                    results = rerankSearchResults(s.psearch, healList(s.psearch.results), true),
+                ),
                 list = s.list?.let { it.copy(items = healList(it.items)) },
                 details = det?.copy(
                     item = if (sameItem(det.item, item) && det.item.title.isBlank()) {
@@ -1824,7 +1834,21 @@ class BrowseViewModel(
         }
     }
 
-    /** Merges engine results (never smart-match filtered) with smart-match-filtered local titles. */
+    /**
+     * Merges engine results (never smart-match filtered) with
+     * smart-match-filtered local titles.
+     *
+     * (v2.1.76) The merged list is relevance-ranked for BOTH
+     * scopes (Home provider search and bottom global search go
+     * through this one merge, including the instant local/cached
+     * paint and every streamed provider publish): exact title
+     * first, then starts-with, then contains (word-boundary
+     * before substring), then similar/other — see
+     * rankSearchResults. Within one tier, provider order (the
+     * user's provider order, i.e. the provider blocks as before)
+     * decides, then the order results arrived in. Dedupe still
+     * keeps the engine copy of a title over the local copy.
+     */
     private fun mergeSearchResults(local: List<HomeItem>, engine: List<HomeItem>, query: String, providerScope: Boolean): List<HomeItem> {
         if (query.isBlank()) return (engine + local).distinctBy { it.id }
         val seen = mutableSetOf<String>()
@@ -1832,7 +1856,66 @@ class BrowseViewModel(
         for (item in engine + local) {
             if (seen.add(item.id)) out.add(item)
         }
-        return out
+        return rankSearchResults(out, query, { it.title }, searchProviderOrderOf())
+    }
+
+    /** Provider-order lookup for ranking: index into the current
+     * provider registry (already in the user's provider order).
+     * Identity is repo-scoped first (parseItem stamps repoId +
+     * providerName from the provider row), then by api/plugin
+     * name, then name-only for rows with no repo identity
+     * (library/local copies, synthetic legacy providers). An
+     * unknown provider sorts after every known one, keeping its
+     * arrival order among unknowns. */
+    private fun searchProviderOrderOf(): (HomeItem) -> Int {
+        val providers = _uiState.value.providers
+        return { item ->
+            val tiers: List<(HomeProvider) -> Boolean> = listOf(
+                { p ->
+                    item.repoId.isNotBlank() && p.repoId == item.repoId &&
+                        p.name == item.providerName
+                },
+                { p ->
+                    item.repoId.isNotBlank() && p.repoId == item.repoId &&
+                        (p.name == item.apiName ||
+                            (p.pluginName.isNotBlank() &&
+                                (p.pluginName == item.providerName ||
+                                    p.pluginName == item.apiName ||
+                                    p.pluginName == item.providerPluginName)))
+                },
+                { p -> p.name.isNotBlank() && p.name == item.providerName },
+                { p ->
+                    (p.name.isNotBlank() && p.name == item.apiName) ||
+                        (p.pluginName.isNotBlank() &&
+                            (p.pluginName == item.providerName ||
+                                p.pluginName == item.apiName ||
+                                p.pluginName == item.providerPluginName))
+                },
+            )
+            var order = Int.MAX_VALUE
+            for (tier in tiers) {
+                val idx = providers.indexOfFirst(tier)
+                if (idx >= 0) {
+                    order = idx
+                    break
+                }
+            }
+            order
+        }
+    }
+
+    /** (v2.1.76) Re-rank an already-painted search grid after a
+     * blank title heals to its real title, so a healed exact
+     * match takes its ranked place instead of staying where the
+     * blank card sat. An active Search filter owns the global
+     * grid's sort (Rating / A-Z / Latest) — never re-ranked. */
+    private fun rerankSearchResults(
+        state: SearchUiState,
+        results: List<HomeItem>,
+        providerScope: Boolean,
+    ): List<HomeItem> {
+        if (!providerScope && state.filter.isActive) return results
+        return rankSearchResults(results, state.query, { it.title }, searchProviderOrderOf())
     }
 
     private fun runSearch(query: String, providerScope: Boolean) {
@@ -2033,8 +2116,10 @@ class BrowseViewModel(
             runSearchLegacy(query, providerScope, tok, provider, providerKeyAtStart, local)
             return
         }
-        // Results keep provider order (stable blocks, no jumping
-        // as faster providers land first).
+        // (v2.1.76) Each publish re-ranks (exact title first);
+        // within one relevance tier the provider blocks keep
+        // provider order, so a faster provider landing first
+        // never jumps ahead of an earlier provider's equal match.
         val byProvider = ConcurrentHashMap<String, List<HomeItem>>()
         val failures = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
         val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
