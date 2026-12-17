@@ -24,6 +24,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -46,6 +47,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -637,18 +639,39 @@ class ZaynPlayer(
      * (v1.0.4) Load-control presets per Buffering level, least to most:
      * (minBufferMs, maxBufferMs, bufferForPlaybackMs,
      * bufferForPlaybackAfterRebufferMs). Very low starts almost at once;
-     * Very high pre-buffers a full minute for the smoothest playback.
+     * Very high pre-buffers for the smoothest playback.
+     *
+     * (v2.1.78 smoothness audit vs CloudStream) The old "normal"
+     * preset (15 s min / 30 s max) kept far less cushion ahead of the
+     * playhead than CloudStream, which uses Media3's stock durations
+     * (DEFAULT_MIN_BUFFER_MS = 50 s, DEFAULT_MAX_BUFFER_MS = 50 s,
+     * CS3IPlayer.buildExoPlayer) — on a variable mobile connection
+     * the smaller cushion is exactly what turns a brief throughput
+     * dip into a rebuffer, and it also starves adaptive track
+     * selection of the headroom it needs to step quality down/up
+     * smoothly instead of stalling. Normal now matches CloudStream's
+     * 50 s minimum (60 s max) while KEEPING our faster start /
+     * rebuffer thresholds (1.5 s / 3 s vs stock 2.5 s / 5 s), so
+     * play still starts as fast as before and only the cushion
+     * grows. The other levels scale around it.
      */
     private fun loadControlFor(level: String): DefaultLoadControl {
         val (min, max, play, rebuf) = when (level) {
-            "verylow" -> intArrayOf(2_000, 5_000, 250, 500)
-            "low" -> intArrayOf(5_000, 15_000, 500, 1_000)
-            "high" -> intArrayOf(30_000, 60_000, 2_500, 5_000)
-            "veryhigh" -> intArrayOf(60_000, 120_000, 5_000, 8_000)
-            else -> intArrayOf(15_000, 30_000, 1_500, 3_000) // normal
+            "verylow" -> intArrayOf(5_000, 10_000, 500, 1_000)
+            "low" -> intArrayOf(15_000, 30_000, 1_000, 2_000)
+            "high" -> intArrayOf(60_000, 120_000, 2_500, 5_000)
+            "veryhigh" -> intArrayOf(90_000, 180_000, 5_000, 8_000)
+            else -> intArrayOf(50_000, 60_000, 1_500, 3_000) // normal
         }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(min, max, play, rebuf)
+            // (v2.1.78 smoothness audit) Duration targets win over
+            // the byte target: with the default (size-first) rule a
+            // high-bitrate rendition can hit the byte ceiling and
+            // stop loading well before the duration cushion above is
+            // reached, silently shrinking the buffer on exactly the
+            // streams that need it most.
+            .setPrioritizeTimeOverSizeThresholds(true)
             // (v2.1.64 seek-restart) Retain 30 s behind the playhead
             // (CloudStream parity): a backward seek inside the watched
             // range then lands from buffer instead of re-fetching the
@@ -1042,16 +1065,20 @@ class ZaynPlayer(
         }
     }
 
-    private fun ensurePlayer(cacheSizeBytes: Long) {
-        if (player != null) return
-        val httpFactory = OkHttpDataSource.Factory(app.baseClient)
-            .setUserAgent(USER_AGENT)
-        val upstream = DefaultDataSource.Factory(context, httpFactory)
-        // (v1.0.28 E-F2) Attach the warmed cache built off-main by
-        // warmCache(); never construct SimpleCache on the main thread.
-        // Not ready yet (first play) or built for a different size:
-        // play direct this time (the pre-existing direct-upstream
-        // fallback) and warm it off-main for the next play.
+    /**
+     * (v2.1.78 smoothness audit) Adopt a warmed SimpleCache if one is
+     * ready for [cacheSizeBytes]. Before, adoption happened ONLY
+     * inside ensurePlayer's build branch: when the first play raced
+     * the off-main warm build (the normal case — warmCache is called
+     * immediately before play), the player was built cache-less,
+     * ensurePlayer early-returned on every later play, and the
+     * warmed cache sat in pendingCache unattached for the whole
+     * session. The disk cache therefore effectively never attached.
+     * mediaSourceFactoryFor now calls this on every play/rebuild, so
+     * the cache attaches as soon as the warm build lands.
+     */
+    private fun adoptWarmedCache(cacheSizeBytes: Long) {
+        if (cache != null || cacheReleased) return
         val warmed = synchronized(cacheLock) {
             val pending = pendingCache?.takeIf { pendingCacheSizeBytes == cacheSizeBytes }
             if (pending != null) {
@@ -1062,10 +1089,77 @@ class ZaynPlayer(
         }
         if (warmed != null) {
             cache = warmed
+            EngineLogger.log("player", "disk cache attached sizeBytes=$cacheSizeBytes")
         }
+    }
+
+    /**
+     * (v2.1.78 smoothness audit) Player HTTP client: a clone of
+     * app.baseClient (shared pool/dispatcher/DNS/DoH — connection
+     * reuse is preserved) with playback-length timeouts. The shared
+     * client carries OkHttp's stock 10 s read timeout, tuned for API
+     * calls; on a slow segment host a >10 s gap between bytes killed
+     * the load and dropped playback into error recovery where
+     * CloudStream (Cronet, 15 s timeouts) simply waits the dip out.
+     * 30 s read / 15 s connect keeps a slow-but-alive stream playing
+     * instead of restarting it; the stall watchdog still bounds a
+     * truly dead stream.
+     */
+    private fun playerHttpClient() = app.baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * (v2.1.78 smoothness audit) Cache key with auth-only query
+     * parameters stripped. Signed segment URLs (token/t/exp/hash…)
+     * change on every resolve, so the default full-URI key made
+     * every cached segment a guaranteed miss on replay/seek-back.
+     * The path still identifies the object; only the credential
+     * parameters that do not change the bytes are removed.
+     */
+    private val signedQueryParams = setOf(
+        "t", "exp", "expiry", "expires", "hash", "token", "signature",
+        "sig", "policy", "key-pair-id", "auth", "hdnts", "hdnea",
+    )
+
+    private val segmentCacheKeyFactory = CacheKeyFactory { dataSpec ->
+        val uri = dataSpec.uri
+        val query = uri.encodedQuery
+        if (query.isNullOrEmpty()) {
+            uri.toString()
+        } else {
+            val kept = query.split('&').filter { part ->
+                val name = part.substringBefore('=').lowercase()
+                name !in signedQueryParams
+            }
+            if (kept.size == query.split('&').size) {
+                uri.toString()
+            } else {
+                val builder = uri.buildUpon()
+                if (kept.isEmpty()) builder.clearQuery() else builder.encodedQuery(kept.joinToString("&"))
+                builder.build().toString()
+            }
+        }
+    }
+
+    private fun ensurePlayer(cacheSizeBytes: Long) {
+        if (player != null) return
+        val httpFactory = OkHttpDataSource.Factory(playerHttpClient())
+            .setUserAgent(USER_AGENT)
+        val upstream = DefaultDataSource.Factory(context, httpFactory)
+        // (v1.0.28 E-F2) Attach the warmed cache built off-main by
+        // warmCache(); never construct SimpleCache on the main thread.
+        // Not ready yet (first play) or built for a different size:
+        // play direct this time (the pre-existing direct-upstream
+        // fallback) and warm it off-main for the next play.
+        adoptWarmedCache(cacheSizeBytes)
         val cacheFactory: DefaultDataSource.Factory = if (cache != null) {
             val cacheSource = CacheDataSource.Factory()
                 .setCache(cache!!)
+                .setCacheKeyFactory(segmentCacheKeyFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .setUpstreamDataSourceFactory(upstream)
             DefaultDataSource.Factory(context, cacheSource)
         } else {
@@ -1092,6 +1186,15 @@ class ZaynPlayer(
         val exo = ExoPlayer.Builder(context)
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
+                    // (v2.1.78 smoothness audit) CloudStream parity
+                    // (CS3IPlayer: setEnableDecoderFallback(true)):
+                    // when the first-choice decoder fails to
+                    // initialise or cannot handle the stream, Media3
+                    // falls back to the next decoder instead of
+                    // erroring the whole play into link recovery.
+                    // Default is false, so a decoder hiccup here was
+                    // a restart where CloudStream just continues.
+                    .setEnableDecoderFallback(true)
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
             )
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
@@ -1401,7 +1504,7 @@ class ZaynPlayer(
         if (link.isLocalFile) return DefaultDataSource.Factory(context)
         val headers = ZaynHeaderManager.headersForPlayLink(link)
         EngineLogger.log("player", "play headers source=${link.source} keys=${headers.keys.sorted().joinToString(",")}")
-        val httpFactory = OkHttpDataSource.Factory(app.baseClient)
+        val httpFactory = OkHttpDataSource.Factory(playerHttpClient())
             .setUserAgent(USER_AGENT)
             .setDefaultRequestProperties(headers)
         val reattachedLogged = HashSet<String>()
@@ -1417,7 +1520,29 @@ class ZaynPlayer(
             } else {
                 httpFactory
             }
-        return DefaultDataSource.Factory(context, playFactory)
+        // (v2.1.78 smoothness audit) Route the REAL play path through
+        // the disk cache. Before, only the player-level factory in
+        // ensurePlayer was cache-wrapped — but play() and every
+        // rebuild always build their source from THIS per-link
+        // factory, so no segment was ever cached or served from
+        // cache: seek-back, replay and recovery re-fetched every
+        // byte from the network where CloudStream (which wraps its
+        // online source in CacheDataSource, CS3IPlayer) serves them
+        // from disk. Adopt a warmed cache first (see
+        // adoptWarmedCache); FLAG_IGNORE_CACHE_ON_ERROR means a
+        // cache fault can never break playback, it just falls
+        // through to the network.
+        builtCacheSizeBytes?.let { adoptWarmedCache(it) }
+        val cachedFactory: DataSource.Factory = if (cache != null) {
+            CacheDataSource.Factory()
+                .setCache(cache!!)
+                .setCacheKeyFactory(segmentCacheKeyFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .setUpstreamDataSourceFactory(playFactory)
+        } else {
+            playFactory
+        }
+        return DefaultDataSource.Factory(context, cachedFactory)
     }
 
     /** (v2.1.72 SonyLIV) The media source for one link, DRM-aware.
@@ -1616,9 +1741,18 @@ class ZaynPlayer(
             val tspBuilder = p.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                // (v2.1.78 smoothness audit) A quality pin from the
+                // PREVIOUS title also leaked: video overrides were
+                // never cleared here, and when the new link's height
+                // was unknown the previous title's maxVideoSize cap
+                // stayed in force — adaptive selection then ran
+                // against a stale ceiling/pin instead of freely
+                // adapting to the connection like CloudStream.
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             if (preferredAudioLang != null) tspBuilder.setPreferredAudioLanguage(preferredAudioLang)
             if (capH > 0) tspBuilder.setMaxVideoSize(Int.MAX_VALUE, capH)
+            else tspBuilder.setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
             p.trackSelectionParameters = tspBuilder.build()
             // (repo-fix-2 stale frame) NO View.VISIBLE here: the surface
             // stays INVISIBLE (armed above) until this stream's first
