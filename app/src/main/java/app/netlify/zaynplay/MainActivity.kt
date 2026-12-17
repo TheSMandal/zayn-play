@@ -2830,7 +2830,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // Icon preview design 4 "Teal Glass TV", centred — same
+        // Icon preview design 9 "Dark Gradient Z", centred — same
         // as login/Home (owner pick 2026-12-17).
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_splash)
