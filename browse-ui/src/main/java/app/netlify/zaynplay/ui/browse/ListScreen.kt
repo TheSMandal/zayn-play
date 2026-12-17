@@ -1,9 +1,9 @@
 package app.netlify.zaynplay.ui.browse
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.GlassWallpaper
 import kotlinx.coroutines.flow.collectLatest
 
 /**
@@ -50,7 +51,9 @@ fun ListScreen(
     // list load started by a fast Back. Token+identity guards in
     // the ViewModel already discard late list replies.
 
-    Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal))) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    GlassWallpaper()
+    Column(modifier = Modifier.fillMaxSize()) {
         BrowseHeader(pal = pal, title = list?.title ?: "", onBack = onBack)
         if (list != null) {
             // Sentinel: when the last item becomes visible, load the next page.
@@ -69,10 +72,10 @@ fun ListScreen(
                     state = gridState,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = sizes.sidePad, end = sizes.sidePad,
-                        top = 8.dp, bottom = 24.dp,
+                        top = 10.dp, bottom = 32.dp,
                     ),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(11.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
                 ) {
                     items(list.items, key = { it.id }, contentType = { "poster" }) { item ->
                         BrowseContentCard(
@@ -88,12 +91,12 @@ fun ListScreen(
                     }
                     if (list.items.isEmpty() && list.loading) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            StatusLine(pal, BrowseStrings.LOADING)
+                            GlassEmptyState(pal, BrowseStrings.LOADING)
                         }
                     }
                     if (list.items.isEmpty() && !list.loading) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            StatusLine(pal, BrowseStrings.listNone(viewModel.isBengali()))
+                            GlassEmptyState(pal, BrowseStrings.listNone(viewModel.isBengali()))
                         }
                     }
                     if (list.error != null || list.exhausted || (list.kind != "series" && list.kind != "movies" && list.kind != "cw")) {
@@ -104,8 +107,11 @@ fun ListScreen(
                 }
             }
         } else if (state.list == null) {
-            StatusLine(pal, BrowseStrings.LOADING)
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                GlassEmptyState(pal, BrowseStrings.LOADING)
+            }
         }
+    }
     }
 
     lpItem?.let { item ->
