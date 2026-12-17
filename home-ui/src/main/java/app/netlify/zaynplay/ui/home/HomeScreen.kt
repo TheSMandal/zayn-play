@@ -3,7 +3,6 @@ package app.netlify.zaynplay.ui.home
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -937,6 +936,103 @@ private fun FilterGroup(
     }
 }
 
+/**
+ * (v2.1.65) Original provider icon tiles on Home (owner pick from
+ * preview): square icon boxes instead of name chips. Icon source,
+ * in order — every step is a real fetched icon, nothing drawn up:
+ *  1. Known brand (Hotstar, Netflix, Prime Video, Disney+, Marvel,
+ *     MX Player, …): the brand's own site icon, fetched online.
+ *  2. The provider's original iconUrl from its repo manifest.
+ *  3. Any other/new provider: its own site's icon, auto-fetched
+ *     from the provider's mainUrl host — so a provider added later
+ *     gets its icon automatically, no app update needed.
+ *  4. Letter tile (only when no icon exists or every fetch fails).
+ * Candidates are tried in order on load failure.
+ */
+private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
+    "jiohotstar" to "hotstar.com",
+    "hotstar" to "hotstar.com",
+    "netflix" to "netflix.com",
+    "primevideo" to "primevideo.com",
+    "amazonprime" to "primevideo.com",
+    "disney" to "disneyplus.com",
+    "marvel" to "marvel.com",
+    "mxplayer" to "mxplayer.in",
+    "zee5" to "zee5.com",
+    "sonyliv" to "sonyliv.com",
+    "jiocinema" to "jiocinema.com",
+    "voot" to "voot.com",
+    "hulu" to "hulu.com",
+    "hbomax" to "max.com",
+    "appletv" to "tv.apple.com",
+    "crunchyroll" to "crunchyroll.com",
+    "youtube" to "youtube.com",
+    "peacock" to "peacocktv.com",
+    "paramount" to "paramountplus.com",
+    "hoichoi" to "hoichoi.tv",
+    "chorki" to "chorki.com",
+    "addatimes" to "addatimes.com",
+    "klikk" to "klikk.tv",
+    "bioscope" to "bioscopelive.com",
+    "shahid" to "shahid.mbc.net",
+    "tubi" to "tubitv.com",
+    "plex" to "plex.tv",
+)
+
+private fun providerIconCandidates(provider: HomeProvider): List<String> {
+    val out = linkedSetOf<String>()
+    fun siteIcon(domain: String) {
+        out += "https://www.google.com/s2/favicons?domain=$domain&sz=256"
+    }
+    val norm = (provider.name + provider.pluginName).lowercase()
+        .filter { it.isLetterOrDigit() }
+    PROVIDER_BRAND_DOMAINS.firstOrNull { norm.contains(it.first) }
+        ?.let { siteIcon(it.second) }
+    provider.iconUrl.takeIf { it.isNotBlank() }
+        ?.let { out += it.replace("%size%", "256") }
+    val host = try {
+        java.net.URI(provider.mainUrl).host?.lowercase()?.removePrefix("www.")
+    } catch (e: Exception) {
+        null
+    }
+    if (!host.isNullOrBlank()) siteIcon(host)
+    return out.toList()
+}
+
+@Composable
+private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
+    val candidates = remember(
+        provider.key, provider.iconUrl, provider.mainUrl,
+        provider.name, provider.pluginName,
+    ) { providerIconCandidates(provider) }
+    var index by remember(provider.key, candidates) { mutableIntStateOf(0) }
+    val letter = provider.name.firstOrNull()?.uppercase() ?: "?"
+    Box(modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.28f))) {
+        // Letter tile behind: paints instantly, stays only when no
+        // real icon exists / every candidate failed to load.
+        ZaynLetterTile(letter, ZaynTiles.forName(provider.name), size = size) {
+            Text(
+                text = letter,
+                color = Color.White,
+                fontSize = (size.value * 0.42f).sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
+        val url = candidates.getOrNull(index)
+        if (url != null) {
+            PosterImage(
+                url = url,
+                contentDescription = provider.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                targetMaxPx = 256,
+                onError = { index += 1 },
+                showPlaceholder = false,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel, isTv: Boolean) {
     // (v2.1.33) Keep the SELECTED provider tab in view: the row used to
@@ -981,54 +1077,43 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
             items(state.providers, key = { it.key }, contentType = { "provider" }) { provider ->
                 val selected = provider.key == state.selectedKey
                 var focused by remember { mutableStateOf(false) }
-                // (v2.1.29 P6) Tab colours animate 150 ms on switch.
-                val tabTextColor by animateColorAsState(
-                    targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
-                    label = "tabText",
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                // (v2.1.65) Square original-icon tile, no name text
+                // (owner pick): tap loads that provider, selected
+                // tile carries the ring. Name stays in the search
+                // hint, hero tag and the provider picker.
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) gradSelectedBrush(pal) else gradChipBrush(pal),
-                        )
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .border(
-                            1.dp,
-                            if (selected) Color.Transparent else pal.line,
-                            RoundedCornerShape(999.dp),
+                            width = when {
+                                isTv && focused -> 3.dp
+                                selected -> 2.5.dp
+                                else -> 1.dp
+                            },
+                            color = when {
+                                isTv && focused -> Color.White
+                                selected -> pal.ink
+                                else -> pal.line
+                            },
+                            shape = RoundedCornerShape(16.dp),
                         )
-                        .then(if (isTv) Modifier.border(if (focused) 2.dp else 0.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(999.dp)) else Modifier)
                         .onFocusChanged { focused = it.isFocused }
                         .focusable(enabled = isTv)
                         .clickable { viewModel.selectProvider(provider.key) }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .padding(2.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ZaynLetterTile(
-                        provider.name.firstOrNull()?.uppercase() ?: "?",
-                        ZaynTiles.forName(provider.name),
-                        size = 24.dp,
-                    ) {
-                        Text(
-                            text = provider.name.firstOrNull()?.uppercase() ?: "?",
-                            color = Color.White, fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = provider.name,
-                        color = tabTextColor,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 150.dp),
-                    )
+                    ProviderIconTile(provider, size = 50.dp)
                     if (provider.healthBad) {
-                        Spacer(modifier = Modifier.width(5.dp))
-                        ZaynGlyphIcon(ZaynGlyph.INFO, if (selected) pal.onGradient else pal.ink2, size = 14.dp)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF3B30))
+                                .border(1.5.dp, pal.bg, CircleShape),
+                        )
                     }
                 }
             }
@@ -1037,15 +1122,15 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         Box(
             modifier = Modifier
                 .padding(end = 14.dp)
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(56.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(gradCardBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(16.dp))
                 .focusable(enabled = isTv)
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
-            ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 32.dp)
+            ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 44.dp)
         }
     }
 }
@@ -1793,18 +1878,9 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ZaynLetterTile(
-                            provider.name.firstOrNull()?.uppercase() ?: "?",
-                            ZaynTiles.forName(provider.name),
-                            size = 34.dp,
-                        ) {
-                            Text(
-                                text = provider.name.firstOrNull()?.uppercase() ?: "?",
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        // (v2.1.65) Same original icon as the Home
+                        // tiles; the name stays here (reorder list).
+                        ProviderIconTile(provider, size = 40.dp)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = provider.name, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
