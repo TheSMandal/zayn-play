@@ -172,77 +172,71 @@ fun DetailsScreen(
     // network first. Cache-only: no UI state, nothing fake.
     val appContext = LocalContext.current.applicationContext
     val recPosterKey = details.recommendations.take(8).joinToString("|") { it.poster }
-    // (v2.1.74 reveal gate) Banner, name, cast and description
-    // reveal TOGETHER: the whole page holds one shimmer until the
-    // details reply is parsed AND the hero/backdrop, first 10
-    // cast photos and first 12 episode thumbs have loaded or
-    // failed. Suggestions ("More Like This") are NOT in the gate:
-    // they load after, below the fold. Bounded: reveal by
-    // min(tap + 10 s, reply + 3 s) whatever is still missing, so
-    // a slow provider never hangs the page; the hero image is
-    // locked at reveal and never swaps afterwards. Back works
-    // during the shimmer (button below + system Back).
+    // (v2.1.79 fast reveal) The v2.1.74 gate held the WHOLE
+    // page grey until the reply AND hero + 10 cast + 12 episode
+    // images all settled (bounded only by min(tap+10s, reply+3s))
+    // — and even a prefetched cache hit re-entered the grey gate
+    // because prefetch warmed data, not images. Now: cached /
+    // prefetched details reveal on the first frame; a fresh tap
+    // reveals the moment the reply is parsed (hero/title first,
+    // cast + episode photos fill in individually behind their
+    // own skeletons); a slow provider reveals the known feed
+    // data (poster/title/synopsis) after 4 s instead of 10 s of
+    // grey. Hero paints the already-cached card poster instantly
+    // and upgrades ONCE to the backdrop when it lands — never a
+    // grey hero, never repeated swapping.
     val backdropUrl = details.backgroundPoster
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
     var revealed by remember(details.item.id) {
-        mutableStateOf(details.item.id in viewModel.detailsRevealedIds)
+        mutableStateOf(
+            details.item.id in viewModel.detailsRevealedIds || !details.loading,
+        )
     }
     var heroUrl by remember(details.item.id) { mutableStateOf<String?>(null) }
-    var imagesSettled by remember(details.item.id) { mutableStateOf(false) }
     val tapAtMs = remember(details.item.id) { System.currentTimeMillis() }
-    var replyAtMs by remember(details.item.id) { mutableStateOf(0L) }
-    LaunchedEffect(details.item.id, details.loading) {
-        if (!details.loading && replyAtMs == 0L) {
-            replyAtMs = System.currentTimeMillis()
-        }
-    }
-    LaunchedEffect(details.item.id, details.loading, backdropUrl) {
-        if (details.loading || imagesSettled) return@LaunchedEffect
-        val heroTarget = backdropUrl.ifBlank { item.poster }
-        coroutineScope {
-            val jobs = mutableListOf<kotlinx.coroutines.Deferred<*>>()
-            if (heroTarget.isNotBlank()) {
-                jobs += async {
-                    PosterLoader.load(appContext, heroTarget, 1200, item.posterHeaders)
-                }
-            }
-            for (member in details.cast.take(10)) {
-                val url = member.image
-                if (url.isNotBlank() && !url.equals("null", ignoreCase = true)) {
-                    jobs += async {
-                        PosterLoader.load(appContext, url, 400, emptyMap())
-                    }
-                }
-            }
-            for (ep in visibleEpisodes.take(12)) {
-                val url = ep.posterUrl
-                if (url.isNotBlank() && !url.equals("null", ignoreCase = true)) {
-                    jobs += async {
-                        PosterLoader.load(appContext, url, 400, item.posterHeaders)
-                    }
-                }
-            }
-            jobs.forEach { it.await() }
-        }
-        imagesSettled = true
-    }
-    LaunchedEffect(details.item.id, details.loading, imagesSettled, replyAtMs) {
-        if (revealed) {
-            if (heroUrl == null) heroUrl = backdropUrl.ifBlank { item.poster }
+    // Hero choice: backdrop if already in memory, else the card
+    // poster (painted on Home/Search, so cached) while the
+    // backdrop loads behind it; one upgrade, then locked.
+    LaunchedEffect(details.item.id, backdropUrl, item.poster) {
+        val poster = item.poster
+        if (backdropUrl.isBlank() || backdropUrl == poster) {
+            if (poster.isNotBlank()) heroUrl = poster
             return@LaunchedEffect
         }
-        if (!details.loading && imagesSettled) {
-            heroUrl = backdropUrl.ifBlank { item.poster }
+        if (PosterLoader.peek(backdropUrl, 1200) != null) {
+            heroUrl = backdropUrl
+            return@LaunchedEffect
+        }
+        if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
+        val loaded = withTimeoutOrNull(6_000L) {
+            PosterLoader.load(appContext, backdropUrl, 1200, item.posterHeaders)
+        }
+        if (loaded != null) heroUrl = backdropUrl
+        else if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
+    }
+    // Cast/episode photos warm behind the reveal (fill-in only,
+    // never gate it).
+    LaunchedEffect(details.item.id, details.loading) {
+        if (details.loading) return@LaunchedEffect
+        PosterLoader.prefetch(
+            appContext,
+            (details.cast.take(10).map { it.image to emptyMap<String, String>() } +
+                visibleEpisodes.take(12).map { it.posterUrl to item.posterHeaders })
+                .filter { it.first.isNotBlank() && !it.first.equals("null", true) },
+            400,
+        )
+    }
+    LaunchedEffect(details.item.id, details.loading) {
+        if (revealed) return@LaunchedEffect
+        if (!details.loading) {
             revealed = true
             viewModel.detailsRevealedIds.add(details.item.id)
             return@LaunchedEffect
         }
-        val now = System.currentTimeMillis()
-        var deadline = tapAtMs + 10_000L
-        if (replyAtMs > 0L) deadline = minOf(deadline, replyAtMs + 3_000L)
-        delay((deadline - now).coerceAtLeast(0L))
+        val waitMs = (tapAtMs + 4_000L - System.currentTimeMillis())
+            .coerceAtLeast(0L)
+        delay(waitMs)
         if (!revealed) {
-            heroUrl = backdropUrl.ifBlank { item.poster }
             revealed = true
             viewModel.detailsRevealedIds.add(details.item.id)
         }
