@@ -2572,21 +2572,6 @@ class MainActivity : AppCompatActivity() {
                     "${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate}Hz " +
                     "current=${current.refreshRate}Hz",
             )
-            // (v2.1.87) API 30+ frame-rate hint on the window surface
-            // too, so the compositor schedules this window at the
-            // panel rate during scroll/fling instead of the default.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                window.decorView.post {
-                    try {
-                        window.decorView.rootSurfaceControl?.setFrameRate(
-                            best.refreshRate,
-                            android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                        )
-                    } catch (e: Throwable) {
-                        EngineLogger.log("display", "setFrameRate hint failed ${e.javaClass.simpleName}")
-                    }
-                }
-            }
         } catch (e: Exception) {
             EngineLogger.log("display", "refresh rate request failed ${e.javaClass.simpleName}: ${e.message}")
         }
