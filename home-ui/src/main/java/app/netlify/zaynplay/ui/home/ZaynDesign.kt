@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -315,24 +316,57 @@ fun ZaynIconTile(
 }
 
 /**
- * (v2.1.56 owner ask) Navbar colour icons matching Settings: each
- * tab gets the same gradient icon tile material as the Settings
- * hub/chips (27dp mini tile, radius 9, white glyph), in the exact
- * colour that page already uses elsewhere — Home playback pink,
- * Search language blue, Downloads update green, Library profiles
- * purple, Settings general slate sliders. One shared mapping so
- * the Home/Browse/Account docks can never drift apart.
+ * (v2.1.57 owner pick from preview) Navbar brighter colours: same
+ * Settings gradient-tile material (27dp mini tile, radius 9, white
+ * glyph), in the brighter set he selected — Home pink/red, Search
+ * purple, Downloads green, Library blue, Settings orange. One
+ * shared mapping so Home/Browse/Account docks cannot drift apart.
  */
 @Composable
 fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
     val (glyph, colors) = when (route) {
-        "search" -> ZaynGlyph.SEARCH to ZaynTiles.language
+        "search" -> ZaynGlyph.SEARCH to ZaynTiles.profiles
         "downloads" -> ZaynGlyph.DOWNLOAD to ZaynTiles.update
-        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.profiles
-        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.general
+        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.language
+        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.media
         else -> ZaynGlyph.HOME to ZaynTiles.playback
     }
     ZaynIconTile(glyph, colors, modifier = modifier, size = 27.dp)
+}
+
+/**
+ * (v2.1.57 owner pick from preview) Home wordmark: white ZAYN PLAY
+ * text on a pink -> red -> orange gradient background tile, same
+ * material as the Settings icon tiles (sheen + specular rim). The
+ * letters stay white; only the background carries the gradient.
+ */
+@Composable
+fun ZaynWordmarkTile(fontSize: TextUnit = 21.sp, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .shadow(6.dp, shape, clip = false)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFFFF4D8D), Color(0xFFFF2D55), Color(0xFFFF7A00)),
+                    start = Offset.Zero, end = Offset.Infinite,
+                ),
+                shape,
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "ZAYN PLAY",
+            color = Color.White,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.3.sp,
+            maxLines = 1,
+        )
+    }
 }
 
 /** Letter tile in the same material (provider/cast/episode badges). */
