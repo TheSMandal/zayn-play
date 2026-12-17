@@ -82,37 +82,21 @@ data class AccountPalette(
     val dark: Boolean = true,
 )
 
-val AccountLightPalette = AccountPalette(
-    bg = Color(0xFFECECF0),
-    card = Color(0xFFF7F7FA),
-    text = Color(0xFF101013),
-    muted = Color(0xFF5C5C64),
-    accent = Color(0xFF141417),
-    accentText = Color(0xFF101013),
-    danger = Color(0xFF101013),
-    green = Color(0xFF101013),
-    border = Color(0xFF101013).copy(alpha = 0.12f),
-    onAccent = Color(0xFFFFFFFF),
-    card2 = Color(0xFFE7E7EC),
-    faint = Color(0xFF9A9AA2),
-    dark = false,
-)
-
-val AccountDarkPalette = AccountPalette(
-    bg = Color(0xFF060607),
-    card = Color(0xFF19191D),
-    text = Color(0xFFF5F5F7),
-    muted = Color(0xFFA7A7AE),
-    accent = Color(0xFFDEDEE4),
-    accentText = Color(0xFFFFFFFF),
-    danger = Color(0xFFF5F5F7),
-    green = Color(0xFFF5F5F7),
-    border = Color.White.copy(alpha = 0.13f),
-    onAccent = Color(0xFF0A0A0B),
-    card2 = Color(0xFF26262C),
-    faint = Color(0xFF6E6E76),
-    dark = true,
-)
+// (TEST Liquid Glass) Both legacy palette names now resolve to
+// the chosen glass theme (5 Dark + 5 Dim Light, Settings picker).
+fun glassAccountPalette(): AccountPalette {
+    val t = app.netlify.zaynplay.ui.home.GlassThemes.current
+    return AccountPalette(
+        bg = t.bg2, card = t.card2, text = t.ink, muted = t.muted,
+        accent = t.accent2,
+        accentText = if (t.dark) t.accent1 else t.accent2,
+        danger = t.ink, green = t.ink, border = t.line,
+        onAccent = t.onAccent, card2 = t.chip1, faint = t.faint,
+        dark = t.dark,
+    )
+}
+val AccountLightPalette: AccountPalette get() = glassAccountPalette()
+val AccountDarkPalette: AccountPalette get() = glassAccountPalette()
 
 // ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
 // Dark: bg #1b1b1f->#060607, cards #2e2e34->#19191d, chips
@@ -124,123 +108,48 @@ val AccountDarkPalette = AccountPalette(
 // palette+kind instead of allocating on every recomposition.
 private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
 private fun AccountPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
-    gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
+    gradientBrushCache.getOrPut("$kind|${app.netlify.zaynplay.ui.home.GlassThemes.currentId}|${hashCode()}") { make() }
 
 fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
-    0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
-    1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg1,
+    0.52f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg2,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg3,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
-    0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
-    1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card1,
+    0.58f to app.netlify.zaynplay.ui.home.GlassThemes.current.card2,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card3,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
-        if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
-    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
-    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent1,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent2,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
-        if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 /** Conic profile-picture ring (preview .ava). */
 fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush") { Brush.sweepGradient(
-    if (dark) {
-        listOf(Color(0xFFFFFFFF), Color(0xFF8A8A93), Color(0xFF2C2C31), Color(0xFFD9D9DE), Color(0xFFFFFFFF))
-    } else {
-        listOf(Color(0xFF101013), Color(0xFF8A8A93), Color(0xFFE3E3E8), Color(0xFF3A3A41), Color(0xFF101013))
-    },
+    with(app.netlify.zaynplay.ui.home.GlassThemes.current) { listOf(accent1, accent2, card2, accent1, accent2) },
 ) }
-
-fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
-    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
-    0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
-    1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
-) }
-
-fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
-    listOf(
-        if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
-        if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
-    ),
-) }
-
-fun AccountPalette.gradientHeadingStyle(
-    fontSize: TextUnit, fontWeight: FontWeight,
-    letterSpacing: TextUnit = TextUnit.Unspecified,
-    lineHeight: TextUnit = TextUnit.Unspecified,
-): TextStyle = TextStyle(
-    brush = gradientHeadingBrush(), fontSize = fontSize,
-    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
-)
-
-fun AccountPalette.gradientMutedStyle(
-    fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
-    letterSpacing: TextUnit = TextUnit.Unspecified,
-    lineHeight: TextUnit = TextUnit.Unspecified,
-): TextStyle = TextStyle(
-    brush = gradientMutedBrush(), fontSize = fontSize,
-    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
-)
-
-/** Gradient toggle (preview .tog): selected-gradient track + dark
- * thumb when ON, track-gradient + grey thumb when OFF. Same
- * checked/onCheckedChange contract as the M3 Switch it replaces. */
-@Composable
-fun AccountGradientToggle(
-    pal: AccountPalette, checked: Boolean, enabled: Boolean = true,
-    onChange: (Boolean) -> Unit,
-) {
-    Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
-                RoundedCornerShape(999.dp),
-            )
-            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier.size(24.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        when {
-                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
-                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
-                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                        },
-                        start = Offset.Zero, end = Offset.Infinite,
-                    ),
-                    androidx.compose.foundation.shape.CircleShape,
-                ),
-        )
-    }
-}
 
 /** Gradient dialog surface (preview .dlg): card-gradient box in a
  * plain Dialog, same slots/dismiss contract as the AlertDialogs. */
