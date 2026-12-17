@@ -737,12 +737,13 @@ class HomeViewModel(
                 ),
             )
         }
-        // Same order as fetchProviders: stored providerOrder, then A–Z.
+        // (v2.1.68) Same order as fetchProviders: stored providerOrder
+        // first; unordered keep manifest (repo JSON) order — the
+        // stable sort preserves providersLocal's row order.
         // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
         return out.distinctBy { it.key }.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                .thenBy { it.name.lowercase() },
         )
     }
 
@@ -779,8 +780,7 @@ class HomeViewModel(
                         fetched.providers.none { it.key == k.key }
                     }).sortedWith(
                         compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
-                            .thenBy { it.name.lowercase() },
-                    )
+                                )
                     applyProviders(merged, seq)
                     return@launch
                 } catch (e: CancellationException) {
@@ -884,12 +884,14 @@ class HomeViewModel(
         if (repos.length() > 0 && succeeded.isEmpty()) {
             throw EngineError("providers_unavailable", "Could not reach any repository")
         }
-        // Order: stored providerOrder first, then A-Z by name (sortedProvKeys).
+        // (v2.1.68) Order: stored providerOrder first; unordered keep
+        // manifest (repo JSON) order — rows arrive in plugins.json
+        // order with inner APIs grouped, and the stable sort
+        // preserves it. No A-Z: default = the repo's own order.
         // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
         val sorted = out.distinctBy { it.key }.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                .thenBy { it.name.lowercase() },
         )
         val allRepoIds = (0 until repos.length()).mapNotNull {
             repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
@@ -2214,6 +2216,37 @@ class HomeViewModel(
                 // The optimistic order stands for this session; the
                 // next provider load re-reads the stored order.
             }
+        }
+    }
+
+    /**
+     * (v2.1.68 default order) Owner asked how to undo his own
+     * arrangement: there was no reset. Clears the stored
+     * providerOrder (settingsSet stamps providerOrderAt, so the
+     * empty order is the newest decision and account sync pushes
+     * it like a reorder — other devices take the default too,
+     * and a stale pull cannot resurrect the old arrangement).
+     * Providers then fall back to manifest (repo JSON) order on
+     * the reload below. Selected provider/feed untouched.
+     */
+    fun resetProviderOrder() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                callData(
+                    "settingsSet",
+                    JSONObject()
+                        .put("key", "providerOrder")
+                        .put("value", JSONArray()),
+                )
+                onProviderReordered?.invoke()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Reload still runs: it re-reads whatever order is
+                // actually stored, so the sheet never lies.
+            }
+            loadProvidersLocal()
+            loadProviders(force = true)
         }
     }
 
