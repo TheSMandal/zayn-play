@@ -550,7 +550,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // "Dark Gradient Z" first in the Home corner (same
             // artwork in Dark and Light), 50dp — the same as
             // the profile icon on the right; ZAYN PLAY wordmark
-            // tile stays beside it.
+            // stays beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
@@ -558,9 +558,9 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
                 modifier = Modifier.size(50.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
-            // (v2.1.57 owner pick) White ZAYN PLAY on the selected
-            // pink -> red -> orange gradient background tile.
-            ZaynWordmarkTile(fontSize = 21.sp)
+            // (v2.1.58 owner pick) No background tile: ZAYN white,
+            // PLAY in the pink -> red -> orange gradient.
+            ZaynWordmark(fontSize = 21.sp, darkBackground = pal.isDarkGrad)
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -625,7 +625,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.58) Same icon preview design 9 "Dark Gradient Z" as the phone AppBar, beside the wordmark tile.
+        // (v2.1.58) Same icon preview design 9 "Dark Gradient Z" as the phone AppBar, beside the wordmark.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
@@ -633,7 +633,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             modifier = Modifier.size(46.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        ZaynWordmarkTile(fontSize = 19.sp)
+        ZaynWordmark(fontSize = 19.sp, darkBackground = pal.isDarkGrad)
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
