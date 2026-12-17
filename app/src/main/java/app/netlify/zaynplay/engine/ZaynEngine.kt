@@ -4994,6 +4994,7 @@ class ZaynEngine(
         if (prefetchKey != null) {
             val existing = linkPrefetchSlot
             if (existing != null && existing.key == prefetchKey &&
+                !existing.deferred.isCompleted &&
                 System.currentTimeMillis() - existing.createdAtMs < 150_000L
             ) {
                 return ok(JSONObject().put("warming", true))
@@ -5418,7 +5419,12 @@ class ZaynEngine(
                 linkPrefetchSlot = null
                 if (matches && fresh) {
                     val prefetched = try {
-                        slot.deferred.await()
+                        // (v2.1.92) Never wait unbounded on background
+                        // prefetch (owner log: 45-63 s at 90%): 8 s,
+                        // then cancel it and resolve fresh foreground.
+                        val r = withTimeoutOrNull(8_000L) { slot.deferred.await() }
+                        if (r == null) slot.deferred.cancel()
+                        r
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
@@ -5497,8 +5503,10 @@ class ZaynEngine(
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
+            .let { if (background) minOf(it, 15) else it } // (v2.1.92) prefetch is short or nothing
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
+                .let { if (background) minOf(it, 20_000L) else it }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
@@ -5609,9 +5617,9 @@ class ZaynEngine(
         // report the links, not a stale timeout; on a second timeout
         // the honest timeout stands. No Thread.sleep, no unlimited
         // waiting, no invented data.
-        if (timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
+        if (!background && timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
             resolveDeadlineAtMs - System.currentTimeMillis() > 3_000L) {
-            EngineLogger.log("bridge", "resolveLinks direct loadLinks timed out after ${timeoutSec}s — one bounded retry with a fresh ${timeoutSec}s window")
+            EngineLogger.log("bridge", "resolveLinks direct loadLinks timed out after ${timeoutSec}s — one bounded retry windowMs=${legMs()}")
             timedOut = false
             partial = false
             try {
@@ -7894,6 +7902,11 @@ class ZaynEngine(
             "stop" -> {
                 // (v2.1.54) Exit ends the session: cancel recovery
                 // and clear ownership so nothing resurrects after.
+                // (v2.1.92) Also cancel background resolve/warm:
+                // they kept running 45 s+ after stop and competed
+                // with the next play (owner log overlaps).
+                linkPrefetchSlot?.deferred?.cancel(); linkPrefetchSlot = null
+                warmLinksJob?.cancel()
                 cancelRetry()
                 activePlay = null
                 player.stopPlayback()
