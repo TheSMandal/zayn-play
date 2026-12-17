@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,6 +57,7 @@ internal fun SubtitleModal(
     var showStylePanel by remember { mutableStateOf(false) }
     PlayerSidePanel(
         onDismiss = onDismiss,
+        headerGlyph = ZaynGlyph.LIST, headerColors = ZaynTiles.language,
         header = { PanelHeaderText(PlayerStrings.SUBTITLES) },
     ) {
         if (showStylePanel) {
@@ -71,6 +75,7 @@ internal fun SubtitleModal(
                 PlayerPanelRow(
                     title = PlayerStrings.OFF,
                     selected = selectedSubtitleIndex < 0 && !useCustomSubtitles,
+                    glyph = ZaynGlyph.X, tileColors = ZaynTiles.about,
                     onClick = onSelectOff,
                 )
                 PlayerPanelDivider()
@@ -80,6 +85,7 @@ internal fun SubtitleModal(
                     title = track.label,
                     subtitle = PlayerStrings.SUBTITLE_SOURCE_EMBEDDED,
                     selected = track.index == selectedSubtitleIndex && !useCustomSubtitles,
+                    glyph = ZaynGlyph.GLOBE, tileColors = ZaynTiles.language,
                     onClick = { onSelectEmbedded(track.index) },
                 )
                 PlayerPanelDivider()
@@ -102,7 +108,7 @@ internal fun SubtitleModal(
                         style = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                         ),
-                        color = ZaynPlayerTokens.accent,
+                        color = ZaynTiles.language.first,
                         modifier = Modifier.clickableIncludingFlingStop { showStylePanel = true },
                     )
                 }
@@ -118,6 +124,7 @@ internal fun SubtitleModal(
                     PlayerPanelRow(
                         title = PlayerStrings.SEARCH_SUBTITLES,
                         subtitle = PlayerStrings.SUBTITLE_SOURCE_ADDON,
+                        glyph = ZaynGlyph.SEARCH, tileColors = ZaynTiles.language,
                         onClick = onFetchAddons,
                     )
                 }
@@ -127,6 +134,7 @@ internal fun SubtitleModal(
                         title = addon.display,
                         subtitle = "${languageLabelForCode(addon.language)} • ${PlayerStrings.SUBTITLE_SOURCE_ADDON}",
                         selected = useCustomSubtitles && selectedAddonSubtitleId == addon.url,
+                        glyph = ZaynGlyph.GLOBE, tileColors = ZaynTiles.forName(addon.display),
                         onClick = { onSelectAddon(addon) },
                     )
                     PlayerPanelDivider()
