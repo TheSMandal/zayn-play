@@ -146,6 +146,48 @@ internal class ZaynPlayerRuntime(
     // ---- Resize / speed ----
     var resizeMode by mutableStateOf(PlayerResizeMode.Fit)
 
+    // (v2.1.53 pinch zoom) Two-finger pinch factor (1 = aspect mode
+    // as-is, up to 3x). Proven missing before: no transform gesture
+    // existed, so pinch fell into the single-finger drag and zoom
+    // never moved. Reset on a new play and by the resize button.
+    var pinchZoom by mutableStateOf(1f)
+    private var lastPinchZoomSentMs = 0L
+
+    /** Apply a pinch step (multiplicative) and push the absolute
+     *  factor to the engine, throttled so a fast pinch does not
+     *  flood the bridge; the final factor is always sent by
+     *  [commitPinchZoom] when the fingers lift. */
+    fun onPinchZoom(factorDelta: Float) {
+        if (playerControlsLocked) return
+        val next = (pinchZoom * factorDelta).coerceIn(1f, 3f)
+        if (next == pinchZoom) return
+        pinchZoom = next
+        liveGestureFeedback = GestureFeedbackState(
+            message = "${(next * 100f).roundToInt()}%",
+            icon = GestureFeedbackIcon.Speed,
+        )
+        val now = System.currentTimeMillis()
+        if (now - lastPinchZoomSentMs >= 50L) {
+            lastPinchZoomSentMs = now
+            sendPinchZoom()
+        }
+    }
+
+    fun commitPinchZoom() {
+        lastPinchZoomSentMs = System.currentTimeMillis()
+        sendPinchZoom()
+        clearLiveGestureFeedback()
+    }
+
+    private fun sendPinchZoom() {
+        val scale = pinchZoom
+        scope.launch {
+            runCatching {
+                engine.call("playerZoom", JSONObject().put("scale", scale.toDouble()))
+            }
+        }
+    }
+
     // ---- Layout (set by the composable) ----
     var layoutSize by mutableStateOf(IntSize.Zero)
     var metrics: PlayerLayoutMetrics = PlayerLayoutMetrics.fromWidth(0.dp)
@@ -526,6 +568,9 @@ internal class ZaynPlayerRuntime(
     fun cycleResizeMode() {
         val nextMode = resizeMode.next()
         resizeMode = nextMode
+        // (v2.1.53 pinch zoom) The resize button resets the pinch
+        // factor (the engine does the same in setAspectRatio).
+        pinchZoom = 1f
         // Preview order Fit -> Fill -> Zoom -> Stretch; the engine
         // applies each mode for real (stretch = preview scale).
         scope.launch {
@@ -833,6 +878,8 @@ internal class ZaynPlayerRuntime(
                 seekTo(requestedPositionMs)
                 clearLiveGestureFeedback()
             },
+            onPinchZoom = rememberUpdatedState(::onPinchZoom),
+            commitPinchZoom = rememberUpdatedState(::commitPinchZoom),
         )
     }
 
@@ -1316,6 +1363,8 @@ internal class ZaynPlayerRuntime(
         showNextEpisodeCard = false
         scrubbingPositionMs = null
         isScrubbingTimeline = false
+        // (v2.1.53 pinch zoom) A new play starts un-zoomed.
+        pinchZoom = 1f
         refreshTracks()
         // (v2.1.27 Fix 6) Fresh player settings for this play (see
         // loadPlayerSettings): gesture toggles, seek amount, saved
@@ -1441,4 +1490,7 @@ internal data class PlayerSurfaceGestureCallbacks(
     val currentPositionMs: State<Long>,
     val currentDurationMs: State<Long>,
     val commitHorizontalSeek: State<(Long) -> Unit>,
+    // (v2.1.53 pinch zoom)
+    val onPinchZoom: State<(Float) -> Unit>,
+    val commitPinchZoom: State<() -> Unit>,
 )
