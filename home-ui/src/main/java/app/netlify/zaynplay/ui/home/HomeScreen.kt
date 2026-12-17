@@ -283,8 +283,8 @@ fun HomeScreen(viewModel: HomeViewModel) {
         // covered, so visible posters always win the network.
         val rails: List<List<Pair<String, Map<String, String>>>> = buildList {
             if (state.dynamicSections.isNotEmpty()) {
-                for (sec in state.dynamicSections) {
-                    add(sec.items.take(12).map { it.poster to it.posterHeaders })
+                for (sec in state.dynamicSections.take(2)) { // (v2.1.90) near rails only
+                    add(sec.items.take(8).map { it.poster to it.posterHeaders })
                 }
             } else {
                 add(state.trending.take(12).map { it.poster to it.posterHeaders })
