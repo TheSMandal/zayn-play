@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.64-FF3B30.svg" alt="Version 2.1.64" />
+  <img src="https://img.shields.io/badge/version-2.1.65-FF3B30.svg" alt="Version 2.1.65" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.65
+
+- Home provider tabs are now square original-icon tiles instead of name chips: tap a tile to load that provider, the selected tile carries a ring, and the provider name still shows in the search hint and the provider picker. Icons are the real ones — known brands (Hotstar, Netflix, Prime Video, Disney+, Marvel, MX Player and more) show their original brand icon fetched online, other providers show the original icon from their repo, and any provider added later gets its own site icon fetched automatically. If no icon can be found, a coloured letter tile shows instead. The provider picker list shows the same icons.
 
 ## What's new in v2.1.64
 
