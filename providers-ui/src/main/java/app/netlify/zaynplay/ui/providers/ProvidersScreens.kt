@@ -407,7 +407,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
     }
 }
 
-/** Test All job list, sorted exactly like runTestAll: providerOrder then name. */
+/** Test All job list, sorted exactly like runTestAll: providerOrder then manifest order. */
 fun testAllJobs(state: ProvidersUiState): List<Pair<String, ProviderRow>> {
     val jobs = mutableListOf<Pair<String, ProviderRow>>()
     val seen = mutableSetOf<String>()
@@ -420,7 +420,7 @@ fun testAllJobs(state: ProvidersUiState): List<Pair<String, ProviderRow>> {
     return jobs.sortedWith { a, b ->
         val ia = order.indexOf(a.second.key).let { if (it == -1) 1_000_000_000 else it }
         val ib = order.indexOf(b.second.key).let { if (it == -1) 1_000_000_000 else it }
-        if (ia != ib) ia - ib else a.second.name.compareTo(b.second.name)
+        ia - ib
     }
 }
 
