@@ -534,6 +534,49 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
     }
 }
 
+
+/**
+ * (v2.1.66 owner pick from preview) Under the ZAYN PLAY wordmark,
+ * small: a red-orange dot + the name of the provider currently
+ * loaded/selected on Home. Tapping a provider icon tile changes
+ * the selection, so this name changes with it. pal.ink2 keeps it
+ * readable in Dark and Light; no name yet = wordmark only.
+ */
+@Composable
+private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
+    val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name
+    Column {
+        ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
+        if (!providerName.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 1.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFFFF2D55), Color(0xFFFF7A00)),
+                            ),
+                        ),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = providerName,
+                    color = pal.ink2,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 170.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
     Row(
@@ -559,7 +602,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             Spacer(modifier = Modifier.width(10.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
             // PLAY in the pink -> red -> orange gradient.
-            ZaynWordmark(fontSize = 21.sp, darkBackground = pal.isDarkGrad)
+            WordmarkWithProvider(pal, state, fontSize = 21.sp)
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -633,7 +676,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             modifier = Modifier.size(50.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        ZaynWordmark(fontSize = 19.sp, darkBackground = pal.isDarkGrad)
+        WordmarkWithProvider(pal, state, fontSize = 19.sp)
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
@@ -946,7 +989,10 @@ private fun FilterGroup(
  *  3. Any other/new provider: its own site's icon, auto-fetched
  *     from the provider's mainUrl host — so a provider added later
  *     gets its icon automatically, no app update needed.
- *  4. Letter tile (only when no icon exists or every fetch fails).
+ *  4. (v2.1.66) Still nothing: an online search for the provider
+ *     name (Google first) finds its official site and that site's
+ *     real icon is fetched automatically.
+ *  5. Letter tile (only when no icon exists or every fetch fails).
  * Candidates are tried in order on load failure.
  */
 private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
@@ -1006,6 +1052,18 @@ private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
         provider.name, provider.pluginName,
     ) { providerIconCandidates(provider) }
     var index by remember(provider.key, candidates) { mutableIntStateOf(0) }
+    // (v2.1.66) Last automatic step before the letter tile: when
+    // every direct candidate failed, search online for this
+    // provider's official site and fetch that site's real icon.
+    var searchedUrl by remember(provider.key) { mutableStateOf<String?>(null) }
+    var searchTried by remember(provider.key) { mutableStateOf(false) }
+    val tileContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(index, candidates.size, provider.key) {
+        if (index >= candidates.size && !searchTried) {
+            searchTried = true
+            searchedUrl = PosterLoader.searchProviderIconUrl(tileContext, provider.name)
+        }
+    }
     val letter = provider.name.firstOrNull()?.uppercase() ?: "?"
     Box(modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.28f))) {
         // Letter tile behind: paints instantly, stays only when no
@@ -1018,7 +1076,7 @@ private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
                 fontWeight = FontWeight.ExtraBold,
             )
         }
-        val url = candidates.getOrNull(index)
+        val url = candidates.getOrNull(index) ?: searchedUrl
         if (url != null) {
             PosterImage(
                 url = url,
@@ -1026,8 +1084,16 @@ private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 targetMaxPx = 256,
-                onError = { index += 1 },
+                onError = {
+                    if (index < candidates.size) index += 1 else searchedUrl = null
+                },
                 showPlaceholder = false,
+                // (v2.1.66) Centre the real glyph in the square
+                // tile: favicons (Netflix especially) arrive with
+                // uneven padding, so the icon looked off-centre /
+                // badly fitted. Border padding is trimmed and the
+                // glyph re-centred before it fills the tile.
+                centerIconContent = true,
             )
         }
     }
