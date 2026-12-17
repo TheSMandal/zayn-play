@@ -84,7 +84,7 @@ internal class ZaynPlayerRuntime(
     // (player open -> buffering -> tracks known -> buffered ahead ->
     // playing -> first frame = 100%), never by a timer. The overlay
     // animates smoothly between milestones but never past one.
-    var openingProgress by mutableStateOf(0.05f)
+    var openingProgress by mutableStateOf(0.01f)
 
     // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
@@ -428,12 +428,21 @@ internal class ZaynPlayerRuntime(
         // tracks milestone, so a previous play's stale buffered
         // value can never inflate a new play's percentage.
         if (!initialLoadCompleted) {
+            // (v2.1.74) Even 1-100 mapping of REAL progress:
+            // open 1% -> buffering 18% -> tracks 45% -> buffered
+            // ahead continuous 45-87% (0-8 s ahead) -> playing
+            // 94% -> first frame 100%. The old 5/30/60/75/85 steps
+            // sat stuck then jumped; buffered-ahead now moves the
+            // ring continuously between milestones. Monotonic:
+            // never backwards, never past a real signal.
             var target = openingProgress
-            if (buffering) target = maxOf(target, 0.30f)
-            if (target >= 0.60f && bufferedMs - posMs >= 3_000L) {
-                target = maxOf(target, 0.75f)
+            if (buffering) target = maxOf(target, 0.18f)
+            if (target >= 0.45f) {
+                val aheadMs = (bufferedMs - posMs).coerceAtLeast(0L)
+                val aheadFrac = (aheadMs / 8_000f).coerceIn(0f, 1f)
+                target = maxOf(target, 0.45f + 0.42f * aheadFrac)
             }
-            if (playing) target = maxOf(target, 0.85f)
+            if (playing) target = maxOf(target, 0.94f)
             openingProgress = target
         }
         // (v2.1.29) Next-episode card: manual tap only (no autoplay
@@ -504,7 +513,7 @@ internal class ZaynPlayerRuntime(
         serverSwitching = false
         subtitleCueText = ""
         initialLoadCompleted = false
-        openingProgress = 0.10f
+        openingProgress = 0.05f
         controlsVisible = true
         val retry = onRetryPlayback
         if (retry != null) retry() else engineCall("retry")
@@ -515,7 +524,7 @@ internal class ZaynPlayerRuntime(
             "playerState" -> applyStateSnapshot(data)
             "playerTracksChanged" -> {
                 if (!initialLoadCompleted) {
-                    openingProgress = maxOf(openingProgress, 0.60f)
+                    openingProgress = maxOf(openingProgress, 0.45f)
                 }
                 refreshTracks()
                 serverSwitching = false
@@ -1402,7 +1411,7 @@ internal class ZaynPlayerRuntime(
             initialLoadCompleted = false
             // (v2.1.41 Glass Ring) A genuinely new play restarts the
             // real-milestone percentage from the player-open step.
-            openingProgress = 0.05f
+            openingProgress = 0.01f
         }
         errorMessage = null
         deadSessionLatched = false
