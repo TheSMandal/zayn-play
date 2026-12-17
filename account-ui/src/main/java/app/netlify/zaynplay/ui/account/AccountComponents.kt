@@ -144,6 +144,17 @@ fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush")
 
 fun AccountPalette.gradientHeadingBrush(): Brush = SolidColor(GlassThemes.current.ink)
 
+fun AccountPalette.gradientMutedBrush(): Brush = SolidColor(GlassThemes.current.muted)
+
+fun AccountPalette.gradientHeadingStyle(
+    fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    color = GlassThemes.current.ink, fontSize = fontSize,
+    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
 fun AccountPalette.gradientMutedStyle(
     fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
     letterSpacing: TextUnit = TextUnit.Unspecified,
