@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.52-E8261C.svg" alt="Version 2.1.52" />
+  <img src="https://img.shields.io/badge/version-2.1.53-E8261C.svg" alt="Version 2.1.53" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,12 @@
 </p>
 
 ---
+
+## What's new in v2.1.53
+
+- Settings now matches the approved preview exactly: larger 46dp gradient icon tiles with outline glyphs, four wrapping category chips, circular Dark/Light toggle, solid grouped list card and floating pill navigation in both Dark and Light.
+- New logo (preview design 14, White + Red-Gold) on the Home header and the player watermark: red-gold play badge, white ZAYN, red-to-gold PLAY. The player itself is back to its old transparent look and icons.
+- Player pinch zoom now works: two fingers zoom the video up to 3x with a live percentage, pinch back or tap the resize button to reset; a pinch no longer triggers a stray seek or volume jump.
 
 ## What's new in v2.1.52
 
