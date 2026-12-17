@@ -68,6 +68,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.HomeProvider
+import app.netlify.zaynplay.ui.home.PosterLoader
+import app.netlify.zaynplay.ui.home.effectivePosterHeaders
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.limitTitleChars
 import app.netlify.zaynplay.ui.home.ZaynGlyph
@@ -165,13 +168,23 @@ fun providerTileColor(name: String): Color = Color(0xFF26262C) // (v2.1.30 B&W) 
  * 13sp. Search / Library / Downloads only — never Home (the provider
  * is already clear from Home's top tabs). */
 @Composable
-fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
+fun ProviderRow(
+    name: String,
+    muted: Color,
+    modifier: Modifier = Modifier,
+    iconUrl: String = "",
+    pluginName: String = "",
+) {
     Row(
         modifier = modifier.padding(top = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.67) Real provider icon (online search) + name.
-        ProviderIcon(name = name, size = 24.dp)
+        // (v2.1.67) Real provider icon + name. (v2.1.75) The
+        // repo JSON iconUrl/pluginName now actually reach here —
+        // name-only meant online-search-or-letter-tile, so e.g.
+        // Castle TV showed "C" in Search while Home showed its
+        // real icon.
+        ProviderIcon(name = name, size = 24.dp, pluginName = pluginName, iconUrl = iconUrl)
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = name,
@@ -203,6 +216,10 @@ fun BrowseContentCard(
     showYear: Boolean = true,
     showRating: Boolean = true,
     titleMaxChars: Int = 0,
+    // (v2.1.75) Live provider registry: resolves the real icon
+    // for items parsed before the registry loaded (or from
+    // library/CW rows with no stamped icon).
+    providers: List<HomeProvider> = emptyList(),
 ) {
     var focused by remember { mutableStateOf(false) }
     Column(
@@ -224,7 +241,7 @@ fun BrowseContentCard(
     ) {
         PosterImage(
             url = item.poster,
-            headers = item.posterHeaders,
+            headers = item.effectivePosterHeaders(),
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
@@ -251,7 +268,16 @@ fun BrowseContentCard(
             }
         }
         if (showProvider && item.providerName.isNotBlank()) {
-            ProviderRow(name = item.providerName, muted = pal.ink2)
+            val reg = providers.firstOrNull {
+                (item.repoId.isBlank() || it.repoId == item.repoId) &&
+                    (it.name == item.providerName || it.name == item.apiName ||
+                        (it.pluginName.isNotBlank() && it.pluginName == item.providerName))
+            }
+            ProviderRow(
+                name = item.providerName, muted = pal.ink2,
+                iconUrl = item.providerIconUrl.ifBlank { reg?.iconUrl ?: "" },
+                pluginName = item.providerPluginName.ifBlank { reg?.pluginName ?: "" },
+            )
         }
     }
 }
@@ -274,7 +300,23 @@ fun BrowseGrid(
     showYear: Boolean = true,
     showRating: Boolean = true,
     titleMaxChars: Int = 0,
+    providers: List<HomeProvider> = emptyList(),
 ) {
+    // (v2.1.75) Warm the first cards' posters as results stream
+    // in (Home rails already did; Search/List grids did not, so
+    // every streamed batch painted blank posters first).
+    // PosterLoader dedupes cached/in-flight loads.
+    val warmContext = androidx.compose.ui.platform.LocalContext.current
+    val warmKey = items.take(36).joinToString("|") { it.id }
+    LaunchedEffect(warmKey) {
+        if (items.isNotEmpty()) {
+            PosterLoader.prefetch(
+                warmContext,
+                items.take(36).map { it.poster to it.effectivePosterHeaders() }
+                    .filter { it.first.isNotBlank() }.distinctBy { it.first },
+            )
+        }
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(sizes.columns),
         state = gridState,
@@ -297,6 +339,7 @@ fun BrowseGrid(
                 showYear = showYear,
                 showRating = showRating,
                 titleMaxChars = titleMaxChars,
+                providers = providers,
             )
         }
     }
@@ -1023,7 +1066,7 @@ fun LongPressMenu(
                         ) {
                             PosterImage(
                                 url = item.poster,
-                                headers = item.posterHeaders,
+                                headers = item.effectivePosterHeaders(),
                                 contentDescription = item.title,
                                 modifier = Modifier
                                     .width(120.dp)
@@ -1157,7 +1200,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
     ) {
         PosterImage(
             url = item.poster,
-            headers = item.posterHeaders,
+            headers = item.effectivePosterHeaders(),
             contentDescription = item.title,
             modifier = Modifier.fillMaxSize(),
         )
