@@ -117,7 +117,7 @@ fun ProfileAvatar(
     // removed by layout.)
     Box(
         modifier = modifier.size(size).clip(CircleShape)
-            .background(pal.gradientRingBrush(), CircleShape)
+            .background(Color(0xFF7C4DFF), CircleShape)
             .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
