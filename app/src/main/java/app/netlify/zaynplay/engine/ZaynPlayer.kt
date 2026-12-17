@@ -1134,6 +1134,19 @@ class ZaynPlayer(
                         LeastRecentlyUsedCacheEvictor(size),
                         androidx.media3.database.StandaloneDatabaseProvider(context),
                     )
+                    // (v2.1.90) One-time trim: an old 500 MB/1 GB
+                    // disk buffer must shrink to the new cap now,
+                    // not whenever eviction eventually runs.
+                    try {
+                        if (c.cacheSpace > size) {
+                            for (key in c.keys.toList()) {
+                                if (c.cacheSpace <= size) break
+                                c.removeResource(key)
+                            }
+                            EngineLogger.log("player", "disk cache trimmed to cap bytes=$size")
+                        }
+                    } catch (e: Exception) {
+                    }
                     // (v2.1.29 E-52) Released (or superseded by a
                     // newer warm) while building: do not store —
                     // a stored cache after releaseNow would leak
