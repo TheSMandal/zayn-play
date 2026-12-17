@@ -51,9 +51,16 @@ import app.netlify.zaynplay.ui.home.str
  *   (PlayerScreenRuntimeUi.kt onKeyEvent)
  */
 internal class ZaynPlayerRuntime(
-    private val engine: PlayerEngine,
+    // (v2.1.54) var, not val: the ViewModel survives activity
+    // recreate (night-mode flip) while a new activity builds a new
+    // engine and releases the old player. A captured old engine
+    // made every drag/option call silently no-op on the released
+    // player while video played through the new engine.
+    private var engine: PlayerEngine,
     private val scope: CoroutineScope,
 ) {
+    fun updateEngine(newEngine: PlayerEngine) { engine = newEngine }
+
     // ---- Playback snapshot (from the engine playerState event) ----
     var snapshot by mutableStateOf(PlayerPlaybackSnapshot())
     var isEnded by mutableStateOf(false)
@@ -402,7 +409,18 @@ internal class ZaynPlayerRuntime(
         qualityLabel = if (videoH > 0) "${videoH}p" else json.str("qualityLabel", "")
         sourceLabel = json.str("source", "")
         audioLang = json.str("audio", "").takeIf { it.isNotBlank() }
-        if (playing) isEnded = false
+        if (playing) {
+            isEnded = false
+            // (v2.1.54) Playing proves the session is alive: a stale
+            // final-failure event from a previous session/recovery
+            // must not leave a full-screen error over playing video,
+            // and the opening overlay must lift even if the
+            // first-frame event was missed (audio-only/black case).
+            errorMessage = null
+            deadSessionLatched = false
+            initialLoadCompleted = true
+            openingProgress = 1f
+        }
         // (v2.1.41 Glass Ring) Real milestones only (see
         // openingProgress). Buffered-ahead counts only after the
         // tracks milestone, so a previous play's stale buffered
@@ -456,6 +474,33 @@ internal class ZaynPlayerRuntime(
         errorMessage = null
         deadSessionLatched = false
         isEnded = false
+        // (v2.1.54) Full per-play reset: this runtime lives in the
+        // ViewModel across plays, and leaked lock/panel/pause/track/
+        // server state made the next play's drag+options dead
+        // (locked shell never composed, stale panel scaffold ate
+        // every option tap, stale snapshot fed drag baselines).
+        playerControlsLocked = false
+        lockedOverlayVisible = false
+        pausedOverlayVisible = false
+        isHoldToSpeedGestureActive = false
+        showAudioModal = false
+        showSubtitleModal = false
+        showQualityModal = false
+        showSourcesPanel = false
+        showEpisodesPanel = false
+        showChaptersPanel = false
+        showStreamInfo = false
+        showSpeedPanel = false
+        snapshot = PlayerPlaybackSnapshot()
+        audioTracks = emptyList()
+        subtitleTracks = emptyList()
+        videoTracks = emptyList()
+        selectedAudioIndex = -1
+        selectedSubtitleIndex = -1
+        selectedVideoIndex = -1
+        selectedServerUrl = null
+        serverSwitching = false
+        subtitleCueText = ""
         initialLoadCompleted = false
         openingProgress = 0.10f
         controlsVisible = true
