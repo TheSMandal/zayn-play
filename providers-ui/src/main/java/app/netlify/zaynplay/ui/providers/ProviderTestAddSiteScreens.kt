@@ -6,6 +6,10 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,8 +75,13 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 ) { vm.runTestAll() }
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { vm.cancelTestAll() }) {
-                        Text(if (bn) "বাতিল" else "Cancel", color = pal.danger, fontSize = 14.sp)
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
+                            .clickable { vm.cancelTestAll() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (bn) "বাতিল" else "Cancel", color = pal.danger, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                     }
                 }
                 if (ta.total > 0) {
@@ -82,12 +91,41 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         Box(Modifier.fillMaxWidth(pct / 100f).height(4.dp).background(pal.gradientSelectedBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
-                    for ((_, row) in testAllJobs(state)) {
-                        val res = state.testResults[row.key] ?: continue
-                        Text(
-                            "${row.name} — " + if (res.passed) "✓" else "✗${ProvidersStrings.testReasonText(res.error)}",
-                            color = pal.muted, fontSize = 12.sp,
-                        )
+                    // (Liquid Glass v6) Flat result rows: 32dp status
+                    // tile (green ✓ / pink ✗), name, muted reason,
+                    // inset hairline between rows.
+                    val resultRows = testAllJobs(state).mapNotNull { (_, row) ->
+                        state.testResults[row.key]?.let { row to it }
+                    }
+                    for ((ri, pair) in resultRows.withIndex()) {
+                        val (row, res) = pair
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (res.passed) {
+                                ProviderIconTile("✓", Color(0xFF30D158) to Color(0xFF248A3D))
+                            } else {
+                                ProviderIconTile("✗", Color(0xFFFF6482) to Color(0xFFFF375F))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(row.name, color = pal.text, fontSize = 14.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!res.passed) {
+                                    Text(
+                                        ProvidersStrings.testReasonText(res.error).trim(),
+                                        color = pal.muted, fontSize = 12.sp,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (ri < resultRows.lastIndex) {
+                            Box(
+                                Modifier.fillMaxWidth().padding(start = 44.dp).height(1.dp)
+                                    .background(pal.muted.copy(alpha = 0.22f)),
+                            )
+                        }
                     }
                     val sum = when {
                         ta.running -> ProvidersStrings.testing(bn) + " ${ta.done}/${ta.total}"
@@ -114,10 +152,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
     val nameCounts = providers.groupingBy { it.second }.eachCount()
     Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 112.dp)) {
         ProvidersHeader(pal, ProvidersStrings.addSite(bn))
-        ProvidersCard(pal) {
-            // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
-            // children must be laid out in a Column, never stacked.
-            Column {
+        // (Liquid Glass v6) No outer card around glass fields:
+        // each input is its own radius-26 glass surface.
+        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 // Provider picker.
                 Box {
                     OutlinedTextField(
@@ -151,15 +188,19 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onClick = { provMenuOpen = true },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text("") }
+                Text(
+                    "›", color = pal.muted, fontSize = 22.sp,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
+                )
                 // (v2.1.29 C6) Smoky menu surface + 15sp ink items.
                 DropdownMenu(
                     expanded = provMenuOpen,
                     onDismissRequest = { provMenuOpen = false },
                     containerColor = Color.Transparent,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(glassSheetBrush(), RoundedCornerShape(28.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(glassSheetBrush(), RoundedCornerShape(32.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(32.dp)),
                 ) {
                     for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
@@ -250,7 +291,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     label = { Text(ProvidersStrings.language(bn)) },
                     singleLine = true,
                     shape = RoundedCornerShape(26.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp),
                     // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = pal.text,
@@ -273,14 +314,18 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onClick = { langMenuOpen = true },
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) { Text("") }
+                Text(
+                    "›", color = pal.muted, fontSize = 22.sp,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 16.dp),
+                )
                 DropdownMenu(
                     expanded = langMenuOpen,
                     onDismissRequest = { langMenuOpen = false },
                     containerColor = Color.Transparent,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(glassSheetBrush(), RoundedCornerShape(28.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(glassSheetBrush(), RoundedCornerShape(32.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(32.dp)),
                 ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
@@ -307,7 +352,6 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 enabled = !state.siteBusy,
                 modifier = Modifier.fillMaxWidth(),
             ) { vm.submitSite(repoId) }
-            } // Column (v2.1.26 Fix 3 audit)
         }
         Spacer(Modifier.height(24.dp))
     }
