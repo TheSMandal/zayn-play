@@ -83,6 +83,11 @@ import app.netlify.zaynplay.ui.home.glassRimBrush
 import app.netlify.zaynplay.ui.home.glassSheetBrush
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
+import app.netlify.zaynplay.ui.home.GlassIcon
+import app.netlify.zaynplay.ui.home.GlassIconKind
+import app.netlify.zaynplay.ui.home.GlassIconTile
+import app.netlify.zaynplay.ui.home.glassTilePair
+import app.netlify.zaynplay.ui.home.tileSurface
 
 /**
  * (Phase 2 native Browse) Browse-local shared UI ONLY (audit §13.1).
@@ -157,7 +162,7 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * deterministic colour from the same palette (hash of its name). */
 private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color = GlassThemes.current.accent1 // (TEST Liquid Glass v6) accent tile
+fun providerTileColor(name: String): Color = glassTilePair(name).second // (TEST Liquid Glass v6 fidelity) distinct hue per provider
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -172,12 +177,12 @@ fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(26.dp)
-                .accentSurface(RoundedCornerShape(9.dp), elevation = 6.dp),
+                .tileSurface(RoundedCornerShape(9.dp), name, elevation = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.first().uppercaseChar().toString(),
-                color = GlassThemes.current.onAccent,
+                color = Color.White,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
@@ -223,7 +228,7 @@ fun BrowseContentCard(
                 if (isTv) Modifier.border(
                     if (focused) 3.dp else 0.dp,
                     if (focused) pal.gradient1 else Color.Transparent,
-                    RoundedCornerShape(14.dp),
+                    RoundedCornerShape(16.dp),
                 ) else Modifier,
             )
             .onFocusChanged { focused = it.isFocused }
@@ -239,9 +244,9 @@ fun BrowseContentCard(
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
-                .shadow(12.dp, RoundedCornerShape(14.dp), clip = false)
-                .clip(RoundedCornerShape(14.dp))
-                .border(1.dp, glassRimBrush(), RoundedCornerShape(14.dp)),
+                .shadow(12.dp, RoundedCornerShape(16.dp), clip = false)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(16.dp)),
         )
         if (showTitle) {
             Spacer(modifier = Modifier.height(7.dp))
@@ -356,7 +361,7 @@ fun BrowseHeader(
                 ) { onBack() },
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "‹", color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            GlassIcon(GlassIconKind.CHEVRON_LEFT, pal.ink, size = 20.dp)
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -490,17 +495,29 @@ fun EpisodeRowView(
                             .clip(RoundedCornerShape(10.dp))
                             .background(pal.onInk.copy(alpha = 0.14f))
                             .border(1.dp, pal.onInk.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
-                        else Modifier.accentSurface(RoundedCornerShape(10.dp), elevation = 8.dp),
+                        else Modifier.tileSurface(
+                            RoundedCornerShape(10.dp),
+                            "ep-${ep.season ?: 0}-${ep.episode ?: 0}",
+                            elevation = 8.dp,
+                        ),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = ep.episode?.toString() ?: "▶",
-                    color = if (selected) pal.onInk else pal.onGradient,
-                    fontSize = if (ep.episode != null) 13.sp else 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                )
+                if (ep.episode != null) {
+                    Text(
+                        text = ep.episode.toString(),
+                        color = if (selected) pal.onInk else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                    )
+                } else {
+                    GlassIcon(
+                        GlassIconKind.PLAY,
+                        if (selected) pal.onInk else Color.White,
+                        size = 15.dp, filled = true,
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -519,13 +536,15 @@ fun EpisodeRowView(
                     )
                     if (onDownloadClick != null) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        val glyph = when (downloadState?.status) {
-                            "downloading" -> "${downloadState.pct}%"
-                            "queued" -> "⏳"
-                            "paused" -> "▶"
-                            "done" -> "✓"
-                            "failed" -> "!"
-                            else -> "⬇"
+                        // (TEST Liquid Glass v6 fidelity) SF-like
+                        // state icons; only the live % stays text.
+                        val dlIcon = when (downloadState?.status) {
+                            "queued" -> GlassIconKind.CLOCK
+                            "paused" -> GlassIconKind.PLAY
+                            "done" -> GlassIconKind.CHECK
+                            "failed" -> GlassIconKind.WARNING
+                            "downloading" -> null
+                            else -> GlassIconKind.DOWNLOAD
                         }
                         Box(
                             modifier = Modifier
@@ -544,17 +563,22 @@ fun EpisodeRowView(
                                 .clickable { onDownloadClick() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = glyph,
-                                color = when {
-                                    downloadState?.status == "done" -> pal.onGradient
-                                    selected -> pal.onInk
-                                    else -> pal.ink
-                                },
-                                fontSize = if (glyph.length > 2) 11.sp else 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
+                            val dlFg = when {
+                                downloadState?.status == "done" -> pal.onGradient
+                                selected -> pal.onInk
+                                else -> pal.ink
+                            }
+                            if (dlIcon != null) {
+                                GlassIcon(dlIcon, dlFg, size = 17.dp, filled = dlIcon == GlassIconKind.PLAY)
+                            } else {
+                                Text(
+                                    text = "${downloadState?.pct ?: 0}%",
+                                    color = dlFg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -730,11 +754,11 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
             Box(
                 modifier = Modifier
                     .size(60.dp)
-                    .accentSurface(CircleShape, elevation = 10.dp),
+                    .tileSurface(CircleShape, cast.name, elevation = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = initials, color = pal.onGradient,
+                    text = initials, color = Color.White,
                     fontSize = 17.sp, fontWeight = FontWeight.ExtraBold,
                 )
             }
@@ -1257,90 +1281,57 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
 
 @Composable
 private fun MenuSheetDivider() {
-    // (v2.1.25 full-app audit) Smoky line (White .14), was 7% white.
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(GlassThemes.current.ink.copy(alpha = 0.12f)))
+    // (TEST Liquid Glass v6 fidelity) Inset hairline past the
+    // icon tile, grouped-list idiom.
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 64.dp, end = 20.dp).height(1.dp).background(GlassThemes.current.ink.copy(alpha = 0.10f)))
 }
 
 @Composable
 private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean, onClick: () -> Unit) {
-    // (v2.1.25 full-app audit) Danger is the Smoky danger red
-    // #EF5350, was #F87171.
-    val color = if (danger) Color(0xFFFF453A) else GlassThemes.current.ink // (TEST Liquid Glass v6) sheet follows the theme; danger is red
+    // (TEST Liquid Glass v6 fidelity) Grouped sheet row: distinct
+    // colourful gradient icon tile + label + faint chevron.
+    val color = if (danger) Color(0xFFFF453A) else GlassThemes.current.ink
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        GlassIconTile(
+            kind = icon.glassKind(),
+            seed = if (danger) "danger-red" else label,
+            size = 32.dp, radius = 10.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
             color = color,
             fontSize = 15.5.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
         )
-        MenuSheetIcon(kind = icon, color = color)
+        GlassIcon(
+            GlassIconKind.CHEVRON_RIGHT,
+            GlassThemes.current.ink.copy(alpha = 0.35f),
+            size = 15.dp,
+        )
     }
 }
 
 private enum class MenuSheetIconKind { INFO, PLAY, RESTART, CHECK, TRASH, PLUS, MINUS, EXTERNAL, DOWNLOAD }
 
-/** Preview SVG path data, same Feather idiom as SmokyBrowseIcon (24x24, stroke 2, round caps/joins; circles as two-arc paths; PLAY is a filled triangle). */
-private const val MENU_ICON_INFO = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 16v-4 M12 8h.01"
-private const val MENU_ICON_PLAY = "M8 5.5v13l11-6.5z"
-private const val MENU_ICON_RESTART = "M3 12a9 9 0 1 0 3-6.7 M3 4v5h5"
-private const val MENU_ICON_CHECK = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M8.5 12.2l2.5 2.5 4.5-5.2"
-private const val MENU_ICON_TRASH = "M4 7h16 M9 7V5h6v2 M6.5 7l1 13h9l1-13 M10 11v6 M14 11v6"
-private const val MENU_ICON_PLUS = "M12 5v14 M5 12h14"
-private const val MENU_ICON_MINUS = "M5 12h14"
-// Feather external-link / download, same idiom as above.
-private const val MENU_ICON_EXTERNAL = "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14L21 3"
-private const val MENU_ICON_DOWNLOAD = "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"
-
-@Composable
-private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.dp) {
-    val pathData = when (kind) {
-        MenuSheetIconKind.INFO -> MENU_ICON_INFO
-        MenuSheetIconKind.PLAY -> MENU_ICON_PLAY
-        MenuSheetIconKind.RESTART -> MENU_ICON_RESTART
-        MenuSheetIconKind.CHECK -> MENU_ICON_CHECK
-        MenuSheetIconKind.TRASH -> MENU_ICON_TRASH
-        MenuSheetIconKind.PLUS -> MENU_ICON_PLUS
-        MenuSheetIconKind.MINUS -> MENU_ICON_MINUS
-        MenuSheetIconKind.EXTERNAL -> MENU_ICON_EXTERNAL
-        MenuSheetIconKind.DOWNLOAD -> MENU_ICON_DOWNLOAD
-    }
-    val filled = kind == MenuSheetIconKind.PLAY
-    val vector = remember(kind, color) {
-        ImageVector.Builder(
-            name = "menu-${kind.name.lowercase()}",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).addPath(
-            pathData = PathParser().parsePathString(pathData).toNodes(),
-            pathFillType = PathFillType.NonZero,
-            stroke = if (filled) null else SolidColor(color),
-            strokeLineWidth = 1.8f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-            fill = if (filled) SolidColor(color) else null,
-        ).build()
-    }
-    Box(
-        modifier = Modifier.size(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = rememberVectorPainter(image = vector),
-            contentDescription = null,
-            tint = Color.Unspecified,
-            modifier = Modifier.size(size),
-        )
-    }
+private fun MenuSheetIconKind.glassKind(): GlassIconKind = when (this) {
+    MenuSheetIconKind.INFO -> GlassIconKind.INFO
+    MenuSheetIconKind.PLAY -> GlassIconKind.PLAY
+    MenuSheetIconKind.RESTART -> GlassIconKind.RESTART
+    MenuSheetIconKind.CHECK -> GlassIconKind.CHECK
+    MenuSheetIconKind.TRASH -> GlassIconKind.TRASH
+    MenuSheetIconKind.PLUS -> GlassIconKind.PLUS
+    MenuSheetIconKind.MINUS -> GlassIconKind.MINUS
+    MenuSheetIconKind.EXTERNAL -> GlassIconKind.EXTERNAL
+    MenuSheetIconKind.DOWNLOAD -> GlassIconKind.DOWNLOAD
 }
 
 /** Filter chip (TEST Liquid Glass v6): glass pill 34dp, 13.5
