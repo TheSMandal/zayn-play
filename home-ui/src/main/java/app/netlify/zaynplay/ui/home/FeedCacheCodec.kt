@@ -83,6 +83,8 @@ object FeedCacheCodec {
             .put("posterHeaders", headers)
             .put("rawType", item.rawType).put("quality", item.quality)
             .put("repoId", item.repoId)
+            .put("providerIconUrl", item.providerIconUrl)
+            .put("providerPluginName", item.providerPluginName)
     }
 
     private fun clean(v: String): String =
@@ -118,6 +120,8 @@ object FeedCacheCodec {
             rawType = clean(o.str("rawType", "")),
             quality = clean(o.str("quality", "")),
             repoId = clean(o.str("repoId", "")),
+            providerIconUrl = clean(o.str("providerIconUrl", "")),
+            providerPluginName = clean(o.str("providerPluginName", "")),
         )
     }
 }
