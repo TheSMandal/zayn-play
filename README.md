@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.53-E8261C.svg" alt="Version 2.1.53" />
+  <img src="https://img.shields.io/badge/version-2.1.54-E8261C.svg" alt="Version 2.1.54" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.54
+
+- Home header: the previous transparent logo artwork is back in the corner (white in Dark, black in Light, no tile), with ZAYN PLAY beside it in the app's own UI text colours.
+- Player reliability: fixed the recurring play/drag/options failures at their proven roots — player controls now rebind to the current engine after an activity recreate (they silently talked to the released old player), lock/panel/track state no longer leaks into the next play, a stale error overlay clears when playback is running, recovery is cancelled on exit/new play so an old title can never resurrect or overwrite a new one, slow resolves get a budget that matches the stream-timeout setting, recovery probing is time-bounded, and a drag made while loading/recovering is queued and applied instead of dropped. Player look and icons unchanged.
 
 ## What's new in v2.1.53
 
