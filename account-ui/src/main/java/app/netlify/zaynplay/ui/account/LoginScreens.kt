@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.accountui.R
-import app.netlify.zaynplay.ui.home.accentSurface
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
 import androidx.compose.foundation.layout.heightIn
@@ -272,6 +271,36 @@ private fun HeroCredit(pal: HeroPalette) {
     )
 }
 
+/** (Liquid Glass v6) Field leading tile: 32dp, radius 9, distinct
+ * iOS gradient per field kind, white bold glyph. */
+@Composable
+private fun HeroFieldTile(kind: String) {
+    val colors = when (kind) {
+        "mail" -> Color(0xFF64D2FF) to Color(0xFF0A84FF)
+        "phone" -> Color(0xFF30D158) to Color(0xFF248A3D)
+        "calendar" -> Color(0xFFFF9F0A) to Color(0xFFFF6B00)
+        else -> Color(0xFFBF5AF2) to Color(0xFF5E5CE6)
+    }
+    val glyph = when (kind) {
+        "mail" -> "✉"
+        "phone" -> "☎"
+        "calendar" -> "▦"
+        else -> "●"
+    }
+    Box(
+        modifier = Modifier.size(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                Brush.linearGradient(listOf(colors.first, colors.second)),
+                RoundedCornerShape(9.dp),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+    }
+}
+
 /** (Design 18) Leading outline field icon drawn on canvas. */
 @Composable
 private fun HeroFieldIcon(pal: HeroPalette, kind: String, color: Color = pal.muted) {
@@ -413,11 +442,12 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         decorationBox = { innerTextField ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                HeroFieldIcon(pal, icon)
+                HeroFieldTile(icon)
                 Spacer(Modifier.width(12.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
@@ -497,7 +527,7 @@ private fun HeroSexRow(pal: HeroPalette, bn: Boolean, sex: String, onSexChange: 
 private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .weight(1f).height(44.dp)
+            .weight(1f).height(48.dp)
             .then(if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -532,7 +562,12 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
     ) {
         Box(
             modifier = Modifier.size(56.dp)
-                .accentSurface(CircleShape, elevation = 10.dp),
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(listOf(Color(0xFFBF5AF2), Color(0xFF5E5CE6))),
+                    CircleShape,
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             HeroFieldIcon(pal, "user", Color.White)
@@ -593,7 +628,7 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .glassSurface(RoundedCornerShape(18.dp), elevation = 8.dp)
+                                .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
                                 .padding(vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -642,7 +677,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
         contentAlignment = if (state.mode == "welcome") Alignment.Center else Alignment.TopCenter,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+            modifier = Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             HeroPoster(hero, bn, compact = state.mode == "signup")
@@ -694,7 +729,7 @@ private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
             keyboardType = KeyboardType.Email,
             icon = "mail",
         )
-        HeroGhostButton(
+        HeroPrimaryButton(
             pal,
             if (sending) {
                 if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
@@ -769,7 +804,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             keyboardType = KeyboardType.Number,
             icon = "calendar",
         )
-        HeroGhostButton(
+        HeroPrimaryButton(
             pal,
             if (sending) {
                 if (bn) "কোড পাঠানো হচ্ছে…" else "Sending code…"
@@ -824,7 +859,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+            modifier = Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             HeroPoster(hero, bn)
