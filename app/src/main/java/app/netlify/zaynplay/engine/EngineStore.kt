@@ -2,6 +2,7 @@ package app.netlify.zaynplay.engine
 
 import android.content.Context
 import app.netlify.zaynplay.ThemePrefs
+import app.netlify.zaynplay.ui.home.GlassThemes
 import app.netlify.zaynplay.ui.home.HomeSettings
 import org.json.JSONArray
 import org.json.JSONObject
@@ -534,6 +535,11 @@ class EngineStore(context: Context) : HomeSettings {
                 ThemePrefs.store(context, value)
             } catch (e: Exception) {
             }
+            // (TEST instant themes) Live-apply: snapshot state, so
+            // the whole UI re-themes without an activity recreate.
+            // Night mode itself is only re-applied next cold start
+            // (changing it live would recreate via uiMode).
+            GlassThemes.currentId = GlassThemes.idForPref(value)
         }
         EngineLogger.log("store", "settingsSet $key")
         return null
