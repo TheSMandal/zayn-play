@@ -737,10 +737,10 @@ private fun LoginForm(pal: HeroPalette, vm: AccountViewModel) {
                 if (bn) "কোড পাঠান" else "SEND CODE"
             },
         ) {
-            if (sending) return@HeroGhostButton
+            if (sending) return@HeroPrimaryButton
             if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
-                return@HeroGhostButton
+                return@HeroPrimaryButton
             }
             vm.setLoginField(state.copy(email = state.email.trim(), error = null))
             vm.requestOtp(state.email.trim(), "login", isSignup = false)
@@ -812,22 +812,22 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
                 if (bn) "কোড পাঠান" else "SEND CODE"
             },
         ) {
-            if (sending) return@HeroGhostButton
+            if (sending) return@HeroPrimaryButton
             if (state.name.trim().isBlank() || state.name.length > 100) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_name", "", bn)))
-                return@HeroGhostButton
+                return@HeroPrimaryButton
             }
             if (!AccountStrings.validMobile(state.mobile.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_mobile_number", "", bn)))
-                return@HeroGhostButton
+                return@HeroPrimaryButton
             }
             if (AccountStrings.dobToIso(state.dob).isBlank()) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_birth_date", "", bn)))
-                return@HeroGhostButton
+                return@HeroPrimaryButton
             }
             if (!AccountStrings.validEmail(state.email.trim())) {
                 vm.setLoginField(state.copy(error = AccountStrings.authReqError(0, "invalid_email", "", bn)))
-                return@HeroGhostButton
+                return@HeroPrimaryButton
             }
             vm.setLoginField(
                 state.copy(
