@@ -1324,6 +1324,7 @@ class ZaynEngine(
                 "playerControl" -> playerControl(params, requestId)
                 "playerTracks" -> ok(playerTracks())
                 "playerAspect" -> playerAspect(params)
+                "playerZoom" -> playerZoom(params)
                 "playerState" -> ok(activeStateSnapshot())
                 "externalPlay" -> withTimeout(90_000) { externalPlay(params) }
                 "playerStage" -> playerStage(params)
@@ -7219,6 +7220,15 @@ class ZaynEngine(
         val ok = player.setAspectRatio(ratio)
         return if (ok) ok(JSONObject().put("ratio", ratio))
         else err("invalid_input", "Unknown aspect ratio")
+    }
+
+    // (v2.1.53 pinch zoom) Absolute pinch factor (1..3) from the
+    // native player's two-finger gesture; the player clamps and
+    // applies it over the current aspect frame.
+    private fun playerZoom(params: JSONObject): JSONObject {
+        val scale = params.optDouble("scale", 1.0).toFloat()
+        val applied = player.setUserZoom(scale)
+        return ok(JSONObject().put("scale", applied.toDouble()))
     }
 
     private suspend fun externalPlay(params: JSONObject): JSONObject {
