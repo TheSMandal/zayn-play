@@ -92,7 +92,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -197,7 +196,7 @@ private fun sizesFor(form: String): FormSizes = when (form) {
 @Composable
 fun HomeScreen(viewModel: HomeViewModel) {
     val state by viewModel.uiState.collectAsState()
-    val dark = isSystemInDarkTheme()
+    val dark = GlassThemes.current.dark
     val pal = if (dark) DarkPalette else LightPalette
     val isTv = viewModel.formFactor == "tv"
     val sizes = sizesFor(viewModel.formFactor)
