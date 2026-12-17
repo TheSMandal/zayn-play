@@ -24,6 +24,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +33,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 2 native Browse) Library / Watchlist (audit §7). Room reads only
@@ -79,16 +85,23 @@ fun LibraryScreen(
         // (v2.1.23 Fix 19) The subtitle follows the selected language
         // (was hardcoded Bengali); the preview's English subtitle text
         // itself is NOT used — the note is the native one, translated.
-        Text(
-            text = BrowseStrings.libraryTitle(bn),
-            style = gradHeadingStyle(pal, 22.sp, FontWeight.ExtraBold),
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp),
-        )
-        Text(
-            text = BrowseStrings.libraryNote(bn),
-            color = pal.ink2, fontSize = 13.sp,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
+        ) {
+            ZaynIconTile(ZaynGlyph.LIBRARY, ZaynTiles.profiles, size = 40.dp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = BrowseStrings.libraryTitle(bn),
+                    style = gradHeadingStyle(pal, 22.sp, FontWeight.ExtraBold),
+                )
+                Text(
+                    text = BrowseStrings.libraryNote(bn),
+                    color = pal.ink2, fontSize = 13.sp,
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -118,18 +131,24 @@ fun LibraryScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         StatusLine(pal, lib.error)
-                        Text(
-                            text = BrowseStrings.retry(bn),
-                            color = pal.ink,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(gradChipBrush(pal))
                                 .clickable { viewModel.loadLibrary() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 16.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = BrowseStrings.retry(bn),
+                                color = pal.ink,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             } else if (lib.loading && filtered.isEmpty()) {
@@ -171,14 +190,20 @@ fun LibraryScreen(
                             append(BrowseStrings.watchedLabel(bn))
                             if (entry.progressEp.isNotBlank()) append(" • ${entry.progressEp}")
                         }
-                        Text(
-                            text = progressText,
-                            color = pal.ink2,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp).width(sizes.cardW),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 3.dp).width(sizes.cardW),
+                        ) {
+                            ZaynGlyphIcon(ZaynGlyph.EYE, ZaynTiles.update.first, size = 13.dp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = progressText,
+                                color = pal.ink2,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
