@@ -28,10 +28,16 @@ object ThemePrefs {
 
     /** "light" -> Light; "dark", unset, a legacy "system" and
      *  anything else -> Dark (the default). */
-    fun modeFor(pref: String?): Int = when (pref) {
-        "light" -> AppCompatDelegate.MODE_NIGHT_NO
-        else -> AppCompatDelegate.MODE_NIGHT_YES
-    }
+    fun modeFor(pref: String?): Int =
+        // (TEST Liquid Glass) Dim Light themes glass6-10 + legacy
+        // "light" are light-family; glass1-5 + legacy "dark" dark.
+        if (pref == "light" || pref in setOf("glass6", "glass7", "glass8", "glass9", "glass10"))
+            AppCompatDelegate.MODE_NIGHT_NO
+        else AppCompatDelegate.MODE_NIGHT_YES
+
+    fun storedPref(context: Context): String? =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_THEME_PREF, null)
 
     /** Apply the stored choice. Call before super.onCreate. */
     fun applyStoredNightMode(context: Context) {
