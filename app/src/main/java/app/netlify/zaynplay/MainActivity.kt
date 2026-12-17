@@ -2758,7 +2758,7 @@ class MainActivity : AppCompatActivity() {
      * background, left-aligned text, system text buttons, no logo)
      * is replaced by the app's own black-and-white design: a
      * centred rounded card (Dark #161618 / Light white, 1dp app
-     * border), the transparent ZAYN logo centred on top, centred
+     * border), the ZAYN logo centred on top, centred
      * title + version pill, What's new inside an inner surface
      * card, a rounded accent progress bar, and full-width
      * Install / Later buttons in the exact app button style
@@ -2830,8 +2830,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // (v2.1.62 owner pick) Transparent gradient Z, centred,
-        // bigger (96dp), no tile — same artwork as Home/splash.
+        // (v2.1.62 owner pick) Design-9 icon, centred, bigger
+        // (96dp, larger Z, dark tile kept) — same as Home/splash.
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_splash)
             contentDescription = "Zayn Play"
