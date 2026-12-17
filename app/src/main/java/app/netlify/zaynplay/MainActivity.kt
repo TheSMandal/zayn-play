@@ -2830,13 +2830,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // Icon preview design 9 "Dark Gradient Z", centred — same
-        // as login/Home (owner pick 2026-12-17).
+        // (v2.1.62 owner pick) Transparent gradient Z, centred,
+        // bigger (96dp), no tile — same artwork as Home/splash.
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_splash)
             contentDescription = "Zayn Play"
         }
-        content.addView(logo, LinearLayout.LayoutParams(dip(80), dip(80)).apply {
+        content.addView(logo, LinearLayout.LayoutParams(dip(96), dip(96)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
         })
         val titleView = TextView(this).apply {
