@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.60-FF3B30.svg" alt="Version 2.1.60" />
+  <img src="https://img.shields.io/badge/version-2.1.61-FF3B30.svg" alt="Version 2.1.61" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.61
+
+- Icon preview design 8 "iOS Vibrant" is now the icon style everywhere: Settings menus and inner pages, category chips, the navbar (Home orange-red, Search magenta, Downloads teal, Library blue, Settings yellow) and every other gradient icon/letter tile in the app use the preview's two-tone vibrant gradient with the top-left glow, coloured shadow and bolder white glyph. Backgrounds, layout and the player are unchanged.
 
 ## What's new in v2.1.60
 
