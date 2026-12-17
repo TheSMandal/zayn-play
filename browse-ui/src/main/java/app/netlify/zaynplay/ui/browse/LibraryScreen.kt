@@ -172,6 +172,8 @@ fun LibraryScreen(
                     apiName = entry.providerName,
                     providerName = entry.providerName,
                     mainUrl = "",
+                    providerIconUrl = entry.providerIconUrl,
+                    providerPluginName = entry.providerPluginName,
                 )
                 Column {
                     BrowseContentCard(
@@ -184,6 +186,7 @@ fun LibraryScreen(
                         showYear = state.posterShowYear,
                         showRating = state.posterShowRating,
                         titleMaxChars = state.titleMaxChars,
+                        providers = state.providers,
                     )
                     if (entry.progressSec > 0) {
                         val progressText = buildString {
@@ -215,6 +218,8 @@ fun LibraryScreen(
             id = "lib-${entry.id}", title = entry.title, type = entry.type,
             poster = entry.poster, year = entry.year, rating = null, url = entry.url,
             apiName = entry.providerName, providerName = entry.providerName, mainUrl = "",
+            providerIconUrl = entry.providerIconUrl,
+            providerPluginName = entry.providerPluginName,
         )
         LongPressMenu(
             pal = pal,
