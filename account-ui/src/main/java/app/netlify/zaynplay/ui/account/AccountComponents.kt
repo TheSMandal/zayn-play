@@ -44,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 3) Shared Account UI tokens + rows, mirroring the Browse
@@ -257,9 +260,9 @@ fun AccountGradientDialog(
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest) {
         Column(
             modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(26.dp))
+                .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+                .border(1.dp, pal.border, RoundedCornerShape(26.dp))
                 .padding(24.dp),
         ) {
             title()
@@ -359,15 +362,61 @@ fun AccountHeader(
  * inset to the row title start (card padding 16 + row padding 8). */
 @Composable
 fun AccountDivider(pal: AccountPalette, inset: Dp? = null) {
-    // (v2.1.51) Grouped Settings list: hairline inset past the
-    // icon tile. Callers without an inset keep the old gap.
-    if (inset == null) {
-        Spacer(Modifier.height(0.dp))
-    } else {
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(start = inset)
-                .height(1.dp).background(pal.border),
-        )
+    // (v2.1.52) Grouped Settings list everywhere: hairline inset
+    // past the icon tile (16 row padding + 32 tile + 12 gap = 60),
+    // exactly as the v2.1.51 hub. Callers may pass a wider inset
+    // for poster/avatar rows.
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(start = inset ?: 60.dp)
+            .height(1.dp).background(pal.border),
+    )
+}
+
+/**
+ * (v2.1.52) Category tile for a settings/account row, from the
+ * shared ZaynTiles pairs (exact hub colours). Explicit glyph/tile
+ * arguments win; otherwise the row title (English or Bengali)
+ * picks its category, so every existing row gets the hub's
+ * colourful tile without logic or navigation changes.
+ */
+fun accountRowTile(title: String): Pair<ZaynGlyph, Pair<Color, Color>> {
+    val t = title.lowercase()
+    fun has(vararg keys: String) = keys.any { t.contains(it) }
+    return when {
+        has("subtitle", "সাবটাইটেল") -> ZaynGlyph.EYE to ZaynTiles.playback
+        has("gesture", "swipe", "double-tap", "hold for", "seek amount", "জেসচার", "সোয়াইপ", "ডাবল", "ধরে রাখলে", "সিকের") ->
+            ZaynGlyph.SLIDERS to ZaynTiles.playback
+        has("playback", "player", "resume", "reuse link", "show info", "audio", "video quality",
+            "server", "source priority", "title max", "প্লেব্যাক", "প্লেয়ার", "রিজিউম", "লিংক আবার",
+            "তথ্য দেখান", "অডিও", "ভিডিওর মান", "সার্ভার", "সোর্সের", "শিরোনামের") ->
+            ZaynGlyph.PLAY to ZaynTiles.playback
+        has("backup", "restore", "app log", "ব্যাকআপ", "রিস্টোর", "অ্যাপ লগ") ->
+            if (has("app log", "অ্যাপ লগ")) ZaynGlyph.LIST to ZaynTiles.backup
+            else ZaynGlyph.BACKUP to ZaynTiles.backup
+        has("update", "plugin", "আপডেট", "প্লাগইন") -> ZaynGlyph.UPDATE to ZaynTiles.update
+        has("language", "ভাষা") -> ZaynGlyph.GLOBE to ZaynTiles.language
+        has("email", "ইমেল") -> ZaynGlyph.MAIL to ZaynTiles.language
+        has("mobile", "phone", "মোবাইল") -> ZaynGlyph.PHONE to ZaynTiles.providers
+        has("date of birth", "জন্ম") -> ZaynGlyph.CALENDAR to ZaynTiles.media
+        has("preferred media", "media", "মিডিয়া") -> ZaynGlyph.FILM to ZaynTiles.media
+        has("provider", "প্রোভাইডার") -> ZaynGlyph.GRID to ZaynTiles.providers
+        has("profile", "account", "name", "photo", "sex", "gender", "ask profile",
+            "প্রোফাইল", "অ্যাকাউন্ট", "নাম", "ছবি", "লিঙ্গ") ->
+            ZaynGlyph.USERS to ZaynTiles.profiles
+        has("version", "about", "disclaimer", "ভার্সন", "সম্পর্কে", "দায়") ->
+            ZaynGlyph.INFO to ZaynTiles.about
+        has("download", "storage", "ডাউনলোড", "স্টোরেজ") ->
+            ZaynGlyph.DOWNLOAD to ZaynTiles.update
+        has("cache", "buffer", "ক্যাশ", "বাফার") -> ZaynGlyph.SERVER to ZaynTiles.general
+        has("dns") -> ZaynGlyph.GLOBE to ZaynTiles.general
+        has("wi-fi", "wifi") -> ZaynGlyph.GLOBE to ZaynTiles.general
+        has("battery", "ব্যাটারি") -> ZaynGlyph.BELL to ZaynTiles.general
+        has("history", "continue watching", "ইতিহাস") -> ZaynGlyph.CLOCK to ZaynTiles.general
+        has("reset", "clear", "রিসেট", "মুছুন") -> ZaynGlyph.TRASH to ZaynTiles.general
+        has("layout", "লেআউট") -> ZaynGlyph.GRID to ZaynTiles.general
+        has("poster", "পোস্টার") -> ZaynGlyph.FILM to ZaynTiles.general
+        has("trending", "ট্রেন্ডিং") -> ZaynGlyph.STAR to ZaynTiles.general
+        else -> ZaynGlyph.SLIDERS to ZaynTiles.general
     }
 }
 
@@ -421,60 +470,53 @@ fun AccountRow(
     title: String,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
-    // (v2.1.26 Fix 1) Selected-row highlight: accent-tinted
-    // background + bold title. Default off — existing call sites
-    // are unchanged. NOTE: `highlight` MUST stay before `trailing`:
-    // Kotlin binds a trailing lambda to the LAST parameter, so a
-    // Boolean after `trailing` broke every trailing-lambda call
-    // site (CI run 47573975608: 11 errors in account-ui).
+    // (v2.1.26 Fix 1) Selected-row highlight. Default off.
+    // NOTE: `highlight` MUST stay before `trailing`: Kotlin binds a
+    // trailing lambda to the LAST parameter.
     highlight: Boolean = false,
-    // (v2.1.27 Fix 2) Optical centring for rows whose trailing is a
-    // SelectionIndicator (option-list rows). The Row already centres
-    // the title's line box and the 24dp circle geometrically
-    // (CenterVertically, row height = 24dp) — the visible offset is
-    // optical, inside the line box: the glyphs' visual mass sits a
-    // bit ABOVE the line-box centre (font padding + tall-ascender
-    // scripts — Bengali/Devanagari headline and matra — with
-    // descender space the glyphs never use), so the name renders
-    // above its circle. A 1dp downward nudge on the title puts the
-    // glyphs' visual centre on the circle's centre. `offset` (not
-    // padding) so the shift is exact and the row height is
-    // untouched. Default off — only option rows pass true, via
-    // OptionRow in SettingsScreens.kt. NOTE: like `highlight`, this
+    // (v2.1.27 Fix 2) Optical centring for option-row titles.
     // MUST stay before `trailing` (same trailing-lambda rule).
     opticalCenterTitle: Boolean = false,
     subtitleMaxLines: Int = 1,
+    // (v2.1.52) Explicit category tile; null derives it from the
+    // title via accountRowTile. MUST stay before `trailing`.
+    glyph: ZaynGlyph? = null,
+    tile: Pair<Color, Color>? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
+    // (v2.1.52) The v2.1.51 hub row, everywhere: flat row inside a
+    // grouped radius-26 list (no per-row card), colourful gradient
+    // icon tile, 16sp Medium title, 13sp muted subtitle, faint
+    // chevron. Selected rows take the chip gradient full-bleed;
+    // the grouped container clips it to radius 26.
+    val (rowGlyph, rowTile) = accountRowTile(title)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 10.dp)
-            .defaultMinSize(minHeight = 70.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (highlight) pal.gradientChipBrush() else pal.gradientCardBrush(),
-                RoundedCornerShape(20.dp),
+            .defaultMinSize(minHeight = 56.dp)
+            .then(
+                if (highlight) Modifier.background(pal.gradientChipBrush())
+                else Modifier,
             )
-            .border(1.dp, if (highlight) pal.accent else pal.border, RoundedCornerShape(20.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 13.dp, horizontal = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ZaynIconTile(glyph ?: rowGlyph, tile ?: rowTile)
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                style = pal.gradientHeadingStyle(
-                    15.sp, FontWeight.ExtraBold,
-                ),
+                color = pal.text, fontSize = 16.sp,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle, style = pal.gradientMutedStyle(12.sp, lineHeight = 16.sp),
+                    subtitle, color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
@@ -482,18 +524,25 @@ fun AccountRow(
             Spacer(Modifier.width(12.dp))
             trailing()
         } else if (onClick != null) {
-            // (v2.1.25 Fix 3) 19sp — the hub list-row chevron size.
-            Text("›", style = pal.gradientMutedStyle(19.sp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "\u203a", color = pal.faint, fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
 
 @Composable
-fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+fun AccountToggleRow(
+    pal: AccountPalette, title: String, subtitle: String?, checked: Boolean,
+    glyph: ZaynGlyph? = null, tile: Pair<Color, Color>? = null,
+    onChange: (Boolean) -> Unit,
+) {
     // (v2.1.39 settings wiring audit) Whole row toggles, not just
     // the switch — tapping the label used to do nothing. The
     // switch's own clickable consumes its tap, so no double toggle.
-    AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }) {
+    AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }, glyph = glyph, tile = tile) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (checked) "ON" else "OFF",
@@ -523,11 +572,11 @@ fun AccountSectionTitle(pal: AccountPalette, title: String) {
 }
 
 @Composable
-fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // (Gradient look) Selected/primary gradient surface; disabled
     // falls to the track gradient with muted text (contrast kept).
     Box(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
@@ -546,9 +595,9 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
 }
 
 @Composable
-fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
             .border(
@@ -568,9 +617,9 @@ fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean =
 }
 
 @Composable
-fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
             .border(
@@ -590,16 +639,16 @@ fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = tr
 }
 
 @Composable
-fun ErrorText(pal: AccountPalette, text: String?) {
+fun ErrorText(pal: AccountPalette, text: String?, modifier: Modifier = Modifier) {
     if (!text.isNullOrBlank()) {
-        Text(text, color = pal.danger, fontSize = 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        Text(text, color = pal.danger, fontSize = 14.sp, modifier = modifier.fillMaxWidth().padding(vertical = 8.dp))
     }
 }
 
 @Composable
-fun StatusText(pal: AccountPalette, text: String?) {
+fun StatusText(pal: AccountPalette, text: String?, modifier: Modifier = Modifier) {
     if (!text.isNullOrBlank()) {
-        Text(text, style = pal.gradientMutedStyle(14.sp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        Text(text, style = pal.gradientMutedStyle(14.sp), modifier = modifier.fillMaxWidth().padding(vertical = 8.dp))
     }
 }
 
