@@ -117,7 +117,7 @@ fun ProfileAvatar(
     // removed by layout.)
     Box(
         modifier = modifier.size(size).clip(CircleShape)
-            .background(Color(0xFF7C4DFF), CircleShape)
+            .background(if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFFC9C9CF) else Color(0xFF55555C), CircleShape)
             .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -159,7 +159,7 @@ fun ProfileAvatar(
 private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
     val dark = isSystemInDarkTheme()
     val fg = if (dark) Color.White else Color.Black
-    val bg = if (dark) Color(0xFF19191D) else Color(0xFFF7F7FA)
+    val bg = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
     Canvas(modifier = modifier.background(pal.gradientChipBrush())) {
         val w = size.width
         val h = size.height
