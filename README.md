@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.74-FF3B30.svg" alt="Version 2.1.74" />
+  <img src="https://img.shields.io/badge/version-2.1.75-FF3B30.svg" alt="Version 2.1.75" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.75
+
+- Search is fast now: bottom Search streams each provider's results in as that provider answers instead of waiting for every provider (and a full retry round) before showing anything, known titles and recent results paint instantly as you type, and repeat searches are served from a short cache instead of re-searching every provider. Home provider search is repo-scoped and cached the same way. A provider that fails is retried once in the background while results already on screen stay.
+- Filter, genre and cast pages load much faster: catalogue sections are scanned in parallel instead of one at a time (providers that require sequential loading keep their exact sequential behaviour), details proof runs behind the scanning instead of blocking it, titles already known on the device paint instantly, the section list is cached, and opening a title prefetches the search behind its first genre and cast names so tapping them paints proven results at once. Search-tab Filter keeps searching all ON providers; Home Filter and genre/cast stay with the selected/details provider only.
+- Popular Searches now shows real popular titles from provider feeds (trending first) instead of provider names, and the "Browse All" heading is gone.
+- Fewer "Untitled" cards and grey posters: titles/posters providers carry inside their item payload are recovered at the source, a title already known on one screen heals the same title on another, relative poster URLs resolve in all-provider search too, escaped/space-bearing poster URLs are cleaned, and hotlink-protected posters get the provider site as Referer when the provider supplies none. No title or poster is ever invented.
+- Provider icons are the real approved icons everywhere: Search, Library, Details, Downloads and Settings → Providers now receive the provider's repository icon (for example Castle TV no longer shows a letter tile in Search while Home shows its real icon). The letter tile remains only when no real icon exists.
 
 ## What's new in v2.1.74
 
