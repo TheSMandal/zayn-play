@@ -1009,8 +1009,19 @@ fun DetailsScreen(
                         .clickable { viewModel.openProviderList() }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    // (v2.1.67) Real provider icon (online search) + name.
-                    ProviderIcon(name = item.providerName, size = 32.dp)
+                    // (v2.1.67) Real provider icon + name.
+                    // (v2.1.75) Pass the stamped/registry icon —
+                    // name-only showed the letter tile here too.
+                    val regProv = state.providers.firstOrNull {
+                        (item.repoId.isBlank() || it.repoId == item.repoId) &&
+                            (it.name == item.providerName || it.name == item.apiName ||
+                                (it.pluginName.isNotBlank() && it.pluginName == item.providerName))
+                    }
+                    ProviderIcon(
+                        name = item.providerName, size = 32.dp,
+                        pluginName = item.providerPluginName.ifBlank { regProv?.pluginName ?: "" },
+                        iconUrl = item.providerIconUrl.ifBlank { regProv?.iconUrl ?: "" },
+                    )
                     Spacer(modifier = Modifier.width(9.dp))
                     Column {
                         Text(
