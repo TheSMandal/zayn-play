@@ -546,11 +546,12 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.58 owner pick) Icon preview design 9
-            // "Dark Gradient Z" first in the Home corner (same
-            // artwork in Dark and Light), 50dp — the same as
-            // the profile icon on the right; ZAYN PLAY wordmark
-            // stays beside it.
+            // (v2.1.62 owner pick) Transparent gradient Z first
+            // in the Home corner (no dark tile/background, same
+            // artwork in Dark and Light). Its 50dp box is exactly
+            // the profile-picture size on the right, and the Z
+            // fills that box so it reads bigger; ZAYN PLAY stays
+            // beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
@@ -625,12 +626,13 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.58) Same icon preview design 9 "Dark Gradient Z" as the phone AppBar, beside the wordmark.
+        // (v2.1.62) Same transparent gradient Z as the phone
+        // AppBar, at the same 50dp profile-picture size.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.size(46.dp),
+            modifier = Modifier.size(50.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
         ZaynWordmark(fontSize = 19.sp, darkBackground = pal.isDarkGrad)
