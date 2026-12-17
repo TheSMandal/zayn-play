@@ -29,6 +29,7 @@
 ## What's new in v2.1.58
 
 - New app icon everywhere (icon preview design 9, "Dark Gradient Z"): dark tile with a bold pink-to-red-to-orange gradient Z — now the launcher icon and the logo on Home, login, sign-up, OTP, splash, profiles, the update screen and popup, the OTP email, the website and this README. Navbar icons use the design's preview style: dark tiles with a coloured border and glyph per tab.
+- Home header wordmark no longer sits on a gradient background tile: ZAYN is white and PLAY carries the pink-to-red-to-orange gradient, beside the new icon.
 
 ## What's new in v2.1.57
 
