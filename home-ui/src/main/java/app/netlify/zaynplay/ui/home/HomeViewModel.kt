@@ -300,9 +300,22 @@ class HomeViewModel(
 ) : ViewModel() {
 
     companion object {
-        private val TRENDING_NAMES = setOf(
-            "trending", "trending now", "popular", "most popular", "top 10", "top10",
+        /** (v2.1.85) Hero section-name signals. Providers name their
+         * latest/trending rails many ways ("Latest Movies", "New
+         * Releases", "Recently Added", "Trending Web Series", "Most
+         * Watched", …); the old exact-name set matched almost none
+         * of them, so the hero fell back to arbitrary first feed
+         * items instead of the provider's latest/trending releases. */
+        private val TRENDING_SIGNALS = listOf(
+            "trending", "popular", "most watched", "top 10", "top10",
+            "hot now", "featured",
         )
+        private val LATEST_SIGNALS = listOf(
+            "latest", "new release", "recently added", "recent",
+            "just added", "new movies", "new series", "new episodes",
+            "newly added", "fresh", "updated",
+        )
+        private const val HERO_MAX = 8
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
         /** (v2.1.23 Fix 12) Whole-feed cap: the engine bounds each section
          *  call at 150 s and sequential providers stack those waits, so a
@@ -1811,6 +1824,116 @@ class HomeViewModel(
         else -> "movie"
     }
 
+    /** (v2.1.85) Score a section name as a latest/trending rail.
+     * 0 = neither. Trending and latest both count; a name carrying
+     * both signals ranks highest. Word-ish matching on the
+     * normalised name so "LatestMovies" / "Latest-Movies" count. */
+    private fun heroSectionScore(name: String): Int {
+        val n = " " + name
+            .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("([a-z])([0-9])"), "$1 $2")
+            .trim() + " "
+        var score = 0
+        if (TRENDING_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
+        if (LATEST_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
+        // Bare "new" ("New", "New Arrivals") is a latest rail too,
+        // but weaker than an explicit latest/trending signal.
+        if (score == 0 && n.contains(" new ")) score += 1
+        return score
+    }
+
+    /** Latest/trending sections of this provider, best first,
+     * provider order preserved within a score. Erotic sections are
+     * excluded while NSFW is off, same as the rails. */
+    private fun rankedHeroSections(
+        sections: List<HomeSection>,
+        nsfw: Boolean,
+    ): List<HomeSection> =
+        sections.withIndex()
+            .filter { (_, sec) ->
+                sec.items.isNotEmpty() &&
+                    !(sec.name.contains("erotic", ignoreCase = true) && !nsfw)
+            }
+            .map { (idx, sec) -> Triple(heroSectionScore(sec.name), idx, sec) }
+            .filter { it.first > 0 }
+            .sortedWith(compareByDescending<Triple<Int, Int, HomeSection>> { it.first }
+                .thenBy { it.second })
+            .map { it.third }
+
+    /**
+     * (v2.1.85) Build the hero from the provider's real
+     * latest/trending sections: round-robin across those sections
+     * (so "Latest Movies" and "Latest Web Series" both appear
+     * instead of one rail filling the whole hero), provider order
+     * kept inside each section, items with a real poster + title
+     * first, deduped by id and by url. If the provider has no
+     * latest/trending section, fall back to its first feed items
+     * the same way. Nothing is invented: every hero item is a real
+     * item the provider returned for the selected provider.
+     */
+    private fun buildHeroItems(
+        sections: List<HomeSection>,
+        nsfw: Boolean,
+    ): List<HomeItem> {
+        val ranked = rankedHeroSections(sections, nsfw)
+        val sources = ranked.ifEmpty {
+            sections.filter {
+                it.items.isNotEmpty() &&
+                    !(it.name.contains("erotic", ignoreCase = true) && !nsfw)
+            }
+        }
+        if (sources.isEmpty()) return emptyList()
+        // Per-section queues: poster+title items first (stable —
+        // provider order inside each group is the release order).
+        val queues = sources.map { sec ->
+            val items = sec.items.distinctBy { it.id }
+            val good = items.filter { it.poster.isNotBlank() && it.title.isNotBlank() }
+            val rest = items.filter { it !in good }
+            good + rest
+        }
+        val queuePos = IntArray(queues.size)
+        val picked = mutableListOf<HomeItem>()
+        val seenIds = mutableSetOf<String>()
+        val seenUrls = mutableSetOf<String>()
+        var progressed = true
+        while (picked.size < HERO_MAX && progressed) {
+            progressed = false
+            for (qi in queues.indices) {
+                if (picked.size >= HERO_MAX) break
+                val q = queues[qi]
+                while (queuePos[qi] < q.size) {
+                    val item = q[queuePos[qi]++]
+                    progressed = true
+                    if (item.id in seenIds) continue
+                    if (item.url.isNotBlank() && item.url in seenUrls) continue
+                    seenIds += item.id
+                    if (item.url.isNotBlank()) seenUrls += item.url
+                    picked += item
+                    break
+                }
+            }
+        }
+        // Movies AND web series: if the round-robin landed on one
+        // type only but the source sections hold the other type,
+        // swap the last slot for the first such real item.
+        if (picked.size >= 2) {
+            val types = picked.map { it.type }.toSet()
+            if (types.size == 1) {
+                val wanted = if (types.first() == "series") "movie" else "series"
+                val swap = sources.asSequence()
+                    .flatMap { it.items.asSequence() }
+                    .firstOrNull {
+                        it.type == wanted && it.id !in seenIds &&
+                            it.poster.isNotBlank() && it.title.isNotBlank()
+                    }
+                if (swap != null) picked[picked.lastIndex] = swap
+            }
+        }
+        return picked
+    }
+
     /** Derives rails + hero from sections, exactly like renderFeedInto. */
     private fun deriveFromSections(sections: List<HomeSection>, providerKey: String, partial: Boolean = false) {
         // (v2.1.23 Fix 12 refinement) Never paint a feed for a provider
@@ -1836,13 +1959,16 @@ class HomeViewModel(
         val nsfw = nsfwOn()
         val named = sections.filter { it.name.isNotBlank() }
         val flat = sections.flatMap { it.items }
-        // Trending: first section whose name matches, else first 5 feed items ("Featured").
-        val trendSec = named.firstOrNull { TRENDING_NAMES.contains(it.name.trim().lowercase()) }
+        // (v2.1.85) Hero = the selected provider's latest/trending
+        // releases, movies and web series (owner ask 2026-12-18).
+        // Real provider data only: items come from the provider's
+        // own latest/trending sections when it has them.
+        val heroItems = buildHeroItems(sections, nsfw)
+        // Trending rail (fixed shells only): best latest/trending
+        // section, else first 5 feed items ("Featured").
+        val trendSec = rankedHeroSections(sections, nsfw).firstOrNull()
         val trendingItems = (trendSec?.items ?: flat.take(5)).distinctBy { it.id }
         val trendingLabel = trendSec?.name ?: "Featured"
-        val hero = (trendSec?.items?.firstOrNull() ?: flat.firstOrNull())
-        val heroItems = if (hero == null) emptyList()
-        else (listOf(hero) + trendingItems.take(5)).distinctBy { it.id }
         // Dynamic rails: every named section (erotic filtered while NSFW off).
         // (v2.1.25 Fix 6e) A named section with zero items rendered its
         // rail title over an empty rail — the fixed shells, CW and BYW
