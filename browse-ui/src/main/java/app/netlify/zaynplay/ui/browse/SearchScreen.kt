@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -44,6 +45,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.GlassWallpaper
+import app.netlify.zaynplay.ui.home.glassRimBrush
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 
 /**
  * (Phase 2 native Browse) Search — global `scr-search` + provider `scr-psearch`
@@ -81,7 +87,34 @@ fun SearchScreen(
     // 14dp) — the pill then starts at statusBar + 10dp, exactly
     // Home's AppBar top (HomeScreen AppBar: statusBarsPadding +
     // top 10dp).
-    Column(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)).statusBarsPadding()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    GlassWallpaper()
+    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        // (TEST Liquid Glass v6) Large title 30sp bold tight +
+        // subtitle 13.5 muted (the real search-scope note).
+        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+            Text(
+                text = if (providerScope) {
+                    provider?.name?.takeIf { it.isNotBlank() } ?: BrowseStrings.SEARCH_TITLE
+                } else {
+                    BrowseStrings.SEARCH_TITLE
+                },
+                color = pal.ink, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp, lineHeight = 34.sp,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (providerScope) {
+                    provider?.mainUrl?.takeIf { it.isNotBlank() }
+                        ?: provider?.parent?.takeIf { it.isNotBlank() }
+                        ?: BrowseStrings.psearchHint(bn)
+                } else {
+                    BrowseStrings.searchNote(bn)
+                },
+                color = pal.ink2, fontSize = 13.5.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         // (v2.1.22) No header bar — the preview's Search phone starts
         // with the search pill itself. System Back / the dock still
         // navigate away. Placeholder: 'Search in <provider>…' when a
@@ -104,18 +137,18 @@ fun SearchScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
         BasicTextField(
             value = state.query,
             onValueChange = { viewModel.onSearchQueryChanged(it, providerScope) },
             singleLine = true,
-            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-            cursorBrush = SolidColor(pal.ink),
+            textStyle = TextStyle(color = pal.ink, fontSize = 15.sp),
+            cursorBrush = SolidColor(pal.gradient1),
             decorationBox = { innerTextField ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxHeight()) {
+                    SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 19.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (state.query.isEmpty()) {
@@ -127,7 +160,7 @@ fun SearchScreen(
                                 // is provider-search wording, not global.
                                 text = if (providerScope) BrowseStrings.psearchHint(bn) else BrowseStrings.searchHint(bn),
                                 color = pal.ink2,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                             )
                         }
                         innerTextField()
@@ -135,25 +168,27 @@ fun SearchScreen(
                     // (v2.1.29 Bug 36) Clear-query button.
                     if (state.query.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "✕",
-                            color = pal.ink2,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { viewModel.onSearchQueryChanged("", providerScope) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(pal.ink.copy(alpha = 0.10f))
+                                .clickable { viewModel.onSearchQueryChanged("", providerScope) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "✕", color = pal.ink2,
+                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             },
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(999.dp))
-                .background(gradCardBrush(pal))
-                .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .height(44.dp)
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 14.dp)
+                .padding(horizontal = 16.dp),
         )
         // (v2.1.37) Filter button beside the search bar — GLOBAL
         // Search tab only (all providers). Provider search keeps
@@ -162,20 +197,19 @@ fun SearchScreen(
             Spacer(modifier = Modifier.width(10.dp))
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (state.filter.isActive) gradSelectedBrush(pal) else gradChipBrush(pal))
-                    .border(
-                        1.dp,
-                        if (state.filter.isActive) androidx.compose.ui.graphics.Color.Transparent else pal.lineStrong,
-                        RoundedCornerShape(999.dp),
+                    .height(44.dp)
+                    .then(
+                        if (state.filter.isActive) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                        else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 14.dp),
                     )
                     .clickable { viewModel.setSearchFilterVisible(true) }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = BrowseStrings.filterLabel(bn),
-                        color = if (state.filter.isActive) pal.onGradient else pal.ink,
+                        color = if (state.filter.isActive) pal.onInk else pal.ink,
                         fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     )
                     if (state.filter.isActive) {
@@ -184,7 +218,7 @@ fun SearchScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(pal.onGradient),
+                                .background(pal.onInk),
                         )
                     }
                 }
@@ -195,30 +229,29 @@ fun SearchScreen(
         if (!providerScope && state.filter.isActive) {
             SearchActiveFilterChips(pal, state, viewModel, bn)
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        // (TEST Liquid Glass v6) Scope cross-link: 12.5 accent
+        // semibold. Scoping itself is unchanged.
         if (!providerScope) {
-            StatusLine(pal, BrowseStrings.searchNote(bn))
-            // Cross-link to Provider Search (only when a provider is selected).
             if (provider != null) {
                 Text(
                     text = BrowseStrings.crossToProvider(provider.name, bn),
-                    color = pal.ink,
-                    fontSize = 14.sp,
+                    color = pal.gradient1,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                         .clickable { viewModel.switchRoot(BrowseDestination.ProviderSearch) },
                 )
             }
         } else {
-            // Cross-link back to Global Search.
             Text(
                 text = BrowseStrings.crossToGlobal(bn),
-                color = pal.ink,
-                fontSize = 14.sp,
+                color = pal.gradient1,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
                     .clickable { viewModel.switchRoot(BrowseDestination.Search) },
             )
         }
@@ -246,7 +279,8 @@ fun SearchScreen(
                         if (state.query.isBlank() && !state.filter.isActive) {
                             Text(
                                 text = BrowseStrings.browseAll(bn),
-                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                                color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
                                 modifier = Modifier.padding(vertical = 6.dp),
                             )
                         }
@@ -268,12 +302,13 @@ fun SearchScreen(
                             ) {
                                 Text(
                                     text = BrowseStrings.recentSearches(bn),
-                                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                                    color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.4).sp,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
                                     text = BrowseStrings.clear(bn),
-                                    color = pal.ink,
+                                    color = pal.gradient1,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
@@ -295,19 +330,21 @@ fun SearchScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                         }
                         if (state.noResult && (state.query.isNotBlank() || state.filter.isActive)) {
-                            StatusLine(
+                            GlassEmptyState(
                                 pal,
                                 when {
                                     providerScope -> BrowseStrings.psearchNone(bn)
                                     state.filter.isActive -> BrowseStrings.filterNone(bn)
                                     else -> BrowseStrings.noResult(bn)
                                 },
+                                modifier = Modifier.padding(top = 10.dp),
                             )
                         }
                         if (state.query.isBlank() && !state.filter.isActive && state.popular.isNotEmpty() && !providerScope) {
                             Text(
                                 text = BrowseStrings.popularSearches(bn),
-                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                                color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                             )
                             // (v2.1.29 Bug 36/P7) Chips scroll, never overflow.
@@ -325,6 +362,7 @@ fun SearchScreen(
                 },
             )
         }
+    }
     }
 
     // (v2.1.37) Search-tab Filter panel (all providers).
@@ -382,25 +420,24 @@ private fun SearchActiveFilterChips(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(gradSelectedBrush(pal))
+                    .heightIn(min = 34.dp)
+                    .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                     .clickable { viewModel.clearSearchFilterFacet(facet) }
-                    .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+                    .padding(start = 14.dp, end = 11.dp, top = 7.dp, bottom = 7.dp),
             ) {
-                Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(text = label, color = pal.onInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(text = "✕", color = pal.onInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
         Text(
             text = BrowseStrings.clearAll(bn),
             color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(gradChipBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                .heightIn(min = 34.dp)
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                 .clickable { viewModel.clearSearchFilter() }
-                .padding(horizontal = 13.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
 }
@@ -426,26 +463,29 @@ private fun SearchFilterPanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+                .padding(horizontal = 12.dp, vertical = 24.dp)
+                .clip(RoundedCornerShape(38.dp))
+                .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(38.dp)),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 640.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
+                GlassGrabber(modifier = Modifier.align(Alignment.CenterHorizontally))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = BrowseStrings.filterLabel(bn),
-                    style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
+                    color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = BrowseStrings.filterAllProviders(bn),
-                    color = pal.ink2, fontSize = 13.sp,
+                    color = pal.ink2, fontSize = 13.5.sp,
                 )
                 SearchFilterGroup(
                     pal, "Type",
@@ -495,10 +535,8 @@ private fun SearchFilterPanel(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(gradChipBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                            .height(52.dp)
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                             .clickable { draft = HomeFilter() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -511,15 +549,14 @@ private fun SearchFilterPanel(
                     Box(
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(gradSelectedBrush(pal))
+                            .height(52.dp)
+                            .inkSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                             .clickable { viewModel.applySearchFilter(draft) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = BrowseStrings.showResults(bn),
-                            color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            color = pal.onInk, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         )
                     }
                 }
@@ -538,7 +575,7 @@ private fun SearchFilterGroup(
     onPick: (String) -> Unit,
 ) {
     Spacer(modifier = Modifier.height(16.dp))
-    Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
+    Text(text = title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
     Spacer(modifier = Modifier.height(9.dp))
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -548,19 +585,17 @@ private fun SearchFilterGroup(
             val on = option == selected
             Text(
                 text = option,
-                color = if (on) pal.onGradient else pal.ink2,
-                fontSize = 13.sp,
+                color = if (on) pal.onInk else pal.ink2,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
-                    .border(
-                        1.dp,
-                        if (on) androidx.compose.ui.graphics.Color.Transparent else pal.line,
-                        RoundedCornerShape(999.dp),
+                    .heightIn(min = 34.dp)
+                    .then(
+                        if (on) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                        else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp),
                     )
                     .clickable { onPick(option) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 15.dp, vertical = 8.dp),
             )
         }
     }
