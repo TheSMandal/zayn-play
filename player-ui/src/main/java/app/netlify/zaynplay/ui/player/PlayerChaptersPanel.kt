@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,6 +29,7 @@ internal fun PlayerChaptersPanel(
 ) {
     PlayerSidePanel(
         onDismiss = onDismiss,
+        headerGlyph = ZaynGlyph.LIST, headerColors = ZaynTiles.backup,
         header = { PanelHeaderText(PlayerStrings.panelChapters(chapters.size)) },
     ) {
         if (chapters.isEmpty()) {
@@ -44,6 +48,7 @@ internal fun PlayerChaptersPanel(
                     title = chapter.title ?: PlayerStrings.chapterNumber(index + 1),
                     subtitle = formatPlaybackTime(chapter.startMs),
                     selected = isCurrent,
+                    glyph = ZaynGlyph.LIST, tileColors = ZaynTiles.backup,
                     onClick = { onSelect(index) },
                 )
                 PlayerPanelDivider()
