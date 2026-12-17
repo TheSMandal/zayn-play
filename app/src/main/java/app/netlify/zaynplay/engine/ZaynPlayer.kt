@@ -34,7 +34,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSession.DrmSessionException
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
@@ -76,6 +81,19 @@ class ZaynPlayer(
     // playing. Default no-op so the player stays usable standalone.
     private val onPlayingChanged: (Boolean) -> Unit = {},
 ) {
+    /** (v2.1.72 SonyLIV) DRM material carried from a provider's
+     *  DrmExtractorLink, mirroring upstream CloudStream's
+     *  DrmMetadata: ClearKey kid/key/kty for a local callback, or a
+     *  Widevine/PlayReady licenseUrl. Never logged. */
+    data class DrmInfo(
+        val kid: String?,
+        val key: String?,
+        val uuid: java.util.UUID,
+        val kty: String?,
+        val licenseUrl: String?,
+        val keyRequestParameters: Map<String, String> = emptyMap(),
+    )
+
     data class PlayLink(
         val url: String,
         val source: String,
@@ -85,6 +103,7 @@ class ZaynPlayer(
         val headers: Map<String, String>,
         val type: ExtractorLinkType,
         val isLocalFile: Boolean = false,
+        val drm: DrmInfo? = null,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1401,6 +1420,43 @@ class ZaynPlayer(
         return DefaultDataSource.Factory(context, playFactory)
     }
 
+    /** (v2.1.72 SonyLIV) The media source for one link, DRM-aware.
+     *  Proven cause: SonyLIV's only play link is a ClearKey-encrypted
+     *  DASH mpd (DrmExtractorLink); this player built every source
+     *  without a DrmSessionManager and the engine rejected DRM
+     *  outright, so the title could never play here while upstream
+     *  CloudStream plays it via LocalMediaDrmCallback +
+     *  DefaultDrmSessionManager (CS3IPlayer). Same construction here,
+     *  on the per-link data-source factory so headers/token still
+     *  apply; non-DRM links keep the exact previous factory. */
+    @OptIn(UnstableApi::class)
+    private fun mediaSourceFor(link: PlayLink, item: MediaItem, dataFactory: DataSource.Factory) =
+        DefaultMediaSourceFactory(dataFactory).apply {
+            val drm = link.drm ?: return@apply
+            val callback = if (!drm.key.isNullOrBlank() && !drm.kid.isNullOrBlank()) {
+                // ClearKey: upstream's exact JSON interpolation —
+                // providers pack several kid/key pairs into these
+                // two strings, so they must NOT be JSON-escaped.
+                LocalMediaDrmCallback(
+                    "{\"keys\":[{\"kty\":\"${drm.kty}\",\"k\":\"${drm.key}\",\"kid\":\"${drm.kid}\"}],\"type\":\"temporary\"}"
+                        .toByteArray()
+                )
+            } else {
+                // Widevine/PlayReady: license requests ride the
+                // link's own data-source factory (headers included).
+                HttpMediaDrmCallback(drm.licenseUrl, dataFactory)
+            }
+            val manager = DefaultDrmSessionManager.Builder()
+                .setPlayClearSamplesWithoutKeys(true)
+                .setMultiSession(drm.key.isNullOrBlank())
+                .setKeyRequestParameters(HashMap(drm.keyRequestParameters))
+                .setUuidAndExoMediaDrmProvider(drm.uuid, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .build(callback)
+            val scheme = if (drm.key.isNullOrBlank()) "license" else "clearkey"
+            EngineLogger.log("player", "drm session manager attached source=${link.source} scheme=$scheme")
+            setDrmSessionManagerProvider { manager }
+        }.createMediaSource(item)
+
     /** (v2.1.50) Rebuild the current item (subtitle attach/remove)
      *  through the per-link factory above, keeping position — never
      *  p.setMediaItem, which drops the link's headers/token. The
@@ -1415,7 +1471,7 @@ class ZaynPlayer(
         playWhenReady: Boolean,
     ) {
         p.setMediaSource(
-            DefaultMediaSourceFactory(mediaSourceFactoryFor(link)).createMediaSource(item),
+            mediaSourceFor(link, item, mediaSourceFactoryFor(link)),
         )
         seekAwaitingPlaybackMs = posMs.coerceAtLeast(0)
         seekAwaitingSinceMs = System.currentTimeMillis()
@@ -1550,7 +1606,7 @@ class ZaynPlayer(
             // Per-link factory: rebuild the source factory so the link's
             // headers/referer apply (the player-level factory has none).
             p.setMediaSource(
-                DefaultMediaSourceFactory(dataFactory).createMediaSource(item),
+                mediaSourceFor(link, item, dataFactory),
             )
             // (v1.0.22 B) A new play starts from a clean slate: a track override or subtitle-Off from the previous title must not leak into this one (overrides are per-player, not per-item).
             // (v1.0.4) NO-SWITCH rule: pin ExoPlayer's audio-track selector to the picked link's language, so a multi-audio manifest cannot silently switch to another language (e.g. Tamil) mid-play while the player shows the picked language.
@@ -1702,6 +1758,16 @@ class ZaynPlayer(
         EngineLogger.log("player", "buildMediaItem url=${redactUrlForLog(link.url)} source=${link.source}")
         val builder = MediaItem.Builder().setUri(Uri.parse(link.url))
         if (mime != null) builder.setMimeType(mime)
+        // (v2.1.72 SonyLIV) Name the DRM scheme on the item itself;
+        // the session manager comes from mediaSourceFor.
+        link.drm?.let { drm ->
+            builder.setDrmConfiguration(
+                MediaItem.DrmConfiguration.Builder(drm.uuid).apply {
+                    if (!drm.licenseUrl.isNullOrBlank()) setLicenseUri(drm.licenseUrl)
+                    setMultiSession(drm.key.isNullOrBlank())
+                }.build(),
+            )
+        }
         if (subtitleText != null) {
             val subFile = prewrittenSubFile ?: writeSubtitleFile(subtitleText)
             if (subFile != null) {
