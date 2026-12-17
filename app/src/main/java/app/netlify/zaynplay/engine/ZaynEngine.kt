@@ -291,6 +291,16 @@ class ZaynEngine(
         // incident with a fresh recovery budget (see onPlaybackError).
         @Volatile var sameSourceRetries: Int = 0,
         @Volatile var lastIncidentPosSec: Int = -1,
+        // (v2.1.87) Provider API for getVideoInterceptor on retries.
+        val api: MainAPI? = null,
+        // (v2.1.87 playback audit) Overall recovery deadline: the
+        // old chain (stall 30 s + same-source x2 + probe walks +
+        // re-resolves) could burn minutes per mirror with no bound.
+        // Recovery must finish or fail honestly by this time;
+        // real progress / a user seek replenishes it (same places
+        // the attempt budget replenishes).
+        @Volatile var recoveryDeadlineAtMs: Long =
+            System.currentTimeMillis() + 150_000L,
     )
 
     // (v2.1.29 E-01) Volatile: player callbacks vs bridge threads.
@@ -587,6 +597,8 @@ class ZaynEngine(
                     ap.rateReresolved = false
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
+                    ap.recoveryDeadlineAtMs =
+                        System.currentTimeMillis() + 150_000L
                     val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
                     ap.triedUrls.retainAll(setOfNotNull(currentUrl))
                 } else {
@@ -644,6 +656,8 @@ class ZaynEngine(
                 ap.decodeReresolved = false
                 ap.rateReresolved = false
                 ap.sameSourceRetries = 0
+                ap.recoveryDeadlineAtMs =
+                    System.currentTimeMillis() + 150_000L
                 val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
                 ap.triedUrls.retainAll(setOfNotNull(currentUrl))
                 EngineLogger.log("player", "recovery budget replenished after progress posSec=$incidentPosSec session=${ap.session}")
@@ -676,7 +690,20 @@ class ZaynEngine(
                 errorClass == ZaynPlayer.PlaybackErrorClass.PLAYBACK_INTERRUPTED ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.OTHER)
             val sameSourceSpent = if (ap != null) ap.sameSourceRetries else noSessionSameSourceRetries
-            if (transientClass && sameSourceSpent < 2 && player.currentLink() != null) {
+            // (v2.1.87 playback audit) No 90 s burn per mirror: a
+            // pre-first-frame timeout means this mirror is dead or
+            // unreachable — go straight to the next mirror instead
+            // of re-preparing the same link twice. Other pre-frame
+            // transients get ONE same-source try; mid-playback
+            // transients keep two (the server proved itself).
+            val sameSourceLimit = when {
+                incidentPosSec <= 0 &&
+                    errorClass ==
+                    ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT -> 0
+                incidentPosSec <= 0 -> 1
+                else -> 2
+            }
+            if (transientClass && sameSourceSpent < sameSourceLimit && player.currentLink() != null) {
                 val attemptNo = sameSourceSpent + 1
                 if (ap != null) {
                     ap.sameSourceRetries = attemptNo
@@ -769,6 +796,16 @@ class ZaynEngine(
                         false
                     }
                 }
+            } else if (ap != null &&
+                System.currentTimeMillis() > ap.recoveryDeadlineAtMs
+            ) {
+                // (v2.1.87) Overall recovery deadline spent: fail
+                // honestly with Retry instead of another mirror /
+                // re-resolve round the user has already waited out.
+                if (activePlay === ap) activePlay = null
+                playbackFailed = true
+                EngineLogger.log("player", "recovery errorClass=$errorClass action=fail reason=deadline attempts=${ap.attempts} session=${ap.session}")
+                false
             } else if (ap == null || ap.attempts >= maxPlayAttemptsFor(ap)) {
                 // (v1.0.13 P6-B/C) Attempts exhausted: end the session here.
                 // Before P6 only failPlaySession cleared activePlay, and this
@@ -789,8 +826,8 @@ class ZaynEngine(
                 // information (INVESTIGATION-4 §3.7). Spend the attempts on
                 // DIFFERENT links instead: next ranked link if one exists,
                 // else one fresh re-resolve (v2.1.13 — a new list may carry
-                // different URLs). (v1.0.23: the other-engine resort is gone —
-                // ExoPlayer is the only player now.) The per-server
+                // different URLs). (v2.1.87: libmpv already had its
+                // chance inside ZaynPlayer before this hook.) The per-server
                 // attempt budget still caps it all.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
@@ -817,7 +854,21 @@ class ZaynEngine(
                 // links remain. The per-server budget still caps it
                 // all: the re-resolve's play counts via playRetryLink,
                 // and the top guard stops any further retry.
-                if (!ap.authReresolved) {
+                // (v2.1.87 playback audit) 401/403 on one mirror is
+                // usually that mirror's hotlink/token rule, not the
+                // whole batch: try the next untried mirror FIRST
+                // (seconds), and only re-resolve fresh (a full
+                // loadLinks round) when no mirror is left.
+                val hasUntriedMirror = ap.ranked.indices.any { i ->
+                    i != ap.index &&
+                        ap.ranked[i].link.url !in ap.triedUrls &&
+                        !isUnsupportedDrm(ap.ranked[i].link)
+                }
+                if (hasUntriedMirror) {
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
+                    launchRetry(ap) { retryNextLink(ap) }
+                    true
+                } else if (!ap.authReresolved) {
                     ap.authReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
                     EngineLogger.log("player", "error ${error.errorCodeName} errorClass=$errorClass — auth rejected, re-resolving fresh once (attempts=${ap.attempts} session=${ap.session})")
@@ -837,8 +888,8 @@ class ZaynEngine(
                 errorClass == ZaynPlayer.PlaybackErrorClass.UNSUPPORTED_FORMAT
             ) {
                 // (v1.0.13 P6-B, v1.0.23) DECODE_ERROR / UNSUPPORTED_FORMAT:
-                // (v1.0.23) there is no other engine any more — ExoPlayer
-                // is the only player, so the retry is the NEXT ranked link
+                // (v2.1.87) libmpv already tried this link inside
+                // ZaynPlayer, so the retry is the NEXT ranked link
                 // (a different encode may decode) — never the same link,
                 // and never a re-resolve (a fresh token cannot fix a
                 // decoder). Then fail. The per-server budget still caps it.
@@ -935,8 +986,9 @@ class ZaynEngine(
 
     }
 
-    // (v1.0.23) ExoPlayer is the ONLY player: no engine setting, no
-    // switch, no fallback. playActive prepares the one player and plays.
+    // (v2.1.87) ExoPlayer primary + libmpv fallback inside
+    // ZaynPlayer: no engine setting, the switch is automatic on
+    // decode/stall failure. playActive prepares and plays.
     /** (v2.1.29 E-29) One retry at a time per session; a throwing
      * retry fails the session honestly instead of dying silently. */
     private fun launchRetry(ap: ActivePlay, block: suspend () -> Unit) {
@@ -1046,6 +1098,12 @@ class ZaynEngine(
                 headers = ZaynHeaderManager.headersFor(link),
                 type = effectiveLinkType(link),
                 drm = drmInfoOf(link),
+                videoInterceptor = try {
+                    ap.api?.getVideoInterceptor(link)
+                } catch (e: Exception) {
+                    EngineLogger.log("player", "getVideoInterceptor failed ${e.javaClass.simpleName}")
+                    null
+                },
             ),
             ap.safeStartSec * 1000L,
             ap.subtitleText,
@@ -1175,29 +1233,29 @@ class ZaynEngine(
         if (activePlay !== ap) return
         var next = ap.index + 1
         var candidate: RankedLink? = null
+        // (v2.1.87 playback audit) Walk EVERY untried mirror, not
+        // only index+1..end: the probe race can pick index 2 while
+        // 0/1 were merely unproven (never tried), and recovery
+        // then skipped them forever. Order: after the failed
+        // index first, then wrap to the head.
+        val walkOrder = (ap.index + 1 until ap.ranked.size).toList() +
+            (0..ap.index).toList()
+        var walkPos = 0
         // (v2.1.54) Bounded recovery probing: unbounded sequential
         // manifest probes left minutes of buffering with no play.
-        val probeDeadlineMs = System.currentTimeMillis() + 20_000
-        while (next < ap.ranked.size && System.currentTimeMillis() < probeDeadlineMs) {
+        val probeDeadlineMs = System.currentTimeMillis() + 15_000
+        while (walkPos < walkOrder.size && System.currentTimeMillis() < probeDeadlineMs) {
+            next = walkOrder[walkPos]
+            walkPos++
             val c = ap.ranked[next]
-            if (isUnsupportedDrm(c.link)) {
-                next++
-                continue
-            }
-            if (c.link.url in ap.triedUrls) {
-                next++
-                continue
-            }
+            if (isUnsupportedDrm(c.link)) continue
+            if (c.link.url in ap.triedUrls) continue
             if (skipHost != null) {
                 val h = try { java.net.URI(c.link.url).host } catch (e: Exception) { null }
-                if (h.equals(skipHost, ignoreCase = true)) {
-                    next++
-                    continue
-                }
+                if (h.equals(skipHost, ignoreCase = true)) continue
             }
             if (!probePlayable(c.link, ap.params.str("providerName", ""))) {
                 ap.triedUrls.add(c.link.url)
-                next++
                 continue
             }
             candidate = c
@@ -1205,7 +1263,7 @@ class ZaynEngine(
         }
         if (candidate == null && skipHost == null) {
             // (v2.1.64) Deadline fail-open (see reresolveAndRetry).
-            val untried = (ap.index + 1 until ap.ranked.size).firstOrNull { i ->
+            val untried = walkOrder.firstOrNull { i ->
                 val c = ap.ranked[i]
                 !isUnsupportedDrm(c.link) && c.link.url !in ap.triedUrls
             }
@@ -5234,11 +5292,21 @@ class ZaynEngine(
         }
         try {
             var firstPlayableAtMs = 0L
+            var lastNewLinkAtMs = 0L
+            var lastDistinctCount = 0
             while (!job.isCompleted) {
+                // (v2.1.87 playback audit) Duplicates inflated the
+                // count and ended collection early with one real
+                // mirror repeated: count DISTINCT urls only.
                 val playable = synchronized(foundLinks) {
                     foundLinks.filter { isPlausiblyPlayable(it) }
+                        .distinctBy { it.url }
                 }
                 val playableCount = playable.size
+                if (playableCount > lastDistinctCount) {
+                    lastDistinctCount = playableCount
+                    lastNewLinkAtMs = System.currentTimeMillis()
+                }
                 if (playableCount > 0) {
                     val now = System.currentTimeMillis()
                     if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
@@ -5261,15 +5329,28 @@ class ZaynEngine(
                     // play failed. When NO manifest link is in hand,
                     // collect until 10 playable links or 4 s —
                     // manifest providers keep the fast grace exactly.
+                    // (v2.1.87 playback audit) Fast manifest grace
+                    // only for a REAL manifest URL: a direct file
+                    // mislabelled M3U8 (extensionless) collapsed
+                    // the mirror-collection window to 700 ms and
+                    // truncated the working mirrors behind it.
                     val hasManifest = playable.any {
-                        val t = effectiveLinkType(it)
-                        t == ExtractorLinkType.M3U8 || t == ExtractorLinkType.DASH
+                        val path = it.url.substringBefore('?')
+                            .substringBefore('#').lowercase()
+                        path.endsWith(".m3u8") || path.endsWith(".mpd")
                     }
                     val elapsed = now - firstPlayableAtMs
                     val graceDone = if (hasManifest) {
                         elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)
                     } else {
-                        playableCount >= 10 || elapsed >= maxOf(graceMs, 4_000L)
+                        // Collect real alternatives: 12 distinct
+                        // mirrors, or 6+ with a quiet 1.5 s (the
+                        // burst is over), or 6 s at most. A manual
+                        // long grace (graceMs > 700) still wins.
+                        playableCount >= 12 ||
+                            elapsed >= maxOf(graceMs, 6_000L) ||
+                            (playableCount >= 6 && elapsed >= 2_500L &&
+                                now - lastNewLinkAtMs >= 1_500L)
                     }
                     if (graceDone) {
                         closeGate()
@@ -5342,11 +5423,25 @@ class ZaynEngine(
                     } catch (t: Throwable) {
                         null
                     }
-                    if (prefetched?.first != null &&
-                        prefetched.first!!.links.isNotEmpty()
-                    ) {
-                        EngineLogger.log("bridge", "link prefetch consumed provider=${slot.providerName} links=${prefetched.first!!.links.size}")
+                    val pre = prefetched?.first
+                    val preAgeMs = System.currentTimeMillis() - slot.createdAtMs
+                    // (v2.1.87 playback audit) A PARTIAL prefetch is
+                    // the early dead burst, and signed links age
+                    // out: consuming either stale sent play to
+                    // mirrors that were already dead. Fresh partial
+                    // (<20 s, unsigned) still wins on speed.
+                    val preStale = pre != null && (
+                        (pre.partial && preAgeMs > 20_000L) ||
+                            (preAgeMs > 60_000L && pre.links.any {
+                                ZaynHeaderManager.isSignedUrl(it.url)
+                            })
+                        )
+                    if (pre != null && pre.links.isNotEmpty() && !preStale) {
+                        EngineLogger.log("bridge", "link prefetch consumed provider=${slot.providerName} links=${pre.links.size} partial=${pre.partial} ageMs=$preAgeMs")
                         return prefetched
+                    }
+                    if (preStale) {
+                        EngineLogger.log("bridge", "link prefetch stale (partial/signed ageMs=$preAgeMs) — resolving fresh provider=${slot.providerName}")
                     }
                     EngineLogger.log("bridge", "link prefetch empty — resolving fresh provider=${slot.providerName}")
                 } else {
@@ -6255,10 +6350,17 @@ class ZaynEngine(
             // container — there is no further type to drop.
             true
         }
+        // (v2.1.87 playback audit) Duplicate mirrors (same URL
+        // emitted per quality/audio pass) inflated the ranked
+        // list, the attempt budget and the probe walk, crowding
+        // out real alternatives. One entry per URL, best quality.
+        val deduped = playable.groupBy { it.url }.values.map { group ->
+            group.maxByOrNull { it.quality } ?: group.first()
+        }
         // (v2.1.15) Numeric preferred height, for the resolution ladder
         // below (0 = Auto/unset: no ladder, fastest-wins as before).
         val prefH = qualityValue(resPref)
-        val scored = playable.map { link ->
+        val scored = deduped.map { link ->
             var score = 0
             val ql = qualityLabel(link.quality)
             val audio = audioFromName(link.name)
@@ -6314,9 +6416,10 @@ class ZaynEngine(
             ) score -= 25
             link to (score to audio)
         }
-        // Measure TTFB for the top 8 by score only (keeps the call
-        // fast). (v2.1.74) A single candidate needs no measurement.
-        val top = scored.sortedByDescending { it.second.first }.take(8).map { it.first }
+        // Measure TTFB for the top 16 by score (v2.1.87: was 8, so
+        // mirrors past 8 ranked by arrival order alone). A single
+        // candidate needs no measurement.
+        val top = scored.sortedByDescending { it.second.first }.take(16).map { it.first }
         val ttfb = if (top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
@@ -6358,47 +6461,54 @@ class ZaynEngine(
         return this
     }
 
+    /**
+     * (v2.1.87 playback audit) Probe/validator HTTP client with a
+     * hard call timeout. Blocking body reads defeated coroutine
+     * cancellation (coroutineScope waited cancelled children whose
+     * read() sat in the socket for the full 10 s read timeout),
+     * so probe deadlines were fiction. callTimeout cancels the
+     * socket itself; read/connect are bounded too. Session
+     * cookies ride along (see ZaynHeaderManager.cookieInterceptor).
+     */
+    private fun probeClient(timeoutMs: Long) =
+        com.lagradost.cloudstream3.app.baseClient.newBuilder()
+            .connectTimeout(minOf(timeoutMs, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .addInterceptor(ZaynHeaderManager.cookieInterceptor)
+            .build()
+
     private suspend fun measureTtfb(links: List<ExtractorLink>): Map<ExtractorLink, Long?> {
         return coroutineScope {
             links.map { link ->
                 async {
-                    // (v1.0.13 P3-B) Mechanism (b) — the signed URL is NEVER
-                    // fetched before play by TTFB or the 2KB probe: either
-                    // fetch could burn a single-use token (INVESTIGATION-4
-                    // §5.3(d)). The validator (probePlayable ->
-                    // validateManifestLink) performs the SINGLE pre-play
-                    // fetch of the picked URL, right before play, and its
-                    // result is cached per URL instance. An unmeasured
-                    // signed link ranks after measured ones at the same
-                    // score (ttfbMs=null) — honestly, not invented.
+                    // Signed URLs are never fetched before play (a
+                    // fetch could burn a single-use token).
                     if (ZaynHeaderManager.isSignedUrl(link.url)) {
                         EngineLogger.log("player", "ttfb skipped signed URL ${link.source} url=${redactUrlForLog(link.url)}")
                         link to null
                     } else {
                         val ms = try {
-                            // (v2.1.46 fast play) awaitAll waited for
-                            // the SLOWEST of the top 8 (3 s cap) on
-                            // every play before ranking could finish.
-                            // 400 ms is plenty to tell fast from slow;
-                            // slower servers rank as unmeasured.
-                            withTimeout(400) {
+                            // (v2.1.87 playback audit) HEAD, not a
+                            // ranged GET: TTFB + probe + play were
+                            // three GETs on the same link, and the
+                            // ranged GETs can burn one-time links
+                            // whose token is not recognised as
+                            // signed. HEAD measures the server
+                            // without spending the body. A server
+                            // that refuses HEAD ranks unmeasured —
+                            // the probe race still proves it.
+                            withTimeout(500) {
                                 val probeHeaders = ZaynHeaderManager.headersFor(link)
                                 val req = Request.Builder().url(link.url)
+                                    .head()
                                     .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
                                     .withDefaultUserAgent(probeHeaders)
-                                    .header("Range", "bytes=0-0").build()
-                                com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use {
+                                    .build()
+                                probeClient(500).newCall(req).await().use {
                                     it.body?.close()
-                                    // (v2.1.64 MovieBox) A fast 429/403 is
-                                    // not a fast server: status-blind TTFB
-                                    // ranked rate-limited links FIRST.
+                                    // A fast 429/403 is not a fast server.
                                     if (it.code >= 400) return@use null
-                                    // (v1.0.4) Server-only TTFB: response-received
-                                    // minus request-sent excludes DNS + TCP + TLS
-                                    // handshake, which dominated the old wall-clock
-                                    // number (~1 s on a fresh mobile connection)
-                                    // and made every server look equally slow. A
-                                    // genuinely slow server still reports high.
                                     (it.receivedResponseAtMillis - it.sentRequestAtMillis)
                                         .coerceAtLeast(0)
                                 }
@@ -6431,47 +6541,60 @@ class ZaynEngine(
      * fetch of that URL, and its result is cached per URL instance, so a
      * retry that re-probes the same URL does not fetch (or burn) it again.
      */
-    private suspend fun probePlayable(link: ExtractorLink, providerName: String = ""): Boolean {
+    /**
+     * (v2.1.87 playback audit) Tri-state probe verdict. The old
+     * Boolean conflated "proven working" with "not proven dead":
+     * a signed link returned true INSTANTLY (no fetch at all) and
+     * beat a genuinely proven mirror in the probe race, and a
+     * fail-open timeout looked identical to a validated manifest.
+     * PROVEN = real manifest parsed / real video magic seen.
+     * UNPROVEN = no verdict (signed, timeout, transport) — playable
+     * candidate, but never beats a PROVEN one. DEAD = verdict.
+     */
+    private enum class ProbeVerdict { PROVEN, UNPROVEN, DEAD }
+
+    private suspend fun probePlayable(link: ExtractorLink, providerName: String = ""): Boolean =
+        probeVerdict(link, providerName) != ProbeVerdict.DEAD
+
+    private suspend fun probeVerdict(link: ExtractorLink, providerName: String = ""): ProbeVerdict {
         val effective = effectiveLinkType(link)
         val isManifest = effective == ExtractorLinkType.M3U8 ||
             effective == ExtractorLinkType.DASH
         if (isManifest) {
             val validated = validateManifestLink(link)
             if (validated == null) {
-                // Validation unavailable (transport error/timeout) — no
-                // verdict; fail open and let ExoPlayer decide.
-                EngineLogger.log("player", "probe ok (validation unavailable, fail-open) ${link.source} url=${redactUrlForLog(link.url)}${tokenAgeSuffix(link.url)}")
+                EngineLogger.log("player", "probe unproven (validation unavailable, fail-open) ${link.source} url=${redactUrlForLog(link.url)}${tokenAgeSuffix(link.url)}")
                 providerDiag("P6", "Stream Validated", "UNVERIFIED-by-code validation-unavailable source=${link.source}", providerName)
-                return true
+                return ProbeVerdict.UNPROVEN
             }
             if (!validated.ok) {
                 lastProbeSkipReason = validated.reason
                 EngineLogger.log("player", "probe skipped ${link.source} url=${redactUrlForLog(link.url)} (${validated.reason})")
-                return false
+                return ProbeVerdict.DEAD
             }
             EngineLogger.log("player", "probe ok ${link.source} url=${redactUrlForLog(link.url)}${tokenAgeSuffix(link.url)}")
-            // (v1.0.13 P3-A) P6 VERIFIED — the real parser validated this
-            // manifest (type, multivariant yes/no, children checked).
             providerDiag("P6", "Stream Validated", "VERIFIED type=${validated.manifestType} multivariant=${validated.isMultivariant} childrenChecked=${validated.childrenChecked} source=${link.source}", providerName)
-            return true
+            return ProbeVerdict.PROVEN
         }
         if (ZaynHeaderManager.isSignedUrl(link.url)) {
-            // (v1.0.13 P3-B) A signed direct-video URL gets NO pre-play
-            // fetch at all (no TTFB, no probe): the token is spent only by
-            // the player. There is no manifest to validate, so P6 stays
-            // UNVERIFIED-by-code for this link.
-            EngineLogger.log("player", "probe skipped signed URL (no pre-play fetch) ${link.source} url=${redactUrlForLog(link.url)}")
+            // No pre-play fetch of a signed direct link — and that
+            // is UNPROVEN, not the instant "true" that used to win
+            // the probe race over proven mirrors.
+            EngineLogger.log("player", "probe unproven signed URL (no pre-play fetch) ${link.source} url=${redactUrlForLog(link.url)}")
             providerDiag("P6", "Stream Validated", "UNVERIFIED-by-code signed-direct source=${link.source}", providerName)
-            return true
+            return ProbeVerdict.UNPROVEN
         }
         return try {
-            withTimeout(3000) {
+            withTimeout(2500) {
                 val probeHeaders = ZaynHeaderManager.headersFor(link)
                 val req = Request.Builder().url(link.url)
                     .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
                     .withDefaultUserAgent(probeHeaders)
-                    .header("Range", "bytes=0-0").build()
-                com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use { resp ->
+                    // One ranged GET that actually carries the magic
+                    // bytes (the old Range 0-0 + read-2048 relied on
+                    // the server ignoring the range).
+                    .header("Range", "bytes=0-2047").build()
+                probeClient(2500).newCall(req).await().use { resp ->
                     val head = ByteArray(2048)
                     var headLen = 0
                     resp.body?.byteStream()?.use { stream ->
@@ -6487,42 +6610,110 @@ class ZaynEngine(
                     } else {
                         resp.header("Content-Length")?.toLongOrNull()
                     }
+                    val magic = videoMagicName(head, headLen)
                     val reason = when {
-                        // (v2.1.29 E-33) HTTP status is a verdict.
                         resp.code !in 200..299 && resp.code != 206 ->
                             "HTTP ${resp.code}"
+                        headLen == 0 -> "empty body"
+                        // (v2.1.87) Magic beats headers: an HTML/JSON
+                        // error page served as 200 (any content
+                        // type) is dead, and real video bytes
+                        // served as text/html are alive.
+                        magic == "html" -> "HTML error page body"
+                        magic == "json" -> "JSON error body"
+                        magic != null -> null
                         ct.startsWith("text/html") -> "content-type text/html"
                         ct.startsWith("text/plain") -> "content-type text/plain"
-                        totalLen != null && totalLen in 1..2 -> "stub body ($totalLen bytes)"
-                        else -> null
+                        ct.startsWith("application/json") ->
+                            "content-type application/json"
+                        totalLen != null && totalLen in 1..2 ->
+                            "stub body ($totalLen bytes)"
+                        // Unknown magic + a video-ish content type:
+                        // unproven, not dead (obscure containers).
+                        ct.startsWith("video/") ||
+                            ct.startsWith("application/octet-stream") ||
+                            ct.startsWith("application/x-matroska") ||
+                            ct.isEmpty() -> null
+                        else -> "unrecognised body content-type $ct"
                     }
-                    if (reason != null) {
-                        lastProbeSkipReason = reason
-                        EngineLogger.log("player", "probe skipped ${link.source} url=${redactUrlForLog(link.url)} ($reason)")
-                        false
-                    } else {
-                        EngineLogger.log("player", "probe ok ${link.source} url=${redactUrlForLog(link.url)}${tokenAgeSuffix(link.url)}")
-                        providerDiag("P6", "Stream Validated", "UNVERIFIED-by-code direct-video source=${link.source}", providerName)
-                        true
+                    when {
+                        reason != null -> {
+                            lastProbeSkipReason = reason
+                            EngineLogger.log("player", "probe skipped ${link.source} url=${redactUrlForLog(link.url)} ($reason)")
+                            ProbeVerdict.DEAD
+                        }
+                        magic != null -> {
+                            EngineLogger.log("player", "probe ok ${link.source} magic=$magic url=${redactUrlForLog(link.url)}${tokenAgeSuffix(link.url)}")
+                            providerDiag("P6", "Stream Validated", "VERIFIED direct-video magic=$magic source=${link.source}", providerName)
+                            ProbeVerdict.PROVEN
+                        }
+                        else -> {
+                            EngineLogger.log("player", "probe unproven ${link.source} ct=$ct url=${redactUrlForLog(link.url)}")
+                            ProbeVerdict.UNPROVEN
+                        }
                     }
                 }
             }
         } catch (e: TimeoutCancellationException) {
-            // The probe's own 3 s bound: fail open, as designed. An
-            // OUTER timeout/cancel leaves the context inactive —
-            // that one must propagate, not fail open.
             if (!currentCoroutineContext().isActive) throw e
-            EngineLogger.log("player", "probe timed out (fail-open) ${link.source}")
-            true
+            EngineLogger.log("player", "probe timed out (unproven, fail-open) ${link.source}")
+            ProbeVerdict.UNPROVEN
         } catch (e: CancellationException) {
-            // (stability audit) Parent cancellation (user left / a
-            // newer play superseded this one) is not a probe failure:
-            // the old catch-Exception swallowed it and returned
-            // "playable", letting a cancelled retry keep going.
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("player", "probe failed (fail-open) ${link.source}: ${redactUrlForLog(e.message)}")
-            true
+            EngineLogger.log("player", "probe failed (unproven, fail-open) ${link.source}: ${redactUrlForLog(e.message)}")
+            ProbeVerdict.UNPROVEN
+        }
+    }
+
+    /**
+     * (v2.1.87 playback audit) Container magic from the first
+     * bytes. Returns the container name, "html"/"json" for error
+     * bodies, or null when unrecognised. The old probe read 2 KB
+     * and never looked at them — an HTML 200 passed as video.
+     */
+    private fun videoMagicName(head: ByteArray, len: Int): String? {
+        if (len <= 0) return null
+        fun startsWith(vararg bytes: Int): Boolean {
+            if (len < bytes.size) return false
+            for (i in bytes.indices) {
+                if (head[i].toInt() and 0xFF != bytes[i]) return false
+            }
+            return true
+        }
+        fun asciiAt(offset: Int, text: String): Boolean {
+            if (len < offset + text.length) return false
+            for (i in text.indices) {
+                if (head[offset + i].toInt().toChar() != text[i]) return false
+            }
+            return true
+        }
+        // Text bodies first (error pages / mislabelled manifests).
+        val textHead = String(
+            head, 0, minOf(len, 512), Charsets.UTF_8,
+        ).trimStart('\uFEFF', ' ', '\t', '\r', '\n').lowercase()
+        when {
+            textHead.startsWith("<!doctype html") ||
+                textHead.startsWith("<html") -> return "html"
+            textHead.startsWith("#extm3u") -> return "hls-manifest"
+            textHead.startsWith("{") || textHead.startsWith("[") ->
+                return "json"
+        }
+        return when {
+            asciiAt(4, "ftyp") -> "mp4"
+            startsWith(0x1A, 0x45, 0xDF, 0xA3) -> "matroska/webm"
+            asciiAt(0, "RIFF") -> "riff/avi"
+            asciiAt(0, "FLV") -> "flv"
+            asciiAt(0, "OggS") -> "ogg"
+            startsWith(0x30, 0x26, 0xB2, 0x75) -> "asf/wmv"
+            asciiAt(0, ".RMF") -> "rm"
+            startsWith(0x00, 0x00, 0x01, 0xBA) ||
+                startsWith(0x00, 0x00, 0x01, 0xB3) -> "mpeg-ps"
+            // MPEG-TS sync byte, confirmed at the next packet.
+            len > 188 && head[0].toInt() and 0xFF == 0x47 &&
+                head[188].toInt() and 0xFF == 0x47 -> "mpeg-ts"
+            asciiAt(0, "ID3") -> "mp3"
+            else -> null
         }
     }
 
@@ -6650,7 +6841,7 @@ class ZaynEngine(
         link: ExtractorLink,
         url: String,
         headers: Map<String, String>,
-        timeoutMs: Long = 7000,
+        timeoutMs: Long = 4000,
     ): ManifestFetch {
         return withTimeout(timeoutMs) {
             val req = Request.Builder().url(url)
@@ -6663,7 +6854,7 @@ class ZaynEngine(
                     ZaynHeaderManager.cacheControlFor(url)?.let { header("Cache-Control", it) }
                 }
                 .build()
-            com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use { resp ->
+            probeClient(timeoutMs).newCall(req).await().use { resp ->
                 val ct = (resp.header("Content-Type") ?: "").lowercase()
                 val buf = ByteArray(maxManifestBytes + 1)
                 var len = 0
@@ -6882,7 +7073,7 @@ class ZaynEngine(
         val results = toCheck.map { childUrl ->
             async {
                 try {
-                    val fetch = fetchManifestText(link, childUrl, headers, timeoutMs = 3500)
+                    val fetch = fetchManifestText(link, childUrl, headers, timeoutMs = 2500)
                     // (v1.0.14 C3) A child that is itself a multivariant
                     // master declares STREAM-INF — it must reach the D-2
                     // parser branch below, not die on the segment-presence
@@ -7097,7 +7288,8 @@ class ZaynEngine(
     }
 
     private suspend fun playInternal(params: JSONObject, requestId: String? = null): JSONObject {
-        // (v1.0.23) No engine guard: ExoPlayer is the only player, so a
+        // (v2.1.87) No engine guard: ExoPlayer primary, libmpv
+        // fallback automatic, so a
         // persisted engine value naming the removed player is never read
         // (the setting no longer exists — EngineStore rejects it as
         // unknown_setting). Routing happens in playActive() below; link
@@ -7273,64 +7465,80 @@ class ZaynEngine(
                     // not-proven-dead candidate (the retry chain
                     // walks the rest on error). All-dead verdicts
                     // fall through to the sequential walk below.
-                    pickedIdx = coroutineScope {
-                        val jobs = headIdx.map { i ->
-                            i to async {
-                                withTimeoutOrNull(3_000L) {
-                                    probePlayable(playRanked[i].link, params.str("providerName", ""))
-                                } ?: true
-                            }
+                    // (v2.1.87 playback audit) Probe race on
+                    // VERDICTS, not booleans: a PROVEN mirror beats
+                    // a pending/unproven higher candidate after an
+                    // 800 ms grace for that candidate to prove
+                    // itself; the old race fail-opened the pending
+                    // (often dead) first mirror at 800 ms and a
+                    // signed link's instant "true" beat proven
+                    // mirrors. Bound is 2.5 s: proven > unproven >
+                    // pending, highest rank inside each class.
+                    // Jobs run on bridgeScope and are cancelled,
+                    // never joined: blocking probe reads must not
+                    // hold the pick hostage (probeClient's
+                    // callTimeout bounds them anyway).
+                    val raceStartMs = System.currentTimeMillis()
+                    val jobs = headIdx.map { i ->
+                        i to bridgeScope.async {
+                            withTimeoutOrNull(3_000L) {
+                                probeVerdict(
+                                    playRanked[i].link,
+                                    params.str("providerName", ""),
+                                )
+                            } ?: ProbeVerdict.UNPROVEN
                         }
-                        val raceDeadline = System.currentTimeMillis() + 800L
-                        var pick = -1
-                        while (true) {
-                            val done = jobs.filter { it.second.isCompleted }
-                            val playable = done.firstOrNull {
-                                try { it.second.getCompleted() }
-                                catch (t: Throwable) { false }
-                            }
-                            if (playable != null &&
-                                done.all { (i, _) ->
-                                    i >= playable.first ||
-                                        jobs.first { it.first == i }.second.isCompleted
-                                } &&
-                                headIdx.filter { it < playable.first }
-                                    .all { i -> jobs.first { it.first == i }.second.isCompleted }
-                            ) {
-                                pick = playable.first
-                                break
-                            }
-                            if (done.size == jobs.size) {
-                                pick = done.firstOrNull {
-                                    try { it.second.getCompleted() }
-                                    catch (t: Throwable) { false }
-                                }?.first ?: -1
-                                break
-                            }
-                            if (System.currentTimeMillis() >= raceDeadline) {
-                                // (v2.1.84 Movies4u) A PROVEN playable
-                                // verdict beats a still-pending higher
-                                // candidate: the old deadline pick took
-                                // the first pending job, so a dead
-                                // first mirror (PixelServer 404, probe
-                                // ~1.2 s live-checked 2026-12-18) was
-                                // picked over an already-proven FSL
-                                // mirror whose signed probe returns
-                                // instantly. Fail open on a pending
-                                // candidate only when nothing is proven.
-                                pick = done.firstOrNull {
-                                    try { it.second.getCompleted() }
-                                    catch (t: Throwable) { false }
-                                }?.first ?: jobs.firstOrNull { (_, job) ->
-                                    !job.isCompleted
-                                }?.first ?: -1
-                                break
-                            }
-                            delay(25L)
-                        }
-                        jobs.forEach { it.second.cancel() }
-                        pick
                     }
+                    fun verdictOf(i: Int): ProbeVerdict? {
+                        val job = jobs.first { it.first == i }.second
+                        if (!job.isCompleted) return null
+                        return try {
+                            job.getCompleted()
+                        } catch (t: Throwable) {
+                            ProbeVerdict.DEAD
+                        }
+                    }
+                    var pick = -1
+                    while (true) {
+                        val elapsedMs =
+                            System.currentTimeMillis() - raceStartMs
+                        val proven = headIdx.firstOrNull {
+                            verdictOf(it) == ProbeVerdict.PROVEN
+                        }
+                        if (proven != null) {
+                            val higherPending = headIdx
+                                .filter { it < proven }
+                                .any { verdictOf(it) == null }
+                            if (!higherPending || elapsedMs >= 800L) {
+                                pick = proven
+                                break
+                            }
+                        }
+                        val allDone = headIdx.all { verdictOf(it) != null }
+                        if (allDone) {
+                            pick = proven ?: headIdx.firstOrNull {
+                                verdictOf(it) == ProbeVerdict.UNPROVEN
+                            } ?: -1
+                            break
+                        }
+                        if (elapsedMs >= 2_500L) {
+                            pick = proven ?: headIdx.firstOrNull {
+                                verdictOf(it) == ProbeVerdict.UNPROVEN
+                            } ?: headIdx.firstOrNull {
+                                verdictOf(it) == null
+                            } ?: -1
+                            break
+                        }
+                        delay(25L)
+                    }
+                    jobs.forEach { it.second.cancel() }
+                    if (pick >= 0) {
+                        EngineLogger.log(
+                            "player",
+                            "probe race pick idx=$pick verdict=${verdictOf(pick)} elapsedMs=${System.currentTimeMillis() - raceStartMs}",
+                        )
+                    }
+                    pickedIdx = pick
                 }
             }
             for (i in playRanked.indices) {
@@ -7470,6 +7678,14 @@ class ZaynEngine(
             headers = ZaynHeaderManager.headersFor(link),
             type = effectiveLinkType(link),
             drm = drmInfoOf(link),
+            // (v2.1.87) The provider's video interceptor, finally
+            // called (it never was anywhere in this app).
+            videoInterceptor = try {
+                resolved.api.getVideoInterceptor(link)
+            } catch (e: Exception) {
+                EngineLogger.log("player", "getVideoInterceptor failed ${e.javaClass.simpleName}")
+                null
+            },
         )
         // (v1.0.13 P2-B T1) Log PlayLink.url (token-redacted) at construction:
         // the V1.0.12 log showed the probe validating one token and the player
@@ -7485,7 +7701,7 @@ class ZaynEngine(
         player.diagSessionId = session
         // (v2.1.54) Arm the session BEFORE starting media, so an
         // instant error's recovery hook sees this session, not null.
-        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) })
+        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) }, api = resolved.api)
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
