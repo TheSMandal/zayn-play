@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Splash design No.4 "Halo Ring" (owner pick 2026-12-16, preview
      zayn-play-splash-b-w-professional): plain solid black (Dark) /
-     white (Light) background, centred transparent gradient Z
+     white (Light) background, centred design-9 icon
      logo (owner pick 2026-12-17, no tile, same in both modes,
      same artwork as the Home corner) with a static faint halo
      ring + animated expanding ring, tagline,
@@ -22,7 +22,7 @@
         android:gravity="center"
         android:orientation="vertical">
 
-        <!-- Transparent logo 208dp (bigger, owner 2026-12-17)
+        <!-- Design-9 logo 208dp (bigger, owner 2026-12-17)
              inside the 252dp halo frame. -->
         <FrameLayout
             android:layout_width="252dp"
