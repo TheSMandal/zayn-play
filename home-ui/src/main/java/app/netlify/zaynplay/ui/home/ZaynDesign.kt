@@ -57,15 +57,15 @@ import kotlin.math.sin
  * the tokens live here and every screen reads the exact same values.
  */
 object ZaynTiles {
-    val profiles = Color(0xFF9A6BFF) to Color(0xFF6A35E8)
-    val general = Color(0xFF6D8794) to Color(0xFF42525C)
-    val providers = Color(0xFF14C8B8) to Color(0xFF00897B)
-    val playback = Color(0xFFFF5C7A) to Color(0xFFE81E4D)
-    val media = Color(0xFFFFB340) to Color(0xFFF07D00)
-    val language = Color(0xFF42A5F5) to Color(0xFF1565D8)
-    val update = Color(0xFF3DDC74) to Color(0xFF12A150)
-    val backup = Color(0xFF7A7AF0) to Color(0xFF4545C9)
-    val about = Color(0xFFA8A8B3) to Color(0xFF767680)
+    val profiles = Color(0xFFB06EE8) to Color(0xFF7C3AED)
+    val general = Color(0xFF8B9BB4) to Color(0xFF54637C)
+    val providers = Color(0xFF2FD8C4) to Color(0xFF0D9488)
+    val playback = Color(0xFFFB7D92) to Color(0xFFEF2440)
+    val media = Color(0xFFFFC24D) to Color(0xFFF97316)
+    val language = Color(0xFF4FC3F7) to Color(0xFF2563EB)
+    val update = Color(0xFF5BE584) to Color(0xFF16A34A)
+    val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
+    val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
 
     /** Facebook-style verified blue. */
     val verifiedBlue = Color(0xFF1877F2)
@@ -304,7 +304,7 @@ fun ZaynIconTile(
                 .height(size * 0.52f)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
+                        listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.03f)),
                     ),
                 ),
         )
@@ -407,7 +407,7 @@ fun ZaynLetterTile(
                 .height(size * 0.52f)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
+                        listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.03f)),
                     ),
                 ),
         )
