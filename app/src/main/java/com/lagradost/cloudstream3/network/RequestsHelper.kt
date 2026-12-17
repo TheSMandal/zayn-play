@@ -47,8 +47,8 @@ private fun sharedHttpCacheFor(context: Context): Cache =
     sharedHttpCache ?: synchronized(RequestsHelperLock) {
         sharedHttpCache ?: Cache(
             directory = File(context.applicationContext.cacheDir, "http_cache"),
-            maxSize = 50L * 1024L * 1024L, // 50 MiB
-        ).also { sharedHttpCache = it }
+            maxSize = 20L * 1024L * 1024L, // (v2.1.90) 20 MiB, was 50
+        ).also { sharedHttpCache = it; try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { } }
     }
 
 private object RequestsHelperLock
