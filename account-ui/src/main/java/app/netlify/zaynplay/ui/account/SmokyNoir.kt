@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import app.netlify.zaynplay.ui.home.LiquidGlassTabBar
 import app.netlify.zaynplay.ui.home.ZaynNavbarSlide
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -472,7 +473,9 @@ private fun IosLineNavIcon(kind: SmokyIconKind, color: Color, knobBg: Color, siz
     )
 }
 
-/** (v2.1.49) Navbar Design 3 "Slim Pill" exact — see Home dock. */
+/** (TEST Liquid Glass v6) Floating glass tab bar (68dp, sliding
+ * bubble) — replaces the Slim Pill internals; signature, routes,
+ * labels (incl. Bengali) and callbacks unchanged. */
 @Composable
 fun SmokyDock(
     active: String,
@@ -488,151 +491,23 @@ fun SmokyDock(
     gradient2: Color,
     bn: Boolean = false,
 ) {
-    val dark = isSystemInDarkTheme()
     val routes = listOf("home", "search", "downloads", "library", "settings")
-    val currentIndex = routes.indexOf(active).coerceAtLeast(0)
-    val slide = remember { Animatable(ZaynNavbarSlide.lastIndex.toFloat()) }
-    LaunchedEffect(currentIndex) {
-        if (slide.value != currentIndex.toFloat()) {
-            slide.animateTo(currentIndex.toFloat(), tween(450, easing = CubicBezierEasing(0.3f, 1.15f, 0.35f, 1f)))
-        }
-        ZaynNavbarSlide.lastIndex = currentIndex
-    }
-    val dockBg = app.netlify.zaynplay.ui.home.GlassThemes.current.card2.copy(alpha = 0.85f)
-    val dockBorder = app.netlify.zaynplay.ui.home.GlassThemes.current.line
-    val pillBrush = Brush.verticalGradient(listOf(app.netlify.zaynplay.ui.home.GlassThemes.current.accent1, app.netlify.zaynplay.ui.home.GlassThemes.current.accent2))
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-                .shadow(12.dp, RoundedCornerShape(26.dp))
-                .clip(RoundedCornerShape(26.dp))
-                .background(dockBg, RoundedCornerShape(26.dp))
-                .border(1.dp, dockBorder, RoundedCornerShape(26.dp))
-                .padding(4.dp),
-        ) {
-            val slot = (maxWidth) / 5
-            Box(
-                modifier = Modifier.width(slot).height(44.dp)
-                    .offset(x = slot * slide.value)
-                    .shadow(4.dp, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(pillBrush, RoundedCornerShape(999.dp)),
-            )
-            Row(modifier = Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                run {
-                    val fg by animateColorAsState(
-                        if (active == "home") app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                        else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if (active == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { onHome() },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.HOME, fg, if (active == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "হোম" else "Home", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if (active == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if (active == "search") app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                        else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if (active == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { onSearch() },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.SEARCH, fg, if (active == "search") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if (active == "search") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if (active == "downloads") app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                        else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if (active == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { onDownloads() },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.DOWNLOADS, fg, if (active == "downloads") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if (active == "downloads") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if (active == "library") app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                        else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if (active == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { onLibrary() },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.LIBRARY, fg, if (active == "library") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if (active == "library") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if (active == "settings") app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                        else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if (active == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { onSettings() },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.SETTINGS, fg, if (active == "settings") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if (active == "settings") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
+    val kinds = listOf(
+        SmokyIconKind.HOME, SmokyIconKind.SEARCH,
+        SmokyIconKind.DOWNLOADS, SmokyIconKind.LIBRARY,
+        SmokyIconKind.SETTINGS,
+    )
+    val actions = listOf(onHome, onSearch, onDownloads, onLibrary, onSettings)
+    LiquidGlassTabBar(
+        selectedIndex = routes.indexOf(active).coerceAtLeast(0),
+        labels = if (bn) {
+            listOf("হোম", "খুঁজুন", "ডাউনলোড", "লাইব্রেরি", "সেটিংস")
+        } else {
+            listOf("Home", "Search", "Downloads", "Library", "Settings")
+        },
+        onSelect = { i -> actions[i]() },
+    ) { i, fg, _ ->
+        IosLineNavIcon(kinds[i], fg, knobBg = Color.Transparent, size = 23.dp)
     }
 }
 
