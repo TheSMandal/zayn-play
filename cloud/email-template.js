@@ -1,8 +1,8 @@
 // Zayn Play Cloud — branded OTP email template.
 // Design 19 "Diagonal Split" layout (picked 2026-12-16) updated
-// 2026-12-17 to the app OTP page UI with icon preview design 4
-// "Teal Glass TV": teal glass logo tile on the black diagonal
-// top, white bottom, OTP digit boxes with teal accents.
+// 2026-12-17 to the app OTP page UI with icon preview design 9
+// "Dark Gradient Z": dark logo tile with gradient Z on the black diagonal
+// top, white bottom, OTP digit boxes with pink-red accents.
 // ES module. The Worker passes the logo reference in (a "cid:..."
 // Content-ID for the embedded attachment) — it is never hard-coded
 // here, so the template works whichever way the logo is supplied.
@@ -37,7 +37,7 @@ function escapeHtml(value) {
  * @param {string} logoUrl - Logo reference for the <img>: a "cid:..."
  *   Content-ID for the embedded attachment (preferred — no remote
  *   image is fetched), or an https:// URL. The current Zayn Play
- *   app icon (design 4 "Teal Glass TV", owner pick 2026-12-17).
+ *   app icon (design 9 "Dark Gradient Z", owner pick 2026-12-17).
  * @returns {string} Complete HTML email document.
  */
 export function otpEmailHtml(code, logoUrl) {
@@ -46,13 +46,13 @@ export function otpEmailHtml(code, logoUrl) {
   const { name } = BRAND;
   const font = FONT_STACK;
   const digits = String(code).split('').map(escapeHtml);
-  const box = (d) => `<td align="center" valign="middle" width="47" height="58" bgcolor="#000000" style="background-color:#000000;border:2px solid #00c2a8;border-radius:14px;font-family:${font};font-size:28px;line-height:58px;font-weight:800;color:#ffffff;">${d}</td>`;
+  const box = (d) => `<td align="center" valign="middle" width="47" height="58" bgcolor="#000000" style="background-color:#000000;border:2px solid #ff3b30;border-radius:14px;font-family:${font};font-size:28px;line-height:58px;font-weight:800;color:#ffffff;">${d}</td>`;
   const gap = `<td width="8" style="font-size:0;line-height:0;">&nbsp;</td>`;
   const otpRow = digits.length === 6
     ? box(digits[0]) + gap + box(digits[1]) + gap + box(digits[2])
       + `<td align="center" valign="middle" width="24" style="font-family:${font};font-size:28px;font-weight:800;color:#808080;">&ndash;</td>`
       + box(digits[3]) + gap + box(digits[4]) + gap + box(digits[5])
-    : `<td align="center" bgcolor="#000000" style="background-color:#000000;border:2px solid #00c2a8;border-radius:14px;padding:18px 10px;font-family:${font};font-size:38px;font-weight:800;letter-spacing:0.28em;color:#ffffff;">${safeCode}</td>`;
+    : `<td align="center" bgcolor="#000000" style="background-color:#000000;border:2px solid #ff3b30;border-radius:14px;padding:18px 10px;font-family:${font};font-size:38px;font-weight:800;letter-spacing:0.28em;color:#ffffff;">${safeCode}</td>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -73,7 +73,7 @@ export function otpEmailHtml(code, logoUrl) {
 <td align="center" bgcolor="#000000" style="background-color:#000000;padding:40px 24px 16px 24px;text-align:center;">
 <img src="${safeLogo}" width="98" height="98" alt="${name}" style="display:block;margin:0 auto;border:0;border-radius:29px;">
 <div style="padding:18px 0 0 0;font-family:${font};font-size:26px;line-height:29px;font-weight:900;letter-spacing:0.26em;color:#ffffff;">ZAYN PLAY</div>
-<div style="padding:10px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.34em;color:#5fd8c6;">WATCH ANYWHERE. ANYTIME.</div>
+<div style="padding:10px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:700;letter-spacing:0.34em;color:#ff8a5c;">WATCH ANYWHERE. ANYTIME.</div>
 </td>
 </tr>
 <tr>
@@ -88,7 +88,7 @@ export function otpEmailHtml(code, logoUrl) {
 <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:24px auto 0 auto;">
 <tr>${otpRow}</tr>
 </table>
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 0 auto;"><tr><td align="center" style="border:1.5px solid #00a98f;border-radius:999px;padding:8px 17px;font-family:${font};font-size:15px;line-height:19px;font-weight:800;letter-spacing:0.14em;color:#00876f;">EXPIRES IN 10 MINUTES</td></tr></table>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 0 auto;"><tr><td align="center" style="border:1.5px solid #ff3b30;border-radius:999px;padding:8px 17px;font-family:${font};font-size:15px;line-height:19px;font-weight:800;letter-spacing:0.14em;color:#c81e1e;">EXPIRES IN 10 MINUTES</td></tr></table>
 <div style="padding:18px 0 0 0;font-family:${font};font-size:15px;line-height:23px;color:#6b6b6b;">Never share this code with anyone. ${name} will never ask for it.</div>
 <div style="padding:36px 0 0 0;font-family:${font};font-size:12px;line-height:16px;font-weight:800;letter-spacing:0.40em;color:#8c8c8c;">DESIGN BY SAMIM</div>
 </td>
