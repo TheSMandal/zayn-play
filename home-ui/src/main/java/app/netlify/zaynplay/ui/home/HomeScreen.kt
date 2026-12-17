@@ -80,7 +80,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -166,7 +169,7 @@ private val LightPalette: HomePalette get() = glassHomePalette()
 private val Accent = Color(0xFFFFFFFF) // (v2.1.30 B&W) white badge/check over posters
 private val Accent2 = Color(0xFFDEDEE4)
 // (Gradient Look) Provider tiles use gradTileBrush(pal).
-private val Gold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
+private val Gold = Color(0xFFFFC531) // (TEST Liquid Glass v6) hero/meta star gold.
 
 private fun mmss(totalSec: Int): String {
     // (v2.1.29 Bug 38) Past one hour: h:mm:ss, never "90:00".
@@ -184,9 +187,11 @@ private class FormSizes(
 )
 
 private fun sizesFor(form: String): FormSizes = when (form) {
-    "tablet" -> FormSizes(22.dp, 288.dp, 128.dp, 181.dp, 13.dp)
+    "tablet" -> FormSizes(22.dp, 340.dp, 128.dp, 181.dp, 13.dp)
     "tv" -> FormSizes(30.dp, 264.dp, 158.dp, 224.dp, 16.dp)
-    else -> FormSizes(14.dp, 238.dp, 112.dp, 158.dp, 11.dp)
+    // (TEST Liquid Glass v6) Hero taller (238 -> 320dp, preview
+    // ~4/3.9) and 18dp side padding for the glass layout.
+    else -> FormSizes(18.dp, 320.dp, 112.dp, 158.dp, 11.dp)
 }
 
 @Composable
@@ -285,12 +290,10 @@ fun HomeScreen(viewModel: HomeViewModel) {
 
     // (v2.1.22) Smoky mesh behind Home in dark mode (the preview's
     // ember mesh); pal.bg is Transparent in dark so it shows through.
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(gradBgBrush(pal)),
-    ) {
-        SmokyHomeMeshBackground(dark)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // (TEST Liquid Glass v6) Preview wallpaper behind the
+        // whole screen; every glass surface floats over it.
+        GlassWallpaper()
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16,
         // supersedes the Column-flow double-layer structure): the
         // feed fills the WHOLE screen and scrolls behind/under the
@@ -302,7 +305,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(ptrConnection),
-            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 112.dp),
+            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 118.dp),
         ) {
             if (isTv) {
                 item { TvNav(pal, state, viewModel) }
@@ -460,10 +463,8 @@ private fun BoxScope.PtrIndicator(pullPx: State<Float>, refreshing: Boolean, pal
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 10.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(gradChipBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(28.dp))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
+                .padding(horizontal = 18.dp, vertical = 11.dp),
         ) {
             Text(
                 text = if (refreshing) "Refreshing…" else "Pull to refresh",
@@ -481,69 +482,79 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 10.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(gradSelectedBrush(pal))
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
             .clickable { viewModel.openUpdater() }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = if (version.isBlank()) "New update available" else "New update available — v$version",
-            color = pal.onGradient,
-            fontSize = 14.sp,
+            color = pal.ink,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = "Update",
-            color = pal.onGradient,
+            color = GlassThemes.current.onInk,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(pal.onGradient.copy(alpha = 0.12f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .inkSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
 }
 
 @Composable
 private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel) {
+    // (TEST Liquid Glass v6) iOS large-title header: glass logo
+    // circle, 30sp bold tight title, 13.5sp muted subtitle (the
+    // real selected provider), 42dp accent-gradient avatar.
+    val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // Logo Design 40 "TV Orbit Clean" (owner pick
-            // 2026-12-16, with text), TRANSPARENT version
-            // (owner pick 2026-12-16, preview section 3): no
-            // tile, no circle — the artwork blends straight
-            // into the screen background. Dark mode shows the
-            // WHITE artwork, Light mode the BLACK artwork,
-            // with 11% padding inside the box. Size is exactly
-            // 50dp — the same as the profile icon on the right,
-            // never bigger; ZAYN PLAY text stays beside it.
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .glassSurface(CircleShape, elevation = 10.dp)
+                .padding(6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(50.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "ZAYN ",
-                style = gradHeadingStyle(pal, 21.sp, FontWeight.Black),
-            )
-            Text(
-                text = "PLAY",
-                style = gradMutedStyle(pal, 21.sp, FontWeight.Black),
+                modifier = Modifier.fillMaxSize(),
             )
         }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Zayn Play",
+                color = pal.ink,
+                fontSize = 30.sp,
+                lineHeight = 33.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                maxLines = 1,
+            )
+            Text(
+                text = if (providerName.isNullOrBlank()) "Home" else providerName,
+                color = pal.ink2,
+                fontSize = 13.5.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
     }
@@ -564,18 +575,16 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
     // left logo and right profile boxes equal), 3dp ring.
     Box(
         modifier = Modifier
-            .size(50.dp)
-            .clip(CircleShape)
-            .background(gradAvatarRingBrush(pal))
+            .size(42.dp)
+            .accentSurface(CircleShape, elevation = 10.dp)
             .clickable { viewModel.openProfile() }
-            .padding(3.dp),
+            .padding(2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(CircleShape)
-                .background(gradTileBrush(pal)),
+                .clip(CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             val bmp = avatarBitmap
@@ -587,7 +596,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
                     contentScale = ContentScale.Crop,
                 )
             } else {
-                Text(text = state.avatarLetter, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text(text = state.avatarLetter, color = GlassThemes.current.onAccent, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
@@ -618,16 +627,18 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             val on = route == "home"
             Text(
                 text = label,
-                color = if (on) pal.onGradient else pal.ink2,
+                color = if (on) GlassThemes.current.onInk else pal.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) gradSelectedBrush(pal) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .then(
+                        if (on) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
+                        else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp),
+                    )
                     .focusable()
                     .clickable { if (route != "home") viewModel.openDock(route) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
             )
         }
     }
@@ -645,23 +656,23 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(999.dp))
-                .background(gradCardBrush(pal))
-                .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
+                .height(44.dp)
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                 .clickable { viewModel.openSearch() }
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 18.dp)
-                Spacer(modifier = Modifier.width(8.dp))
+                SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 19.dp)
+                Spacer(modifier = Modifier.width(9.dp))
                 Text(
-                    text = label, color = pal.ink2, fontSize = 14.sp,
+                    text = label, color = pal.ink2, fontSize = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -669,21 +680,20 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         Spacer(modifier = Modifier.width(10.dp))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (state.appliedFilter.isActive) gradSelectedBrush(pal) else gradChipBrush(pal))
-                .border(
-                    1.dp,
-                    if (state.appliedFilter.isActive) Color.Transparent else pal.lineStrong,
-                    RoundedCornerShape(999.dp),
+                .height(44.dp)
+                .then(
+                    if (state.appliedFilter.isActive) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                    else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp),
                 )
                 .clickable { viewModel.setFilterVisible(true) }
-                .padding(horizontal = 16.dp, vertical = 11.dp),
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Filter",
-                    color = if (state.appliedFilter.isActive) pal.onGradient else pal.ink,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (state.appliedFilter.isActive) GlassThemes.current.onInk else pal.ink,
+                    fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
                 )
                 if (state.appliedFilter.isActive) {
                     Spacer(modifier = Modifier.width(6.dp))
@@ -691,7 +701,7 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(pal.onGradient),
+                            .background(GlassThemes.current.onInk),
                     )
                 }
             }
@@ -714,25 +724,23 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(gradSelectedBrush(pal))
+                    .height(34.dp)
+                    .inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                     .clickable { viewModel.clearFilterFacet(facet) }
-                    .padding(start = 13.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+                    .padding(start = 15.dp, end = 12.dp),
             ) {
-                Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(text = label, color = GlassThemes.current.onInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(text = "✕", color = GlassThemes.current.onInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
         Text(
             text = "Clear all",
-            color = pal.ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            color = pal.ink, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(gradChipBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                 .clickable { viewModel.clearFilter() }
-                .padding(horizontal = 13.dp, vertical = 7.dp),
+                .padding(horizontal = 15.dp, vertical = 8.dp),
         )
     }
 }
@@ -753,18 +761,27 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+                .shadow(24.dp, RoundedCornerShape(38.dp), clip = false)
+                .clip(RoundedCornerShape(38.dp))
+                .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(38.dp)),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 640.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
             ) {
-                Text(text = "Filter", style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 38.dp, height = 5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(pal.ink2.copy(alpha = 0.6f)),
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(text = "Filter", color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
                 if (providerName.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -811,10 +828,8 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(gradChipBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                            .height(52.dp)
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                             .clickable { draft = HomeFilter() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -824,13 +839,12 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     Box(
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(gradSelectedBrush(pal))
+                            .height(52.dp)
+                            .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                             .clickable { viewModel.applyFilter(draft) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = "Show results", color = pal.onGradient, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(text = "Show results", color = GlassThemes.current.onInk, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -858,15 +872,16 @@ private fun FilterGroup(
             val on = option == selected
             Text(
                 text = option,
-                color = if (on) pal.onGradient else pal.ink2,
-                fontSize = 13.sp,
+                color = if (on) GlassThemes.current.onInk else pal.ink,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
-                    .border(1.dp, if (on) Color.Transparent else pal.line, RoundedCornerShape(999.dp))
+                    .then(
+                        if (on) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+                        else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp),
+                    )
                     .clickable { onPick(option) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 15.dp, vertical = 8.dp),
             )
         }
     }
@@ -910,7 +925,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         LazyRow(
             state = tabsState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(state.providers, key = { it.key }, contentType = { "provider" }) { provider ->
@@ -918,32 +933,28 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 var focused by remember { mutableStateOf(false) }
                 // (v2.1.29 P6) Tab colours animate 150 ms on switch.
                 val tabTextColor by animateColorAsState(
-                    targetValue = if (selected) pal.onGradient else pal.ink2,
+                    targetValue = if (selected) GlassThemes.current.onInk else pal.ink,
                     animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     label = "tabText",
                 )
                 val tabDotColor by animateColorAsState(
-                    targetValue = if (selected) pal.onGradient else pal.ink2,
+                    targetValue = if (selected) GlassThemes.current.onInk else pal.ink2,
                     animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     label = "tabDot",
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) gradSelectedBrush(pal) else gradChipBrush(pal),
-                        )
-                        .border(
-                            1.dp,
-                            if (selected) Color.Transparent else pal.line,
-                            RoundedCornerShape(999.dp),
+                        .height(34.dp)
+                        .then(
+                            if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
+                            else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp),
                         )
                         .then(if (isTv) Modifier.border(if (focused) 2.dp else 0.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(999.dp)) else Modifier)
                         .onFocusChanged { focused = it.isFocused }
                         .focusable(enabled = isTv)
                         .clickable { viewModel.selectProvider(provider.key) }
-                        .padding(horizontal = 15.dp, vertical = 9.dp),
+                        .padding(horizontal = 15.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -955,7 +966,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     Text(
                         text = provider.name,
                         color = tabTextColor,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -963,7 +974,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     )
                     if (provider.healthBad) {
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(text = "⚠", color = if (selected) pal.onGradient else pal.ink2, fontSize = 12.sp)
+                        Text(text = "⚠", color = if (selected) GlassThemes.current.onInk else pal.ink2, fontSize = 12.sp)
                     }
                 }
             }
@@ -971,17 +982,15 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         // Provider picker (grid) button.
         Box(
             modifier = Modifier
-                .padding(end = 14.dp)
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(gradCardBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                .padding(end = 18.dp)
+                .size(40.dp)
+                .glassSurface(CircleShape, elevation = 10.dp)
                 .focusable(enabled = isTv)
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
             // (v2.1.22) Preview grid glyph is '☷' (U+2637), not '▦'.
-            Text(text = "☷", color = pal.ink2, fontSize = 16.sp)
+            Text(text = "☷", color = pal.ink, fontSize = 16.sp)
         }
     }
 }
@@ -1001,7 +1010,7 @@ private fun Hero(
     val provider = state.providers.firstOrNull { it.key == state.selectedKey }
     val tag = if (heroIndex == 0) (provider?.parent ?: provider?.name ?: "").uppercase() else hero.type.uppercase()
     var dragTotal by remember(hero.id) { mutableStateOf(0f) }
-    Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)) {
+    Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 14.dp)) {
         // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
         Crossfade(targetState = hero, animationSpec = tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), label = "hero") { h ->
             val resumeSecH = viewModel.resumeSecFor(h)
@@ -1009,7 +1018,9 @@ private fun Hero(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sizes.heroH)
-                .clip(RoundedCornerShape(20.dp))
+                .shadow(20.dp, RoundedCornerShape(30.dp), clip = false)
+                .clip(RoundedCornerShape(30.dp))
+                .border(1.dp, glassRimBrush(forceDark = true), RoundedCornerShape(30.dp))
                 .pointerInput(h.id) {
                     detectHorizontalDragGestures(
                         onDragStart = { dragTotal = 0f },
@@ -1036,74 +1047,83 @@ private fun Hero(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.34f to Color(0x0F000000),
-                            0.82f to Color(0xE0000000),
+                            0f to Color.Black.copy(alpha = 0.18f),
+                            0.38f to Color.Transparent,
+                            0.72f to Color.Black.copy(alpha = 0.55f),
+                            1f to Color.Black.copy(alpha = 0.88f),
                         ),
                     ),
+            )
+            // (TEST Liquid Glass v6) FEATURED glass pill, top-left
+            // (real provider/type tag text kept).
+            val tagH = if (heroIndex == 0) tag else h.type.uppercase()
+            Text(
+                text = tagH.ifBlank { "FEATURED" },
+                color = Color.White,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 16.dp)
+                    .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp, forceDark = true)
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
             )
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
             ) {
-                val tagH = if (heroIndex == 0) tag else h.type.uppercase()
-                if (tagH.isNotBlank()) {
-                    Text(
-                        text = tagH,
-                        color = pal.onGradient,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(gradSelectedBrush(pal))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
                 // (v2.1.22) Preview h-compact title: 21px, line-height 1.15.
                 // The hero HEIGHT stays 238dp (the preview's 165px clips
                 // its own content stack — see REPORT.md).
                 Text(
                     text = h.title.ifBlank { "Untitled" },
                     color = Color.White,
-                    fontSize = 21.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 24.sp,
+                    lineHeight = 31.sp,
+                    letterSpacing = (-0.5).sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                val meta = buildList {
+                Spacer(modifier = Modifier.height(6.dp))
+                val metaParts = buildList {
                     if (h.year.isNotBlank()) add(h.year)
                     if (h.rating != null) add("★ %.1f".format(h.rating))
                     add(h.type.replaceFirstChar { it.uppercase() })
-                }.joinToString("  •  ")
-                Text(text = meta, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(10.dp))
+                }
+                Text(
+                    text = buildAnnotatedString {
+                        metaParts.forEachIndexed { i, part ->
+                            if (i > 0) append("  •  ")
+                            if (part.startsWith("★")) {
+                                withStyle(SpanStyle(color = Gold)) { append("★") }
+                                append(part.removePrefix("★"))
+                            } else {
+                                append(part)
+                            }
+                        }
+                    },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(14.dp))
                 Row {
                     // Watch Now / Resume (initial TV focus target, like #h-hero-play).
                     var playFocused by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
-                            // (v2.1.39) High contrast in both modes
-                            // (owner screenshot, Light mode): near-solid
-                            // black/white gradient + shadow + a border
-                            // that separates the button from the hero
-                            // poster/scrim behind it — white edge on the
-                            // black Light button, dark edge on the white
-                            // Dark button.
-                            .shadow(10.dp, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(gradHeroWatchBrush(pal))
-                            .border(
-                                1.5.dp,
-                                if (pal.isDarkGrad) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.9f),
-                                RoundedCornerShape(12.dp),
-                            )
-                            .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
+                            .height(50.dp)
+                            // (TEST Liquid Glass v6) Glass pill over
+                            // the poster (forceDark material).
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp, forceDark = true)
+                            .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(999.dp)) else Modifier)
                             .onFocusChanged { playFocused = it.isFocused }
                             .focusRequester(focusRequester)
                             .focusable(enabled = isTv)
@@ -1112,30 +1132,30 @@ private fun Hero(
                     ) {
                         Text(
                             text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
-                            color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.2.sp,
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     val added = viewModel.isPlanToWatch(h)
                     var ghostFocused by remember { mutableStateOf(false) }
                     // (v2.1.22) Preview round + button: 46px circle,
                     // rgba(255,255,255,.16), 1.5px rgba(255,255,255,.55), 22px.
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(if (added) gradSelectedBrush(pal) else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.08f))))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
-                            .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
+                            .size(50.dp)
+                            .then(
+                                if (added) Modifier.accentSurface(CircleShape, elevation = 12.dp)
+                                else Modifier.glassSurface(CircleShape, elevation = 12.dp, forceDark = true),
+                            )
+                            .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, CircleShape) else Modifier)
                             .onFocusChanged { ghostFocused = it.isFocused }
                             .focusable(enabled = isTv)
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = if (added) pal.onGradient else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text(text = if (added) "✓" else "+", color = if (added) GlassThemes.current.onAccent else Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1143,7 +1163,7 @@ private fun Hero(
         }
         // Hero dots.
         Row(
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = 12.dp, start = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             state.heroItems.forEachIndexed { index, _ ->
@@ -1167,13 +1187,17 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = sizes.sidePad + 2.dp, end = sizes.sidePad + 2.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = sizes.sidePad + 2.dp, end = sizes.sidePad + 2.dp, top = 26.dp, bottom = 13.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
-            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
+            color = pal.ink,
+            fontSize = 19.sp,
+            lineHeight = 22.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.3).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1182,8 +1206,8 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
             Text(
                 text = "See All",
                 color = pal.seeAll,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { onSeeAll() },
             )
         }
@@ -1253,7 +1277,7 @@ private fun ContentCard(
                 if (isTv) Modifier.border(
                     if (focused) 3.dp else 0.dp,
                     if (focused) Color.White else Color.Transparent,
-                    RoundedCornerShape(13.dp),
+                    RoundedCornerShape(16.dp),
                 ) else Modifier,
             )
             .onFocusChanged { focused = it.isFocused }
@@ -1271,15 +1295,16 @@ private fun ContentCard(
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
-                .clip(RoundedCornerShape(13.dp))
-                .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+                .shadow(12.dp, RoundedCornerShape(16.dp), clip = false)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(16.dp)),
         )
         if (showTitle) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
                 color = pal.ink,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1312,7 +1337,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                         if (isTv) Modifier.border(
                             if (focused) 3.dp else 0.dp,
                             if (focused) Color.White else Color.Transparent,
-                            RoundedCornerShape(13.dp),
+                            RoundedCornerShape(16.dp),
                         ) else Modifier,
                     )
                     .onFocusChanged { focused = it.isFocused }
@@ -1327,7 +1352,9 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                 Box(
                     modifier = Modifier
                         .size(width = sizes.cardW, height = sizes.posterH)
-                        .clip(RoundedCornerShape(13.dp)),
+                        .shadow(12.dp, RoundedCornerShape(16.dp), clip = false)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, glassRimBrush(), RoundedCornerShape(16.dp)),
                 ) {
                     PosterImage(
                         url = entry.poster,
@@ -1341,17 +1368,21 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .height(4.dp)
-                            .background(gradTrackBrush(pal)),
+                            .background(Color(0xFF8E8EA8).copy(alpha = 0.35f)),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(frac)
                                 .height(4.dp)
-                                .background(gradSelectedBrush(pal)),
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(GlassThemes.current.accent1, GlassThemes.current.accent2),
+                                    ),
+                                ),
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 val ep = if (entry.ep.isNotBlank()) " • ${entry.ep}" else ""
                 Text(
                     // (v2.1.27 Fix 6) "Title max length" applies here
@@ -1359,7 +1390,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                     // cards (they show the position instead).
                     text = limitTitleChars(entry.title, state.titleMaxChars) + ep,
                     color = pal.ink,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1394,23 +1425,24 @@ private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)
+            .padding(start = sizes.sidePad, end = sizes.sidePad, top = 14.dp)
             .height(sizes.heroH)
             .graphicsLayer { alpha = shimmer.value }
-            .clip(RoundedCornerShape(20.dp))
-            .background(gradChipBrush(pal)),
+            .glassSurface(RoundedCornerShape(30.dp), elevation = 16.dp),
     )
 }
 
 @Composable
 private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
     val shimmer = skeletonAlpha()
-    Column(modifier = Modifier.padding(top = 16.dp)) {
+    Column(modifier = Modifier.padding(top = 26.dp)) {
         Text(
             text = title,
-            // (v2.1.29 C7) 18sp like the real RailHead (was 17, titles jumped).
-            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
-            modifier = Modifier.padding(start = sizes.sidePad + 2.dp, bottom = 10.dp),
+            color = pal.ink,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.3).sp,
+            modifier = Modifier.padding(start = sizes.sidePad + 2.dp, bottom = 13.dp),
         )
         LazyRow(
             contentPadding = PaddingValues(start = sizes.sidePad, end = sizes.sidePad),
@@ -1422,17 +1454,15 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                         modifier = Modifier
                             .size(width = sizes.cardW, height = sizes.posterH)
                             .graphicsLayer { alpha = shimmer.value }
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(gradChipBrush(pal)),
+                            .glassSurface(RoundedCornerShape(16.dp), elevation = 10.dp),
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
                             .height(12.dp)
                             .graphicsLayer { alpha = shimmer.value }
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(gradChipBrush(pal)),
+                            .glassSurface(RoundedCornerShape(6.dp), elevation = 4.dp),
                     )
                 }
             }
@@ -1445,20 +1475,21 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 64.dp, start = 32.dp, end = 32.dp),
+            .padding(top = 48.dp, start = 18.dp, end = 18.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
+            .padding(horizontal = 24.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(gradChipBrush(pal)),
+                .glassSurface(RoundedCornerShape(20.dp), elevation = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(text = "!", color = pal.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "No provider selected", style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
+        Text(text = "No provider selected", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Turn a provider on from Settings → Provider — its content will appear here.",
@@ -1469,12 +1500,13 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
         Spacer(modifier = Modifier.height(20.dp))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(gradSelectedBrush(pal))
+                .height(52.dp)
+                .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                 .clickable { viewModel.openProviders() }
-                .padding(horizontal = 22.dp, vertical = 13.dp),
+                .padding(horizontal = 30.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "Open Provider", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Open Provider", color = GlassThemes.current.onInk, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
         }
         // (v2.1.25 Fix 2) Visible retry for a failed provider load:
         // the old empty state offered only "Open Provider", so a
@@ -1484,12 +1516,13 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
         Spacer(modifier = Modifier.height(12.dp))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                .height(52.dp)
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                 .clickable { viewModel.retryProviders() }
-                .padding(horizontal = 22.dp, vertical = 13.dp),
+                .padding(horizontal = 30.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "Try Again", color = pal.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Try Again", color = pal.ink, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1502,11 +1535,9 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = sizes.sidePad, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-            .background(gradCardBrush(pal))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = sizes.sidePad, vertical = 8.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1518,12 +1549,11 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
         )
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(gradSelectedBrush(pal))
+                .inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                 .clickable { viewModel.retryFeed() }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
         ) {
-            Text(text = "Try Again", color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Try Again", color = GlassThemes.current.onInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1533,19 +1563,22 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 48.dp, start = 32.dp, end = 32.dp),
+            .padding(top = 48.dp, start = 18.dp, end = 18.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
+            .padding(horizontal = 24.dp, vertical = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text = message, color = pal.ink, fontSize = 14.sp, textAlign = TextAlign.Center)
+        Text(text = message, color = pal.ink, fontSize = 14.5.sp, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(20.dp))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(gradSelectedBrush(pal))
+                .height(52.dp)
+                .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                 .clickable { viewModel.retryFeed() }
-                .padding(horizontal = 22.dp, vertical = 13.dp),
+                .padding(horizontal = 30.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "Try Again", color = pal.onGradient, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(text = "Try Again", color = GlassThemes.current.onInk, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1579,13 +1612,11 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                // (v2.1.30) Near-opaque glass sheet (was pal.panel,
-                // 6%-white glass — posters and text showed straight
-                // through the provider names, unreadable). sheetBg
-                // keeps a hint of glass at ~94% opacity.
-                .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .shadow(24.dp, RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp), clip = false)
+                .clip(RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp))
+                // (TEST Liquid Glass v6) Sheet glass, radius 38 top.
+                .background(glassSheetBrush(), RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp))
                 // Consume taps on the sheet so they do not dismiss via the scrim.
                 .clickable { }
                 .padding(bottom = 24.dp),
@@ -1595,9 +1626,9 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 modifier = Modifier
                     .padding(top = 10.dp)
                     .align(Alignment.CenterHorizontally)
-                    .size(width = 40.dp, height = 4.dp)
+                    .size(width = 38.dp, height = 5.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(pal.lineStrong),
+                    .background(pal.ink2.copy(alpha = 0.6f)),
             )
             Row(
                 modifier = Modifier
@@ -1607,22 +1638,22 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text(text = "Select Provider", style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
+                    Text(text = "Select Provider", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
                     Text(
                         text = "Long-press and drag to arrange your order",
                         color = pal.ink2,
                         fontSize = 12.sp,
                     )
                 }
-                Text(
-                    text = "✕",
-                    color = pal.ink2,
-                    fontSize = 18.sp,
+                Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { viewModel.setPickerVisible(false) }
-                        .padding(6.dp),
-                )
+                        .size(36.dp)
+                        .glassSurface(CircleShape, elevation = 8.dp)
+                        .clickable { viewModel.setPickerVisible(false) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "✕", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(rows, key = { it.key }, contentType = { "provider" }) { provider ->
@@ -1642,8 +1673,10 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                                     scaleY = 1.02f
                                 }
                             }
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected || dragging) gradCardBrush(pal) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
+                            .then(
+                                if (selected || dragging) Modifier.glassSurface(RoundedCornerShape(18.dp), elevation = 8.dp)
+                                else Modifier.clip(RoundedCornerShape(18.dp)),
+                            )
                             .pointerInput(provider.key) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
@@ -1691,15 +1724,14 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(gradTileBrush(pal)),
+                                .size(40.dp)
+                                .accentSurface(RoundedCornerShape(13.dp), elevation = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = provider.name.firstOrNull()?.uppercase() ?: "?",
-                                color = Color.White,
-                                fontSize = 16.sp,
+                                color = GlassThemes.current.onAccent,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
@@ -1712,7 +1744,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             Text(text = "⚠ ", color = pal.ink2, fontSize = 14.sp)
                         }
                         if (selected) {
-                            Text(text = "✓", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(text = "✓", color = pal.seeAll, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         }
                         // Drag handle affordance (long-press anywhere
                         // on the row starts the drag).
@@ -1779,14 +1811,23 @@ private fun HomeLongPressPopup(
             Column(
                 modifier = Modifier
                     .padding(horizontal = 28.dp)
-                    .widthIn(max = 320.dp)
+                    .widthIn(max = 340.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(gradSheetBrush(pal))
-                    .border(1.dp, pal.line, RoundedCornerShape(20.dp))
+                    .shadow(24.dp, RoundedCornerShape(38.dp), clip = false)
+                    .clip(RoundedCornerShape(38.dp))
+                    .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                    .border(1.dp, glassRimBrush(), RoundedCornerShape(38.dp))
                     .clickable { }
-                    .padding(vertical = 14.dp),
+                    .padding(top = 10.dp, bottom = 16.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 38.dp, height = 5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(pal.ink2.copy(alpha = 0.6f)),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1796,14 +1837,19 @@ private fun HomeLongPressPopup(
                         headers = item.posterHeaders,
                         contentDescription = item.title,
                         modifier = Modifier
-                            .size(width = 44.dp, height = 62.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .size(width = 48.dp, height = 68.dp)
+                            .shadow(8.dp, RoundedCornerShape(12.dp), clip = false)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, glassRimBrush(), RoundedCornerShape(12.dp)),
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.title.ifBlank { "Untitled" },
-                            style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold),
+                            color = pal.ink,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 18.sp,
@@ -1855,20 +1901,21 @@ private fun HomeLpRow(pal: HomePalette, label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 20.dp)
             .height(1.dp)
-            .background(pal.line),
+            .background(pal.ink2.copy(alpha = 0.18f)),
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             color = pal.ink,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
         )
     }
