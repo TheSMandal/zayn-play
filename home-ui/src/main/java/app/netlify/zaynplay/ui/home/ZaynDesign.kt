@@ -355,32 +355,38 @@ fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * (v2.1.57 owner pick from preview) Home wordmark: white ZAYN PLAY
- * text on a pink -> red -> orange gradient background tile, same
- * material as the Settings icon tiles (sheen + specular rim). The
- * letters stay white; only the background carries the gradient.
+ * (v2.1.58 owner pick from preview) Home wordmark with NO
+ * background tile: ZAYN in white (near-black on the Light
+ * background so it stays readable), PLAY in the selected
+ * pink -> red -> orange gradient, both CAPITAL.
  */
 @Composable
-fun ZaynWordmarkTile(fontSize: TextUnit = 21.sp, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        modifier = modifier
-            .shadow(6.dp, shape, clip = false)
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
+fun ZaynWordmark(
+    fontSize: TextUnit = 21.sp,
+    darkBackground: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val playText = buildAnnotatedString {
+        withStyle(
+            SpanStyle(
+                brush = Brush.linearGradient(
                     listOf(Color(0xFFFF4D8D), Color(0xFFFF2D55), Color(0xFFFF7A00)),
-                    start = Offset.Zero, end = Offset.Infinite,
                 ),
-                shape,
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
+            ),
+        ) { append("PLAY") }
+    }
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = "ZAYN PLAY",
-            color = Color.White,
+            text = "ZAYN",
+            color = if (darkBackground) Color.White else Color(0xFF14141C),
+            fontSize = fontSize,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.3.sp,
+            maxLines = 1,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = playText,
             fontSize = fontSize,
             fontWeight = FontWeight.Black,
             letterSpacing = 0.3.sp,
