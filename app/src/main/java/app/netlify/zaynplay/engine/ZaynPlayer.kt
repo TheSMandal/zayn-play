@@ -292,6 +292,7 @@ class ZaynPlayer(
         if (retrying) {
             EngineLogger.log("player", "stall — recovery started")
             lastPlaying = false
+            lastBuffering = true
             pushState()
             return
         }
@@ -932,6 +933,11 @@ class ZaynPlayer(
             if (retrying) {
                 EngineLogger.log("player", "error ${error.errorCodeName} — retrying next link")
                 lastPlaying = false
+                // (v2.1.71 MovieBox black player) Between links the
+                // player is IDLE: buffering=false + playing=false
+                // painted a paused play triangle at 00:00 with no
+                // spinner while recovery was actually running.
+                lastBuffering = true
                 pushState()
                 return
             }
@@ -2144,6 +2150,7 @@ class ZaynPlayer(
 
     fun stateSnapshot(): JSONObject = JSONObject()
         .put("playing", lastPlaying)
+        .put("playWhenReady", player?.playWhenReady ?: lastPlayWhenReady)
         .put("buffering", lastBuffering)
         .put("posSec", (lastPosMs / 1000).toInt())
         .put("durSec", (lastDurMs / 1000).toInt())
