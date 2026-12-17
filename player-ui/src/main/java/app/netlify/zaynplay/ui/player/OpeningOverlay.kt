@@ -78,6 +78,7 @@ internal fun OpeningOverlay(
     horizontalSafePadding: Dp,
     modifier: Modifier = Modifier,
     progress: Float? = null,
+    session: Int = 0,
     onAnimationComplete: () -> Unit = {},
 ) {
     val contentAlpha by animateFloatAsState(
@@ -99,8 +100,12 @@ internal fun OpeningOverlay(
     // playback itself is never paused behind it.
     val latestProgress by rememberUpdatedState((progress ?: 0.01f).coerceIn(0.01f, 1f))
     val latestOnComplete by rememberUpdatedState(onAnimationComplete)
-    val shownState = remember { mutableFloatStateOf(0.01f) }
-    LaunchedEffect(Unit) {
+    // (v2.1.91) Keyed by play session: this overlay can stay
+    // composed across plays (AnimatedVisibility / stage reuse),
+    // and an unkeyed remember kept the previous play's final
+    // value — the next title opened already showing 90%.
+    val shownState = remember(session) { mutableFloatStateOf(0.01f) }
+    LaunchedEffect(session) {
         var startMs = -1L
         var lastMs = -1L
         var completed = false
@@ -112,14 +117,21 @@ internal fun OpeningOverlay(
                 val elapsedSec = (frameMs - startMs) / 1000f
                 val real = latestProgress
                 val ready = real >= 1f
-                // Even creep while resolving: ~7%/s, capped at 90%
-                // until ready; real milestones raise the ceiling.
-                val ceiling = if (ready) 1f else maxOf(real, minOf(0.90f, 0.01f + elapsedSec * 0.07f))
+                // Even creep while resolving: ~5.5%/s, capped at
+                // 88% until ready; real milestones raise the
+                // ceiling but the display speed below still
+                // bounds how fast the count can travel.
+                val ceiling = if (ready) 1f else maxOf(real, minOf(0.88f, 0.01f + elapsedSec * 0.055f))
                 val shown = shownState.floatValue
                 if (shown < ceiling) {
-                    // Catch-up speed: gentle while loading, and
-                    // once ready fast enough to finish in ~700 ms.
-                    val speed = if (ready) maxOf(0.85f, (1f - shown) / 0.70f) else 0.38f
+                    // (v2.1.91) Catch-up speed: even travel while
+                    // loading. The old 0.38/s raced straight to
+                    // the 87-90% buffered-ahead milestone in ~2 s
+                    // (owner: "direct 90%"), then sat at the cap
+                    // until first frame. 0.14/s counts visibly
+                    // 1 -> 50 in ~3.5 s; once ready, fast enough
+                    // to finish in ~700 ms.
+                    val speed = if (ready) maxOf(0.85f, (1f - shown) / 0.70f) else 0.14f
                     shownState.floatValue = minOf(ceiling, shown + speed * dtSec)
                 }
                 if (ready && shownState.floatValue >= 0.999f) {
