@@ -6,8 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,15 +44,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,7 +57,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.netlify.zaynplay.accountui.R
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B) Hero Poster login restyle — gallery design #1, 100% exact.
@@ -261,6 +258,8 @@ private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (Strin
     ) {
         listOf("login" to if (bn) "লগ ইন" else "LOGIN", "signup" to if (bn) "সাইন আপ" else "SIGN UP")
             .forEach { (m, label) ->
+                val tabGlyph = if (m == "login") ZaynGlyph.LOCK else ZaynGlyph.USERS
+                val tabTile = if (m == "login") ZaynTiles.language else ZaynTiles.profiles
                 val selected = mode == m
                 Box(
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
@@ -270,15 +269,19 @@ private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (Strin
                             RoundedCornerShape(999.dp),
                         )
                         .clickable { onMode(m) }
-                        .padding(vertical = 9.dp),
+                        .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        label,
-                        color = if (selected) pal.onCta else pal.muted,
-                        fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp, maxLines = 1,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ZaynIconTile(tabGlyph, tabTile, size = 24.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            label,
+                            color = if (selected) pal.onCta else pal.muted,
+                            fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp, maxLines = 1,
+                        )
+                    }
                 }
             }
     }
@@ -293,61 +296,6 @@ private fun HeroCredit(pal: HeroPalette) {
         letterSpacing = 4.sp, textAlign = TextAlign.Center, maxLines = 1,
         modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp),
     )
-}
-
-/** (Design 18) Leading outline field icon drawn on canvas. */
-@Composable
-private fun HeroFieldIcon(pal: HeroPalette, kind: String) {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val c = pal.muted
-        val w = 1.8.dp.toPx()
-        when (kind) {
-            "mail" -> {
-                drawRect(c, Offset(size.width * 0.08f, size.height * 0.22f),
-                    Size(size.width * 0.84f, size.height * 0.56f), style = Stroke(w))
-                val path = Path().apply {
-                    moveTo(size.width * 0.08f, size.height * 0.26f)
-                    lineTo(size.width * 0.5f, size.height * 0.58f)
-                    lineTo(size.width * 0.92f, size.height * 0.26f)
-                }
-                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
-            }
-            "phone" -> {
-                val path = Path().apply {
-                    moveTo(size.width * 0.30f, size.height * 0.10f)
-                    lineTo(size.width * 0.45f, size.height * 0.10f)
-                    lineTo(size.width * 0.55f, size.height * 0.32f)
-                    lineTo(size.width * 0.42f, size.height * 0.45f)
-                    quadraticBezierTo(size.width * 0.55f, size.height * 0.62f, size.width * 0.68f, size.height * 0.72f)
-                    lineTo(size.width * 0.80f, size.height * 0.60f)
-                    lineTo(size.width * 0.95f, size.height * 0.72f)
-                    lineTo(size.width * 0.90f, size.height * 0.90f)
-                    quadraticBezierTo(size.width * 0.45f, size.height * 0.92f, size.width * 0.22f, size.height * 0.55f)
-                    quadraticBezierTo(size.width * 0.10f, size.height * 0.30f, size.width * 0.30f, size.height * 0.10f)
-                    close()
-                }
-                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
-            }
-            "calendar" -> {
-                drawRect(c, Offset(size.width * 0.10f, size.height * 0.18f),
-                    Size(size.width * 0.80f, size.height * 0.70f), style = Stroke(w))
-                drawLine(c, Offset(size.width * 0.10f, size.height * 0.38f),
-                    Offset(size.width * 0.90f, size.height * 0.38f), w)
-                drawLine(c, Offset(size.width * 0.30f, size.height * 0.08f),
-                    Offset(size.width * 0.30f, size.height * 0.26f), w, StrokeCap.Round)
-                drawLine(c, Offset(size.width * 0.70f, size.height * 0.08f),
-                    Offset(size.width * 0.70f, size.height * 0.26f), w, StrokeCap.Round)
-            }
-            else -> {
-                drawCircle(c, size.width * 0.20f, Offset(size.width * 0.5f, size.height * 0.34f), style = Stroke(w))
-                val path = Path().apply {
-                    moveTo(size.width * 0.16f, size.height * 0.90f)
-                    quadraticBezierTo(size.width * 0.5f, size.height * 0.55f, size.width * 0.84f, size.height * 0.90f)
-                }
-                drawPath(path, c, style = Stroke(w, cap = StrokeCap.Round))
-            }
-        }
-    }
 }
 
 /** Gallery `.phone .pad`: 28px vertical, 24px sides. */
@@ -380,11 +328,11 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(
                 if (enabled) pal.accountPal().gradientSelectedBrush()
                 else pal.accountPal().gradientTrackBrush(),
-                RoundedCornerShape(14.dp),
+                RoundedCornerShape(999.dp),
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 15.dp),
@@ -405,16 +353,19 @@ private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit)
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.Transparent, RoundedCornerShape(14.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.Transparent, RoundedCornerShape(999.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 13.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
 }
 
-/** Gallery `label.f` (13px bold, margin 14px 0 6px) + `input.f` (12/14px padding, 12px radius, 15px). */
+/** (v2.1.52) Login/signup field in the Settings-hub language:
+ * label above, grouped radius-26 card-gradient field with the
+ * colourful gradient icon tile for its kind (mail/phone/calendar/
+ * user), exact ZaynTiles colours, B&W page background unchanged. */
 @Composable
 private fun HeroField(
     pal: HeroPalette,
@@ -431,6 +382,12 @@ private fun HeroField(
         letterSpacing = 1.7.sp,
         modifier = Modifier.fillMaxWidth().padding(top = 11.dp, bottom = 5.dp),
     )
+    val (fieldGlyph, fieldTile) = when (icon) {
+        "mail" -> ZaynGlyph.MAIL to ZaynTiles.language
+        "phone" -> ZaynGlyph.PHONE to ZaynTiles.providers
+        "calendar" -> ZaynGlyph.CALENDAR to ZaynTiles.media
+        else -> ZaynGlyph.USERS to ZaynTiles.profiles
+    }
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -440,12 +397,13 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.field, RoundedCornerShape(13.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(13.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clip(RoundedCornerShape(26.dp))
+            .background(pal.accountPal().gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(26.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         decorationBox = { innerTextField ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                HeroFieldIcon(pal, icon)
+                ZaynIconTile(fieldGlyph, fieldTile)
                 Spacer(Modifier.width(12.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
@@ -526,22 +484,26 @@ private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Bo
     Box(
         modifier = Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(
                 if (selected) pal.accountPal().gradientSelectedBrush()
                 else pal.accountPal().gradientChipBrush(),
-                RoundedCornerShape(12.dp),
+                RoundedCornerShape(999.dp),
             )
-            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(12.dp))
+            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
+            .padding(vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            color = if (selected) pal.onCta else pal.text,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 24.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                color = if (selected) pal.onCta else pal.text,
+                fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 
@@ -555,24 +517,40 @@ private fun Modifier.dashedCircleBorder(color: Color, strokeWidth: androidx.comp
         )
     }
 
-/** Gallery `.photo`: 56px dashed circle tile + "Add photo [Optional]" + sub line. */
+/** (v2.1.52) Signup photo row: the chosen photo itself fills the
+ * circle centred (ProfileAvatar single-ring exact layout); empty
+ * state is the profiles-gradient circle with a white users glyph. */
 @Composable
-private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAdd: () -> Unit, onRemove: () -> Unit) {
+private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, photo: String, onAdd: () -> Unit, onRemove: () -> Unit) {
+    val hasPhoto = photo.isNotBlank()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 16.dp)
-            .clickable(onClick = onAdd),
+            .clip(RoundedCornerShape(26.dp))
+            .background(pal.accountPal().gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.fieldBd, RoundedCornerShape(26.dp))
+            .clickable(onClick = onAdd)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier.size(49.dp)
-                .clip(CircleShape)
-                .background(pal.accountPal().gradientChipBrush(), CircleShape)
-                .dashedCircleBorder(pal.fieldBd),
-            contentAlignment = Alignment.Center,
-        ) {
-            HeroFieldIcon(pal, "user")
+        if (hasPhoto) {
+            ProfileAvatar(pal.accountPal(), "Z", "", photo, 49.dp)
+        } else {
+            Box(
+                modifier = Modifier.size(49.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(ZaynTiles.profiles.first, ZaynTiles.profiles.second),
+                            start = Offset.Zero, end = Offset.Infinite,
+                        ),
+                        CircleShape,
+                    )
+                    .dashedCircleBorder(Color.White.copy(alpha = 0.38f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ZaynGlyphIcon(ZaynGlyph.USERS, Color.White, size = 24.dp)
+            }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -626,15 +604,21 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
         decorationBox = { innerTextField ->
             Box {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(pal.accountPal().gradientCardBrush(), RoundedCornerShape(26.dp))
+                        .border(1.dp, pal.fieldBd, RoundedCornerShape(26.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    ZaynIconTile(ZaynGlyph.LOCK, ZaynTiles.language)
                     for (i in 0 until 6) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(pal.field, RoundedCornerShape(11.dp))
-                                .border(1.dp, pal.fieldBd, RoundedCornerShape(11.dp))
+                                .background(pal.field, RoundedCornerShape(14.dp))
+                                .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
                                 .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -770,7 +754,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
         HeroPhotoTile(
             pal = pal,
             bn = bn,
-            hasPhoto = state.photo.isNotBlank(),
+            photo = state.photo,
             onAdd = { vm.requestSignupPhoto() },
             onRemove = { vm.clearSignupPhoto() },
         )
