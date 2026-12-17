@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -148,9 +149,8 @@ private fun PlayerGestureFeedback(
                             // (v2.1.42 Smoked Black) HUD pill: black
                             // 48% glass, white 24% border, icon + %
                             // above the level bar, like the preview.
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(ZaynPlayerTokens.glassBrush())
-                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                            .background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(26.dp))
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp, forceDark = true)
                             .padding(horizontal = 14.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -192,7 +192,7 @@ private fun PlayerGestureFeedback(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "$percent%",
-                            color = Color.White,
+                            color = PlayerGold,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -213,10 +213,10 @@ private fun PlayerGestureFeedback(
                             .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
                             .padding(horizontal = horizontalSafePadding + horizontalPadding)
                             .padding(top = 16.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ZaynPlayerTokens.glassBrush())
-                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                            .height(38.dp)
+                            .background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp, forceDark = true)
+                            .padding(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -232,7 +232,7 @@ private fun PlayerGestureFeedback(
                         secondaryMessage?.let {
                             Text(
                                 text = it,
-                                color = feedback.secondaryMessageColor ?: Color.White,
+                                color = feedback.secondaryMessageColor ?: PlayerGold,
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     shadow = shadow,
