@@ -113,33 +113,19 @@ data class BrowsePalette(
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
-val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF060607),
-    panel = Color(0xFF232329),
-    panel2 = Color(0xFF26262C),
-    line = Color(0xFF34343B),
-    ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFC9C9CF),
-    cardBorder = Color(0xFF34343B),
-    lineStrong = Color(0xFF3A3A41),
-    gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFA9A9B3),
-    onGradient = Color(0xFF0A0A0B),
-)
-
-val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFECECF0),
-    panel = Color(0xFFF7F7FA),
-    panel2 = Color(0xFFE7E7EC),
-    line = Color(0xFFD9D9DF),
-    ink = Color(0xFF101013),
-    ink2 = Color(0xFF4A4A52),
-    cardBorder = Color(0xFFD9D9DF),
-    lineStrong = Color(0xFFC9C9D1),
-    gradient1 = Color(0xFF3A3A41),
-    gradient2 = Color(0xFF0A0A0B),
-    onGradient = Color(0xFFFFFFFF),
-)
+// (TEST Liquid Glass) Legacy names resolve to the chosen theme.
+fun glassBrowsePalette(): BrowsePalette {
+    val t = app.netlify.zaynplay.ui.home.GlassThemes.current
+    return BrowsePalette(
+        bg = t.bg2, panel = t.card2, panel2 = t.chip1, line = t.line,
+        ink = t.ink, ink2 = t.muted, cardBorder = t.line,
+        lineStrong = t.line,
+        gradient1 = t.accent1, gradient2 = t.accent2,
+        onGradient = t.onAccent,
+    )
+}
+val BrowseDarkPalette: BrowsePalette get() = glassBrowsePalette()
+val BrowseLightPalette: BrowsePalette get() = glassBrowsePalette()
 
 val BrowseAccent = Color(0xFFFFFFFF) // (v2.1.30 B&W) legacy accent; call sites use pal.ink
 val BrowseGold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
