@@ -407,6 +407,7 @@ fun ZaynLogo14(
     alpha: Float = 1f,
     textShadow: Shadow? = null,
     boldStroke: Boolean = false,
+    showBadge: Boolean = true,
 ) {
     val em = fontSize.value
     val logoText = buildAnnotatedString {
@@ -430,35 +431,39 @@ fun ZaynLogo14(
         ) { append("PLAY") }
     }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size((em * 1.18f).dp)
-                .shadow(4.dp, RoundedCornerShape((em * 0.34f).dp))
-                .clip(RoundedCornerShape((em * 0.34f).dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFFDC2626).copy(alpha = alpha),
-                            Color(0xFFD97706).copy(alpha = alpha),
+        // (v2.1.55 owner correction) The player watermark shows the
+        // name only — no play badge before it.
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size((em * 1.18f).dp)
+                    .shadow(4.dp, RoundedCornerShape((em * 0.34f).dp))
+                    .clip(RoundedCornerShape((em * 0.34f).dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFFDC2626).copy(alpha = alpha),
+                                Color(0xFFD97706).copy(alpha = alpha),
+                            ),
+                            start = Offset.Zero, end = Offset.Infinite,
                         ),
-                        start = Offset.Zero, end = Offset.Infinite,
                     ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.size((em * 0.55f).dp)) {
-                val w = size.width
-                val h = size.height
-                val tri = Path().apply {
-                    moveTo(w * 0.30f, h * 0.18f)
-                    lineTo(w * 0.82f, h * 0.50f)
-                    lineTo(w * 0.30f, h * 0.82f)
-                    close()
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size((em * 0.55f).dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val tri = Path().apply {
+                        moveTo(w * 0.30f, h * 0.18f)
+                        lineTo(w * 0.82f, h * 0.50f)
+                        lineTo(w * 0.30f, h * 0.82f)
+                        close()
+                    }
+                    drawPath(tri, color = Color.White.copy(alpha = alpha))
                 }
-                drawPath(tri, color = Color.White.copy(alpha = alpha))
             }
+            Spacer(modifier = Modifier.width((em * 0.34f).dp))
         }
-        Spacer(modifier = Modifier.width((em * 0.34f).dp))
         val baseStyle = TextStyle(
             fontSize = fontSize,
             fontWeight = FontWeight.Black,
