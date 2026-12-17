@@ -474,7 +474,6 @@ class BrowseViewModel(
                 applyProviders(
                     out.sortedWith(
                         compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                            .thenBy { it.name.lowercase() },
                     ),
                 )
             } catch (e: CancellationException) {
@@ -506,7 +505,6 @@ class BrowseViewModel(
                         providers.none { it.key == k.key }
                     }).sortedWith(
                         compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
-                            .thenBy { it.name.lowercase() },
                     )
                     // Only merge when something is known: an empty
                     // fetch over an empty state stays empty (retry
@@ -590,7 +588,6 @@ class BrowseViewModel(
         val order = providerOrder()
         val sorted = out.sortedWith(
             compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                .thenBy { it.name.lowercase() },
         )
         val allRepoIds = (0 until repos.length()).mapNotNull {
             repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
