@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.70-FF3B30.svg" alt="Version 2.1.70" />
+  <img src="https://img.shields.io/badge/version-2.1.71-FF3B30.svg" alt="Version 2.1.71" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.71
+
+- When a video link fails and the player is recovering on the next link, it no longer sits black with a play button at 00:00 as if it were paused. It now shows the loading spinner while recovery runs, and tapping during buffering pauses properly.
 
 ## What's new in v2.1.70
 
