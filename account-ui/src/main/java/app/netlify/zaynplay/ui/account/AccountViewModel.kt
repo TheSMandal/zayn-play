@@ -424,6 +424,15 @@ class AccountViewModel(
             return true
         }
         val stack = state.backStack
+        // (v2.1.74) Downloads opened as a root (dock/settings
+        // shortcut) backs to the Settings hub, not Home. With the
+        // hub already under it, the normal pop below does this.
+        if (stack.size == 1 && stack.lastOrNull() is AccountDestination.Downloads &&
+            !bootLoginMode && !profileGateMode
+        ) {
+            navigateAsRoot(AccountDestination.SettingsHub)
+            return true
+        }
         if (stack.size <= 1) return false
         _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
         return true
