@@ -1086,7 +1086,11 @@ class ZaynEngine(
         // restart an old title.
         if (activePlay !== ap) return
         EngineLogger.log("player", "retry re-resolving links (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
-        var (resolved, _) = resolveLinks(ap.params)
+        // (v2.1.82 HDHub4U) Recovery re-resolve collects the FULL
+        // mirror list (long grace): the first burst already failed,
+        // so cancelling the extractor early again would only return
+        // the same dead servers. Bounded by the resolve deadline.
+        var (resolved, _) = resolveLinks(ap.params, graceMs = 60_000L)
         if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
             // (v2.1.38 playback-error audit) An empty resolve is often
@@ -5398,9 +5402,10 @@ class ZaynEngine(
         try {
             var firstPlayableAtMs = 0L
             while (!job.isCompleted) {
-                val playableCount = synchronized(foundLinks) {
-                    foundLinks.count { isPlausiblyPlayable(it) }
+                val playable = synchronized(foundLinks) {
+                    foundLinks.filter { isPlausiblyPlayable(it) }
                 }
+                val playableCount = playable.size
                 if (playableCount > 0) {
                     val now = System.currentTimeMillis()
                     if (firstPlayableAtMs == 0L) firstPlayableAtMs = now
@@ -5411,8 +5416,29 @@ class ZaynEngine(
                     // enough for ranking: 3+ playable links after
                     // 400 ms, or 700 ms at most (manual server list /
                     // download keep the long grace via graceMs).
+                    // (v2.1.82 HDHub4U) Direct-file providers
+                    // (HDHub4U/HubCloud family) emit mirrors quality
+                    // by quality, and the FIRST burst is often only
+                    // dead servers (live-checked 2026-12-18:
+                    // FuckingFast 403 Cloudflare, GP-DL 429,
+                    // Pixeldrain 404) while working mirrors
+                    // (FSL/Mega/Buzz) arrive seconds later from the
+                    // next qualities. Cancelling at 700 ms kept only
+                    // the dead burst, so every probe skipped and the
+                    // play failed. When NO manifest link is in hand,
+                    // collect until 10 playable links or 4 s —
+                    // manifest providers keep the fast grace exactly.
+                    val hasManifest = playable.any {
+                        val t = effectiveLinkType(it)
+                        t == ExtractorLinkType.M3U8 || t == ExtractorLinkType.DASH
+                    }
                     val elapsed = now - firstPlayableAtMs
-                    if (elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)) {
+                    val graceDone = if (hasManifest) {
+                        elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)
+                    } else {
+                        playableCount >= 10 || elapsed >= maxOf(graceMs, 4_000L)
+                    }
+                    if (graceDone) {
                         closeGate()
                         job.cancel()
                         // Bounded join: give the extractor a moment to
