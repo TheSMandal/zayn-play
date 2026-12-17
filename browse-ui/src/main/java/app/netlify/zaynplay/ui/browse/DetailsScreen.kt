@@ -62,6 +62,9 @@ import app.netlify.zaynplay.ui.home.glassRimBrush
 import app.netlify.zaynplay.ui.home.glassSheetBrush
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
+import app.netlify.zaynplay.ui.home.GlassIcon
+import app.netlify.zaynplay.ui.home.GlassIconKind
+import app.netlify.zaynplay.ui.home.tileSurface
 import kotlinx.coroutines.delay
 
 /**
@@ -387,7 +390,7 @@ fun DetailsScreen(
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "‹", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    GlassIcon(GlassIconKind.CHEVRON_LEFT, Color.White, size = 20.dp)
                 }
             }
         }
@@ -409,7 +412,10 @@ fun DetailsScreen(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GlassIcon(GlassIconKind.PLAY, pal.onInk, size = 18.dp, filled = true)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
                         text = when {
                             // (v2.1.40 series preview) "Continue S1 E3"
                             // when resuming an episode, "Play S1 E1"
@@ -420,19 +426,20 @@ fun DetailsScreen(
                                     playTarget.episode?.let { "E$it" },
                                 ).joinToString(" ")
                                 when {
-                                    resumeSec > 0 && se.isNotBlank() -> "▶ Continue $se"
-                                    se.isNotBlank() -> "▶ Play $se"
-                                    resumeSec > 0 -> "▶ Continue"
-                                    else -> "▶ Play"
+                                    resumeSec > 0 && se.isNotBlank() -> "Continue $se"
+                                    se.isNotBlank() -> "Play $se"
+                                    resumeSec > 0 -> "Continue"
+                                    else -> "Play"
                                 }
                             }
                             resumeSec > 0 -> "Resume • ${formatMmss(resumeSec)}"
-                            else -> "▶ Play"
+                            else -> "Play"
                         },
                         color = pal.onInk,
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
-                    )
+                        )
+                    }
                 }
                 // (v2.1.40 series preview) Resume progress under
                 // Play: 4dp bar + centred "S1 E3 · 40% watched",
@@ -492,12 +499,20 @@ fun DetailsScreen(
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
-                            color = if (isPtw) pal.onInk else pal.ink,
-                            fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            GlassIcon(
+                                if (isPtw) GlassIconKind.CHECK else GlassIconKind.PLUS,
+                                if (isPtw) pal.onInk else pal.ink,
+                                size = 16.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Plan to Watch",
+                                color = if (isPtw) pal.onInk else pal.ink,
+                                fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     // Download (`.dact.s`): glass card, 1px
                     // rgba(255,255,255,.14) border, ink text — wired
@@ -512,7 +527,7 @@ fun DetailsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            SmokyBrowseIcon(SmokyBrowseIconKind.DOWNLOADS, pal.ink, size = 16.dp)
+                            GlassIcon(GlassIconKind.DOWNLOAD, pal.ink, size = 18.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             // (v2.1.38) Series = whole visible season;
                             // movie = server/quality sheet + live state.
@@ -765,16 +780,16 @@ fun DetailsScreen(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .accentSurface(RoundedCornerShape(10.dp), elevation = 8.dp),
+                            .tileSurface(RoundedCornerShape(10.dp), item.providerName, elevation = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
-                            color = pal.onGradient, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
                         )
                     }
                     Spacer(modifier = Modifier.width(11.dp))
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.providerName, color = pal.ink, fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -788,6 +803,10 @@ fun DetailsScreen(
                             )
                         }
                     }
+                    GlassIcon(
+                        GlassIconKind.CHEVRON_RIGHT,
+                        pal.ink2.copy(alpha = 0.55f), size = 16.dp,
+                    )
                 }
                 // (v2.1.40 Design 1) Tag chips grouped exactly as
                 // the preview: Quality / Genre / Language, each
@@ -1095,25 +1114,53 @@ fun DetailsScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(bottom = 6.dp),
                                 )
-                                for (src in sources) {
-                                    val sel = src == sheet.selectedSource
-                                    Text(
-                                        text = src,
-                                        color = if (sel) pal.onInk else pal.ink,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 8.dp)
-                                            .heightIn(min = 48.dp)
-                                            .then(
-                                                if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 10.dp)
-                                                else Modifier.glassSurface(RoundedCornerShape(20.dp), elevation = 6.dp),
+                                // (TEST Liquid Glass v6 fidelity)
+                                // Grouped glass list, not nested
+                                // cards: one radius26 container,
+                                // 52dp rows, inset hairlines,
+                                // selected = ink row + check.
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
+                                        .padding(6.dp),
+                                ) {
+                                    sources.forEachIndexed { idx, src ->
+                                        val sel = src == sheet.selectedSource
+                                        if (idx > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 6.dp)
+                                                    .height(1.dp)
+                                                    .background(pal.ink.copy(alpha = 0.10f)),
                                             )
-                                            .clickable { viewModel.selectMovieDownloadSource(src) }
-                                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                                    )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .then(
+                                                    if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
+                                                    else Modifier.clip(RoundedCornerShape(20.dp)),
+                                                )
+                                                .clickable { viewModel.selectMovieDownloadSource(src) }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                text = src,
+                                                color = if (sel) pal.onInk else pal.ink,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (sel) {
+                                                GlassIcon(GlassIconKind.CHECK, pal.onInk, size = 16.dp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Column(
@@ -1127,25 +1174,48 @@ fun DetailsScreen(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(bottom = 6.dp),
                                 )
-                                for (q in qualities) {
-                                    val sel = q.quality == sheet.selectedQuality
-                                    Text(
-                                        text = q.qualityLabel,
-                                        color = if (sel) pal.onInk else pal.ink,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 8.dp)
-                                            .heightIn(min = 48.dp)
-                                            .then(
-                                                if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 10.dp)
-                                                else Modifier.glassSurface(RoundedCornerShape(20.dp), elevation = 6.dp),
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
+                                        .padding(6.dp),
+                                ) {
+                                    qualities.forEachIndexed { idx, q ->
+                                        val sel = q.quality == sheet.selectedQuality
+                                        if (idx > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 6.dp)
+                                                    .height(1.dp)
+                                                    .background(pal.ink.copy(alpha = 0.10f)),
                                             )
-                                            .clickable { viewModel.selectMovieDownloadQuality(q.quality) }
-                                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                                    )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .then(
+                                                    if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
+                                                    else Modifier.clip(RoundedCornerShape(20.dp)),
+                                                )
+                                                .clickable { viewModel.selectMovieDownloadQuality(q.quality) }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                text = q.qualityLabel,
+                                                color = if (sel) pal.onInk else pal.ink,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (sel) {
+                                                GlassIcon(GlassIconKind.CHECK, pal.onInk, size = 16.dp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1167,11 +1237,19 @@ fun DetailsScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                            ) {
+                                if (!sheet.starting) {
+                                    GlassIcon(GlassIconKind.DOWNLOAD, pal.onInk, size = 17.dp)
+                                    Spacer(modifier = Modifier.width(7.dp))
+                                }
+                                Text(
                                 text = if (sheet.starting) {
                                     BrowseStrings.dlLoadingLinks(bnDl)
                                 } else {
-                                    "⬇ " + BrowseStrings.dlStart(bnDl) +
+                                    BrowseStrings.dlStart(bnDl) +
                                         " • ${sheet.selectedSource}" +
                                         (qualities.firstOrNull {
                                             it.quality == sheet.selectedQuality
@@ -1180,8 +1258,8 @@ fun DetailsScreen(
                                 color = pal.onInk, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                            )
+                                )
+                            }
                         }
                     }
                 }
