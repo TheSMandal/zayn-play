@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.GlassThemes
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,7 +13,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -662,7 +663,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     // (v2.1.24) Auth screens follow the selected language (Bengali
     // only — the other 9 languages fall back to English, as in Fix 19).
     val bn = vm.uiState.value.isBengali
-    val dark = isSystemInDarkTheme()
+    val dark = GlassThemes.current.dark
     val hero = heroPalette(dark)
     val scroll = rememberScrollState()
     Box(
@@ -848,7 +849,7 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
 fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     val otp = vm.uiState.value.otp
     val bn = vm.uiState.value.isBengali
-    val dark = isSystemInDarkTheme()
+    val dark = GlassThemes.current.dark
     val hero = heroPalette(dark)
     val scroll = rememberScrollState()
     Box(
