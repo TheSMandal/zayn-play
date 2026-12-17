@@ -67,6 +67,7 @@ import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * (Phase 2 native Browse) Details — movie + series in ONE screen (audit §4).
@@ -173,6 +174,38 @@ fun DetailsScreen(
     // row paints with faces instead of blank circles filling in
     // one by one after the names land.
     val castPosterKey = details.cast.take(10).joinToString("|") { it.image }
+    // (v2.1.69 hero-swap fix) The hero used to paint the feed
+    // poster instantly (backgroundPoster is blank while the
+    // details load runs) and then visibly SWAP to the wide
+    // backdrop the moment the reply landed — Samim: "one image
+    // comes, then another image comes; everything must load
+    // together". Now the hero joins the matched loading: it
+    // holds the same shimmer skeleton as title/meta/cast while
+    // loading, the backdrop is preloaded, and the hero is
+    // revealed ONCE (backdrop when the provider gives one, else
+    // the poster) in the same frame the rest of the details
+    // swap in. Bounded: if the provider is slower than 4 s the
+    // poster is revealed and LOCKED, so a late backdrop can
+    // never swap in afterwards and the page never hangs blank.
+    val backdropUrl = details.backgroundPoster
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+    var heroUrl by remember(details.item.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(details.item.id) {
+        delay(4_000)
+        if (heroUrl == null) heroUrl = item.poster
+    }
+    LaunchedEffect(details.item.id, details.loading, backdropUrl) {
+        if (details.loading || heroUrl != null) return@LaunchedEffect
+        val target = backdropUrl.ifBlank { item.poster }
+        if (target.isNotBlank() && target != item.poster) {
+            // Preload the backdrop (bounded) so the reveal paints
+            // the real image at once, not placeholder-then-image.
+            withTimeoutOrNull(2_500) {
+                PosterLoader.load(appContext, target, 1200, item.posterHeaders)
+            }
+        }
+        if (heroUrl == null) heroUrl = target
+    }
     LaunchedEffect(details.item.id, recPosterKey, castPosterKey) {
         if (castPosterKey.isNotBlank()) {
             PosterLoader.prefetch(
@@ -254,12 +287,17 @@ fun DetailsScreen(
                     .fillMaxWidth()
                     .height(340.dp),
             ) {
-                PosterImage(
-                    // (v2.1.34) Real wide backdrop when the provider
-                    // gives one; otherwise the poster, as before.
-                    url = details.backgroundPoster
-                        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                        ?: item.poster,
+                // (v2.1.69) Skeleton until the one locked reveal
+                // (see heroUrl above) — never poster-then-backdrop.
+                val revealedHero = heroUrl
+                if (revealedHero == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(skeletonColor),
+                    )
+                } else PosterImage(
+                    url = revealedHero,
                     // (v2.1.43) Same provider headers as the card
                     // poster (prefetch had them, hero painter didn't).
                     headers = item.posterHeaders,
