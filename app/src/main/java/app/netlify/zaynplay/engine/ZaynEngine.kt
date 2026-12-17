@@ -4858,6 +4858,26 @@ class ZaynEngine(
                 if (key == "backupFreq" || key == "backupFolder") {
                     ZaynBackupScheduler.schedule(activity)
                 }
+                // (v2.1.77 Network) WebView Proxy applies at once.
+                // When the device's WebView has no proxy override,
+                // the setting is put back OFF and the write fails
+                // honestly — the toggle never pretends to be on.
+                if (key == "webViewProxy") {
+                    val wantOn = value == true
+                    if (!ZaynLocalProxy.applyWebViewProxy(wantOn) && wantOn) {
+                        store.setSetting("webViewProxy", false)
+                        val bn = store.getSettingString("appLang", "English") in
+                            setOf("Bengali", "বাংলা")
+                        return err(
+                            "unsupported",
+                            if (bn) {
+                                "এই ডিভাইসের WebView প্রক্সি সমর্থন করে না, তাই WebView Proxy চালু করা যায়নি"
+                            } else {
+                                "This device's WebView does not support a proxy, so WebView Proxy could not be turned on"
+                            },
+                        )
+                    }
+                }
                 ok(JSONObject().put("key", key).put("value", value))
             }
             "unknown_setting" -> err("unknown_setting", "Unknown setting: $key")
@@ -7840,9 +7860,31 @@ class ZaynEngine(
         }
         val pickedLink = picked.link
         return try {
-            val headers = ZaynHeaderManager.headersFor(pickedLink)
+            val headers = LinkedHashMap(ZaynHeaderManager.headersFor(pickedLink))
+            if (headers.keys.none { it.equals("Referer", ignoreCase = true) } &&
+                !pickedLink.referer.isNullOrBlank()
+            ) {
+                headers["Referer"] = pickedLink.referer
+            }
+            // (v2.1.77 Network) External Player Proxy ON: hand the
+            // external player a loopback relay URL instead of the
+            // raw stream URL. The relay fetches upstream through
+            // the app client (configured DNS over HTTPS + these
+            // headers, Range passthrough, HLS playlist rewriting).
+            // OFF keeps the exact previous direct behaviour. DRM
+            // links were already skipped above, proxy or not.
+            val proxied = store.getSettingBoolean("extPlayerProxy", false)
+            val playUrl = if (proxied) {
+                ZaynLocalProxy.relayUrl(pickedLink.url, headers)
+                    ?: return err(
+                        "playback_error",
+                        "Local proxy could not start, so the external player was not opened",
+                    )
+            } else {
+                pickedLink.url
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(pickedLink.url), "video/*")
+                setDataAndType(Uri.parse(playUrl), "video/*")
                 setPackage(pkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 // (v2.1.29 E-31) Headers extras (common forms).
@@ -7865,7 +7907,7 @@ class ZaynEngine(
                 }
             }
             activity.startActivity(intent)
-            ok(JSONObject().put("launched", true))
+            ok(JSONObject().put("launched", true).put("proxied", proxied))
         } catch (e: Exception) {
             err("app_not_installed", "$appName could not be opened")
         }
@@ -8335,6 +8377,16 @@ class ZaynEngine(
         // REAL on this device (install/load ON, unload applied OFF)
         // — after apiNames merge, which the load resolution needs.
         restoreProviderPlugins(appliedDecisions + profileChanged)
+        // (v2.1.77 Network) A restored WebView Proxy choice takes
+        // effect at once; on a device without proxy support it is
+        // put back OFF rather than restored as a fake ON.
+        if (store.getSettingBoolean("webViewProxy", false) &&
+            !ZaynLocalProxy.applyWebViewProxy(true)
+        ) {
+            store.setSetting("webViewProxy", false)
+        } else if (!store.getSettingBoolean("webViewProxy", false)) {
+            ZaynLocalProxy.applyWebViewProxy(false)
+        }
         return ok(
             JSONObject()
                 .put("restored", true)
@@ -8863,6 +8915,9 @@ class ZaynEngine(
         try {
             EngineApp.syncFlagsFromStore()
             app.initClient(activity)
+            // (v2.1.77 Network) Reset defaults WebView Proxy OFF —
+            // clear the live override to match.
+            ZaynLocalProxy.applyWebViewProxy(false)
         } catch (t: Throwable) {
             EngineLogger.log("bridge", "reset client rebuild failed: ${t.javaClass.simpleName}")
         }
