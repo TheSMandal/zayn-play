@@ -177,7 +177,8 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         RepoAppBar(
             pal, ProvidersStrings.repositories(bn),
             ProvidersStrings.settingsProviders(bn),
-        ) { showAdd = !showAdd }
+            onAdd = { showAdd = !showAdd },
+        )
         // 3-stat summary.
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
