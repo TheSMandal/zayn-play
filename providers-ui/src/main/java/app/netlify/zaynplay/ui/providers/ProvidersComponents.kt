@@ -1,24 +1,39 @@
 package app.netlify.zaynplay.ui.providers
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import app.netlify.zaynplay.ui.home.GlassSpring
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -78,7 +93,7 @@ fun glassProvidersPalette(): ProvidersPalette {
         bg = t.bg2, card = t.card2, text = t.ink, muted = t.muted,
         accent = t.accent2,
         accentText = if (t.dark) t.accent1 else t.accent2,
-        danger = t.ink, success = t.ink, border = t.line,
+        danger = if (t.dark) Color(0xFFFF453A) else Color(0xFFD70015), success = Color(0xFF30D158), border = t.line,
         gradient1 = t.accent1, gradient2 = t.accent2,
         onAccent = t.onAccent, dark = t.dark, faint = t.faint,
     )
@@ -97,27 +112,11 @@ private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, 
 private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
     gradientBrushCache.getOrPut("$kind|${app.netlify.zaynplay.ui.home.GlassThemes.currentId}|${hashCode()}") { make() }
 
-fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg1,
-    0.52f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg2,
-    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg3,
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)) }
 
-fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card1,
-    0.58f to app.netlify.zaynplay.ui.home.GlassThemes.current.card2,
-    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card3,
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun ProvidersPalette.gradientCardBrush(): Brush = glassBrush()
 
-fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
-    ),
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun ProvidersPalette.gradientChipBrush(): Brush = glassBrush()
 
 fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
     0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent1,
@@ -125,23 +124,14 @@ fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelec
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
-fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
-    ),
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(listOf(Color(0xFF787880).copy(alpha = 0.35f), Color(0xFF787880).copy(alpha = 0.35f))) }
 
 fun ProvidersPalette.gradientHeadingStyle(
     fontSize: TextUnit, fontWeight: FontWeight,
     letterSpacing: TextUnit = TextUnit.Unspecified,
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
-    brush = Brush.verticalGradient(
-        0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.ink,
-        1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-    ),
+    brush = SolidColor(GlassThemes.current.ink),
     fontSize = fontSize, fontWeight = fontWeight,
     letterSpacing = letterSpacing, lineHeight = lineHeight,
 )
@@ -150,7 +140,7 @@ fun ProvidersPalette.gradientMutedStyle(
     fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
-    brush = Brush.verticalGradient(listOf(app.netlify.zaynplay.ui.home.GlassThemes.current.muted, app.netlify.zaynplay.ui.home.GlassThemes.current.faint)),
+    brush = SolidColor(GlassThemes.current.muted),
     fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
 )
 
@@ -160,33 +150,33 @@ fun ProvidersGradientToggle(
     pal: ProvidersPalette, checked: Boolean, enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
+    // (Liquid Glass v6) iOS toggle: 51x31, #30D158 on,
+    // rgba(120,120,128,.35) off, white knob 27, spring slide.
+    val track by animateColorAsState(
+        when {
+            checked && enabled -> Color(0xFF30D158)
+            checked -> Color(0xFF30D158).copy(alpha = 0.45f)
+            else -> Color(0xFF787880).copy(alpha = 0.35f)
+        },
+        tween(350, easing = GlassSpring), label = "provToggleTrack",
+    )
+    val knobX by animateDpAsState(
+        if (checked) 22.dp else 2.dp,
+        tween(450, easing = GlassSpring), label = "provToggleKnob",
+    )
     Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+        modifier = Modifier.size(width = 51.dp, height = 31.dp)
+            .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
             .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
-                RoundedCornerShape(999.dp),
-            )
-            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            .background(track, RoundedCornerShape(999.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
     ) {
         Box(
-            modifier = Modifier.size(24.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        when {
-                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
-                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
-                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                        },
-                        start = Offset.Zero, end = Offset.Infinite,
-                    ),
-                    androidx.compose.foundation.shape.CircleShape,
-                ),
+            modifier = Modifier.offset(x = knobX, y = 2.dp).size(27.dp)
+                .shadow(5.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(Color.White, CircleShape),
         )
     }
 }
@@ -198,42 +188,35 @@ fun ProvidersPrimaryButton(
     modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
-                RoundedCornerShape(999.dp),
-            )
+        modifier = modifier.heightIn(min = 52.dp)
+            .then(if (enabled) Modifier.inkSurface(RoundedCornerShape(999.dp)) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = if (enabled) pal.onAccent else pal.muted,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            text, color = if (enabled) GlassThemes.current.onInk else pal.muted,
+            fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
 }
 
-/** Secondary (card-gradient) button. */
 @Composable
 fun ProvidersSecondaryButton(
     pal: ProvidersPalette, text: String, enabled: Boolean = true,
     modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+        modifier = modifier.heightIn(min = 52.dp)
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) pal.text else pal.muted,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
@@ -269,13 +252,12 @@ fun ProvidersHeader(pal: ProvidersPalette, title: String) {
     //     now top, content height, title centre and total height all
     //     match Home's AppBar exactly. Title stays 20sp Bold.
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp).defaultMinSize(minHeight = 42.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            title,
-            style = pal.gradientHeadingStyle(20.sp, FontWeight.Bold),
-            textAlign = TextAlign.Center,
+            title, color = pal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -292,12 +274,10 @@ fun ProvidersCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         content()
     }
@@ -389,13 +369,10 @@ fun ProviderLogoTile(name: String, sizeDp: Int = 44) {
     val (_, _, mark) = providerLogo(name)
     val pal = if (isSystemInDarkTheme()) ProvidersDarkPalette else ProvidersLightPalette
     Box(
-        modifier = Modifier.size(sizeDp.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(10.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(10.dp)),
+        modifier = Modifier.size(sizeDp.dp).accentSurface(RoundedCornerShape(12.dp), elevation = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(mark, style = pal.gradientHeadingStyle(15.sp, FontWeight.Bold), textAlign = TextAlign.Center)
+        Text(mark, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
     }
 }
 
