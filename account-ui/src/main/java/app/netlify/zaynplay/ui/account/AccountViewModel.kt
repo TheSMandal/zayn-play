@@ -586,7 +586,10 @@ class AccountViewModel(
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(settings = previous) }
-                toast("Could not save setting")
+                // (v2.1.77) Honest reason when the engine gives one
+                // (e.g. WebView Proxy unsupported on this device):
+                // the toggle reverts above and the real message shows.
+                toast((e as? EngineError)?.message ?: "Could not save setting")
             }
         }
     }
