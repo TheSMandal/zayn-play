@@ -787,9 +787,8 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Logo Design 40 "TV Orbit Clean", transparent:
-                    // white artwork in Dark, black in Light, no
-                    // tile/circle/border, shown whole.
+                    // Icon preview design 4 "Teal Glass TV"
+                    // (owner pick 2026-12-17), shown whole.
                     AccountGradientLogo(spal, 80.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
