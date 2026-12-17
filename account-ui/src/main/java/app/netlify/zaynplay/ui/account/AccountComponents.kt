@@ -1,6 +1,15 @@
 package app.netlify.zaynplay.ui.account
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import app.netlify.zaynplay.ui.home.GlassSpring
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.glassBrush
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,6 +29,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,11 +39,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -90,7 +103,7 @@ fun glassAccountPalette(): AccountPalette {
         bg = t.bg2, card = t.card2, text = t.ink, muted = t.muted,
         accent = t.accent2,
         accentText = if (t.dark) t.accent1 else t.accent2,
-        danger = t.ink, green = t.ink, border = t.line,
+        danger = if (t.dark) Color(0xFFFF453A) else Color(0xFFD70015), green = Color(0xFF30D158), border = t.line,
         onAccent = t.onAccent, card2 = t.chip1, faint = t.faint,
         dark = t.dark,
     )
@@ -110,27 +123,11 @@ private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, 
 private fun AccountPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
     gradientBrushCache.getOrPut("$kind|${app.netlify.zaynplay.ui.home.GlassThemes.currentId}|${hashCode()}") { make() }
 
-fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg1,
-    0.52f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg2,
-    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg3,
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)) }
 
-fun AccountPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card1,
-    0.58f to app.netlify.zaynplay.ui.home.GlassThemes.current.card2,
-    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card3,
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun AccountPalette.gradientCardBrush(): Brush = glassBrush()
 
-fun AccountPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
-    ),
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun AccountPalette.gradientChipBrush(): Brush = glassBrush()
 
 fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
     0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent1,
@@ -138,41 +135,14 @@ fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelecte
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
-fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
-    ),
-    start = Offset.Zero, end = Offset.Infinite,
-) }
+fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(listOf(Color(0xFF787880).copy(alpha = 0.35f), Color(0xFF787880).copy(alpha = 0.35f))) }
 
 /** Conic profile-picture ring (preview .ava). */
 fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush") { Brush.sweepGradient(
     with(app.netlify.zaynplay.ui.home.GlassThemes.current) { listOf(accent1, accent2, card2, accent1, accent2) },
 ) }
 
-fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.ink,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-    ),
-) }
-
-fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
-    listOf(
-        app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-        app.netlify.zaynplay.ui.home.GlassThemes.current.faint,
-    ),
-) }
-
-fun AccountPalette.gradientHeadingStyle(
-    fontSize: TextUnit, fontWeight: FontWeight,
-    letterSpacing: TextUnit = TextUnit.Unspecified,
-    lineHeight: TextUnit = TextUnit.Unspecified,
-): TextStyle = TextStyle(
-    brush = gradientHeadingBrush(), fontSize = fontSize,
-    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
-)
+fun AccountPalette.gradientHeadingBrush(): Brush = SolidColor(GlassThemes.current.ink)
 
 fun AccountPalette.gradientMutedStyle(
     fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
@@ -188,26 +158,33 @@ fun AccountGradientToggle(
     pal: AccountPalette, checked: Boolean, enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
+    // (Liquid Glass v6) iOS toggle exact: 51x31, on #30D158,
+    // off rgba(120,120,128,.35), white knob 27 + shadow, spring slide.
+    val track by animateColorAsState(
+        when {
+            checked && enabled -> Color(0xFF30D158)
+            checked -> Color(0xFF30D158).copy(alpha = 0.45f)
+            else -> Color(0xFF787880).copy(alpha = 0.35f)
+        },
+        tween(350, easing = GlassSpring), label = "iosToggleTrack",
+    )
+    val knobX by animateDpAsState(
+        if (checked) 22.dp else 2.dp,
+        tween(450, easing = GlassSpring), label = "iosToggleKnob",
+    )
     Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+        modifier = Modifier.size(width = 51.dp, height = 31.dp)
+            .shadow(4.dp, RoundedCornerShape(999.dp), clip = false)
             .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
-                RoundedCornerShape(999.dp),
-            )
-            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            .background(track, RoundedCornerShape(999.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
     ) {
         Box(
-            modifier = Modifier.size(24.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(
-                    if (checked) app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
-                    else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
-                    androidx.compose.foundation.shape.CircleShape,
-                ),
+            modifier = Modifier.offset(x = knobX, y = 2.dp).size(27.dp)
+                .shadow(5.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(Color.White, CircleShape),
         )
     }
 }
@@ -223,17 +200,28 @@ fun AccountGradientDialog(
     confirmButton: @Composable () -> Unit,
     dismissButton: @Composable (() -> Unit)? = null,
 ) {
+    // (Liquid Glass v6) Sheet: glassSheetBrush, radius 38, grabber.
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest) {
         Column(
             modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-                .padding(24.dp),
+                .shadow(24.dp, RoundedCornerShape(38.dp), clip = false)
+                .clip(RoundedCornerShape(38.dp))
+                .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(38.dp))
+                .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            title()
-            Spacer(Modifier.height(12.dp))
-            text()
+            Box(
+                modifier = Modifier.size(width = 44.dp, height = 5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pal.muted.copy(alpha = 0.45f), RoundedCornerShape(999.dp)),
+            )
+            Spacer(Modifier.height(18.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                title()
+                Spacer(Modifier.height(12.dp))
+                text()
+            }
             Spacer(Modifier.height(20.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -245,6 +233,24 @@ fun AccountGradientDialog(
             }
         }
     }
+}
+
+/** (Liquid Glass v6) Grouped list container: glass radius 26,
+ *  padding 6; rows inside are radius-20 glass (AccountRow). */
+@Composable
+fun AccountGlassGroup(
+    pal: AccountPalette,
+    modifier: Modifier = Modifier,
+    sideMargin: androidx.compose.ui.unit.Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .padding(horizontal = sideMargin, vertical = 6.dp)
+            .fillMaxWidth()
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
+            .padding(6.dp),
+    ) { content() }
 }
 
 /** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
@@ -297,30 +303,28 @@ fun AccountHeader(
     ) {
         if (onBack != null) {
             Box(
-                modifier = Modifier.size(42.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(pal.gradientChipBrush(), androidx.compose.foundation.shape.CircleShape)
-                    .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape)
+                modifier = Modifier.size(44.dp)
+                    .glassSurface(CircleShape, elevation = 10.dp)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
             ) { Text("\u2190", color = pal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
         } else {
-            Spacer(Modifier.width(42.dp))
+            Spacer(Modifier.width(44.dp))
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                title, style = pal.gradientHeadingStyle(20.sp, FontWeight.Bold),
+                title, style = pal.gradientHeadingStyle(22.sp, FontWeight.Bold),
                 textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    subtitle, style = pal.gradientMutedStyle(12.5.sp),
+                    subtitle, style = pal.gradientMutedStyle(13.sp),
                     textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
-        Spacer(Modifier.width(42.dp))
+        Spacer(Modifier.width(44.dp))
     }
 }
 
@@ -411,31 +415,28 @@ fun AccountRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 10.dp)
-            .defaultMinSize(minHeight = 70.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (highlight) pal.gradientChipBrush() else pal.gradientCardBrush(),
-                RoundedCornerShape(20.dp),
+            .padding(bottom = 6.dp)
+            .defaultMinSize(minHeight = 52.dp)
+            .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
+            .then(
+                if (highlight) Modifier.border(2.dp, GlassThemes.current.accent2, RoundedCornerShape(20.dp))
+                else Modifier,
             )
-            .border(1.dp, if (highlight) pal.accent else pal.border, RoundedCornerShape(20.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 13.dp, horizontal = 14.dp),
+            .padding(vertical = 10.dp, horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                style = pal.gradientHeadingStyle(
-                    15.sp, FontWeight.ExtraBold,
-                ),
+                color = pal.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    subtitle, style = pal.gradientMutedStyle(12.sp, lineHeight = 16.sp),
+                    subtitle, color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -444,8 +445,7 @@ fun AccountRow(
             Spacer(Modifier.width(12.dp))
             trailing()
         } else if (onClick != null) {
-            // (v2.1.25 Fix 3) 19sp — the hub list-row chevron size.
-            Text("›", style = pal.gradientMutedStyle(19.sp))
+            Text("\u203a", color = pal.faint, fontSize = 20.sp)
         }
     }
 }
@@ -479,28 +479,26 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
 fun AccountSectionTitle(pal: AccountPalette, title: String) {
     Text(
         title.uppercase(),
-        style = pal.gradientMutedStyle(12.sp, FontWeight.ExtraBold, letterSpacing = 1.4.sp),
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 18.dp, bottom = 9.dp),
+        color = pal.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 18.dp, bottom = 8.dp),
     )
 }
 
 @Composable
 fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    // (Gradient look) Selected/primary gradient surface; disabled
-    // falls to the track gradient with muted text (contrast kept).
+    // (Liquid Glass v6) Primary: ink pill 52, onInk text.
     Box(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
-                RoundedCornerShape(999.dp),
+            .then(
+                if (enabled) Modifier.inkSurface(RoundedCornerShape(999.dp))
+                else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp),
             )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = if (enabled) pal.onAccent else pal.muted,
+            text, color = if (enabled) GlassThemes.current.onInk else pal.muted,
             fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
@@ -509,21 +507,17 @@ fun AccountPrimaryButton(pal: AccountPalette, text: String, enabled: Boolean = t
 
 @Composable
 fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    // (Liquid Glass v6) Secondary: glass pill 52.
     Box(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
-            .border(
-                1.dp,
-                if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f),
-                RoundedCornerShape(999.dp),
-            )
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = if (enabled) pal.accentText else pal.muted, fontSize = 15.sp,
+            text, color = if (enabled) pal.text else pal.muted, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
@@ -533,19 +527,14 @@ fun AccountSecondaryButton(pal: AccountPalette, text: String, enabled: Boolean =
 fun AccountDangerButton(pal: AccountPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
-            .border(
-                1.dp,
-                if (enabled) pal.muted.copy(alpha = 0.55f) else pal.muted.copy(alpha = 0.35f),
-                RoundedCornerShape(999.dp),
-            )
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) pal.danger else pal.muted, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
