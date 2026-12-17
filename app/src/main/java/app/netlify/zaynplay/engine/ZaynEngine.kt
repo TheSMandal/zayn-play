@@ -4836,7 +4836,7 @@ class ZaynEngine(
                 if (key == "providerOrder") {
                     store.setSetting("providerOrderAt", System.currentTimeMillis())
                 }
-                if (key == "jsdelivrProxy" || key == "dns") {
+                if (key == "jsdelivrProxy" || key == "dns" || key == "antiDpiMode") {
                     EngineApp.syncFlagsFromStore()
                     // (v1.0.19 BUG 1) The DNS mode is baked into baseClient
                     // at build time (RequestsHelper.buildDefaultClient reads
@@ -4876,6 +4876,42 @@ class ZaynEngine(
                                 "This device's WebView does not support a proxy, so WebView Proxy could not be turned on"
                             },
                         )
+                    }
+                }
+                // (v2.1.81) WARP: real WireGuard tunnel. Permission
+                // first (system dialog, result handled in
+                // MainActivity.onActivityResult which starts the
+                // tunnel and flips the setting on); registration +
+                // tunnel-up run off-main, failure reverts honestly.
+                if (key == "warpMode") {
+                    val wantOn = value == true
+                    if (wantOn && ZaynWarp.needsPermission(activity)) {
+                        try {
+                            activity.startActivityForResult(
+                                ZaynWarp.permissionIntent(activity), ZaynWarp.VPN_REQUEST_CODE,
+                            )
+                        } catch (t: Throwable) { }
+                        store.setSetting("warpMode", false)
+                        val bn = store.getSettingString("appLang", "English") in
+                            setOf("Bengali", "বাংলা")
+                        return err(
+                            "vpn_permission",
+                            if (bn) {
+                                "VPN অনুমতি দিন, তারপর WARP আবার চালু করুন"
+                            } else {
+                                "Allow the VPN permission, then turn WARP on again"
+                            },
+                        )
+                    }
+                    if (wantOn) {
+                        Thread {
+                            if (!ZaynWarp.start(activity)) {
+                                store.setSetting("warpMode", false)
+                                EngineLogger.log("warp", "start failed, setting reverted")
+                            }
+                        }.start()
+                    } else {
+                        Thread { ZaynWarp.stop(activity) }.start()
                     }
                 }
                 ok(JSONObject().put("key", key).put("value", value))
