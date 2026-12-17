@@ -191,6 +191,9 @@ data class DownloadRow(
     val queueSeq: Long = 0L,
     // (v2.1.43) HLS total MB is a measured estimate until done.
     val totalEstimated: Boolean = false,
+    /** (v2.1.75) Real provider icon identity (engine-stamped). */
+    val providerIconUrl: String = "",
+    val providerPluginName: String = "",
 )
 
 /** Profile fields, in the standing display order (audit §4.2):
