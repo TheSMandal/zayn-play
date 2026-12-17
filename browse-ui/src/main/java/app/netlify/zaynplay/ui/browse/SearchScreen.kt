@@ -44,6 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 2 native Browse) Search — global `scr-search` + provider `scr-psearch`
@@ -115,7 +119,7 @@ fun SearchScreen(
             cursorBrush = SolidColor(pal.ink),
             decorationBox = { innerTextField ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SmokyBrowseIcon(SmokyBrowseIconKind.SEARCH, pal.ink2, size = 18.dp)
+                    ZaynIconTile(ZaynGlyph.SEARCH, ZaynTiles.language, size = 28.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (state.query.isEmpty()) {
@@ -135,16 +139,17 @@ fun SearchScreen(
                     // (v2.1.29 Bug 36) Clear-query button.
                     if (state.query.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "✕",
-                            color = pal.ink2,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(CircleShape)
+                                .background(gradChipBrush(pal))
+                                .border(1.dp, pal.line, CircleShape)
                                 .clickable { viewModel.onSearchQueryChanged("", providerScope) }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ZaynGlyphIcon(ZaynGlyph.X, pal.ink2, size = 13.dp)
+                        }
                     }
                 }
             },
@@ -153,7 +158,7 @@ fun SearchScreen(
                 .clip(RoundedCornerShape(999.dp))
                 .background(gradCardBrush(pal))
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         )
         // (v2.1.37) Filter button beside the search bar — GLOBAL
         // Search tab only (all providers). Provider search keeps
@@ -170,9 +175,11 @@ fun SearchScreen(
                         RoundedCornerShape(999.dp),
                     )
                     .clickable { viewModel.setSearchFilterVisible(true) }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media, size = 24.dp)
+                    Spacer(modifier = Modifier.width(7.dp))
                     Text(
                         text = BrowseStrings.filterLabel(bn),
                         color = if (state.filter.isActive) pal.onGradient else pal.ink,
@@ -200,27 +207,43 @@ fun SearchScreen(
             StatusLine(pal, BrowseStrings.searchNote(bn))
             // Cross-link to Provider Search (only when a provider is selected).
             if (provider != null) {
-                Text(
-                    text = BrowseStrings.crossToProvider(provider.name, bn),
-                    color = pal.ink,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clickable { viewModel.switchRoot(BrowseDestination.ProviderSearch) },
-                )
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { viewModel.switchRoot(BrowseDestination.ProviderSearch) }
+                        .padding(end = 8.dp),
+                ) {
+                    ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 26.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = BrowseStrings.crossToProvider(provider.name, bn),
+                        color = pal.ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         } else {
             // Cross-link back to Global Search.
-            Text(
-                text = BrowseStrings.crossToGlobal(bn),
-                color = pal.ink,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clickable { viewModel.switchRoot(BrowseDestination.Search) },
-            )
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { viewModel.switchRoot(BrowseDestination.Search) }
+                    .padding(end = 8.dp),
+            ) {
+                ZaynIconTile(ZaynGlyph.SEARCH, ZaynTiles.language, size = 26.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = BrowseStrings.crossToGlobal(bn),
+                    color = pal.ink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
         Box(modifier = Modifier.weight(1f)) {
             BrowseGrid(
@@ -244,11 +267,17 @@ fun SearchScreen(
                 header = {
                     Column {
                         if (state.query.isBlank() && !state.filter.isActive) {
-                            Text(
-                                text = BrowseStrings.browseAll(bn),
-                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(vertical = 6.dp),
-                            )
+                            ) {
+                                ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.media)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = BrowseStrings.browseAll(bn),
+                                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                                )
+                            }
                         }
                         // (v2.1.29 Bug 36) Loading state rendered — a
                         // slow search no longer looks like "no results".
@@ -266,6 +295,8 @@ fun SearchScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
                             ) {
+                                ZaynIconTile(ZaynGlyph.CLOCK, ZaynTiles.general)
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
                                     text = BrowseStrings.recentSearches(bn),
                                     style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
@@ -305,11 +336,17 @@ fun SearchScreen(
                             )
                         }
                         if (state.query.isBlank() && !state.filter.isActive && state.popular.isNotEmpty() && !providerScope) {
-                            Text(
-                                text = BrowseStrings.popularSearches(bn),
-                                style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
-                            )
+                            ) {
+                                ZaynIconTile(ZaynGlyph.STAR, ZaynTiles.media)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = BrowseStrings.popularSearches(bn),
+                                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
+                                )
+                            }
                             // (v2.1.29 Bug 36/P7) Chips scroll, never overflow.
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -389,7 +426,7 @@ private fun SearchActiveFilterChips(
             ) {
                 Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                ZaynGlyphIcon(ZaynGlyph.X, pal.onGradient, size = 12.dp)
             }
         }
         Text(
@@ -427,9 +464,9 @@ private fun SearchFilterPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+                .border(1.dp, pal.line, RoundedCornerShape(26.dp)),
         ) {
             Column(
                 modifier = Modifier
@@ -438,15 +475,20 @@ private fun SearchFilterPanel(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 18.dp),
             ) {
-                Text(
-                    text = BrowseStrings.filterLabel(bn),
-                    style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = BrowseStrings.filterAllProviders(bn),
-                    color = pal.ink2, fontSize = 13.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media)
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Column {
+                        Text(
+                            text = BrowseStrings.filterLabel(bn),
+                            style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
+                        )
+                        Text(
+                            text = BrowseStrings.filterAllProviders(bn),
+                            color = pal.ink2, fontSize = 13.sp,
+                        )
+                    }
+                }
                 SearchFilterGroup(
                     pal, "Type",
                     listOf("All", "Movie", "Web Series", "Video", "Anime", "Live TV", "18+"),
@@ -538,7 +580,20 @@ private fun SearchFilterGroup(
     onPick: (String) -> Unit,
 ) {
     Spacer(modifier = Modifier.height(16.dp))
-    Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val (glyph, tile) = when (title) {
+            "Type" -> ZaynGlyph.FILM to ZaynTiles.playback
+            "Genre" -> ZaynGlyph.GRID to ZaynTiles.profiles
+            "Year" -> ZaynGlyph.CALENDAR to ZaynTiles.media
+            "Language" -> ZaynGlyph.GLOBE to ZaynTiles.language
+            "Quality" -> ZaynGlyph.EYE to ZaynTiles.providers
+            "Rating" -> ZaynGlyph.STAR to ZaynTiles.media
+            else -> ZaynGlyph.LIST to ZaynTiles.general
+        }
+        ZaynIconTile(glyph, tile, size = 26.dp)
+        Spacer(modifier = Modifier.width(9.dp))
+        Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
+    }
     Spacer(modifier = Modifier.height(9.dp))
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -546,11 +601,8 @@ private fun SearchFilterGroup(
     ) {
         for (option in options) {
             val on = option == selected
-            Text(
-                text = option,
-                color = if (on) pal.onGradient else pal.ink2,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
@@ -561,7 +613,18 @@ private fun SearchFilterGroup(
                     )
                     .clickable { onPick(option) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            ) {
+                if (on) {
+                    ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 13.dp)
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = option,
+                    color = if (on) pal.onGradient else pal.ink2,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
