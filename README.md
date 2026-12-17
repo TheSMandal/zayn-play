@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.63-FF3B30.svg" alt="Version 2.1.63" />
+  <img src="https://img.shields.io/badge/version-2.1.64-FF3B30.svg" alt="Version 2.1.64" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.64
+
+- Seeking no longer restarts the video from the beginning on many providers: a seek made while the stream timeline is not seekable yet is now queued and applied the moment it becomes seekable instead of landing at 0, the player keeps 30 s of back-buffer and a small seek tolerance (like CloudStream) so backward seeks land from buffer, and after a seek error every recovery retry now resumes at the seek target instead of losing the position and restarting at 0. Stale duration from the previous title can no longer poison the resume position either.
+
+- MovieBox and similar providers play again: the proven raw-link attempt runs first again instead of after a forced reload that could eat the whole play budget, a slow fallback leg no longer cancels the remaining attempts, rate-limited (429) providers are no longer hit with extra retry legs, and if the shown MovieBox variant returns no links the other MovieBox variant is now tried automatically. Play also resolves providers exactly like Home/Search/Details (same repo, on-demand load), signed `t=` links are no longer probed before play, fast error responses no longer rank as fast servers, and recovery no longer abandons untried servers when probing is slow.
+
+- Details page loads faster and together: the same title is no longer fetched twice at once (a background title probe and your tap now share one provider load instead of competing), the details fetch starts before library/progress reads, and cast photos warm up with the page. While title, description, cast, genre and episodes are still loading they now show one matched shimmer skeleton in the real layout shape and swap to the real content together in the same frame, instead of blank gaps popping in one by one. Poster, Play and anything already known still paint instantly.
 
 ## What's new in v2.1.63
 
