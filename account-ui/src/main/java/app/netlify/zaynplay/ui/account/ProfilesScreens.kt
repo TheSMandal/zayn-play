@@ -384,7 +384,7 @@ fun WhoIsWatchingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(24.dp))
-            // Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16).
+            // Icon preview design 4 "Teal Glass TV" (owner pick 2026-12-17).
             AccountGradientLogo(pal, 96.dp)
             Spacer(Modifier.height(20.dp))
             Text(
