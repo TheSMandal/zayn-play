@@ -1,8 +1,5 @@
 package app.netlify.zaynplay.ui.player
 
-import app.netlify.zaynplay.ui.home.ZaynGlyph
-import app.netlify.zaynplay.ui.home.ZaynTiles
-
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,7 +22,6 @@ internal fun AudioTrackModal(
 ) {
     PlayerSidePanel(
         onDismiss = onDismiss,
-        headerGlyph = ZaynGlyph.GLOBE, headerColors = ZaynTiles.language,
         header = { PanelHeaderText(PlayerStrings.AUDIO) },
     ) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -34,7 +30,6 @@ internal fun AudioTrackModal(
                     title = track.label,
                     subtitle = track.detail,
                     selected = track.index == selectedIndex,
-                    glyph = ZaynGlyph.GLOBE, tileColors = ZaynTiles.language,
                     onClick = { onSelect(track.index) },
                 )
                 PlayerPanelDivider()
