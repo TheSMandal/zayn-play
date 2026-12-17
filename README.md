@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.73-FF3B30.svg" alt="Version 2.1.73" />
+  <img src="https://img.shields.io/badge/version-2.1.74-FF3B30.svg" alt="Version 2.1.74" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,17 @@
 </p>
 
 ---
+
+## What's new in v2.1.74
+
+- Home paints instantly from a per-profile disk feed cache (stale first, refreshed behind), partial sections are cached as they arrive, failed sections retry in the background without holding the feed, the next providers prefetch after Home settles, and posters for every rail warm in stages.
+- Details reveal together: banner, name, cast and description appear in one frame after loading (bounded, with a locked hero image); suggestions load after, below. Home hero and first-rail details prefetch in the background, and a title's repository identity now rides into Details and play.
+- Faster play: the open Details page prefetches its Play links in the background, candidate probing races with an 800 ms bound, server speed checks are capped at 400 ms, link collection grace is shorter, and total link resolution has a deadline that scales with the timeout setting (45 s at the default). Mislabelled stream types (for example a VIDEO link that is really HLS) are now detected from the URL.
+- Back behaviour: double-back-to-exit resets on any navigation with a short cooldown after switching screens, Providers opened from Settings backs to Settings, Downloads backs to the Settings hub, pending navigation settles before Back acts, and Back during a play starter cancels it.
+- The selected provider is never overwritten by a fallback: a saved provider that is temporarily absent is remembered and restored when it returns.
+- When a provider gives no recommendations, the Similar row falls back to same-provider titles of the same type/genre.
+- Signup date-of-birth typing fixed: auto-inserted slashes no longer misplace the cursor and scramble the year.
+- Player loading percentage now counts evenly from 1 to 100, mapped from real loading progress (buffering, tracks, buffered-ahead, playing, first frame).
 
 ## What's new in v2.1.73
 
