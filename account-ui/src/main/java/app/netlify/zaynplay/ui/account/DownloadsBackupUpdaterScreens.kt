@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.GlassThemes
-import app.netlify.zaynplay.ui.home.accentSurface
 import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -73,9 +72,58 @@ import androidx.compose.ui.graphics.drawscope.Stroke
  * providerTileColor (twin copy: :account-ui cannot depend on :browse-ui).
  * The four preview providers keep their exact preview colours; any other
  * provider gets a deterministic colour from the same palette. */
-private val DOWNLOAD_PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
+// (Liquid Glass v6) Varied iOS gradient pairs for 32dp tiles.
+private val DOWNLOAD_TILE_PAIRS = listOf(
+    Color(0xFF64D2FF) to Color(0xFF0A84FF), // blue
+    Color(0xFF30D158) to Color(0xFF248A3D), // green
+    Color(0xFFFF9F0A) to Color(0xFFFF6B00), // orange
+    Color(0xFFBF5AF2) to Color(0xFF5E5CE6), // purple/indigo
+    Color(0xFFFF6482) to Color(0xFFFF375F), // pink
+    Color(0xFF40C8E0) to Color(0xFF0E7490), // teal
+    Color(0xFF98989F) to Color(0xFF636366), // grey
+)
 
-private fun downloadProviderTileColor(name: String): Color = Color(0xFF262626) // (v2.1.30 B&W)
+private fun downloadTilePair(name: String): Pair<Color, Color> =
+    DOWNLOAD_TILE_PAIRS[kotlin.math.abs(name.hashCode()) % DOWNLOAD_TILE_PAIRS.size]
+
+/** (Liquid Glass v6) 32dp gradient icon tile, radius 9, white bold glyph. */
+@Composable
+private fun AccountIconTile(glyph: String, colors: Pair<Color, Color>) {
+    Box(
+        modifier = Modifier.size(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                Brush.linearGradient(listOf(colors.first, colors.second)),
+                RoundedCornerShape(9.dp),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+    }
+}
+
+/** Flat grouped-list row header: tile + title + muted value + chevron. */
+@Composable
+private fun AccountTileHeader(
+    glyph: String, colors: Pair<Color, Color>,
+    title: String, value: String?, pal: AccountPalette,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AccountIconTile(glyph, colors)
+        Spacer(Modifier.width(12.dp))
+        Text(title, color = pal.text, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!value.isNullOrBlank()) {
+            Text(value, color = pal.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(4.dp))
+        }
+        Text("›", color = pal.muted, fontSize = 20.sp)
+    }
+}
 
 /** (v2.1.23) Provider row under a download row's poster: 24dp rounded
  * tile with the provider's first letter in white bold + the provider
@@ -87,17 +135,8 @@ private fun DownloadProviderRow(name: String, muted: Color) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tilePal = if (isSmokyDark()) AccountDarkPalette else AccountLightPalette
-        Box(
-            modifier = Modifier.size(24.dp).accentSurface(RoundedCornerShape(8.dp), elevation = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = name.first().uppercaseChar().toString(),
-                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
-            )
-        }
-        Spacer(modifier = Modifier.width(6.dp))
+        AccountIconTile(name.first().uppercaseChar().toString(), downloadTilePair(name))
+        Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = name,
             color = muted,
@@ -110,15 +149,25 @@ private fun DownloadProviderRow(name: String, muted: Color) {
 }
 
 @Composable
-private fun DownloadActionPill(label: String, color: Color, onClick: () -> Unit) {
+private fun DownloadActionPill(label: String, color: Color, primary: Boolean = false, onClick: () -> Unit) {
+    // (Liquid Glass v6) Chip pill 38: ink primary / glass secondary.
     Box(
-        modifier = Modifier.height(34.dp)
-            .glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+        modifier = Modifier.height(38.dp)
+            .then(
+                if (primary) Modifier.background(
+                    if (GlassThemes.current.dark) Color.White else Color(0xFF141824),
+                    RoundedCornerShape(999.dp),
+                ) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp),
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            label,
+            color = if (primary) GlassThemes.current.onInk else color,
+            fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        )
     }
 }
 
@@ -182,11 +231,10 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 // this column already pads 16dp (no double inset).
                 AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                     Column {
-                        Text(
+                        AccountTileHeader(
+                            "▦", DOWNLOAD_TILE_PAIRS[5],
                             if (bn) "স্টোরেজ" else "Storage",
-                            color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            AccountStrings.formatBytes(dl.usedBytes), spal,
                         )
                         // (v2.1.23 Fix 10) Downloads #4 'Storage Gauge' from the approved
                         // gallery (cloud/downloads-designs-5.html, phone #4): big usage
@@ -390,7 +438,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     url = row.poster,
                                     contentDescription = row.title.ifBlank { "Poster" },
                                     modifier = Modifier.size(width = 56.dp, height = 84.dp)
-                                        .clip(RoundedCornerShape(10.dp)),
+                                        .clip(RoundedCornerShape(12.dp)),
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -523,10 +571,10 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 fun armKey(action: String) = row.id + ":" + action
                                 when {
                                     row.fileMissing -> DownloadActionPill(
-                                        if (bn) "আবার ডাউনলোড" else "Re-download", spal.text,
+                                        if (bn) "আবার ডাউনলোড" else "Re-download", spal.text, primary = true,
                                     ) { vm.redownload(row) }
                                     row.status == "done" -> DownloadActionPill(
-                                        if (bn) "খুলুন" else "Open", spal.text,
+                                        if (bn) "খুলুন" else "Open", spal.text, primary = true,
                                     ) { vm.openDownload(row.id) }
                                     row.status == "downloading" -> {
                                         DownloadActionPill(if (bn) "থামান" else "Pause", spal.text) {
@@ -546,12 +594,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     }
                                     row.status == "queued" || row.status == "paused" || row.status == "failed" -> {
                                         if (row.status == "paused") {
-                                            DownloadActionPill(if (bn) "চালু করুন" else "Resume", spal.text) {
+                                            DownloadActionPill(if (bn) "চালু করুন" else "Resume", spal.text, primary = true) {
                                                 vm.downloadControl(row.id, "resume")
                                             }
                                         }
                                         if (row.status == "failed") {
-                                            DownloadActionPill(if (bn) "আবার চেষ্টা" else "Retry", spal.text) {
+                                            DownloadActionPill(if (bn) "আবার চেষ্টা" else "Retry", spal.text, primary = true) {
                                                 vm.downloadControl(row.id, "retry")
                                             }
                                         }
@@ -620,6 +668,11 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
+                AccountTileHeader(
+                    "⤓", DOWNLOAD_TILE_PAIRS[1],
+                    if (bn) "ব্যাকআপ" else "Backup",
+                    vm.settingString("backupFreq", "weekly"), spal,
+                )
                 Text(
                     if (bn) {
                         "আপনার সেটিংস, লাইব্রেরি, অগ্রগতি ও ডাউনলোডের তালিকা ডাউনলোডে একটি ফাইলে ব্যাকআপ করুন। " +
@@ -682,6 +735,10 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
+                AccountTileHeader(
+                    "⤒", DOWNLOAD_TILE_PAIRS[2],
+                    if (bn) "রিস্টোর" else "Restore", null, spal,
+                )
                 Text(
                     if (bn) {
                         "রিস্টোর ব্যাকআপ ফাইল এই ডিভাইসে মিশিয়ে দেয়। ডিভাইসের কিছু হারাবে না।"
@@ -853,7 +910,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         // card, matching the update popup.
                         Column(
                             modifier = Modifier.fillMaxWidth()
-                                .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
+                                .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
                                 .padding(16.dp),
                         ) {
                             Text(
@@ -903,13 +960,13 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         if (update.downloadPct >= 0) {
                             LinearProgressIndicator(
                                 progress = { update.downloadPct / 100f },
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                                 color = GlassThemes.current.accent2,
                                 trackColor = Color(0xFF787880).copy(alpha = 0.35f),
                             )
                         } else {
                             LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
                                 color = GlassThemes.current.accent2,
                                 trackColor = Color(0xFF787880).copy(alpha = 0.35f),
                             )
