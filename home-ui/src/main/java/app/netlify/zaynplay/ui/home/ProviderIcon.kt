@@ -31,15 +31,18 @@ import androidx.compose.ui.unit.sp
  *
  * Icon source, in order — the icon is NEVER taken from inside the
  * provider (no repo-manifest iconUrl, no provider mainUrl favicon):
- *  1. Online search by provider name + "icon" (Google first, plain
- *     web search fallback; see PosterLoader.searchProviderIconUrl):
- *     the provider's official site is found from the search and
- *     that site's real original icon is fetched. Automatic at
- *     runtime for any provider added later; result cached on disk.
+ *  1. Online search by provider name (DuckDuckGo first, Google
+ *     last — its HTML page returns no results to this client;
+ *     see PosterLoader.searchProviderIconUrl): the provider's
+ *     official site is found from the search and that site's
+ *     real original icon is fetched. Automatic at runtime for
+ *     any provider added later; result cached on disk.
  *  2. Known brand (Hotstar, Netflix, Prime Video, Disney+, Marvel,
- *     MX Player, …) only when search finds nothing trustworthy
- *     (e.g. Google serves a block page): the brand's own official
- *     site icon, fetched online.
+ *     MX Player, …): the brand's own official site icon, fetched
+ *     online. It paints IMMEDIATELY while the search runs (a
+ *     known brand must never sit on a letter tile waiting for a
+ *     search that may be rate-limited) and stays if search finds
+ *     nothing trustworthy.
  *  3. Coloured letter tile — only when no real icon exists or
  *     every fetch fails. Never a wrong/fake icon.
  *
@@ -75,6 +78,8 @@ private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
     "shahid" to "shahid.mbc.net",
     "tubi" to "tubitv.com",
     "plex" to "plex.tv",
+    "starwars" to "starwars.com",
+    "pixar" to "pixar.com",
 )
 
 private fun brandIconUrl(name: String, pluginName: String): String? {
@@ -88,21 +93,21 @@ private fun brandIconUrl(name: String, pluginName: String): String? {
 fun ProviderIcon(name: String, size: Dp, pluginName: String = "") {
     val context = LocalContext.current
     val brandUrl = remember(name, pluginName) { brandIconUrl(name, pluginName) }
-    // Search first (owner order): nothing is shown from any other
-    // source until the search has answered; the letter tile paints
-    // instantly meanwhile.
+    // Search still runs for every provider (owner order), but a
+    // known brand's real icon paints at once while it runs.
     var searchedUrl by remember(name, pluginName) { mutableStateOf<String?>(null) }
-    var searchDone by remember(name, pluginName) { mutableStateOf(false) }
     var searchedFailed by remember(name, pluginName) { mutableStateOf(false) }
     var brandFailed by remember(name, pluginName) { mutableStateOf(false) }
     LaunchedEffect(name, pluginName) {
         searchedUrl = PosterLoader.searchProviderIconUrl(context, name, pluginName)
-        searchDone = true
     }
+    // A known brand's official icon is the surest match there
+    // is (search can land on a brand subdomain whose favicon
+    // is the parent company's), so it stays once painted; the
+    // searched icon is the fallback if the brand fetch fails.
     val url = when {
-        !searchDone -> null
-        searchedUrl != null && !searchedFailed -> searchedUrl
         brandUrl != null && !brandFailed -> brandUrl
+        searchedUrl != null && !searchedFailed -> searchedUrl
         else -> null
     }
     val letter = name.firstOrNull()?.uppercase() ?: "?"
