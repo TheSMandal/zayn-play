@@ -335,6 +335,11 @@ class ZaynPlayer(
     // pending value is applied, by at most one posted runnable.
     private var pendingVolume: Float? = null
     private var pendingSeekSec: Double? = null
+    // (v2.1.54) User seek made while resolving/recovering: kept
+    // apart from the coalescing pendingSeekSec, which play()
+    // clears — this one survives until prepareAndPlay consumes it.
+    @Volatile private var queuedSeekSec: Double? = null
+    fun queueSeekSec(sec: Double) { queuedSeekSec = sec }
     private var controlCoalescePosted = false
     private var lastPushStateMs: Long = 0L
 
@@ -1548,7 +1553,9 @@ class ZaynPlayer(
         // the time, then a later error recovery consumed the STALE
         // target and jumped there. The queued user seek wins over
         // the resume position, exactly once.
-        val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong().coerceAtLeast(0) }
+        val queuedSeekMs = (queuedSeekSec ?: pendingSeekSec)
+            ?.let { (it * 1000).toLong().coerceAtLeast(0) }
+        queuedSeekSec = null
         pendingSeekSec = null
         val effectiveStartMs = queuedSeekMs ?: startAtMs
         if (effectiveStartMs > 0) p.seekTo(effectiveStartMs)
@@ -2091,7 +2098,17 @@ class ZaynPlayer(
                 // pending), KEEP the seek queued: recoverCurrent
                 // applies it instead of the error position, and no
                 // error overlay is manufactured for seeking.
-                if (!hasActiveMedia() && currentLink != null) {
+                if (lastPlaybackState == Player.STATE_ENDED && currentLink != null) {
+                    // (v2.1.54) Seek at ENDED applies at once (a
+                    // queued seek never restarted playback).
+                    pendingSeekSec = null
+                    val target = (sec * 1000).toLong().coerceAtLeast(0)
+                    seekAwaitingPlaybackMs = target
+                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    lastPosMs = target
+                    p?.seekTo(target)
+                } else if (!hasActiveMedia() && currentLink != null) {
+                    queuedSeekSec = sec
                     seekAwaitingPlaybackMs = (sec * 1000).toLong().coerceAtLeast(0)
                     seekAwaitingSinceMs = System.currentTimeMillis()
                     EngineLogger.log("player", "control seek queued during recovery")
@@ -2231,7 +2248,13 @@ class ZaynPlayer(
             // resurrect playback after the user left the player.
             currentLink = null
             pendingSeekSec = null
+            queuedSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            lastBuffering = false
+            lastPosMs = 0L
+            // (v2.1.54) Push the stopped state: a stale isPlaying
+            // snapshot leaked into the next play's drag baselines.
+            pushState()
             // (repo-fix-2 stale frame) The TextureView still holds this
             // title's last frame after stop(): hide it at once and arm
             // the gate, so no later stage-open can re-expose it before
