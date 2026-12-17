@@ -2575,20 +2575,14 @@ class MainActivity : AppCompatActivity() {
             // (v2.1.87) API 30+ frame-rate hint on the window surface
             // too, so the compositor schedules this window at the
             // panel rate during scroll/fling instead of the default.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 window.decorView.post {
                     try {
-                        val surface = window.decorView.rootSurfaceControl
-                        if (surface != null && surface.isValid) {
-                            android.view.SurfaceControl.Transaction()
-                                .setFrameRate(
-                                    surface,
-                                    best.refreshRate,
-                                    android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                                )
-                                .apply()
-                        }
-                    } catch (e: Exception) {
+                        window.decorView.rootSurfaceControl?.setFrameRate(
+                            best.refreshRate,
+                            android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        )
+                    } catch (e: Throwable) {
                         EngineLogger.log("display", "setFrameRate hint failed ${e.javaClass.simpleName}")
                     }
                 }
