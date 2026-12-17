@@ -1233,7 +1233,7 @@ class BrowseViewModel(
                 loadProvidersLocal(); loadProviders(); ensureLocalTitles()
                 loadLibrary(); refreshSearchHistory()
             }
-            is BrowseDestination.Details -> { loadLibrary(); openDetailsData(dest.item) }
+            is BrowseDestination.Details -> { openDetailsData(dest.item); loadLibrary() }
             is BrowseDestination.List -> { loadLibrary(); openListData(dest) }
             is BrowseDestination.Library -> loadLibrary()
         }
@@ -1272,7 +1272,7 @@ class BrowseViewModel(
         when (val top = stack.last()) {
             is BrowseDestination.Search -> { ensureLocalTitles(); loadLibrary(); refreshSearchHistory() }
             is BrowseDestination.ProviderSearch -> { ensureLocalTitles(); loadLibrary(); refreshSearchHistory() }
-            is BrowseDestination.Details -> { loadLibrary(); openDetailsData(top.item) }
+            is BrowseDestination.Details -> { openDetailsData(top.item); loadLibrary() }
             is BrowseDestination.List -> { loadLibrary(); openListData(top) }
             is BrowseDestination.Library -> loadLibrary()
         }
@@ -2097,8 +2097,10 @@ class BrowseViewModel(
             TitleEnricher.clearForegroundActivity(fgToken)
             return
         }
-        // Resume labels need the progress rows; load them best-effort.
-        viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
+        // (v2.1.64) Resume labels need the progress rows, but they
+        // launch AFTER the details fetch below: title/description/
+        // cast/genre are what the user is waiting on, the resume
+        // label can land a beat later.
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2169,6 +2171,7 @@ class BrowseViewModel(
                 TitleEnricher.clearForegroundActivity(fgToken)
             }
         }
+        viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
     }
 
     /** (v2.1.29 Bug 21) Details error retry: drop the cached copy
