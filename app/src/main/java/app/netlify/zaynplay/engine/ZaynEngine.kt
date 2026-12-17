@@ -7768,7 +7768,9 @@ class ZaynEngine(
         val raw = store.getSettingString("bufDisk", "100 MB")
         val num = Regex("""(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 100L
         val mb = if (raw.contains("GB", ignoreCase = true)) num * 1024L else num
-        return mb.coerceIn(16, 2048) * 1024L * 1024L
+        // (v2.1.90) Hard cap 64 MB: old 500 MB/1 GB choices plus
+        // poster+http caches pushed app cache past 700 MB.
+        return mb.coerceIn(16, 64) * 1024L * 1024L
     }
 
     /**
