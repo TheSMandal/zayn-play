@@ -82,6 +82,8 @@ private fun RepoAppBar(
     // the repo's own letter tile on its detail page.
     glyph: ZaynGlyph? = ZaynGlyph.SERVER,
     letterName: String? = null,
+    // (v2.1.75) Repo's real icon; letter tile only when absent.
+    iconUrl: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
@@ -89,7 +91,13 @@ private fun RepoAppBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (letterName != null) {
-            ProviderLogoTile(letterName, sizeDp = 44)
+            if (!iconUrl.isNullOrBlank()) {
+                app.netlify.zaynplay.ui.home.ProviderIcon(
+                    name = letterName, size = 44.dp, iconUrl = iconUrl,
+                )
+            } else {
+                ProviderLogoTile(letterName, sizeDp = 44)
+            }
             Spacer(Modifier.width(12.dp))
         } else if (glyph != null) {
             ZaynIconTile(glyph, ZaynTiles.providers, size = 44.dp)
@@ -463,6 +471,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 pal, repo?.name ?: ProvidersStrings.repositories(bn),
                 repo?.url ?: "",
                 letterName = repo?.name,
+                iconUrl = repo?.iconUrl,
             )
         }
         if (repo == null) {
@@ -643,6 +652,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         Box(Modifier.alpha(if (isOn) 1f else 0.35f)) {
                             app.netlify.zaynplay.ui.home.ProviderIcon(
                                 name = row.name, size = 44.dp,
+                                pluginName = row.pluginName,
                                 iconUrl = row.iconUrl ?: "",
                             )
                         }
