@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
 /**
@@ -108,7 +111,9 @@ val GLASS_THEMES: List<GlassTheme> = listOf(
 )
 
 object GlassThemes {
-    var currentId: String = "glass1"
+    // (TEST instant themes) Snapshot-backed so a theme pick
+    // recomposes every screen at once — no activity recreate.
+    var currentId: String by mutableStateOf("glass1")
     val current: GlassTheme
         get() = GLASS_THEMES.firstOrNull { it.id == currentId } ?: GLASS_THEMES[0]
     fun idForPref(pref: String?): String = when {
