@@ -44,6 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 
 /**
  * (v2.1.39) Repo section exactly as the approved preview
@@ -61,9 +65,8 @@ import app.netlify.zaynplay.ui.home.PosterImage
 @Composable
 private fun CircleChipButton(pal: ProvidersPalette, label: String, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.size(42.dp).clip(CircleShape)
-            .background(pal.gradientChipBrush(), CircleShape)
-            .border(1.dp, pal.border, CircleShape)
+        modifier = Modifier.size(44.dp)
+            .glassSurface(CircleShape, elevation = 10.dp)
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
@@ -83,11 +86,11 @@ private fun RepoAppBar(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                title, style = pal.gradientHeadingStyle(23.sp, FontWeight.ExtraBold),
+                title, color = pal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                subtitle, color = pal.muted, fontSize = 12.5.sp,
+                subtitle, color = pal.muted, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -99,15 +102,11 @@ private fun RepoAppBar(
 private fun Pill(pal: ProvidersPalette, text: String, inverted: Boolean) {
     Text(
         text,
-        color = if (inverted) pal.onAccent else pal.text,
-        fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-            .background(
-                if (inverted) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
-                RoundedCornerShape(999.dp),
-            )
-            .border(1.dp, if (inverted) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+        color = if (inverted) Color.White else pal.text,
+        fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+        modifier = Modifier
+            .then(if (inverted) Modifier.accentSurface(RoundedCornerShape(999.dp), elevation = 6.dp) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     )
 }
 
@@ -120,13 +119,13 @@ private fun RepoTextField(
         value = value, onValueChange = onChange,
         placeholder = { Text(placeholder, fontSize = 13.sp) },
         singleLine = true, shape = RoundedCornerShape(999.dp),
-        modifier = modifier,
+        modifier = modifier.height(48.dp).glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = pal.text, unfocusedTextColor = pal.text,
             focusedPlaceholderColor = pal.muted, unfocusedPlaceholderColor = pal.muted,
-            focusedBorderColor = pal.accent, unfocusedBorderColor = pal.border,
-            cursorColor = pal.accent,
-            focusedContainerColor = pal.card, unfocusedContainerColor = pal.card,
+            focusedBorderColor = GlassThemes.current.accent2, unfocusedBorderColor = Color.Transparent,
+            cursorColor = GlassThemes.current.accent2,
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
         ),
     )
 }
@@ -158,17 +157,16 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             )
             for ((n, label) in stats) {
                 Column(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(18.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(18.dp))
-                        .padding(vertical = 13.dp, horizontal = 8.dp),
+                    modifier = Modifier.weight(1f)
+                        .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
+                        .padding(vertical = 14.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         if (bn) ProvidersStrings.bnNum(n) else n.toString(),
-                        style = pal.gradientHeadingStyle(21.sp, FontWeight.ExtraBold),
+                        color = pal.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                     )
-                    Text(label, color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(label, color = pal.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -236,8 +234,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         if (icon != null) {
                             PosterImage(
                                 url = icon, contentDescription = repo.name,
-                                modifier = Modifier.size(54.dp)
-                                    .background(pal.gradientChipBrush(), RoundedCornerShape(16.dp)),
+                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
                             )
                         } else {
                             ProviderLogoTile(repo.name, sizeDp = 54)
@@ -245,7 +242,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(
                                 repo.name,
-                                style = pal.gradientHeadingStyle(16.5.sp, FontWeight.ExtraBold),
+                                color = pal.text, fontSize = 16.5.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             Text(
@@ -259,18 +256,18 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             }
                         }
                         // Per-repo Edit / Delete (owner ask).
-                        Text(
-                            "✎", color = pal.text, fontSize = 17.sp,
-                            modifier = Modifier.clip(CircleShape)
-                                .clickable { vm.startEditRepo(repo) }
-                                .padding(8.dp),
-                        )
-                        Text(
-                            if (armed) "✓" else "🗑", color = pal.text, fontSize = 15.sp,
-                            modifier = Modifier.clip(CircleShape)
-                                .clickable { vm.deleteRepo(repo.id) }
-                                .padding(8.dp),
-                        )
+                        Box(
+                            modifier = Modifier.size(34.dp).glassSurface(CircleShape, elevation = 6.dp)
+                                .clickable { vm.startEditRepo(repo) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("✎", color = pal.text, fontSize = 15.sp) }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier.size(34.dp).glassSurface(CircleShape, elevation = 6.dp)
+                                .clickable { vm.deleteRepo(repo.id) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(if (armed) "✓" else "🗑", color = if (armed) pal.danger else pal.text, fontSize = 14.sp) }
+                        Spacer(Modifier.width(4.dp))
                         Text("›", color = pal.muted, fontSize = 22.sp)
                     }
                     if (armed) {
@@ -321,8 +318,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         }
         Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .border(1.5.dp, pal.border, RoundedCornerShape(20.dp))
+                .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
                 .clickable { showAdd = true }
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
@@ -462,29 +458,20 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         else ProvidersStrings.categoryLabel(type)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (on) pal.gradientSelectedBrush()
-                                    else pal.gradientChipBrush(),
-                                    RoundedCornerShape(999.dp),
-                                )
-                                .border(
-                                    1.dp,
-                                    if (on) Color.Transparent else pal.border,
-                                    RoundedCornerShape(999.dp),
-                                )
+                            modifier = Modifier.height(34.dp)
+                                .then(if (on) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp))
                                 .clickable { vm.setRepoTypeFilter(type) }
-                                .padding(horizontal = 15.dp, vertical = 9.dp),
+                                .padding(horizontal = 14.dp),
                         ) {
                             Text(
                                 label, fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (on) pal.onAccent else pal.text, maxLines = 1,
+                                color = if (on) GlassThemes.current.onInk else pal.text, maxLines = 1,
                             )
                             Text(
                                 " ${if (bn) ProvidersStrings.bnNum(n) else n}",
                                 fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                color = (if (on) pal.onAccent else pal.muted)
+                                color = (if (on) GlassThemes.current.onInk else pal.muted)
                                     .copy(alpha = 0.65f),
                                 maxLines = 1,
                             )
@@ -532,11 +519,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             if (icon != null) {
                                 PosterImage(
                                     url = icon, contentDescription = row.name,
-                                    modifier = Modifier.size(44.dp)
-                                        .background(
-                                            pal.gradientChipBrush(),
-                                            RoundedCornerShape(14.dp),
-                                        ),
+                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
                                 )
                             } else {
                                 ProviderLogoTile(row.name)
@@ -545,8 +528,8 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(
                                 row.name,
-                                style = pal.gradientHeadingStyle(15.5.sp, FontWeight.ExtraBold),
-                                color = if (isOn) Color.Unspecified else pal.muted,
+                                color = if (isOn) pal.text else pal.muted,
+                                fontSize = 15.5.sp, fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             val meta = (row.types.map { ProvidersStrings.categoryLabel(it) } +
