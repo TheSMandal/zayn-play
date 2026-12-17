@@ -1767,6 +1767,36 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                     ZaynGlyphIcon(ZaynGlyph.X, pal.ink2, size = 16.dp)
                 }
             }
+            // (v2.1.68) Default order: undo the owner's own
+            // arrangement and go back to the repo (JSON) order.
+            // Same chip material as the sheet's close button;
+            // works phone + TV, Dark + Light via palette.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(gradChipBrush(pal))
+                        .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                        .clickable { viewModel.resetProviderOrder() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ZaynGlyphIcon(ZaynGlyph.UPDATE, pal.ink2, size = 14.dp)
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = "Default order",
+                        color = pal.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(rows, key = { it.key }, contentType = { "provider" }) { provider ->
                     val selected = provider.key == state.selectedKey
