@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +47,7 @@ internal fun QualityModal(
     PlayerSidePanel(
         onDismiss = onDismiss,
         wide = sources.isNotEmpty() || sourcesLoading,
+        headerGlyph = ZaynGlyph.EYE, headerColors = ZaynTiles.media,
         header = { PanelHeaderText(PlayerStrings.INFO_QUALITY) },
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
@@ -70,6 +74,7 @@ internal fun QualityModal(
                                         .ifBlank { "${PlayerStrings.SOURCES} ${link.index + 1}" },
                                     subtitle = link.qualityLabel.takeIf { it.isNotBlank() },
                                     selected = link.url == selectedServerUrl,
+                                    glyph = ZaynGlyph.SERVER, tileColors = ZaynTiles.providers,
                                     onClick = { onSelectServer(link) },
                                 )
                                 PlayerPanelDivider()
@@ -104,6 +109,7 @@ internal fun QualityModal(
                                 title = PlayerStrings.AUTO,
                                 subtitle = tracks.firstOrNull { it.isSelected }?.label,
                                 selected = selectedIndex < 0,
+                                glyph = ZaynGlyph.SLIDERS, tileColors = ZaynTiles.media,
                                 onClick = { onSelect(-1) },
                             )
                             PlayerPanelDivider()
@@ -113,6 +119,7 @@ internal fun QualityModal(
                                 title = track.label,
                                 subtitle = track.detail,
                                 selected = track.index == selectedIndex,
+                                glyph = ZaynGlyph.EYE, tileColors = ZaynTiles.media,
                                 onClick = { onSelect(track.index) },
                             )
                             PlayerPanelDivider()
