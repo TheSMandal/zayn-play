@@ -44,7 +44,6 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
-import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.aac.AdtsExtractor
 import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.mp3.Mp3Extractor
@@ -1243,7 +1242,11 @@ class ZaynPlayer(
     /**
      * (v2.1.88 extractor/seek, no size increase) Explicit extractor
      * flags instead of DefaultMediaSourceFactory's implicit stock
-     * set: Matroska seek-for-cues stays ON (cues at the back of the
+     * set, with the updated Matroska extractor (recursive SeekHead
+     * following: cues at the back of the file, reachable only via a
+     * secondary SeekHead, still build a seek map instead of the
+     * stock 1.4.1 unseekable verdict). Matroska seek-for-cues stays
+     * ON (cues at the back of the
      * file are fetched so seeking works), fragmented MP4 merges
      * sidx boxes (seek index for fMP4 direct files, CloudStream
      * parity), TS allows non-IDR keyframes + access-unit detection
@@ -1251,7 +1254,7 @@ class ZaynPlayer(
      * MP3/ADTS/AMR get constant-bitrate seeking so a seek in those
      * containers is a real seek, not a restart/no-op.
      */
-    private fun extractorsFactory() = DefaultExtractorsFactory()
+    private fun extractorsFactory() = UpdatedDefaultExtractorsFactory()
         .setMatroskaExtractorFlags(0)
         .setFragmentedMp4ExtractorFlags(
             FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX,
