@@ -497,6 +497,73 @@ class EngineStore(context: Context) : HomeSettings {
         }
     }
 
+    // ---- (v2.1.74) disk home-feed cache ----
+    // One file per (active profile, provider key) under
+    // filesDir/feed-cache, named by SHA-256 of the pair so provider
+    // names/URLs never become file names. Deliberately NOT a
+    // setting: feeds must not ride backup/cloud sync, settings
+    // reset, or the profile bundle swap — the profile id in the
+    // key is the isolation. Bounded: at most 48 files / ~8 MB,
+    // oldest pruned on write; a single feed over 2 MB is not
+    // cached (the in-memory cache still serves the session).
+
+    private fun activeProfileKey(): String = try {
+        val raw = prefs.getWrapper("zayn/profiles")
+        val id = raw?.let { JSONObject(it).optJSONObject("v")?.str("activeId", "") } ?: ""
+        id.ifBlank { "default" }
+    } catch (e: Exception) {
+        "default"
+    }
+
+    private fun feedCacheFile(providerKey: String): java.io.File {
+        val dir = java.io.File(context.filesDir, "feed-cache")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("${activeProfileKey()}|$providerKey".toByteArray(Charsets.UTF_8))
+        val name = digest.joinToString("") { "%02x".format(it) } + ".json"
+        return java.io.File(dir, name)
+    }
+
+    override fun readFeedCache(providerKey: String): String? = try {
+        val file = feedCacheFile(providerKey)
+        if (!file.isFile || file.length() <= 0L || file.length() > 2_000_000L) {
+            null
+        } else {
+            file.readText(Charsets.UTF_8)
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    override fun writeFeedCache(providerKey: String, json: String) {
+        try {
+            if (json.isBlank() || json.length > 2_000_000) return
+            val file = feedCacheFile(providerKey)
+            val dir = file.parentFile ?: return
+            if (!dir.exists()) dir.mkdirs()
+            // Atomic publish: a killed write never leaves a torn
+            // feed for the next cold start to paint.
+            val tmp = java.io.File(dir, file.name + ".tmp")
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+                return
+            }
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                ?.sortedBy { it.lastModified() } ?: return
+            var total = files.sumOf { it.length() }
+            var count = files.size
+            for (old in files) {
+                if (count <= 48 && total <= 8_000_000L) break
+                if (old == file) continue
+                total -= old.length()
+                count--
+                old.delete()
+            }
+        } catch (e: Exception) {
+            // Cache is best-effort; the feed itself already painted.
+        }
+    }
+
     /**
      * Validate + persist one setting.
      * @return null on success, else an error code from the bridge set:
