@@ -354,9 +354,8 @@ fun WhoIsWatchingScreen(
     LaunchedEffect(Unit) { vm.loadProfiles() }
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
                 .accountContentWidth(vm.formFactor)
-                .statusBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 112.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1065,9 +1064,8 @@ fun ProfilePinScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        modifier = Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .accountContentWidth(vm.formFactor)
-            .statusBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 36.dp, bottom = 112.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
