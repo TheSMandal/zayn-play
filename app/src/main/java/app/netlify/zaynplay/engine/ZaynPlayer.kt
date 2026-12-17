@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.drm.DrmSession.DrmSessionException
@@ -339,7 +340,41 @@ class ZaynPlayer(
     // apart from the coalescing pendingSeekSec, which play()
     // clears — this one survives until prepareAndPlay consumes it.
     @Volatile private var queuedSeekSec: Double? = null
-    fun queueSeekSec(sec: Double) { queuedSeekSec = sec }
+    @Volatile private var queuedSeekAtMs: Long = 0L
+    fun queueSeekSec(sec: Double) {
+        queuedSeekSec = sec
+        queuedSeekAtMs = System.currentTimeMillis()
+    }
+
+    /** (v2.1.64 seek-restart) Apply a queued user seek once the
+     *  timeline is actually seekable. Issuing seekTo() on a
+     *  non-seekable window (live/event HLS, progressive file whose
+     *  seek map is not built yet) does not seek at all in Media3 —
+     *  it lands on the window's default position, i.e. 0, so the
+     *  video restarted from the beginning. Queue instead, bounded
+     *  to 30 s so a never-seekable live stream cannot jump later
+     *  out of nowhere. Main thread only (listener/control posts). */
+    private fun applyQueuedSeekIfSeekable() {
+        val sec = queuedSeekSec ?: return
+        val p = player ?: return
+        if (currentLink == null) return
+        if (System.currentTimeMillis() - queuedSeekAtMs > 30_000) {
+            queuedSeekSec = null
+            EngineLogger.log("player", "queued seek dropped — timeline never became seekable")
+            return
+        }
+        if (!p.isCurrentMediaItemSeekable) return
+        if (lastPlaybackState == Player.STATE_IDLE || lastPlaybackState == Player.STATE_ENDED) return
+        queuedSeekSec = null
+        val target = (sec * 1000).toLong().coerceAtLeast(0)
+        val dur = p.duration
+        val clamped = if (dur > 0) target.coerceAtMost(dur) else target
+        seekAwaitingPlaybackMs = clamped
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        lastPosMs = clamped
+        EngineLogger.log("player", "queued seek applied targetMs=$clamped")
+        p.seekTo(clamped)
+    }
     private var controlCoalescePosted = false
     private var lastPushStateMs: Long = 0L
 
@@ -594,6 +629,12 @@ class ZaynPlayer(
         }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(min, max, play, rebuf)
+            // (v2.1.64 seek-restart) Retain 30 s behind the playhead
+            // (CloudStream parity): a backward seek inside the watched
+            // range then lands from buffer instead of re-fetching the
+            // segment — the re-fetch is the one that fails on
+            // token/rate-limited hosts and drops into recovery.
+            .setBackBuffer(30_000, true)
             .build()
     }
 
@@ -708,7 +749,17 @@ class ZaynPlayer(
             val p = player ?: return
             lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
             lastBufferedMs = p.bufferedPosition.coerceAtLeast(0)
-            lastPosMs = p.currentPosition.coerceAtLeast(0)
+            // (v2.1.64 seek-restart) IDLE is the error/stopped state:
+            // its currentPosition is meaningless (0 once the timeline
+            // is gone) and overwriting lastPosMs with it erased the
+            // position memory every recovery/retry/UI baseline reads
+            // — the next recovery then resumed at 0, i.e. the video
+            // restarted from the beginning after a seek error. Keep
+            // the last real position through IDLE.
+            if (state != Player.STATE_IDLE) {
+                lastPosMs = p.currentPosition.coerceAtLeast(0)
+            }
+            if (state == Player.STATE_READY) applyQueuedSeekIfSeekable()
             lastBuffering = state == Player.STATE_BUFFERING
             if (state == Player.STATE_ENDED) {
                 lastPlaying = false
@@ -834,11 +885,24 @@ class ZaynPlayer(
             onEvent("playerFirstFrame", JSONObject())
         }
 
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            // (v2.1.64 seek-restart) A seek queued while the timeline
+            // was not seekable lands as soon as it becomes seekable.
+            applyQueuedSeekIfSeekable()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            // (v2.1.64 seek-restart) Log every jump old -> new with
+            // its reason, so a seek landing at 0 is provable from
+            // the next log instead of guessed.
+            EngineLogger.log(
+                "player",
+                "position discontinuity reason=$reason oldMs=${oldPosition.positionMs} newMs=${newPosition.positionMs}",
+            )
             // A seek (or server-switch jump) legitimately re-buffers:
             // measure any stall from the jump, not from before it.
             stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
@@ -1007,6 +1071,12 @@ class ZaynPlayer(
             )
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
             .setLoadControl(loadControlFor(pendingBufferLevel))
+            // (v2.1.64 seek-restart) +-0.3 s seek tolerance
+            // (CloudStream parity): land on the nearest sync sample
+            // instead of forcing an exact-frame seek, which on
+            // sparse-keyframe provider encodes re-buffers long enough
+            // to trip recovery.
+            .setSeekParameters(SeekParameters(300_000L, 300_000L))
             .build()
         exo.addListener(listener)
         exo.addAnalyticsListener(analyticsListener)
@@ -1437,6 +1507,15 @@ class ZaynPlayer(
             val p = player ?: return@post
             currentLink = link
             lastErrorClass = null
+            // (v2.1.64 seek-restart) Duration/position belong to the
+            // PREVIOUS title until this one's timeline lands: a stale
+            // shorter duration poisoned the engine's near-end guard
+            // (seek target past stale duration-30s -> resume at 0)
+            // and the UI slider range. Start honest: position = the
+            // resume point, duration unknown until reported.
+            lastDurMs = 0L
+            lastBufferedMs = 0L
+            lastPosMs = startAtMs.coerceAtLeast(0)
             // A seek queued during the previous play's recovery must
             // never land on this (possibly different-server) media.
             pendingSeekSec = null
@@ -1558,7 +1637,16 @@ class ZaynPlayer(
         queuedSeekSec = null
         pendingSeekSec = null
         val effectiveStartMs = queuedSeekMs ?: startAtMs
-        if (effectiveStartMs > 0) p.seekTo(effectiveStartMs)
+        if (effectiveStartMs > 0) {
+            // (v2.1.64 seek-restart) Arm the seek marker for the
+            // start/resume position too: an error while buffering
+            // there must recover at this position, not at whatever
+            // positionMs() happens to hold.
+            seekAwaitingPlaybackMs = effectiveStartMs
+            seekAwaitingSinceMs = System.currentTimeMillis()
+            lastPosMs = effectiveStartMs
+            p.seekTo(effectiveStartMs)
+        }
         p.play()
         armStallWatchdog()
         transitionTo(SurfaceLifecycle.PLAYING, "play()")
@@ -1993,7 +2081,18 @@ class ZaynPlayer(
                     val clamped = target.coerceIn(0, if (dur > 0) dur else target)
                     seekAwaitingPlaybackMs = clamped
                     seekAwaitingSinceMs = System.currentTimeMillis()
-                    p?.seekTo(clamped)
+                    // (v2.1.64 seek-restart) Never seekTo() a
+                    // non-seekable window: Media3 lands it on the
+                    // default position (0). Queue for seekable.
+                    if (p != null && !p.isCurrentMediaItemSeekable &&
+                        lastPlaybackState != Player.STATE_ENDED
+                    ) {
+                        queueSeekSec(clamped / 1000.0)
+                        EngineLogger.log("player", "control seek queued — timeline not seekable targetMs=$clamped")
+                    } else {
+                        lastPosMs = clamped
+                        p?.seekTo(clamped)
+                    }
                 }
                 "rate" -> {
                     val r = (value ?: 1.0).toFloat().coerceIn(0.25f, 4f)
@@ -2116,6 +2215,15 @@ class ZaynPlayer(
                     pendingSeekSec = null
                     seekAwaitingPlaybackMs = -1L
                     EngineLogger.log("player", "control seek rejected — no active media (playback_error)")
+                } else if (p != null && !p.isCurrentMediaItemSeekable) {
+                    // (v2.1.64 seek-restart) Same guard as control():
+                    // seekTo() on a non-seekable window lands at 0.
+                    pendingSeekSec = null
+                    val target = (sec * 1000).toLong().coerceAtLeast(0)
+                    seekAwaitingPlaybackMs = target
+                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    queueSeekSec(sec)
+                    EngineLogger.log("player", "control seek queued — timeline not seekable targetMs=$target")
                 } else {
                     pendingSeekSec = null
                     seekAwaitingPlaybackMs = -1L
@@ -2129,7 +2237,11 @@ class ZaynPlayer(
                 }
             }
             if (p != null) {
-                lastPosMs = p.currentPosition.coerceAtLeast(0)
+                // (v2.1.64 seek-restart) Same IDLE guard as the
+                // listener: never erase position memory from IDLE.
+                if (lastPlaybackState != Player.STATE_IDLE) {
+                    lastPosMs = p.currentPosition.coerceAtLeast(0)
+                }
                 lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
                 lastPlaying = p.isPlaying
             }
@@ -2202,7 +2314,17 @@ class ZaynPlayer(
                     "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady",
                 )
                 p.prepare()
-                if (targetMs > 0) p.seekTo(targetMs)
+                if (targetMs > 0) {
+                    // (v2.1.64 seek-restart) Re-arm the seek marker:
+                    // it is one-shot and was consumed by the error
+                    // that brought us here, so a SECOND failure at
+                    // this same position fell back to positionMs()
+                    // (0/stale after IDLE) and the retry restarted
+                    // from the beginning.
+                    seekAwaitingPlaybackMs = targetMs
+                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    p.seekTo(targetMs)
+                }
                 if (playWhenReady) p.play() else p.pause()
                 if (playWhenReady) armStallWatchdog()
                 lastPosMs = targetMs.coerceAtLeast(0)
