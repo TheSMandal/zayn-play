@@ -546,22 +546,11 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Logo Design 40 "TV Orbit Clean" (owner pick
-            // 2026-12-16, with text), TRANSPARENT version
-            // (owner pick 2026-12-16, preview section 3): no
-            // tile, no circle — the artwork blends straight
-            // into the screen background. Dark mode shows the
-            // WHITE artwork, Light mode the BLACK artwork,
-            // with 11% padding inside the box. Size is exactly
-            // 50dp — the same as the profile icon on the right,
-            // never bigger; ZAYN PLAY text stays beside it.
-            // (v2.1.54 owner correction) The red-gold badge
-            // did not match the app UI in the Home corner.
-            // Restore the previous transparent Design 40
-            // artwork first (white in Dark, black in Light,
-            // no tile/circle), then ZAYN PLAY in the app's
-            // own heading/muted gradient text so it matches
-            // the black-and-white UI exactly.
+            // (v2.1.58 owner pick) Icon preview design 4
+            // "Teal Glass TV" first in the Home corner (same
+            // artwork in Dark and Light), 50dp — the same as
+            // the profile icon on the right; ZAYN PLAY wordmark
+            // tile stays beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
                 contentDescription = "Zayn Play logo",
@@ -636,11 +625,8 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Same transparent Logo Design 40 as the phone
-        // AppBar: white artwork in Dark, black in Light,
-        // no tile and no circle.
-        // (v2.1.54) Same restored transparent artwork +
-        // UI-matching ZAYN PLAY text as the phone AppBar.
+        // (v2.1.58) Same icon preview design 4 "Teal Glass
+        // TV" as the phone AppBar, beside the wordmark tile.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
