@@ -44,7 +44,8 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
-import androidx.media3.extractor.aac.AdtsExtractor
+import androidx.media3.extractor.ts.AdtsExtractor
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
@@ -1256,12 +1257,12 @@ class ZaynPlayer(
      */
     private fun extractorsFactory() = UpdatedDefaultExtractorsFactory()
         .setMatroskaExtractorFlags(0)
-        .setFragmentedMp4ExtractorFlags(
-            FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX,
-        )
+        // FLAG_MERGE_FRAGMENTED_SIDX does not exist in Media3
+        // 1.4.1; stock fMP4 seek behaviour stays.
+        .setFragmentedMp4ExtractorFlags(0)
         .setTsExtractorFlags(
-            TsExtractor.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                TsExtractor.FLAG_DETECT_ACCESS_UNITS,
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
         )
         .setMp3ExtractorFlags(
             Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
@@ -1924,7 +1925,8 @@ class ZaynPlayer(
             // when a manifest offers both H.264 and HEVC — the
             // HEVC hardware path is the frozen one on marginal
             // decoders; an explicit quality pin still wins.
-            tspBuilder.setTunnelingEnabled(false)
+            // No setTunnelingEnabled in Media3 1.4.1 TSP; tunneling
+            // is off by default there.
             tspBuilder.setAudioOffloadPreferences(
                 TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(
