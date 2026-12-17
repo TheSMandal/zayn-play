@@ -1,7 +1,5 @@
 package app.netlify.zaynplay.ui.player
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -15,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Stream badges, ported from Nuvio's
@@ -43,9 +42,9 @@ internal fun PlayerBadges(
 private fun PlayerBadgeChip(badge: PlayerBadge) {
     Box(
         modifier = Modifier
-            .background(ZaynPlayerTokens.glassBrush(), RoundedCornerShape(6.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            // (v2.1.52) Quality badge = Settings media tile chip.
+            .playerTile(ZaynTiles.media, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(
             text = badge.label,
