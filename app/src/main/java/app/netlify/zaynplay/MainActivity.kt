@@ -58,6 +58,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.netlify.zaynplay.engine.EngineApp
 import app.netlify.zaynplay.engine.EngineLogger
+import app.netlify.zaynplay.engine.ZaynWarp
 import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynCrashHandler
 import app.netlify.zaynplay.engine.ZaynLogRedactor
@@ -536,6 +537,13 @@ class MainActivity : AppCompatActivity() {
         try {
             if (engineStore.getSettingBoolean("webViewProxy", false)) {
                 ZaynLocalProxy.applyWebViewProxy(true)
+            }
+            if (engineStore.getSettingBoolean("warpMode", false) &&
+                !ZaynWarp.needsPermission(this)
+            ) {
+                Thread {
+                    if (!ZaynWarp.start(this)) engineStore.setSetting("warpMode", false)
+                }.start()
             }
         } catch (t: Throwable) {
             EngineLogger.log("proxy", "WebView proxy restore failed: ${t.javaClass.simpleName}")
@@ -1353,6 +1361,20 @@ class MainActivity : AppCompatActivity() {
     // G17 proves that menu dead, delete ONLY this override.
     override fun onActionModeStarted(mode: ActionMode?) {
         mode?.finish()
+    }
+
+    // (v2.1.81) WARP VPN permission result: granted -> start tunnel
+    // and flip the setting on; denied -> stays off honestly.
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ZaynWarp.VPN_REQUEST_CODE && resultCode == Activity.RESULT_OK) {
+            Thread {
+                if (ZaynWarp.start(this)) {
+                    engineStore.setSetting("warpMode", true)
+                }
+            }.start()
+        }
     }
 
     override fun onPause() {
