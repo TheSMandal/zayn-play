@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +52,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -375,6 +378,10 @@ private fun HeroField(
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
     icon: String = "user",
+    // (v2.1.74) Cursor-carrying variant for the auto-formatted
+    // DOB field; null keeps the plain String field everywhere else.
+    valueState: TextFieldValue? = null,
+    onValueStateChange: ((TextFieldValue) -> Unit)? = null,
 ) {
     Text(
         label.uppercase(),
@@ -388,30 +395,45 @@ private fun HeroField(
         "calendar" -> ZaynGlyph.CALENDAR to ZaynTiles.media
         else -> ZaynGlyph.USERS to ZaynTiles.profiles
     }
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        cursorBrush = SolidColor(pal.text),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(pal.accountPal().gradientCardBrush(), RoundedCornerShape(26.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(26.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        decorationBox = { innerTextField ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ZaynIconTile(fieldGlyph, fieldTile)
-                Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
-                    innerTextField()
-                }
+    val fieldModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(26.dp))
+        .background(pal.accountPal().gradientCardBrush(), RoundedCornerShape(26.dp))
+        .border(1.dp, pal.fieldBd, RoundedCornerShape(26.dp))
+        .padding(horizontal = 16.dp, vertical = 12.dp)
+    val decoration: @Composable (@Composable () -> Unit) -> Unit = { innerTextField ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ZaynIconTile(fieldGlyph, fieldTile)
+            Spacer(Modifier.width(12.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (value.isEmpty()) Text(placeholder, color = pal.muted, fontSize = 15.sp)
+                innerTextField()
             }
-        },
-    )
+        }
+    }
+    if (valueState != null && onValueStateChange != null) {
+        BasicTextField(
+            value = valueState,
+            onValueChange = onValueStateChange,
+            singleLine = true,
+            textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            cursorBrush = SolidColor(pal.text),
+            modifier = fieldModifier,
+            decorationBox = decoration,
+        )
+    } else {
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            cursorBrush = SolidColor(pal.text),
+            modifier = fieldModifier,
+            decorationBox = decoration,
+        )
+    }
 }
 
 /** Gallery `.hint`: 12px, 18px line-height, muted, centred. */
@@ -783,17 +805,35 @@ private fun SignupForm(pal: HeroPalette, vm: AccountViewModel) {
             icon = "phone",
         )
         HeroSexRow(pal, bn, state.sex) { vm.setLoginField(state.copy(sex = it)) }
+        // (v2.1.74 DOB cursor fix) TextFieldValue with digit-count
+        // cursor mapping: the String field kept the cursor at the
+        // same numeric offset when a "/" was auto-inserted, so it
+        // landed before the digit just typed and later digits
+        // scrambled the year. See formatDobInputWithCursor.
+        var dobField by remember {
+            mutableStateOf(TextFieldValue(state.dob, TextRange(state.dob.length)))
+        }
+        LaunchedEffect(state.dob) {
+            if (state.dob != dobField.text) {
+                dobField = TextFieldValue(state.dob, TextRange(state.dob.length))
+            }
+        }
         HeroField(
             pal = pal,
             label = if (bn) "জন্ম তারিখ" else "Date of birth",
             value = state.dob,
-            // (v2.1.48) Auto-slash while typing: DD/MM/YYYY. The
-            // number keyboard has no "/" key and dobToIso requires
-            // slashes, so raw digits could never validate.
-            onValueChange = { vm.setLoginField(state.copy(dob = AccountStrings.formatDobInput(it))) },
+            onValueChange = {},
             placeholder = "DD / MM / YYYY",
             keyboardType = KeyboardType.Number,
             icon = "calendar",
+            valueState = dobField,
+            onValueStateChange = { next ->
+                val (formatted, cursor) = AccountStrings.formatDobInputWithCursor(
+                    next.text, next.selection.start,
+                )
+                dobField = TextFieldValue(formatted, TextRange(cursor))
+                vm.setLoginField(state.copy(dob = formatted))
+            },
         )
         HeroGhostButton(
             pal,
