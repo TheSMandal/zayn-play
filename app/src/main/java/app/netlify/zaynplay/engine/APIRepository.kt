@@ -79,7 +79,7 @@ class APIRepository(val api: MainAPI) {
     val hasQuickSearch = api.hasQuickSearch
     val vpnStatus = api.vpnStatus
 
-    suspend fun load(url: String): Resource<LoadResponse> {
+    suspend fun load(url: String, forceReload: Boolean = false): Resource<LoadResponse> {
         return safeApiCall {
             withTimeout(getTimeout(api.loadTimeoutMs)) {
                 if (isInvalidData(url)) throw ErrorLoadingException()
@@ -88,7 +88,14 @@ class APIRepository(val api: MainAPI) {
                 // instance (class + mainUrl), not bare api.name.
                 val lookingForHash = Pair(api.javaClass.name + "|" + api.mainUrl + "|" + api.name, fixedUrl)
 
-                val cached = cache.withLock {
+                // (v2.1.55 Castle no_links) forceReload bypasses the
+                // 10-minute cache READ: the play path's "fresh load"
+                // fallback was silently served the identical cached
+                // response (P1->P2 in 6 ms in the owner's log), so a
+                // stale/expired dataUrl could never regenerate and
+                // every retry repeated the same dead data. A forced
+                // load still replaces the cache entry below.
+                val cached = if (forceReload) null else cache.withLock {
                     var found: LoadResponse? = null
                     for (item in cache) {
                         // 10 min save
