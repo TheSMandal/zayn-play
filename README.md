@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.76-FF3B30.svg" alt="Version 2.1.76" />
+  <img src="https://img.shields.io/badge/version-2.1.77-FF3B30.svg" alt="Version 2.1.77" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,13 @@
 </p>
 
 ---
+
+## What's new in v2.1.77
+
+- New Settings → Network menu. DNS over HTTPS (the same real encrypted-DNS setting, previously "Secure DNS" in General) now lives there — it is still the only DNS option, with the same resolvers and the same saved choice.
+- External Player Proxy (Network, off by default): when on, a stream opened in an external player (VLC, MX Player, JustPlayer) is served through a local proxy inside the app, fetched with the app's DNS over HTTPS and the link's own headers (Referer, Cookie, User-Agent), with seeking (Range) and HLS playlists handled through the proxy. When off, external playback works exactly as before. DRM streams still cannot be used by external players.
+- WebView Proxy (Network, off by default): when on, extractor WebView traffic is routed through the same local proxy, so its DNS also follows the DNS over HTTPS setting. If a device's WebView does not support a proxy, the toggle stays off and the app says so instead of pretending.
+- WARP Mode and AntiDPI Mode are shown in Network as not available in this build: they need native tunnel/bypass engines that are not included yet, so there is no switch that pretends to turn them on.
 
 ## What's new in v2.1.76
 
