@@ -569,14 +569,9 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
                 modifier = Modifier.size(50.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = "ZAYN ",
-                style = gradHeadingStyle(pal, 21.sp, FontWeight.Black),
-            )
-            Text(
-                text = "PLAY",
-                style = gradMutedStyle(pal, 21.sp, FontWeight.Black),
-            )
+            // (v2.1.57 owner pick) White ZAYN PLAY on the selected
+            // pink -> red -> orange gradient background tile.
+            ZaynWordmarkTile(fontSize = 21.sp)
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -653,8 +648,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             modifier = Modifier.size(46.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Text(text = "ZAYN ", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
-        Text(text = "PLAY", style = gradMutedStyle(pal, 19.sp, FontWeight.Black))
+        ZaynWordmarkTile(fontSize = 19.sp)
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
