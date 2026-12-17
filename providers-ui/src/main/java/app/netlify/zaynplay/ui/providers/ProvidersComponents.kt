@@ -11,7 +11,6 @@ import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -224,7 +223,7 @@ fun ProvidersSecondaryButton(
 
 @Composable
 fun providersPalette(): ProvidersPalette =
-    if (isSystemInDarkTheme()) ProvidersDarkPalette else ProvidersLightPalette
+    if (GlassThemes.current.dark) ProvidersDarkPalette else ProvidersLightPalette
 
 /** Content width: full on phone, centred 720dp on tablet/TV (Account pattern). */
 fun providersContentWidthModifier(formFactor: String): Modifier =
