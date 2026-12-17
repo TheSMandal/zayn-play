@@ -686,10 +686,11 @@ fun SettingsScaffold(
 }
 
 /**
- * (TEST Liquid Glass) Theme picker — replaces the old Dark/Light
- * toggle: 5 Dark + 5 Dim Light glass themes. Tapping writes the
- * EngineStore `theme` setting ("glass1".."glass10"), which syncs
- * and recreates the app in the chosen theme at once.
+ * (TEST Liquid Glass) Theme picker — 5 Dark + 5 Dim Light glass
+ * themes, inside General > Looks (owner: not on the hub top).
+ * Tapping writes the EngineStore `theme` setting
+ * ("glass1".."glass10") and applies INSTANTLY via snapshot state
+ * (AccountViewModel) — the app never closes/reopens for a pick.
  */
 @Composable
 private fun ThemePicker(pal: AccountPalette, vm: AccountViewModel) {
@@ -697,13 +698,8 @@ private fun ThemePicker(pal: AccountPalette, vm: AccountViewModel) {
     val currentId = GlassThemes.idForPref(vm.settingString("theme", "dark"))
     Column(
         modifier = Modifier.fillMaxWidth()
-            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
-            .padding(16.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     ) {
-        Text(
-            if (bn) "থিম" else "Themes",
-            color = pal.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
-        )
         Text(
             if (bn) "Liquid Glass — ৫টি Dark, ৫টি Dim Light" else "Liquid Glass — 5 Dark, 5 Dim Light",
             color = pal.muted, fontSize = 13.sp,
@@ -858,6 +854,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Subtitle position", "সাবটাইটেলের অবস্থান", "Subtitles", "সাবটাইটেল", "subtitle position অবস্থান", "opt:subPosV"),
         entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "g-play"),
         entry("Seek amount", "সিকের পরিমাণ", "Playback", "প্লেব্যাক", "seek amount seconds", "g-play"),
+        entry("Looks", "লুকস", "General", "সাধারণ", "looks theme themes liquid glass dark dim light থিম লুকস", "g-gen"),
         entry("Cache", "ক্যাশ", "General", "সাধারণ", "cache clear buffer ক্যাশ", "g-gen"),
         entry("Buffering", "বাফারিং", "General", "সাধারণ", "buffer buffering বাফার", "opt:buffer"),
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
@@ -924,8 +921,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp),
                 )
-                // (TEST Liquid Glass) 10-theme picker.
-                Box(modifier = Modifier.padding(bottom = 12.dp)) { ThemePicker(spal, vm) }
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
@@ -1569,8 +1564,12 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
                     }
                 },
             )
-            // (v2.1.39 owner) Former Look options (minus theme,
-            // which is the hub's top-right Dark/Light toggle).
+            // (TEST Liquid Glass, owner) Looks: the 10 glass themes
+            // live here inside General, not on the Settings hub top.
+            AccountDivider(pal)
+            SettingsSectionTitle(pal, if (bn) "লুকস" else "Looks")
+            ThemePicker(pal, vm)
+            // (v2.1.39 owner) Former Look options (minus theme).
             AccountDivider(pal)
             SettingsSectionTitle(pal, if (bn) "হোম ও পোস্টার" else "Home & posters")
             HomeLookContent(pal, vm)
