@@ -1,7 +1,13 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -28,6 +34,7 @@ internal fun StreamInfoOverlay(
 ) {
     PlayerSidePanel(
         onDismiss = onDismiss,
+        headerGlyph = ZaynGlyph.INFO, headerColors = ZaynTiles.about,
         header = { PanelHeaderText(PlayerStrings.STREAM_INFO) },
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -36,11 +43,23 @@ internal fun StreamInfoOverlay(
             } else {
                 null
             }
+            // (v2.1.52) Each info row wears its Settings tile.
             val rows = listOfNotNull(
-                resolutionLabel?.let { PlayerStrings.INFO_RESOLUTION to it },
-                qualityLabel.takeIf { it.isNotBlank() }?.let { PlayerStrings.INFO_QUALITY to it },
-                sourceLabel.takeIf { it.isNotBlank() }?.let { PlayerStrings.INFO_SOURCE to it },
-                audioLang?.let { PlayerStrings.INFO_AUDIO to languageLabelForCode(it) },
+                resolutionLabel?.let {
+                    Triple(PlayerStrings.INFO_RESOLUTION, it, ZaynGlyph.EYE to ZaynTiles.media)
+                },
+                qualityLabel.takeIf { it.isNotBlank() }?.let {
+                    Triple(PlayerStrings.INFO_QUALITY, it, ZaynGlyph.FILM to ZaynTiles.media)
+                },
+                sourceLabel.takeIf { it.isNotBlank() }?.let {
+                    Triple(PlayerStrings.INFO_SOURCE, it, ZaynGlyph.SERVER to ZaynTiles.providers)
+                },
+                audioLang?.let {
+                    Triple(
+                        PlayerStrings.INFO_AUDIO, languageLabelForCode(it),
+                        ZaynGlyph.GLOBE to ZaynTiles.language,
+                    )
+                },
             )
             if (rows.isEmpty()) {
                 Text(
@@ -48,8 +67,13 @@ internal fun StreamInfoOverlay(
                     color = Color.White.copy(alpha = 0.72f),
                 )
             } else {
-                rows.forEach { (label, value) ->
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                rows.forEach { (label, value, tile) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        ZaynIconTile(tile.first, tile.second, size = 28.dp)
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             text = label,
                             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
