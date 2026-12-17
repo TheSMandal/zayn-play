@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -56,16 +57,23 @@ import androidx.compose.ui.unit.sp
  * what shows through the glass — visually the preview's effect.
  */
 fun glassBrush(forceDark: Boolean = false): Brush {
+    // (TEST fix, owner screenshots 2026-12-17) Compose has no
+    // backdrop blur, so translucent-white-only glass was nearly
+    // invisible over posters: navbar icons/labels unreadable and
+    // the drop shadow showed THROUGH cards as an offset inner
+    // rectangle. The material now carries a near-opaque themed
+    // base (dark: bg3->bg1->bg2; dim: white->bg1->bg2) with the
+    // specular rim on top — still glass-tinted, always readable.
     val t = GlassThemes.effective(forceDark)
     return if (t.dark) Brush.linearGradient(
-        0f to Color.White.copy(alpha = 0.30f),
-        0.45f to Color.White.copy(alpha = 0.10f),
-        1f to Color.White.copy(alpha = 0.18f),
+        0f to t.bg3.copy(alpha = 0.92f),
+        0.45f to t.bg1.copy(alpha = 0.95f),
+        1f to t.bg2.copy(alpha = 0.97f),
         start = Offset.Zero, end = Offset.Infinite,
     ) else Brush.linearGradient(
-        0f to Color.White.copy(alpha = 0.50f),
-        0.45f to Color.White.copy(alpha = 0.24f),
-        1f to Color.White.copy(alpha = 0.37f),
+        0f to Color.White.copy(alpha = 0.94f),
+        0.45f to t.bg1.copy(alpha = 0.95f),
+        1f to t.bg2.copy(alpha = 0.96f),
         start = Offset.Zero, end = Offset.Infinite,
     )
 }
@@ -108,8 +116,8 @@ fun Modifier.glassSurface(
         // inset 0 1px 0 specular top edge
         drawLine(
             color = Color.White.copy(alpha = if (GlassThemes.effective(forceDark).dark) 0.55f else 0.85f),
-            start = Offset(0f, 1f),
-            end = Offset(size.width, 1f),
+            start = Offset(size.width * 0.08f, 1f),
+            end = Offset(size.width * 0.92f, 1f),
             strokeWidth = 1.5f,
         )
     }
@@ -208,7 +216,7 @@ fun LiquidGlassTabBar(
         ZaynNavbarSlide.lastIndex = selectedIndex
     }
     Box(
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().height(68.dp)
@@ -217,9 +225,9 @@ fun LiquidGlassTabBar(
         ) {
             val slot = maxWidth / labels.size
             val bubbleBrush = if (t.dark) Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.16f)),
+                listOf(Color.White.copy(alpha = 0.98f), Color.White.copy(alpha = 0.88f)),
             ) else Brush.verticalGradient(
-                listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.55f)),
+                listOf(t.ink.copy(alpha = 0.98f), t.ink.copy(alpha = 0.90f)),
             )
             Box(
                 modifier = Modifier.width(slot).fillMaxHeight()
@@ -233,7 +241,16 @@ fun LiquidGlassTabBar(
                 labels.forEachIndexed { i, label ->
                     val selected = i == selectedIndex
                     val fg by animateColorAsState(
-                        if (selected) t.ink else t.muted, tween(350), label = "glassNavFg",
+                        // Selected sits on the solid bubble (white in
+                        // dark -> onInk; ink in dim -> white);
+                        // unselected is full ink at 82% so it stays
+                        // readable over any poster (owner screenshot).
+                        when {
+                            selected && t.dark -> t.onInk
+                            selected -> Color.White
+                            else -> t.ink.copy(alpha = 0.82f)
+                        },
+                        tween(350), label = "glassNavFg",
                     )
                     val scale by animateFloatAsState(
                         if (selected) 1.14f else 1f,
@@ -254,8 +271,8 @@ fun LiquidGlassTabBar(
                         ) { icon(i, fg, selected) }
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            label, color = fg, fontSize = 9.5.sp, lineHeight = 11.sp,
-                            fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+                            label, color = fg, fontSize = 10.sp, lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
                         )
                     }
                 }
