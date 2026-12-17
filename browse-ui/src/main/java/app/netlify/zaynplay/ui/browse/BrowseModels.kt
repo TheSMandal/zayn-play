@@ -408,6 +408,104 @@ fun searchMatch(query: String, title: String): Boolean {
     }
 }
 
+// ---- search ranking (v2.1.76) ----
+
+/** Normalized phrase: lowercase, punctuation → single spaces
+ * (normSearchWords), so "Spider-Man", "spider  man" and
+ * "SPIDER MAN!" all compare equal. */
+fun normSearchPhrase(s: String): String = normSearchWords(s).joinToString(" ")
+
+/**
+ * Relevance tier of one title for one query (lower = better):
+ *  0 exact title match (normalized, space/punctuation-squashed,
+ *    or the title plus only a trailing year, e.g. "Dune (2021)"
+ *    for "dune")
+ *  1 title starts with the query
+ *  2 query phrase inside the title at a word boundary, whole
+ *    ("the dune part" for "dune")
+ *  3 query phrase starts at a word boundary inside the title
+ *    ("the batman" for "bat", "the dune part" for "dune par")
+ *  4 query is a plain substring of the title
+ *  5 similar only (searchMatch: per-word prefix / small typo)
+ *  6 other (provider-returned but no title relation; blank
+ *    titles land here too — never promoted on a guess)
+ */
+fun searchTitleRank(query: String, title: String): Int {
+    val q = normSearchPhrase(query)
+    if (q.isEmpty()) return 6
+    return searchTitleRankNorm(q, q.replace(" ", ""), query, title)
+}
+
+private fun searchTitleRankNorm(
+    q: String,
+    qSquashed: String,
+    rawQuery: String,
+    title: String,
+): Int {
+    val tWords = normSearchWords(title)
+    if (tWords.isEmpty()) return 6
+    val t = tWords.joinToString(" ")
+    val tSquashed = t.replace(" ", "")
+    // Trailing-year form: "dune 2021" counts exact for "dune"
+    // (providers commonly suffix the year). Only a real 19xx/20xx
+    // final word is stripped, and only for the exact tier.
+    val last = tWords.last()
+    val yearStripped = if (
+        tWords.size > 1 && last.length == 4 && last.all { it.isDigit() } &&
+        (last.startsWith("19") || last.startsWith("20"))
+    ) {
+        tWords.dropLast(1).joinToString(" ")
+    } else {
+        t
+    }
+    if (t == q || tSquashed == qSquashed || yearStripped == q ||
+        yearStripped.replace(" ", "") == qSquashed
+    ) {
+        return 0
+    }
+    if (t.startsWith(q) || tSquashed.startsWith(qSquashed)) return 1
+    val padded = " $t "
+    if (padded.contains(" $q ")) return 2
+    if (padded.contains(" $q")) return 3
+    if (t.contains(q) || tSquashed.contains(qSquashed)) return 4
+    return if (searchMatch(rawQuery, title)) 5 else 6
+}
+
+/**
+ * (v2.1.76) Order search results by relevance tier first, then
+ * provider order, then the order the results arrived in (the
+ * provider's own order inside its block). A blank / punctuation-
+ * only query returns the list untouched (no ranking to apply).
+ */
+fun <T> rankSearchResults(
+    items: List<T>,
+    query: String,
+    titleOf: (T) -> String,
+    providerOrderOf: (T) -> Int,
+): List<T> {
+    val q = normSearchPhrase(query)
+    if (q.isEmpty() || items.size < 2) return items
+    val qSquashed = q.replace(" ", "")
+    // Decorate once: rank / provider order are computed per item,
+    // never inside the comparator.
+    val decorated = items.mapIndexed { index, item ->
+        Triple(
+            item,
+            searchTitleRankNorm(q, qSquashed, query, titleOf(item)),
+            providerOrderOf(item) to index,
+        )
+    }
+    return decorated
+        .sortedWith(
+            compareBy(
+                { it.second },
+                { it.third.first },
+                { it.third.second },
+            ),
+        )
+        .map { it.first }
+}
+
 /** JS typeLabelFor (HTML :6967-6972): series/movie mapping, unknown → movie. */
 fun mapBrowseType(raw: String): String = when (raw) {
     "series", "movie" -> raw
