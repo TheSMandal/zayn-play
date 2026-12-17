@@ -445,7 +445,7 @@ class HomeViewModel(
         val state = _uiState.value
         val rails = state.dynamicSections.take(2).flatMap { it.items }
             .ifEmpty { state.trending }
-        val items = (state.heroItems + rails).distinctBy { it.id }.take(18)
+        val items = state.heroItems.distinctBy { it.id }.take(6) // (v2.1.90) hero only
         if (items.isNotEmpty()) {
             try { onFeedSettled?.invoke(items) } catch (e: Exception) { }
         }
@@ -460,7 +460,8 @@ class HomeViewModel(
     private fun scheduleProviderPrefetch(selectedKey: String) {
         providerPrefetchJob?.cancel()
         providerPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(800L)
+            TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
+            delay(3_000L) // (v2.1.90) idle only
             // Park behind foreground work (bounded: a details/play
             // gate that never clears must not strand this forever).
             var parkedMs = 0L
@@ -475,10 +476,10 @@ class HomeViewModel(
             val providers = _uiState.value.providers
             val idx = providers.indexOfFirst { it.key == selectedKey }
             if (idx < 0 || providers.size < 2) return@launch
-            val next = (1..3).map { providers[(idx + it) % providers.size] }
+            val next = (1..1).map // (v2.1.90) next provider only { providers[(idx + it) % providers.size] }
                 .distinctBy { it.key }
                 .filter { it.key != selectedKey }
-            val sem = Semaphore(2)
+            val sem = Semaphore(1)
             coroutineScope {
                 next.map { provider ->
                     async {
