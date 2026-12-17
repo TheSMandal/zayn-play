@@ -188,145 +188,35 @@ fun gradMutedStyle(pal: HomePalette, size: TextUnit, weight: FontWeight): TextSt
     letterSpacing = (-0.3).sp,
 )
 
-// ---- Exact Feather icons (preview SVGs, verbatim path data) ----
-// Same approach as account-ui/SmokyNoir.kt: the preview's Feather
-// stroke icons (24x24, stroke-width 2, round caps/joins) rendered
-// from the SAME path data via PathParser. Circles are converted to
-// two-arc paths.
-private const val FEATHER_HOME =
-    "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10"
-private const val FEATHER_SEARCH =
-    "M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0z M21 21l-4.35-4.35"
-private const val FEATHER_BOOKMARK =
-    "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"
-private const val FEATHER_DOWNLOAD =
-    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3"
-private const val FEATHER_SETTINGS =
-    "M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0z " +
-        "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
-
+// ---- (TEST Liquid Glass v6 fidelity) SF-like bold icons ----
+// The thin Feather strokes (1.65/1.8) read as web icons beside
+// the preview; both entry points now delegate to GlassIcon
+// (LiquidGlass.kt): 2.15 rounded strokes, filled silhouette for
+// the tab bar's selected tab. Call sites/signatures unchanged.
 enum class SmokyHomeIconKind { HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS }
 
-private fun SmokyHomeIconKind.pathData(): String = when (this) {
-    SmokyHomeIconKind.HOME -> FEATHER_HOME
-    SmokyHomeIconKind.SEARCH -> FEATHER_SEARCH
-    SmokyHomeIconKind.LIBRARY -> FEATHER_BOOKMARK
-    SmokyHomeIconKind.DOWNLOADS -> FEATHER_DOWNLOAD
-    SmokyHomeIconKind.SETTINGS -> FEATHER_SETTINGS
+private fun SmokyHomeIconKind.glassKind(): GlassIconKind = when (this) {
+    SmokyHomeIconKind.HOME -> GlassIconKind.HOME
+    SmokyHomeIconKind.SEARCH -> GlassIconKind.SEARCH
+    SmokyHomeIconKind.LIBRARY -> GlassIconKind.BOOK
+    SmokyHomeIconKind.DOWNLOADS -> GlassIconKind.DOWNLOAD
+    SmokyHomeIconKind.SETTINGS -> GlassIconKind.SLIDERS
 }
 
-/** One Feather stroke icon, exact preview geometry. */
 @Composable
 fun SmokyHomeIcon(kind: SmokyHomeIconKind, color: Color, size: Dp = 21.dp, modifier: Modifier = Modifier) {
-    val vector = remember(kind, color) {
-        ImageVector.Builder(
-            name = "feather-${kind.name.lowercase()}",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).addPath(
-            pathData = PathParser().parsePathString(kind.pathData()).toNodes(),
-            pathFillType = PathFillType.NonZero,
-            stroke = SolidColor(color),
-            strokeLineWidth = 1.8f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ).build()
-    }
-    Icon(
-        painter = rememberVectorPainter(image = vector),
-        contentDescription = null,
-        tint = Color.Unspecified,
-        modifier = modifier.size(size),
-    )
-}
-
-// ---- (v2.1.37) Navbar icon style No.14 "iOS Line" (owner pick
-// 2026-12-16, preview zayn-play-20-navbar-icons) ----
-// Outline only, no fill; 1.65 stroke on the 24 grid, round
-// caps/joins, detail strokes 1.4025, ~21dp in the dock. Selected
-// state is brightness only (see dock item) — no dot, underline,
-// indicator pill or fill swap. Settings knob fill = pill bg so
-// the slider line breaks behind each knob, as previewed.
-private fun iosLineNavPaths(kind: SmokyHomeIconKind): Triple<String, String, String?> = when (kind) {
-    SmokyHomeIconKind.HOME -> Triple(
-        "M4.5 10.8 L12 4 L19.5 10.8 V18.5 a1.5 1.5 0 0 1-1.5 1.5 H6 a1.5 1.5 0 0 1-1.5-1.5 Z",
-        "M9.8 20 V14.2 a2.2 2.2 0 0 1 4.4 0 V20",
-        null,
-    )
-    SmokyHomeIconKind.SEARCH -> Triple(
-        "M4.4 10.8a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0-12.8 0z M15.6 15.6 L20.5 20.5",
-        "",
-        null,
-    )
-    SmokyHomeIconKind.DOWNLOADS -> Triple(
-        "M3.4 12a8.6 8.6 0 1 0 17.2 0a8.6 8.6 0 1 0-17.2 0z",
-        "M12 7.2 V15.2 M8.6 11.8 L12 15.4 L15.4 11.8",
-        null,
-    )
-    SmokyHomeIconKind.LIBRARY -> Triple(
-        "M12 6.2 C10 4.6 7 4.2 4.2 4.8 V18.6 C7 18 10 18.4 12 20 C14 18.4 17 18 19.8 18.6 V4.8 C17 4.2 14 4.6 12 6.2 Z",
-        "M12 6.2 V20",
-        null,
-    )
-    SmokyHomeIconKind.SETTINGS -> Triple(
-        "M4.5 7 H19.5 M4.5 12 H19.5 M4.5 17 H19.5",
-        "",
-        "M12.7 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
-    )
-    else -> Triple("", "", null)
+    GlassIcon(kind.glassKind(), color, size = size, modifier = modifier)
 }
 
 @Composable
-private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color, size: Dp = 21.dp) {
-    val vector = remember(kind, color, knobBg) {
-        val (main, detail, knobs) = iosLineNavPaths(kind)
-        val builder = ImageVector.Builder(
-            name = "ios-line-${kind.name.lowercase()}",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).addPath(
-            pathData = PathParser().parsePathString(main).toNodes(),
-            pathFillType = PathFillType.NonZero,
-            stroke = SolidColor(color),
-            strokeLineWidth = 1.65f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        )
-        if (detail.isNotEmpty()) {
-            builder.addPath(
-                pathData = PathParser().parsePathString(detail).toNodes(),
-                pathFillType = PathFillType.NonZero,
-                stroke = SolidColor(color),
-                strokeLineWidth = 1.4025f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }
-        if (knobs != null) {
-            builder.addPath(
-                pathData = PathParser().parsePathString(knobs).toNodes(),
-                pathFillType = PathFillType.NonZero,
-                fill = SolidColor(knobBg),
-                stroke = SolidColor(color),
-                strokeLineWidth = 1.65f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }
-        builder.build()
-    }
-    Icon(
-        painter = rememberVectorPainter(image = vector),
-        contentDescription = null,
-        tint = Color.Unspecified,
-        modifier = Modifier.size(size),
-    )
+private fun IosLineNavIcon(
+    kind: SmokyHomeIconKind,
+    color: Color,
+    knobBg: Color,
+    size: Dp = 21.dp,
+    selected: Boolean = false,
+) {
+    GlassIcon(kind.glassKind(), color, size = size, filled = selected)
 }
 
 /** Shared across Home/Browse/Account docks (all depend on
@@ -349,7 +239,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
         selectedIndex = 0,
         labels = listOf("Home", "Search", "Downloads", "Library", "Settings"),
         onSelect = { i -> if (routes[i] != "home") viewModel.openDock(routes[i]) },
-    ) { i, fg, _ ->
-        IosLineNavIcon(kinds[i], fg, knobBg = Color.Transparent, size = 23.dp)
+    ) { i, fg, selected ->
+        IosLineNavIcon(kinds[i], fg, knobBg = Color.Transparent, size = 23.dp, selected = selected)
     }
 }
