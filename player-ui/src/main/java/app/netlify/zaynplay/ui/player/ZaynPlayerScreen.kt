@@ -350,7 +350,7 @@ internal fun ZaynPlayerScreen(
                     metrics = runtime.metrics,
                     horizontalSafePadding = horizontalSafePadding,
                     onUnlock = { runtime.unlockPlayerControls() },
-                    showOpeningOverlay = !runtime.initialLoadCompleted && runtime.errorMessage == null,
+                    showOpeningOverlay = (!runtime.initialLoadCompleted || !runtime.openingAnimationCompleted) && runtime.errorMessage == null,
                     backdropArtwork = runtime.artworkUrl,
                     logo = null,
                     title = runtime.title,
@@ -359,6 +359,7 @@ internal fun ZaynPlayerScreen(
                     // screen — no "Building player…" text; the ring
                     // shows the real milestone percentage instead.
                     openingProgress = runtime.openingProgress,
+                    onOpeningAnimationComplete = { runtime.openingAnimationCompleted = true },
                     currentGestureFeedback = runtime.currentGestureFeedback,
                     renderedGestureFeedback = runtime.renderedGestureFeedback,
                     initialLoadCompleted = runtime.initialLoadCompleted,
