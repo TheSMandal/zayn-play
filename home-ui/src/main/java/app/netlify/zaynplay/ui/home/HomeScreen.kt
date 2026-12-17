@@ -546,11 +546,10 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.62 owner pick) Transparent gradient Z first
-            // in the Home corner (no dark tile/background, same
-            // artwork in Dark and Light). Its 50dp box is exactly
-            // the profile-picture size on the right, and the Z
-            // fills that box so it reads bigger; ZAYN PLAY stays
+                        // (v2.1.62 owner pick) Design-9 icon first in the
+            // Home corner (dark tile kept, not transparent; Z
+            // inside is bigger). Its 50dp box matches the
+            // profile-picture size on the right; ZAYN PLAY stays
             // beside it.
             Image(
                 painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
@@ -626,7 +625,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.62) Same transparent gradient Z as the phone
+        // (v2.1.62) Same design-9 icon as the phone
         // AppBar, at the same 50dp profile-picture size.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
