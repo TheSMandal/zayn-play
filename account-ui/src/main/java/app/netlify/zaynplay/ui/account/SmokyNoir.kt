@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import app.netlify.zaynplay.ui.home.ZaynGlyph
 import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
 import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynNavbarIcon
 import app.netlify.zaynplay.ui.home.ZaynNavbarSlide
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -620,7 +621,7 @@ fun SmokyDock(
                             .clickable { onHome() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.HOME, fg, if (active == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("home")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "হোম" else "Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -642,7 +643,7 @@ fun SmokyDock(
                             .clickable { onSearch() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.SEARCH, fg, if (active == "search") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("search")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -664,7 +665,7 @@ fun SmokyDock(
                             .clickable { onDownloads() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.DOWNLOADS, fg, if (active == "downloads") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("downloads")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -686,7 +687,7 @@ fun SmokyDock(
                             .clickable { onLibrary() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.LIBRARY, fg, if (active == "library") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("library")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -708,7 +709,7 @@ fun SmokyDock(
                             .clickable { onSettings() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyIconKind.SETTINGS, fg, if (active == "settings") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("settings")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
