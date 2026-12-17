@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.glassSheetBrush
 
 /**
  * (v2.1.43 owner pick, preview Design 3 "Smoked Black") Every player
@@ -56,7 +57,7 @@ internal fun PlayerSidePanel(
             else -> minOf(272.dp, maxWidth * 0.78f)
         }
         val bottom = if (small) 46.dp else 118.dp
-        val cardShape = RoundedCornerShape(22.dp)
+        val cardShape = RoundedCornerShape(32.dp)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -65,12 +66,18 @@ internal fun PlayerSidePanel(
                 .heightIn(max = (maxHeight - bottom - 16.dp).coerceAtLeast(120.dp))
                 .shadow(30.dp, cardShape)
                 .clip(cardShape)
-                .background(Color.Black.copy(alpha = 0.48f), cardShape)
-                .border(1.dp, Color.White.copy(alpha = 0.24f), cardShape)
-                .padding(10.dp),
+                .background(glassSheetBrush(forceDark = true), cardShape)
+                .border(1.dp, Color.White.copy(alpha = 0.45f), cardShape)
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
         ) {
+            Box(
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .size(width = 44.dp, height = 5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.4f), RoundedCornerShape(999.dp)),
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 header()
@@ -106,12 +113,14 @@ internal fun PlayerPanelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(
-                if (selected) Color(0xFF808080).copy(alpha = 0.38f) else Color.Transparent,
+                if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
+                RoundedCornerShape(20.dp),
             )
+            .then(if (selected) Modifier.border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(20.dp)) else Modifier)
             .clickableIncludingFlingStop(onClick)
-            .padding(10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -121,7 +130,7 @@ internal fun PlayerPanelRow(
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = Color.White,
+                color = if (selected) PlayerGold else Color.White,
             )
             subtitle?.let {
                 Text(
@@ -136,7 +145,7 @@ internal fun PlayerPanelRow(
             Icon(
                 imageVector = PlayerIcons.check,
                 contentDescription = null,
-                tint = Color.White,
+                tint = PlayerGold,
                 modifier = Modifier.size(18.dp),
             )
         }
