@@ -310,6 +310,14 @@ class ZaynEngine(
     // (v2.1.29 E-01) Volatile: player callbacks vs bridge threads.
     @Volatile
     private var activePlay: ActivePlay? = null
+    // (v2.1.54) Stored so stop/new-play can cancel recovery: an
+    // unstored retry job kept probing after exit and could start
+    // the old title with no UI, or overwrite a new play.
+    @Volatile private var retryJob: kotlinx.coroutines.Job? = null
+    private fun cancelRetry() {
+        retryJob?.cancel()
+        retryJob = null
+    }
     @Volatile
     private var playSessionCounter = 0
     // (v2.1.12) Attempt budget: one try per ranked server — the cap is
@@ -897,7 +905,7 @@ class ZaynEngine(
      * retry fails the session honestly instead of dying silently. */
     private fun launchRetry(ap: ActivePlay, block: suspend () -> Unit) {
         if (!ap.retryInFlight.compareAndSet(false, true)) return
-        bridgeScope.launch {
+        retryJob = bridgeScope.launch {
             try {
                 block()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -950,6 +958,13 @@ class ZaynEngine(
      * reresolveAndRetry (first link of a freshly resolved list).
      */
     private suspend fun playRetryLink(ap: ActivePlay, ranked: List<RankedLink>, next: Int, candidate: RankedLink) {
+        // (v2.1.54) Final identity recheck: probing/resolving above
+        // can take minutes, during which the user may exit or start
+        // a new play — never start this stale session's media then.
+        if (activePlay !== ap) {
+            EngineLogger.log("player", "retry abandoned — session superseded session=${ap.session}")
+            return
+        }
         val link = candidate.link
         ap.ranked = ranked
         ap.index = next
@@ -1063,11 +1078,12 @@ class ZaynEngine(
         }
         var next = 0
         var candidate: RankedLink? = null
+        val probeDeadlineMs = System.currentTimeMillis() + 20_000
         // (v2.1.13) Skip already-tried URLs (a fresh resolve usually
         // returns the same URLs) and DRM links without spending a probe;
         // every untried link is probed — the old 3-probe cap left
         // playable links untried. The first playable untried link wins.
-        while (next < ranked.size) {
+        while (next < ranked.size && System.currentTimeMillis() < probeDeadlineMs) {
             val c = ranked[next]
             if (c.link is DrmExtractorLink) {
                 next++
@@ -1103,7 +1119,10 @@ class ZaynEngine(
         if (activePlay !== ap) return
         var next = ap.index + 1
         var candidate: RankedLink? = null
-        while (next < ap.ranked.size) {
+        // (v2.1.54) Bounded recovery probing: unbounded sequential
+        // manifest probes left minutes of buffering with no play.
+        val probeDeadlineMs = System.currentTimeMillis() + 20_000
+        while (next < ap.ranked.size && System.currentTimeMillis() < probeDeadlineMs) {
             val c = ap.ranked[next]
             if (c.link is DrmExtractorLink) {
                 next++
@@ -1316,7 +1335,7 @@ class ZaynEngine(
                 // kill is clean; the inner legs catch the timeout as an
                 // honest "timeout" result. Decision recorded: bound,
                 // not accept. play() gets its own 90 s bound below.
-                "links" -> withTimeout(60_000) { links(params) }
+                "links" -> withTimeout(playBudgetMs(params)) { links(params) }
                 // (v1.0.23 D) Background mirror-probe warming (see
                 // warmLinks): fire-and-forget, replies at once.
                 "warmLinks" -> warmLinks(params)
@@ -6615,6 +6634,14 @@ class ZaynEngine(
     // repeated bridge request id returns the cached reply. The bridge id is
     // threaded through call() from MainActivity; nextEp calls play() with a
     // null id (no bridge id exists for an internal re-play).
+    /** (v2.1.54) One coherent play/links budget from the stored
+     *  stream-timeout (timeoutSec 1..300): two resolve legs plus
+     *  probing headroom, floor 90 s. */
+    private fun playBudgetMs(params: JSONObject): Long {
+        val timeoutSec = params.optInt("timeoutSec", 30).coerceIn(1, 300)
+        return maxOf(90_000L, timeoutSec * 2_000L + 60_000L)
+    }
+
     private suspend fun play(params: JSONObject, requestId: String? = null): JSONObject {
         // (v1.0.14 P4 rank 4) Bounded one-use dedup (see field comment):
         // same id + same params within 60 s returns the cached reply
@@ -6637,7 +6664,11 @@ class ZaynEngine(
         // mutex (withLock releases on cancellation) and surfaces as
         // the MainActivity "timeout" reply. Default-safe today
         // (30 s -> worst 60 s < 90 s); the bound holds at 300.
-        val result = withTimeout(90_000) { playMutex.withLock { playInternal(params, requestId) } }
+        // (v2.1.54) Budget follows the user's stream-timeout
+        // setting: the fixed 90 s killed slow-but-valid resolves
+        // (default path alone can take 60 s resolve + probing, and
+        // "Unlimited" 300 s could never resolve past 90 s).
+        val result = withTimeout(playBudgetMs(params)) { playMutex.withLock { playInternal(params, requestId) } }
         if (requestId != null) {
             lastPlayRequestId = requestId
             lastPlayResult = result
@@ -6671,6 +6702,11 @@ class ZaynEngine(
         // reply tells the user; the old latch must not speak for it.
         playbackFailed = false
         lastPlaybackErrorClass = null
+        // (v2.1.54) The old session stops owning recovery/controls
+        // NOW, not after this resolve: its retry job is cancelled
+        // and a late error from it can no longer resurrect it.
+        cancelRetry()
+        activePlay = null
         val mode = params.str("mode", store.getSettingString("mode", "auto"))
         val titleForLog = params.str("title", "")
         val linkIndexForLog = if (params.has("linkIndex") && !params.isNull("linkIndex")) params.optInt("linkIndex", -1) else -1
@@ -6977,6 +7013,9 @@ class ZaynEngine(
         playSessionCounter++
         val session = playSessionCounter
         player.diagSessionId = session
+        // (v2.1.54) Arm the session BEFORE starting media, so an
+        // instant error's recovery hook sees this session, not null.
+        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) })
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
@@ -6987,7 +7026,6 @@ class ZaynEngine(
         // earlier failed session — the new session owns the controls now.
         playbackFailed = false
         lastPlaybackErrorClass = null
-        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) })
         EngineLogger.log("player", "play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)} session=$session${tokenAgeSuffix(link.url)}")
         if (title.isNotBlank()) {
             putLastLink(title, contentKey, pickedIdx, link.url, link.source, link.quality)
@@ -7119,7 +7157,7 @@ class ZaynEngine(
         // silently no-op on the dead player, so refuse them with
         // playback_error until the next play() clears the flag.
         // Volume/mute stay live (harmless on a dead session).
-        if (playbackFailed && (action == "seek" || action == "resume" || action == "toggle" || action == "rate")) {
+        if (playbackFailed && (action == "seek" || action == "resume" || action == "toggle")) {
             EngineLogger.log("player", "playerControl $action rejected — dead session (playback_error)")
             return err("playback_error", "Video could not be played", lastPlaybackErrorClass)
         }
@@ -7132,7 +7170,12 @@ class ZaynEngine(
         // until media exists. (Rate is NOT intercepted: the saved
         // default speed is applied during resolve on purpose.)
         if ((action == "seek" || action == "resume") && player.currentLink() == null) {
-            EngineLogger.log("player", "playerControl $action ignored — no media loaded yet (resolving)")
+            // (v2.1.54) Queue the drag target instead of dropping
+            // it: prepareAndPlay applies it once media exists.
+            if (action == "seek") {
+                player.queueSeekSec(params.optDouble("value", 0.0))
+            }
+            EngineLogger.log("player", "playerControl $action queued — no media loaded yet (resolving)")
             return ok(JSONObject().put("state", activeStateSnapshot()))
         }
         // (v2.1.29 seek-error) Manual Retry for a play with no stream
@@ -7161,6 +7204,10 @@ class ZaynEngine(
             // so the next play stays cheap. Called from JS
             // exitPlayerCleanup() (pipActive guard lives there).
             "stop" -> {
+                // (v2.1.54) Exit ends the session: cancel recovery
+                // and clear ownership so nothing resurrects after.
+                cancelRetry()
+                activePlay = null
                 player.stopPlayback()
                 ok(JSONObject().put("state", activeStateSnapshot()))
             }
