@@ -89,6 +89,11 @@ internal class ZaynPlayerRuntime(
     // to 100%; the overlay lifts only then, even though the
     // first frame may already be playing behind it.
     var openingAnimationCompleted by mutableStateOf(false)
+    // (v2.1.91) Play-session counter for the loading ring: bumped
+    // on every genuinely new play / retry so the overlay's shown
+    // percent restarts at 1% instead of inheriting the previous
+    // play's value (direct-90% report).
+    var openingSession by mutableStateOf(0)
 
     // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
@@ -519,6 +524,7 @@ internal class ZaynPlayerRuntime(
         initialLoadCompleted = false
         openingProgress = 0.01f
         openingAnimationCompleted = false
+        openingSession++
         controlsVisible = true
         val retry = onRetryPlayback
         if (retry != null) retry() else engineCall("retry")
@@ -1418,6 +1424,7 @@ internal class ZaynPlayerRuntime(
             // real-milestone percentage from the player-open step.
             openingProgress = 0.01f
             openingAnimationCompleted = false
+            openingSession++
         }
         errorMessage = null
         deadSessionLatched = false
