@@ -546,8 +546,8 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // (v2.1.58 owner pick) Icon preview design 4
-            // "Teal Glass TV" first in the Home corner (same
+            // (v2.1.58 owner pick) Icon preview design 9
+            // "Dark Gradient Z" first in the Home corner (same
             // artwork in Dark and Light), 50dp — the same as
             // the profile icon on the right; ZAYN PLAY wordmark
             // tile stays beside it.
@@ -625,8 +625,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.58) Same icon preview design 4 "Teal Glass
-        // TV" as the phone AppBar, beside the wordmark tile.
+        // (v2.1.58) Same icon preview design 9 "Dark Gradient Z" as the phone AppBar, beside the wordmark tile.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
             contentDescription = "Zayn Play logo",
