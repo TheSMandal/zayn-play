@@ -21,7 +21,6 @@ object BrowseStrings {
     fun searchNote(bn: Boolean) = if (bn) "সার্চে সব প্রোভাইডার একসাথে খোঁজা হয়…" else "All providers are searched together…"
     fun crossToProvider(name: String, bn: Boolean) = if (bn) "শুধু $name-এর ভেতরে খুঁজুন → Provider Search" else "Search only in $name → Provider Search"
     fun crossToGlobal(bn: Boolean) = if (bn) "সব প্রোভাইডারে খুঁজতে চাই → Global Search" else "Want to search all providers → Global Search"
-    fun browseAll(bn: Boolean) = if (bn) "সবগুলো দেখুন" else "Browse All"
     fun popularSearches(bn: Boolean) = if (bn) "জনপ্রিয় সার্চ" else "Popular Searches"
     fun noResult(bn: Boolean) = if (bn) "কিছু পাওয়া যায়নি — অন্য নামে খুঁজে দেখুন।" else "Nothing found — try a different name."
     fun psearchNone(bn: Boolean) = if (bn) "এই প্রোভাইডারে কিছু পাওয়া যায়নি — Global Search-এ খুঁজে দেখুন।" else "Nothing found in this provider — try Global Search."
