@@ -654,9 +654,9 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     // first four 2+2 into two lines, which the owner rejected.
     // Same chip material: 27dp gradient mini-tile, 2dp ring on
     // the selected chip, fill unchanged.
-    val chipBg = if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8)
-    val chipBorder = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f)
-    val chipText = if (dark) Color.White else Color(0xFF101014)
+    val chipBg = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
+    val chipBorder = if (dark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.80f)
+    val chipText = if (dark) Color.White else Color(0xFF111114)
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(
@@ -747,7 +747,7 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
     Box(
         modifier = Modifier.padding(top = 2.dp).size(44.dp)
             .clip(CircleShape)
-            .background(if (dark) Color(0xFF232329) else Color(0xFFF0F0F4), CircleShape)
+            .background(if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f), CircleShape)
             .border(
                 1.dp,
                 if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f),
@@ -901,11 +901,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     }
     // (v2.1.53 preview exact tokens) Pure black/white bg, solid
     // cards, no card borders, soft shadow only.
-    val pvBg = if (dark) Color.Black else Color.White
-    val pvCard = if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8)
-    val pvText = if (dark) Color.White else Color(0xFF101014)
-    val pvSecondary = if (dark) Color(0xFF9D9DA8) else Color(0xFF6E6E79)
-    val pvDivider = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFF101014).copy(alpha = 0.09f)
+    val pvBg = pal.gradientBgBrush()
+    val pvCard = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
+    val pvText = if (dark) Color.White else Color(0xFF111114)
+    val pvSecondary = if (dark) Color(0xFFF0EEFF).copy(alpha = 0.66f) else Color(0xFF6B6B76)
+    val pvDivider = if (dark) Color.White.copy(alpha = 0.15f) else Color(0xFF3C325A).copy(alpha = 0.16f)
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
@@ -990,7 +990,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             } else {
                                 if (bn) "অ্যাকাউন্ট" else "Account"
                             },
-                            color = pvBg, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                            color = if (dark) Color(0xFF111114) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .background(pvText, RoundedCornerShape(999.dp))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
