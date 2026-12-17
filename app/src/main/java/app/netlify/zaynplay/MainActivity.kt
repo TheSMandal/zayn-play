@@ -314,6 +314,8 @@ class MainActivity : AppCompatActivity() {
         // super.onCreate so the splash + first frame already match
         // the resolved mode.
         ThemePrefs.applyStoredNightMode(this)
+        app.netlify.zaynplay.ui.home.GlassThemes.currentId =
+            app.netlify.zaynplay.ui.home.GlassThemes.idForPref(ThemePrefs.storedPref(this))
         super.onCreate(savedInstanceState)
         createdNight = (resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
