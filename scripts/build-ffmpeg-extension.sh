@@ -25,11 +25,15 @@
 #     NO --enable-gpl / --enable-version3 / --enable-nonfree, so the
 #     result is LGPL). Decoder names are the official ones from
 #     developer.android.com/media/media3/exoplayer/supported-formats
-#     (FFmpeg library table): vorbis opus mp3 aac ac3 eac3 dca (DTS).
-#     Final 7 decoders per Samim's decision 2026-11-28 ~23:43 + ~23:46:
-#     E-AC-3, AC-3, DTS, AAC, MP3, Opus, Vorbis. One codec is EXCLUDED
-#     by user decision — his phone already decodes it via hardware
-#     MediaCodec, so no software decoder is built for it.
+#     (FFmpeg library table): vorbis opus flac alac pcm_mulaw
+#     pcm_alaw mp3 amrnb amrwb aac ac3 eac3 dca (DTS) mlp truehd.
+#     The first 7 (E-AC-3, AC-3, DTS, AAC, MP3, Opus, Vorbis) are
+#     Samim's decision 2026-11-28. v2.1.84 codec audit added the
+#     rest of the official table after proving the gaps: TrueHD
+#     (mlp+truehd — no phone hardware-decodes it), multichannel
+#     FLAC (platform FLAC is stereo/48kHz only), ALAC, AMR and
+#     mu-law/A-law PCM had NO decoder path at all, so such tracks
+#     were unselectable. Still LGPL (no --enable-gpl).
 #     Claim ONLY these decoders — the gate checks the built APK's
 #     libffmpegJNI.so for their symbols.
 #   - One AAR, :lib-decoder-ffmpeg:assembleRelease, containing exactly
@@ -62,7 +66,7 @@ NDK_VERSION="26.2.11394342"  # NDK r26b — the version Media3 1.4.1 was tested 
 ANDROID_ABI="26"             # = app minSdk (README: must not exceed minSdk)
 HOST_PLATFORM="linux-x86_64"
 # Official decoder names (developer.android.com supported-formats, FFmpeg table).
-ENABLED_DECODERS=(vorbis opus mp3 aac ac3 eac3 dca)
+ENABLED_DECODERS=(vorbis opus flac alac pcm_mulaw pcm_alaw mp3 amrnb amrwb aac ac3 eac3 dca mlp truehd)
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${FFMPEG_BUILD_DIR:-${RUNNER_TEMP:-/tmp}/zaynplay-ffmpeg-extension}"
