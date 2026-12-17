@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (v2.1.22) SMOKY NOIR — the full-layout preview
@@ -157,11 +158,9 @@ fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxSize().background(AccountDarkPalette.gradientBgBrush()))
 }
 
-/** One glass container (preview rows card: radius 16px, 1px line
- * border) — the Settings sub-page card shape. Callers add their own
- * outer padding; inner padding is 16dp. (v2.1.25 Fix 3) 16dp side
- * margins, matching the hub's tiles/rows — the card no longer spans
- * edge to edge. Callers are the Settings sub-pages only. */
+/** (Liquid Glass v6) One grouped glass list: radius 26, flat rows
+ * inside (AccountRow reads LocalGroupedAccountRows), hairline
+ * dividers between them — never a glass card per row. */
 @Composable
 fun SmokySettingsCard(
     pal: AccountPalette,
@@ -169,13 +168,17 @@ fun SmokySettingsCard(
     sideMargin: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
-    // (Settings tabs preview) Transparent container: each option
-    // row is its own card (preview .orow), no outer grouped card.
     Box(
         modifier = modifier
-            .padding(horizontal = sideMargin)
-            .fillMaxWidth(),
-    ) { content() }
+            .padding(horizontal = sideMargin, vertical = 6.dp)
+            .fillMaxWidth()
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
+            .padding(vertical = 4.dp),
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalGroupedAccountRows provides true,
+        ) { content() }
+    }
 }
 
 // ---- Exact Feather icons (preview SVGs, verbatim path data) ----
@@ -223,6 +226,9 @@ private const val FEATHER_SUN =
 enum class SmokyIconKind {
     HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
     SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN,
+    // (Liquid Glass v6 Settings) Update and Backup get their own
+    // glyphs instead of sharing the downloads arrow.
+    UPDATE, BACKUP,
 }
 
 private fun SmokyIconKind.pathData(): String = when (this) {
@@ -245,6 +251,11 @@ private fun SmokyIconKind.pathData(): String = when (this) {
         "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 " +
             "M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z " +
             "M23 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75"
+    SmokyIconKind.UPDATE ->
+        "M12 3v11 M7 9.5l5 5 5-5 M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5V16"
+    SmokyIconKind.BACKUP ->
+        "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v2A1.5 1.5 0 0 1 18.5 10h-13A1.5 1.5 0 0 1 4 8.5z " +
+            "M6 10v8A1.5 1.5 0 0 0 7.5 19.5h9A1.5 1.5 0 0 0 18 18v-8 M10 14h4"
 }
 
 /** One Feather stroke icon, exact preview geometry. */
@@ -274,6 +285,183 @@ fun SmokyIcon(kind: SmokyIconKind, color: Color, size: Dp = 21.dp, modifier: Mod
     )
 }
 
+/**
+ * (Liquid Glass v6 Settings) SF-Symbols-feeling glyphs for the
+ * Settings hub / tab strip / search pill: bolder than the Feather
+ * outlines above (2.25 stroke on the 24 grid, round caps/joins)
+ * with filled parts where iOS fills them (people's heads, slider
+ * knobs, grid squares, play triangle, info dot). SmokyIcon itself
+ * is untouched, so the navbar and every other call site keep the
+ * exact Feather rendering they had.
+ */
+private data class SettingsGlyphPath(
+    val stroke: String = "",
+    val fill: String? = null,
+    val fillAlpha: Float = 1f,
+    val strokeWidth: Float = 2.25f,
+)
+
+private fun settingsGlyphPath(kind: SmokyIconKind): SettingsGlyphPath = when (kind) {
+    SmokyIconKind.USERS -> SettingsGlyphPath(
+        stroke = "M3.5 19.5c.6-3.2 2.7-4.8 5.5-4.8s4.9 1.6 5.5 4.8 " +
+            "M15.8 15.2c2.3.2 4 1.7 4.7 4.3",
+        fill = "M5.8 8a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z " +
+            "M14.2 9a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z",
+    )
+    SmokyIconKind.SLIDERS -> SettingsGlyphPath(
+        stroke = "M4 7h9 M17.8 7H20 M4 12h2.2 M10.8 12H20 M4 17h10.2 M18.8 17H20",
+        fill = "M13.2 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
+            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
+            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
+    )
+    SmokyIconKind.GRID -> SettingsGlyphPath(
+        fill = "M6 4h2.5a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
+            "M15.5 4H18a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
+            "M6 13.5h2.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z " +
+            "M15.5 13.5H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z",
+    )
+    SmokyIconKind.PLAY_CIRCLE -> SettingsGlyphPath(
+        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z",
+        fill = "M10 8.2l6 3.8-6 3.8z",
+    )
+    SmokyIconKind.FILM -> SettingsGlyphPath(
+        stroke = "M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5z " +
+            "M7.5 5v14 M16.5 5v14",
+        fill = "M10.5 9.5l4.5 2.5-4.5 2.5z",
+    )
+    SmokyIconKind.GLOBE -> SettingsGlyphPath(
+        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M3.5 12h17 " +
+            "M12 3.5a13 13 0 0 1 3.4 8.5 13 13 0 0 1-3.4 8.5 13 13 0 0 1-3.4-8.5 13 13 0 0 1 3.4-8.5z",
+        strokeWidth = 2.1f,
+    )
+    SmokyIconKind.UPDATE, SmokyIconKind.DOWNLOADS -> SettingsGlyphPath(
+        stroke = "M12 4v8.5 M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5V16",
+        fill = "M7.5 10.5h9L12 15.5z",
+    )
+    SmokyIconKind.BACKUP -> SettingsGlyphPath(
+        stroke = "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v2A1.5 1.5 0 0 1 18.5 10h-13A1.5 1.5 0 0 1 4 8.5z " +
+            "M6 10v8A1.5 1.5 0 0 0 7.5 19.5h9A1.5 1.5 0 0 0 18 18v-8",
+        fill = "M9.8 13.2h4.4a1.1 1.1 0 0 1 0 2.2h-4.4a1.1 1.1 0 0 1 0-2.2z",
+    )
+    SmokyIconKind.INFO -> SettingsGlyphPath(
+        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M12 11v5.5",
+        fill = "M10.65 7.8a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0-2.7 0z",
+    )
+    SmokyIconKind.SEARCH -> SettingsGlyphPath(
+        stroke = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0z M16 16l4.5 4.5",
+        strokeWidth = 2.5f,
+    )
+    SmokyIconKind.SETTINGS -> SettingsGlyphPath(
+        stroke = FEATHER_SETTINGS,
+        fill = "M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
+        strokeWidth = 2.1f,
+    )
+    SmokyIconKind.EYE -> SettingsGlyphPath(
+        stroke = FEATHER_EYE,
+        fill = "M9.4 12a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z",
+    )
+    SmokyIconKind.LIBRARY -> SettingsGlyphPath(fill = FEATHER_BOOKMARK)
+    SmokyIconKind.MOON -> SettingsGlyphPath(fill = FEATHER_MOON)
+    SmokyIconKind.SUN -> SettingsGlyphPath(
+        stroke = "M12 2.5v2.5 M12 19v2.5 M4.2 4.2l1.8 1.8 M18 18l1.8 1.8 " +
+            "M2.5 12H5 M19 12h2.5 M4.2 19.8L6 18 M18 6l1.8-1.8",
+        fill = "M8.8 12a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z",
+    )
+    SmokyIconKind.HOME -> SettingsGlyphPath(
+        stroke = FEATHER_HOME, fill = FEATHER_HOME, fillAlpha = 0.25f,
+    )
+}
+
+@Composable
+fun SettingsGlyph(
+    kind: SmokyIconKind, color: Color, size: Dp = 19.dp,
+    modifier: Modifier = Modifier,
+) {
+    val vector = remember(kind, color) {
+        val glyph = settingsGlyphPath(kind)
+        val builder = ImageVector.Builder(
+            name = "settings-glyph-${kind.name.lowercase()}",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        )
+        if (glyph.fill != null) {
+            builder.addPath(
+                pathData = PathParser().parsePathString(glyph.fill).toNodes(),
+                pathFillType = PathFillType.NonZero,
+                fill = SolidColor(color.copy(alpha = glyph.fillAlpha)),
+                stroke = SolidColor(color.copy(alpha = glyph.fillAlpha)),
+                strokeLineWidth = 1.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+        if (glyph.stroke.isNotEmpty()) {
+            builder.addPath(
+                pathData = PathParser().parsePathString(glyph.stroke).toNodes(),
+                pathFillType = PathFillType.NonZero,
+                stroke = SolidColor(color),
+                strokeLineWidth = glyph.strokeWidth,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+        builder.build()
+    }
+    Icon(
+        painter = rememberVectorPainter(image = vector),
+        contentDescription = null,
+        tint = Color.Unspecified,
+        modifier = modifier.size(size),
+    )
+}
+
+/**
+ * (Liquid Glass v6 Settings) iOS-style icon tile: 32dp, radius 10,
+ * per-row gradient (never the theme accent), top sheen, specular
+ * rim, white bold glyph. The gradient pair is supplied per menu so
+ * every row keeps its own colour in Dark and Dim Light alike.
+ */
+@Composable
+fun SettingsIconTile(
+    kind: SmokyIconKind, colors: Pair<Color, Color>,
+    modifier: Modifier = Modifier, size: Dp = 32.dp,
+) {
+    val shape = RoundedCornerShape(if (size > 28.dp) 10.dp else 8.dp)
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(6.dp, shape, clip = false)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(colors.first, colors.second),
+                    start = Offset.Zero, end = Offset.Infinite,
+                ),
+                shape,
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.38f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(size * 0.52f)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
+                    ),
+                ),
+        )
+        SettingsGlyph(
+            kind, Color.White,
+            size = if (size > 28.dp) 19.dp else 14.dp,
+        )
+    }
+}
+
 /** Settings #19 menu icon: 44x44 transparent box, 22px amber Feather
  * icon, 2px amber underline (`.ic-under .ic`). No chip background,
  * no border, no radius — exactly as #19 specifies. */
@@ -288,7 +476,7 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
             ),
         contentAlignment = Alignment.Center,
     ) {
-        SmokyIcon(kind, color, size = 27.dp, modifier = Modifier.align(Alignment.TopStart))
+        SettingsGlyph(kind, color, size = 27.dp, modifier = Modifier.align(Alignment.TopStart))
         // 2px amber underline, full box width, at the bottom edge.
         Box(
             modifier = Modifier
