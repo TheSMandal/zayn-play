@@ -408,7 +408,7 @@ fun accountRowTile(title: String): Pair<ZaynGlyph, Pair<Color, Color>> {
         has("download", "storage", "ডাউনলোড", "স্টোরেজ") ->
             ZaynGlyph.DOWNLOAD to ZaynTiles.update
         has("cache", "buffer", "ক্যাশ", "বাফার") -> ZaynGlyph.SERVER to ZaynTiles.general
-        has("proxy", "warp", "antidpi", "network", "নেটওয়ার্ক") -> ZaynGlyph.WIFI to ZaynTiles.network
+        has("proxy", "antidpi", "network", "নেটওয়ার্ক") -> ZaynGlyph.WIFI to ZaynTiles.network
         has("dns") -> ZaynGlyph.GLOBE to ZaynTiles.network
         has("wi-fi", "wifi") -> ZaynGlyph.GLOBE to ZaynTiles.general
         has("battery", "ব্যাটারি") -> ZaynGlyph.BELL to ZaynTiles.general
