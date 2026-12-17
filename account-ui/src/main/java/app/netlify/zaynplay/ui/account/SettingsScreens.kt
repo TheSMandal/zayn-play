@@ -615,7 +615,7 @@ fun SettingsScaffold(
                     // (v2.1.30) Floating pill nav: content scrolls
                     // full screen behind it; bottom padding (inside
                     // the scroll area) clears the pill.
-                    .padding(bottom = 112.dp),
+                    .padding(bottom = 128.dp),
             ) { content() }
             // (v2.1.25 Fix 3) The hub's floating dock on every Smoky
             // Settings page — same dock, same active item ("settings",
@@ -863,12 +863,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                modifier = Modifier.weight(1f).statusBarsPadding().verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
-                    .statusBarsPadding()
                     // (v2.1.30) Floating pill nav: full-screen scroll
                     // behind it, bottom padding clears the pill.
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 128.dp),
             ) {
                 Text(
                     if (bn) "সেটিংস" else "Settings",
