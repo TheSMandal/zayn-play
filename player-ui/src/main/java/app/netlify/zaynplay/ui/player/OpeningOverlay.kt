@@ -1,6 +1,5 @@
 package app.netlify.zaynplay.ui.player
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,6 +24,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -76,40 +78,59 @@ internal fun OpeningOverlay(
     horizontalSafePadding: Dp,
     modifier: Modifier = Modifier,
     progress: Float? = null,
+    onAnimationComplete: () -> Unit = {},
 ) {
     val contentAlpha by animateFloatAsState(
         targetValue = 1f,
         animationSpec = tween(durationMillis = 500, easing = LinearEasing),
         label = "openingOverlayContentAlpha",
     )
-    // (v2.1.74) Even travel 1 -> 100: rate-limited linear motion
-    // toward the real mapped progress (never past it, never
-    // backwards except a new play's reset), so the percent counts
-    // evenly instead of sitting stuck then jumping 30 points.
-    // ~80%/s: a full sweep takes ~1.25 s; the final leg to 100%
-    // (first frame) is capped at 450 ms so play is never delayed
-    // behind the ring.
-    val shownAnim = remember { Animatable(0.01f) }
-    LaunchedEffect(progress) {
-        val target = (progress ?: 0.01f).coerceIn(0.01f, 1f)
-        if (target < shownAnim.value) {
-            shownAnim.snapTo(target)
-        } else {
-            val dist = target - shownAnim.value
-            if (dist > 0f) {
-                var durationMs = (dist / 0.80f * 1000f).toInt()
-                if (target >= 1f) durationMs = minOf(durationMs, 450)
-                shownAnim.animateTo(
-                    target,
-                    tween(
-                        durationMillis = durationMs.coerceIn(90, 1_600),
-                        easing = LinearEasing,
-                    ),
-                )
+    // (v2.1.83) Owner report: the ring sat at 1% for the whole
+    // link-resolve (no engine milestone fires until buffering),
+    // then the overlay lifted the instant playing/first-frame
+    // landed, so no 1 -> 100 animation was ever seen. Now the
+    // displayed percent travels evenly every frame: it creeps
+    // steadily while resolving (never past 90% before the real
+    // ready signal), catches up smoothly when real milestones
+    // land, and once ready sweeps the rest to 100% within
+    // ~700 ms. The overlay stays up until the displayed value
+    // actually reaches 100% (onAnimationComplete), so the count
+    // is always seen finishing before the video is revealed;
+    // playback itself is never paused behind it.
+    val latestProgress by rememberUpdatedState((progress ?: 0.01f).coerceIn(0.01f, 1f))
+    val latestOnComplete by rememberUpdatedState(onAnimationComplete)
+    val shownState = remember { mutableFloatStateOf(0.01f) }
+    LaunchedEffect(Unit) {
+        var startMs = -1L
+        var lastMs = -1L
+        var completed = false
+        while (!completed) {
+            withFrameMillis { frameMs ->
+                if (startMs < 0L) { startMs = frameMs; lastMs = frameMs }
+                val dtSec = ((frameMs - lastMs).coerceIn(0L, 100L)) / 1000f
+                lastMs = frameMs
+                val elapsedSec = (frameMs - startMs) / 1000f
+                val real = latestProgress
+                val ready = real >= 1f
+                // Even creep while resolving: ~7%/s, capped at 90%
+                // until ready; real milestones raise the ceiling.
+                val ceiling = if (ready) 1f else maxOf(real, minOf(0.90f, 0.01f + elapsedSec * 0.07f))
+                val shown = shownState.floatValue
+                if (shown < ceiling) {
+                    // Catch-up speed: gentle while loading, and
+                    // once ready fast enough to finish in ~700 ms.
+                    val speed = if (ready) maxOf(0.85f, (1f - shown) / 0.70f) else 0.38f
+                    shownState.floatValue = minOf(ceiling, shown + speed * dtSec)
+                }
+                if (ready && shownState.floatValue >= 0.999f) {
+                    shownState.floatValue = 1f
+                    completed = true
+                }
             }
         }
+        latestOnComplete()
     }
-    val shownProgress = shownAnim.value
+    val shownProgress = shownState.floatValue
 
     BoxWithConstraints(
         modifier = modifier
