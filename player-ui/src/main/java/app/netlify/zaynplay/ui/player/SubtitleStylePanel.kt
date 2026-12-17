@@ -20,11 +20,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
-import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Subtitle style panel, ported from Nuvio's
@@ -56,19 +56,12 @@ internal fun SubtitleStylePanel(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier.size(32.dp)
-                        .playerTile(ZaynTiles.general, RoundedCornerShape(10.dp))
-                        .clickable { onDelayChange(delayMs - 500) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = PlayerIcons.remove,
-                        contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = PlayerIcons.remove,
+                    contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
+                )
                 Slider(
                     value = delayMs.toFloat(),
                     onValueChange = { onDelayChange(it.roundToInt()) },
@@ -76,19 +69,12 @@ internal fun SubtitleStylePanel(
                     steps = 239,
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 )
-                Box(
-                    modifier = Modifier.size(32.dp)
-                        .playerTile(ZaynTiles.language, RoundedCornerShape(10.dp))
-                        .clickable { onDelayChange(delayMs + 500) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = PlayerIcons.add,
-                        contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = PlayerIcons.add,
+                    contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
+                )
             }
             Text(
                 text = if (delayMs == 0) PlayerStrings.SUBTITLE_DELAY_NONE else formatSubtitleDelay(delayMs),
@@ -117,7 +103,7 @@ internal fun SubtitleStylePanel(
                             .background(swatch)
                             .border(
                                 if (isSelected) 2.dp else 1.dp,
-                                if (isSelected) ZaynTiles.language.second else Color.White.copy(alpha = 0.3f),
+                                if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.3f),
                                 CircleShape,
                             )
                             .clickable { onStyleChange(style.copy(textColor = swatch)) },
@@ -137,7 +123,7 @@ internal fun SubtitleStylePanel(
                             .background(swatch)
                             .border(
                                 if (isSelected) 2.dp else 1.dp,
-                                if (isSelected) ZaynTiles.language.second else Color.White.copy(alpha = 0.3f),
+                                if (isSelected) ZaynPlayerTokens.accent else Color.White.copy(alpha = 0.3f),
                                 CircleShape,
                             )
                             .clickable { onStyleChange(style.copy(backgroundColor = swatch)) },
@@ -156,14 +142,12 @@ internal fun SubtitleStylePanel(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    // (v2.1.52) Selected = language tile.
-                                    if (isSelected) playerTileBrush(ZaynTiles.language)
-                                    else ZaynPlayerTokens.glassBrush(),
-                                    RoundedCornerShape(12.dp),
+                                    // (v2.1.43 owner order) Selected = grey wash
+                                    // like popup rows, never white fill.
+                                    if (isSelected) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                                 )
-                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
                                 .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
@@ -184,13 +168,10 @@ internal fun SubtitleStylePanel(
                 )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (style.bold) playerTileBrush(ZaynTiles.update)
-                            else ZaynPlayerTokens.glassBrush(),
-                            RoundedCornerShape(12.dp),
+                            if (style.bold) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
                         .clickable { onStyleChange(style.copy(bold = !style.bold)) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
@@ -204,7 +185,7 @@ internal fun SubtitleStylePanel(
             Text(
                 text = PlayerStrings.RESET_APPEARANCE,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = ZaynTiles.language.first,
+                color = ZaynPlayerTokens.accent,
                 modifier = Modifier
                     .padding(top = 20.dp)
                     .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) },
