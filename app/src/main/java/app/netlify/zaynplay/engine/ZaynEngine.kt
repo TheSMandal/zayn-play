@@ -590,7 +590,13 @@ class ZaynEngine(
                 val posMs = seekTargetMs ?: player.positionMs()
                 val durMs = player.durationMs()
                 val posSec = (posMs / 1000).toInt()
-                ap.safeStartSec = if (durMs > 0 && posSec >= durMs / 1000 - 30) 0 else posSec
+                // (v2.1.64 seek-restart) Near-end restart only when
+                // the position is INSIDE the known duration's last
+                // 30 s. A position past the duration means the
+                // duration is stale/unknown for this link — zeroing
+                // there restarted the video from the beginning
+                // after a seek error.
+                ap.safeStartSec = if (durMs > 0 && posSec >= durMs / 1000 - 30 && posSec <= durMs / 1000) 0 else posSec
                 EngineLogger.log("player", "retry resume position posSec=${ap.safeStartSec} session=${ap.session}")
             }
             val errorClass = player.classifyPlaybackError(error)
@@ -1097,7 +1103,22 @@ class ZaynEngine(
                 candidate = c
                 break
             }
+            ap.triedUrls.add(c.link.url)
             next++
+        }
+        if (candidate == null) {
+            // (v2.1.64) Deadline fail-open, like initial play: slow
+            // probe verdicts on dead same-host links must not abandon
+            // untried links — play the first untried one and let
+            // ExoPlayer + recovery judge it.
+            val untried = ranked.withIndex().firstOrNull { (_, c) ->
+                c.link !is DrmExtractorLink && c.link.url !in ap.triedUrls
+            }
+            if (untried != null) {
+                next = untried.index
+                candidate = untried.value
+                EngineLogger.log("player", "retry probe deadline — fail-open on untried link session=${ap.session}")
+            }
         }
         if (candidate == null) {
             failPlaySession(ap, "retry re-resolve found no playable link — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
@@ -1140,11 +1161,24 @@ class ZaynEngine(
                 }
             }
             if (!probePlayable(c.link, ap.params.str("providerName", ""))) {
+                ap.triedUrls.add(c.link.url)
                 next++
                 continue
             }
             candidate = c
             break
+        }
+        if (candidate == null && skipHost == null) {
+            // (v2.1.64) Deadline fail-open (see reresolveAndRetry).
+            val untried = (ap.index + 1 until ap.ranked.size).firstOrNull { i ->
+                val c = ap.ranked[i]
+                c.link !is DrmExtractorLink && c.link.url !in ap.triedUrls
+            }
+            if (untried != null) {
+                next = untried
+                candidate = ap.ranked[untried]
+                EngineLogger.log("player", "retry probe deadline — fail-open on untried link session=${ap.session}")
+            }
         }
         if (candidate == null) {
             // (v2.1.38 playback-error audit) No untried link in THIS
@@ -5202,7 +5236,15 @@ class ZaynEngine(
         // (audit P1 #15) Repo-scoped when the caller sends repoId
         // (links dispatch passes it); null keeps the global fallback
         // for play / downloadStart, which do not send one.
-        val api = resolveApi(providerName, null, repoId) ?: return null to "provider_not_found"
+        val repoIdEff = repoId ?: params.str("repoId", "").ifBlank { null }
+        // (v2.1.64 MovieBox) Play leg parity: feed/search/details
+        // resolve via resolveApiWithLoad (on-demand plugin load +
+        // plugin-name fallback) and honour repoId; play used bare
+        // resolveApi and dropped the repoId buildPlayParams sent, so
+        // an unloaded/plugin-named/wrong-repo provider showed content
+        // everywhere yet failed only at play (provider_not_found).
+        val api = resolveApiWithLoad(repoIdEff, providerName) ?: return null to "provider_not_found"
+        var resolvedApi: MainAPI = api
         // (v1.0.23 D) Cold-probe classification (TRACE-1.0.23-LOADLINKS
         // §2a/§8.3): for a CNC mirror provider with no fresh cached API
         // base, a timeout means the play died inside the provider's
@@ -5220,7 +5262,7 @@ class ZaynEngine(
         // key too: a provider whose episode data string is identical
         // across seasons must not serve season 1's links for
         // season 4 inside the TTL.
-        val linksCacheKey = "${repoId ?: params.str("repoId", "")}|$providerName|" +
+        val linksCacheKey = "${repoIdEff ?: ""}|$providerName|" +
             "${params.str("ep", "")}|${sha256Hex16(data)}"
         resolvedLinksCache[linksCacheKey]?.let { entry ->
             if (System.currentTimeMillis() - entry.atMs < 60_000) {
@@ -5258,6 +5300,10 @@ class ZaynEngine(
         // P4 logs it so "loadLinks never ran" is visible without
         // inferring it from absent lines.
         var loadLinksAttempts = 0
+        // (v2.1.64) A fallback-leg timeout is recorded here, not in
+        // timedOut: timedOut gates the remaining legs, so one slow
+        // leg must not cancel the legs that could still play.
+        var legTimedOut = false
         // (v1.0.13 P2-A) Universal data adapter: normalize Id JSON to
         // LoadData JSON BEFORE loadLinks (see normalizeLoadData) — the
         // Id-parse runs before any fresh load, so a fresh load returning
@@ -5342,6 +5388,34 @@ class ZaynEngine(
                 timedOut = true
             }
         }
+        // (v2.1.64 MovieBox regression) Non-JSON data (MovieBox
+        // dataUrl shape): the RAW attempt is the proven working
+        // path and must run FIRST, as it did before v2.1.55. The
+        // v2.1.55 forced-fresh leg ran before it: an unbounded
+        // forced load() could eat the whole play budget, and a
+        // fresh-leg timeout set timedOut, which gated the raw
+        // attempt off entirely — MovieBox stopped playing.
+        if (skipDirectLoadLinks && foundLinks.isEmpty() && !timedOut) {
+            EngineLogger.log("bridge", "resolveLinks raw-dataUrl attempt first — trying loadLinks(dataUrl)")
+            try {
+                withTimeout(timeoutSec * 1000L) {
+                    loadLinksAttempts++
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val rawResult = early.result
+                    if (rawResult.ok && foundLinks.isNotEmpty()) {
+                        loadLinksOk = true
+                        linksError = null
+                    } else {
+                        linksError = rawResult.error
+                        rawResult.error?.let { EngineLogger.log("bridge", "resolveLinks raw loadLinks failed: $it") }
+                    }
+                    if (early.earlyPartial) partial = true
+                }
+            } catch (e: TimeoutCancellationException) {
+                partial = true
+                timedOut = true
+            }
+        }
         // (v1.0.6 D1) The provider's own LoadData JSON can be missing a
         // required field (Disney: MissingKotlinParameterException "title") —
         // the provider's load() produced it seconds earlier, so stale data
@@ -5361,15 +5435,30 @@ class ZaynEngine(
         // fallback skipped, raw attempt repeated the same dead
         // dataUrl three plays in a row), so an expired signed
         // dataUrl could never regenerate.
-        val zeroLinkFailure = foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()
-        if ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut) || zeroLinkFailure) {
+        val rateLimitedError = linksError?.let {
+            it.contains("429") || it.contains("Too Many Requests", ignoreCase = true) ||
+                it.contains("rate limit", ignoreCase = true)
+        } == true
+        // (v2.1.64 MovieBox) Never expand a rate-limited zero into
+        // forced-load + fresh + pageUrl legs: each extra hit deepens
+        // the 429 (MovieBoxIN is documented 429-prone, v2.1.45).
+        val zeroLinkFailure = foundLinks.isEmpty() && !timedOut && !rateLimitedError && pageUrl.isNotBlank()
+        if ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut && !rateLimitedError && foundLinks.isEmpty()) || zeroLinkFailure) {
             if (pageUrl.isNotBlank()) {
                 var freshData = try {
-                    val loaded = APIRepository(api).load(pageUrl, forceReload = true)
+                    // (v2.1.64) Bounded by the stream timeout: the
+                    // forced load previously had only the provider
+                    // loadTimeout (default 120 s) and could starve
+                    // every later leg of the play budget.
+                    val loaded = withTimeoutOrNull(timeoutSec * 1000L) {
+                        APIRepository(api).load(pageUrl, forceReload = true)
+                    }
                     val resp = (loaded as? Resource.Success<LoadResponse>)?.value
                     // (v2.1.43 season fix) Exact requested episode,
                     // never loadDataOf's first-episode default.
                     if (resp != null) episodeDataOf(resp, params) else null
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     null
                 }
@@ -5419,7 +5508,7 @@ class ZaynEngine(
                         }
                     } catch (e: TimeoutCancellationException) {
                         partial = true
-                        timedOut = true
+                        legTimedOut = true
                     }
                 } else {
                     // (v2.1.55) Name the no-new-data outcome instead of
@@ -5438,7 +5527,7 @@ class ZaynEngine(
         // LoadData JSON (the v1.0.5 E1 rule is kept). If the provider also
         // returns nothing for it, the log then shows the failure and the
         // provider owns it.
-        if (skipDirectLoadLinks && !loadLinksOk && foundLinks.isEmpty() && !timedOut) {
+        if (skipDirectLoadLinks && loadLinksAttempts == 0 && !loadLinksOk && foundLinks.isEmpty() && !timedOut) {
             EngineLogger.log("bridge", "resolveLinks raw-dataUrl attempt — fresh load produced no new data, trying loadLinks(dataUrl)")
             try {
                 withTimeout(timeoutSec * 1000L) {
@@ -5470,7 +5559,7 @@ class ZaynEngine(
             (params.has("season") && !params.isNull("season")) ||
             (params.has("episode") && !params.isNull("episode")) ||
             params.str("type", "").equals("series", ignoreCase = true)
-        if (foundLinks.isEmpty() && !timedOut && !isEpisodePlay &&
+        if (foundLinks.isEmpty() && !timedOut && !rateLimitedError && !isEpisodePlay &&
             pageUrl.isNotBlank() && pageUrl != data && pageUrl != dataForLinks
         ) {
             EngineLogger.log("bridge", "resolveLinks pageUrl last-resort attempt — trying loadLinks(pageUrl)")
@@ -5492,6 +5581,60 @@ class ZaynEngine(
                 timedOut = true
             }
         }
+        // (v2.1.64 MovieBox) Family fallback: duplicate collapse
+        // (v2.1.46) forces ONE variant (MovieBoxIN wins by name) and
+        // removes the other from Home/search with no fallback — if
+        // the winner's loadLinks fails (its documented 429 family),
+        // the working variant was never tried and the title simply
+        // did not play. On a zero-link outcome, try ONE stem sibling
+        // from the same repo pool: fresh load(pageUrl) on the
+        // sibling (its own data, requested episode via
+        // episodeDataOf), then its loadLinks. Bounded like every leg.
+        if (foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()) {
+            val stem = duplicateProviderStem(providerName)
+            val pool = if (repoIdEff != null) apisForRepo(repoIdEff) else APIHolder.allProviders
+            val sibling = pool.firstOrNull {
+                it.name != api.name && duplicateProviderStem(it.name) == stem
+            }
+            if (sibling != null) {
+                EngineLogger.log("bridge", "resolveLinks family fallback — ${api.name} gave no links, trying sibling ${sibling.name}")
+                try {
+                    val sibData = withTimeoutOrNull(timeoutSec * 1000L) {
+                        val loaded = APIRepository(sibling).load(pageUrl, forceReload = true)
+                        val resp = (loaded as? Resource.Success<LoadResponse>)?.value
+                        if (resp != null) episodeDataOf(resp, params) else null
+                    }
+                    if (!sibData.isNullOrBlank()) {
+                        val sibNormalized = normalizeLoadData(sibData, playTitle) ?: sibData
+                        val sibLinks = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
+                        val sibSubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
+                        withTimeout(timeoutSec * 1000L) {
+                            loadLinksAttempts++
+                            val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs) { l -> sibLinks += l }
+                            if (early.result.ok && sibLinks.isNotEmpty()) {
+                                synchronized(foundLinks) { foundLinks.clear(); foundLinks += sibLinks.toList() }
+                                synchronized(foundSubs) { foundSubs.clear(); foundSubs += sibSubs.toList() }
+                                partial = early.earlyPartial
+                                linksError = null
+                                loadLinksOk = true
+                                resolvedApi = sibling
+                                EngineLogger.log("bridge", "resolveLinks family fallback succeeded via ${sibling.name} links=${sibLinks.size}")
+                            } else {
+                                early.result.error?.let { EngineLogger.log("bridge", "resolveLinks family fallback loadLinks failed: $it") }
+                            }
+                        }
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    partial = true
+                    legTimedOut = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    EngineLogger.log("bridge", "resolveLinks family fallback failed: ${e.javaClass.simpleName}")
+                }
+            }
+        }
+        if (foundLinks.isEmpty() && legTimedOut) timedOut = true
         // (v1.0.13 P2-C P3) LoadLinks Completed — only when a loadLinks call
         // actually returned ok (direct or fallback).
         if (loadLinksOk && foundLinks.isNotEmpty()) {
@@ -5538,7 +5681,7 @@ class ZaynEngine(
         // list ranking/playback is reading.
         val linksSnapshot = synchronized(foundLinks) { foundLinks.toList() }
         val subsSnapshot = synchronized(foundSubs) { foundSubs.toList() }
-        val resolved = ResolvedLinks(api, linksSnapshot, subsSnapshot, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && linksSnapshot.isEmpty() && !loadLinksOk)
+        val resolved = ResolvedLinks(resolvedApi, linksSnapshot, subsSnapshot, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && linksSnapshot.isEmpty() && !loadLinksOk)
         // (v1.0.28 D-F3) Populate the cache only on a real success with
         // no signed URL among the links (a signed token must never be
         // served from cache to a later play). (v2.1.43 audit) Never
@@ -6063,6 +6206,10 @@ class ZaynEngine(
                                     .header("Range", "bytes=0-0").build()
                                 com.lagradost.cloudstream3.app.baseClient.newCall(req).await().use {
                                     it.body?.close()
+                                    // (v2.1.64 MovieBox) A fast 429/403 is
+                                    // not a fast server: status-blind TTFB
+                                    // ranked rate-limited links FIRST.
+                                    if (it.code >= 400) return@use null
                                     // (v1.0.4) Server-only TTFB: response-received
                                     // minus request-sent excludes DNS + TCP + TLS
                                     // handshake, which dominated the old wall-clock
