@@ -18,9 +18,10 @@ import app.netlify.zaynplay.ui.home.ZaynLogo14
  * the ZAYN PLAY watermark. Values are EXACTLY the WebView values
  * (zaynplay-app.html:863-871, verified):
  * - (v2.1.53 owner pick) logo preview 14 "White + Red-Gold"
- *   exactly, shared with the Home header via ZaynLogo14: play
- *   badge #DC2626 -> #D97706, "ZAYN" white #FFFFFF, "PLAY"
- *   gradient #F87171 -> #F59E0B, both CAPITAL
+ *   colours via ZaynLogo14: "ZAYN" white #FFFFFF, "PLAY"
+ *   gradient #F87171 -> #F59E0B, both CAPITAL.
+ *   (v2.1.55 owner correction) Name only — the play badge before
+ *   the name is removed from the watermark.
  * - Montserrat weight 900 (no Montserrat TTF ships in the app, so
  *   FontWeight.Black (900) on the system sans — the closest faithful
  *   rendering; noted as an adaptation in the port report)
@@ -75,6 +76,7 @@ internal fun PlayerWatermark(
                 blurRadius = 8f,
             ),
             boldStroke = true,
+            showBadge = false,
         )
     }
 }
