@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.67-FF3B30.svg" alt="Version 2.1.67" />
+  <img src="https://img.shields.io/badge/version-2.1.68-FF3B30.svg" alt="Version 2.1.68" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.68
+
+- Provider order can now go back to default: the Select Provider sheet has a new "Default order" button. Tap it and your own arrangement is cleared, so providers return to the order they come in from the repository (the JSON order, with inner providers grouped) — on Home, Search, Library and Settings. The reset syncs to your account like a reorder, so your other devices return to the default order too. Dragging providers into your own order still works exactly as before.
+- Providers you have not arranged yourself now follow the repository order instead of A-Z, so a freshly added repository shows its providers in the order its JSON lists them.
 
 ## What's new in v2.1.67
 
