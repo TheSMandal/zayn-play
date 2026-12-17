@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.GlassThemes
+
 import android.widget.Toast
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
@@ -10,7 +12,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,7 +44,7 @@ object AccountUiHost {
 @Composable
 fun AccountScreen(viewModel: AccountViewModel) {
     val state by viewModel.uiState.collectAsState()
-    val dark = isSystemInDarkTheme()
+    val dark = GlassThemes.current.dark
     val pal = if (dark) AccountDarkPalette else AccountLightPalette
     val context = LocalContext.current
 
