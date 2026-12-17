@@ -31,10 +31,9 @@ import java.util.concurrent.atomic.AtomicLong
  * Calls [ZaynEngine.call] DIRECTLY with the existing engine instance
  * (never a second ZaynEngine). All engine calls run on Dispatchers.IO in
  * [viewModelScope]; composables only collect [uiState]. No network request
- * runs inside a composable. Feed caching mirrors the JS `FEED_MEM` rule
- * (inventory §2.3): in-memory only, 5-min freshness, a good cached feed is
- * never overwritten by an empty one. There is NO persisted feed cache in
- * Phase 1 — so a cold start always fetches.
+ * runs inside a composable. Feed caching: in-memory + disk (v2.1.74),
+ * 5-min freshness, a good cached feed is never overwritten by an empty
+ * one, and a stale cached feed paints instantly while it refreshes.
  *
  * Feed algorithm (inventory §2.2, `renderProviderProgressive` /
  * `renderProvider` / `renderFeedInto`, HTML :4096-4631): `homeFeedSections`
@@ -50,9 +49,12 @@ import java.util.concurrent.atomic.AtomicLong
  * Trending/Series/Movies shells; with no named sections the fixed shells
  * show (Series/Movies classified by type, unknown → movie).
  *
- * Deliberately NOT ported in Phase 1 (see MIGRATION-PLAN.md §10): title
- * healing / enrichment (blank provider titles stay blank), adjacent-tab
- * prefetch. (Stabilization: update banner + `perfFirstPaint` added.)
+ * (v2.1.74) Disk feed cache (profile + provider key, stale paint +
+ * background refresh), partial-section caching, background section
+ * retry (never blocks feed-complete), next-provider prefetch after
+ * settle, and a feed-settled callback so Browse can prefetch the
+ * hero/first-rail details. Background work parks while foreground
+ * details/play is noted, and a provider switch supersedes it.
  */
 
 @Immutable
@@ -76,6 +78,10 @@ data class HomeItem(
      * provider gave none (never invented). */
     val rawType: String = "",
     val quality: String = "",
+    /** (v2.1.74) Repository this item's provider came from, carried
+     * into Details/play so same-named providers in different repos
+     * resolve in the right repo. "" = unknown (library/CW rows). */
+    val repoId: String = "",
 )
 
 @Immutable
@@ -359,6 +365,176 @@ class HomeViewModel(
     private data class CachedFeed(val sections: List<HomeSection>, val at: Long)
     private val feedMem = ConcurrentHashMap<String, CachedFeed>()
 
+    // (v2.1.74) Feed background machinery: disk-first paint job,
+    // next-provider prefetch job, single-flight feed fetches (a
+    // prefetch and a tap on the same provider share ONE fetch),
+    // per-key generation (a background retry merge must never
+    // overwrite a newer load's cache), and retry jobs by key.
+    private var diskFeedJob: Job? = null
+    private var providerPrefetchJob: Job? = null
+    private val feedInFlight = ConcurrentHashMap<String, Deferred<List<HomeSection>>>()
+    private val feedKeyGen = ConcurrentHashMap<String, AtomicLong>()
+    private val feedRetryJobs = ConcurrentHashMap<String, Job>()
+    private val lastDiskWriteAt = ConcurrentHashMap<String, Long>()
+
+    /** (v2.1.74) Fired when the selected provider's feed settles
+     * (cache paint or network complete) with hero + first-rail
+     * items (max 12) so MainActivity can hand them to Browse for
+     * background details prefetch. Null = no prefetch. */
+    var onFeedSettled: ((List<HomeItem>) -> Unit)? = null
+
+    private fun feedGen(key: String): Long =
+        feedKeyGen.getOrPut(key) { AtomicLong(0) }.get()
+
+    private fun bumpFeedGen(key: String): Long =
+        feedKeyGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
+
+    /** Cache a feed in memory + on disk. Empty feeds never replace
+     * a good cache. Partial feeds carry a stale timestamp so the
+     * next visit still refreshes behind the instant paint, and
+     * their disk writes are throttled (one per section arrival
+     * would rewrite the file a dozen times per load). */
+    private fun cacheFeed(
+        key: String,
+        sections: List<HomeSection>,
+        atMs: Long,
+        diskThrottleMs: Long = 0L,
+    ) {
+        if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return
+        feedMem[key] = CachedFeed(sections, atMs)
+        while (feedMem.size > 32) {
+            val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
+            feedMem.remove(oldest)
+        }
+        val now = System.currentTimeMillis()
+        val last = lastDiskWriteAt[key] ?: 0L
+        if (diskThrottleMs > 0L && now - last < diskThrottleMs) return
+        lastDiskWriteAt[key] = now
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                store.writeFeedCache(key, FeedCacheCodec.encode(key, sections, atMs))
+            } catch (e: Exception) {
+                // Disk cache is best-effort; memory cache stands.
+            }
+        }
+    }
+
+    /** Feed settled for [key]: hand hero/first-rail to the details
+     * prefetcher and warm the next providers behind this one. */
+    private fun onFeedSettledInternal(key: String) {
+        if (_uiState.value.selectedKey != key) return
+        val state = _uiState.value
+        val firstRail = state.dynamicSections.firstOrNull()?.items ?: state.trending
+        val items = (state.heroItems + firstRail).distinctBy { it.id }.take(12)
+        if (items.isNotEmpty()) {
+            try { onFeedSettled?.invoke(items) } catch (e: Exception) { }
+        }
+        scheduleProviderPrefetch(key)
+    }
+
+    /** (v2.1.74) Warm the next 2-3 provider tabs after the selected
+     * feed settles: concurrency 2, only missing/stale feeds, parks
+     * while a foreground feed/details/play is running, and is
+     * cancelled by any provider switch (selectProvider). A disk-
+     * fresh feed is adopted into memory instead of re-fetched. */
+    private fun scheduleProviderPrefetch(selectedKey: String) {
+        providerPrefetchJob?.cancel()
+        providerPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(800L)
+            // Park behind foreground work (bounded: a details/play
+            // gate that never clears must not strand this forever).
+            var parkedMs = 0L
+            while (parkedMs < 60_000L &&
+                (feedJob?.isActive == true ||
+                    TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis())
+            ) {
+                delay(400L)
+                parkedMs += 400L
+            }
+            if (_uiState.value.selectedKey != selectedKey) return@launch
+            val providers = _uiState.value.providers
+            val idx = providers.indexOfFirst { it.key == selectedKey }
+            if (idx < 0 || providers.size < 2) return@launch
+            val next = (1..3).map { providers[(idx + it) % providers.size] }
+                .distinctBy { it.key }
+                .filter { it.key != selectedKey }
+            val sem = Semaphore(2)
+            coroutineScope {
+                next.map { provider ->
+                    async {
+                        sem.withPermit {
+                            try {
+                                val mem = feedMem[provider.key]
+                                if (mem != null &&
+                                    System.currentTimeMillis() - mem.at < FEED_FRESH_MS
+                                ) {
+                                    return@withPermit
+                                }
+                                val disk = FeedCacheCodec.decode(
+                                    try { store.readFeedCache(provider.key) }
+                                    catch (e: Exception) { null },
+                                    provider.key,
+                                )
+                                if (disk != null &&
+                                    System.currentTimeMillis() - disk.second < FEED_FRESH_MS
+                                ) {
+                                    feedMem[provider.key] = CachedFeed(disk.first, disk.second)
+                                    return@withPermit
+                                }
+                                // Park again per target: a tap during
+                                // the first prefetch must not compete
+                                // with the second.
+                                var waitMs = 0L
+                                while (waitMs < 60_000L &&
+                                    TitleEnricher.foregroundBusyUntilMs >
+                                        System.currentTimeMillis()
+                                ) {
+                                    delay(400L)
+                                    waitMs += 400L
+                                }
+                                val sections = fetchFeedShared(provider)
+                                cacheFeed(provider.key, sections, System.currentTimeMillis())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Prefetch failure is silent: the tap
+                                // path fetches for real with errors.
+                            }
+                        }
+                    }
+                }.forEach { it.await() }
+            }
+        }
+    }
+
+    /** Single-flight feed fetch: foreground tap, background
+     * refresh and provider prefetch for the same key share one
+     * network fetch. The deferred lives in viewModelScope, so a
+     * caller cancelling (provider switch) never kills a fetch a
+     * prefetcher is also waiting on. */
+    private suspend fun fetchFeedShared(
+        provider: HomeProvider,
+        forceNew: Boolean = false,
+    ): List<HomeSection> {
+        val deferred = synchronized(feedInFlight) {
+            val existing = feedInFlight[provider.key]
+            if (!forceNew && existing != null && existing.isActive) {
+                existing
+            } else {
+                val gen = bumpFeedGen(provider.key)
+                val created = viewModelScope.async(Dispatchers.IO) {
+                    withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider, gen) }
+                }
+                feedInFlight[provider.key] = created
+                created.invokeOnCompletion {
+                    feedInFlight.remove(provider.key, created)
+                }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
     // ---- healed titles (v2.1.23 Fix 11) ----
     // Port of the old WebView home's title healing (HTML :12050-12160):
     // blank provider titles are filled from the healed-titles store
@@ -443,10 +619,9 @@ class HomeViewModel(
 
     private suspend fun detailsTitleFor(item: HomeItem, providerName: String): String {
         val d = try {
-            callData(
-                "details",
-                JSONObject().put("url", item.url).put("providerName", providerName),
-            )
+            val params = JSONObject().put("url", item.url).put("providerName", providerName)
+            if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
+            callData("details", params)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -988,10 +1163,15 @@ class HomeViewModel(
                 it.repoId == repoId && providerNameEquivalent(it.name, name)
             }?.key
         }
+        // (v2.1.74) A saved key that is absent right now (provider
+        // still loading / temporarily OFF in this list) is REMEMBERED
+        // in savedProviderKey and restored the moment it returns —
+        // the fallback below is display-only and never overwrites it.
+        val renamedSaved = renamedKey(savedProviderKey)
         val selected = when {
             savedProviderKey != null && providers.any { it.key == savedProviderKey } -> savedProviderKey
             current.selectedKey != null && providers.any { it.key == current.selectedKey } -> current.selectedKey
-            else -> renamedKey(current.selectedKey) ?: renamedKey(savedProviderKey)
+            else -> renamedKey(current.selectedKey) ?: renamedSaved
                 ?: providers.firstOrNull()?.key
         }
         _uiState.update {
@@ -1008,15 +1188,16 @@ class HomeViewModel(
             // would see selectedKey == key and drop the new provider's feed.
             selectProvider(selected, userInitiated = false, force = true)
         }
-        // (v2.1.29 Bug 31) Rename/fallback selection must persist:
-        // selectProvider's onProviderSelected check compares against
-        // the already-updated selectedKey and never fired here, so
-        // savedProvider kept the old plugin-name key forever and
-        // Browse provider-search used a different provider than Home.
-        if (selected != null &&
-            (selected != current.selectedKey ||
-                (savedProviderKey != null && savedProviderKey != selected &&
-                    providers.none { it.key == savedProviderKey }))
+        // (v2.1.74) Fallback selection NEVER persists: the old shape
+        // saved whatever applyProviders fell back to (first tab /
+        // renamed current), so a saved provider that was merely
+        // absent for one load was permanently replaced. The ONE
+        // persist here is the saved provider returning under its
+        // renamed key (plugin name -> API name, Bug 31): that is
+        // the same saved identity, so its key updates in memory
+        // first, then on disk via the callback.
+        if (selected != null && renamedSaved != null &&
+            selected == renamedSaved && savedProviderKey != selected
         ) {
             savedProviderKey = selected
             onProviderSelected?.invoke(selected)
@@ -1078,9 +1259,17 @@ class HomeViewModel(
      * saved key after process death) — a user's explicit Compose choice wins otherwise. */
     fun applySavedProvider(key: String?, allowOverride: Boolean = false) {
         if (key.isNullOrBlank()) return
-        savedProviderKey = key
         val state = _uiState.value
-        if ((!userSelectedProvider || allowOverride) && state.providers.any { it.key == key } && state.selectedKey != key) {
+        // (v2.1.74) A stale saved read must not fight an explicit
+        // user choice: without allowOverride (restore only), a
+        // different key is ignored entirely — not even remembered,
+        // or the next applyProviders would resurrect it over the
+        // user's tab. With no user choice yet, the key is
+        // remembered even while absent and restored on return.
+        if (userSelectedProvider && !allowOverride && state.selectedKey != key) return
+        savedProviderKey = key
+        if (allowOverride) userSelectedProvider = false
+        if (state.providers.any { it.key == key } && state.selectedKey != key) {
             selectProvider(key, userInitiated = false)
         }
     }
@@ -1090,6 +1279,10 @@ class HomeViewModel(
     fun selectProvider(key: String, userInitiated: Boolean = true, force: Boolean = false) {
         if (userInitiated) {
             userSelectedProvider = true
+            // (v2.1.74) In-memory first: the saved key is updated
+            // synchronously here, before the async disk write the
+            // callback schedules, so a showHome re-read can never
+            // resurrect the previous provider.
             savedProviderKey = key
         }
         val state = _uiState.value
@@ -1123,6 +1316,8 @@ class HomeViewModel(
             return
         }
         feedJob?.cancel()
+        diskFeedJob?.cancel()
+        providerPrefetchJob?.cancel()
         val cached = feedMem[key]
         _uiState.update {
             it.copy(
@@ -1154,7 +1349,10 @@ class HomeViewModel(
                 appliedFilter = if (it.selectedKey != key) HomeFilter() else it.appliedFilter,
             )
         }
-        if (state.selectedKey != key) onProviderSelected?.invoke(key)
+        // (v2.1.74) Only an explicit user selection persists. A
+        // fallback/restore selection (userInitiated=false) paints
+        // its feed but never writes savedProvider.
+        if (userInitiated && state.selectedKey != key) onProviderSelected?.invoke(key)
         if (cached != null) {
             // (v2.1.28 Fix 1) Cache-first tab switch: a known feed
             // paints instantly at ANY age; a stale one refreshes in
@@ -1162,15 +1360,43 @@ class HomeViewModel(
             // provider's feed (or a skeleton) until the network
             // answers. Fresh (<5 min) skips the refresh, as before.
             deriveFromSections(cached.sections, key)
+            onFeedSettledInternal(key)
             if (System.currentTimeMillis() - cached.at < FEED_FRESH_MS) return
             loadFeed(key, force = false, background = true)
             return
         }
-        loadFeed(key, force = false)
+        // (v2.1.74) Disk-first: a previous session's feed for this
+        // profile + provider paints stale instantly and refreshes
+        // behind it, instead of a cold skeleton. No disk feed (or
+        // a corrupt/other-provider file) falls through to the
+        // foreground network load exactly as before.
+        diskFeedJob = viewModelScope.launch(Dispatchers.IO) {
+            val disk = FeedCacheCodec.decode(
+                try { store.readFeedCache(key) } catch (e: Exception) { null },
+                key,
+            )
+            if (_uiState.value.selectedKey != key) return@launch
+            if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
+                feedMem[key] = CachedFeed(disk.first, disk.second)
+                deriveFromSections(disk.first, key)
+                onFeedSettledInternal(key)
+                if (System.currentTimeMillis() - disk.second < FEED_FRESH_MS) {
+                    _uiState.update { it.copy(feedLoading = false, refreshing = false) }
+                    return@launch
+                }
+                loadFeed(key, force = false, background = true)
+                return@launch
+            }
+            loadFeed(key, force = false)
+        }
     }
 
     fun refreshFeed() {
         val key = _uiState.value.selectedKey ?: return
+        // A user refresh supersedes any background retry merge for
+        // the old load and any in-flight shared fetch result.
+        bumpFeedGen(key)
+        feedRetryJobs[key]?.cancel()
         feedMem.remove(key)
         // (v2.1.30) A user refresh also retries resting blank titles
         // at once instead of waiting out the enrichment rest window.
@@ -1196,30 +1422,25 @@ class HomeViewModel(
             }
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
-                // (v2.1.23 Fix 12) Whole-feed cap — see FEED_TIMEOUT_MS.
-                val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider) }
-                // (v2.1.23 Fix 12 refinement) The user may have switched
-                // provider while this fetch ran — see the
-                // deriveFromSections guard. Drop the stale result instead
-                // of painting it and clobbering the new load's
-                // feedLoading state.
-                if (_uiState.value.selectedKey != key) return@launch
+                // Whole-feed cap inside fetchFeedShared (FEED_TIMEOUT_MS).
+                // (v2.1.74) A user refresh forces a NEW fetch instead of
+                // joining a prefetch that started before the refresh.
+                val sections = fetchFeedShared(provider, forceNew = force)
                 // (v2.1.25 Fix 6e) Sections that all arrive empty are
                 // the same "no content" as no sections at all — without
                 // this the screen painted tabs + dock over nothing
                 // instead of the error + Try Again.
                 if (sections.isEmpty() || sections.all { it.items.isEmpty() }) throw EngineError("no_content", "No content found")
-                // Never overwrite a good cached feed with an empty one (HTML :4574).
-                feedMem[key] = CachedFeed(sections, System.currentTimeMillis())
-                // (v2.1.24 R-21) Cap the cache: evict the oldest entry when
-                // it grows past 32 provider keys.
-                while (feedMem.size > 32) {
-                    val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
-                    feedMem.remove(oldest)
-                }
+                // (v2.1.74) Cache (memory + disk) even if the user
+                // switched away mid-fetch: returning to this tab
+                // then paints instantly. Painting itself stays
+                // guarded to the selected provider below.
+                cacheFeed(key, sections, System.currentTimeMillis())
+                if (_uiState.value.selectedKey != key) return@launch
                 deriveFromSections(sections, key)
                 loadLibraryMembership()
                 _uiState.update { it.copy(feedLoading = false, refreshing = false) }
+                onFeedSettledInternal(key)
             } catch (e: TimeoutCancellationException) {
                 // (v2.1.23 Fix 12) TimeoutCancellationException IS a
                 // CancellationException, so it must be caught FIRST —
@@ -1296,7 +1517,7 @@ class HomeViewModel(
     }
 
     /** Home-feed fetch: section list first, then per-section or whole-feed (Disney rule). */
-    private suspend fun fetchFeed(provider: HomeProvider): List<HomeSection> {
+    private suspend fun fetchFeed(provider: HomeProvider, gen: Long): List<HomeSection> {
         // (v2.1.27 Fix 1) repoId rides along (the tab key is
         // "repoId|name"): without it the engine's on-demand stored-.cs3
         // load was dead for every Home feed (ensureProviderPluginLoaded
@@ -1374,23 +1595,103 @@ class HomeViewModel(
                 for (job in jobs) { job.await() }
             }
         }
-        // (v2.1.34) One retry for sections that failed or came back
-        // empty: a transient provider error must not permanently
-        // hide a whole category (owner: not all categories show).
+        // (v2.1.74) One retry for sections that failed or came back
+        // empty — in the BACKGROUND. The old shape held feed-complete
+        // (and the loading state) hostage to the slowest failed
+        // section's second attempt; now the first pass completes the
+        // feed, and the retry merges its sections into cache + paint
+        // when they land (generation-guarded, foreground-parked).
         val missing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
         }
-        // (v2.1.38 perf) Retries follow the provider's own rule:
-        // sequential providers retry one-by-one with their delay
-        // (unchanged); parallel providers retry under the same
-        // semaphore as the first pass instead of one-by-one — a
-        // feed with several failed sections used to stack their
-        // latencies (and hold feedLoading) serially.
+        if (missing.isNotEmpty() && missing.size < sectionCount) {
+            launchFeedRetry(
+                provider, HashMap(byIndex), missing, sectionCount,
+                sequential, delayMs, gen,
+            )
+        } else if (missing.isNotEmpty()) {
+            // Every section failed: there is no feed to complete,
+            // so the retry is the foreground hope (error + Try
+            // Again otherwise) and runs inline as before.
+            retrySections(provider, byIndex, missing, sequential, delayMs)
+        }
+        return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
+    }
+
+    /** Progressive paint: publish arrived sections in canonical index order.
+     * (v2.1.74) Partial sections are also CACHED (memory + disk,
+     * stale timestamp): if the app dies or the user switches away
+     * mid-load, the arrived rails paint instantly next time and
+     * refresh behind. A partial never replaces a fuller cache. */
+    private fun publishPartialSections(byIndex: Map<Int, List<HomeSection>>, sectionCount: Int, provider: HomeProvider) {
+        val arrived = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
+        if (arrived.isEmpty()) return
+        val arrivedItems = arrived.sumOf { it.items.size }
+        val existing = feedMem[provider.key]
+        val existingItems = existing?.sections?.sumOf { it.items.size } ?: 0
+        if (arrivedItems > existingItems) {
+            cacheFeed(
+                provider.key, arrived,
+                System.currentTimeMillis() - FEED_FRESH_MS,
+                diskThrottleMs = 2_000L,
+            )
+        }
+        deriveFromSections(arrived, provider.key, partial = true)
+    }
+
+    /** (v2.1.74) Background retry of failed/empty sections (see
+     * fetchFeed). Parks while foreground details/play is noted,
+     * merges only while its load generation still owns the key,
+     * and repaints only if this provider is still selected. */
+    private fun launchFeedRetry(
+        provider: HomeProvider,
+        byIndexIn: Map<Int, List<HomeSection>>,
+        missing: List<Int>,
+        sectionCount: Int,
+        sequential: Boolean,
+        delayMs: Long,
+        gen: Long,
+    ) {
+        feedRetryJobs[provider.key]?.cancel()
+        val byIndex = HashMap(byIndexIn)
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            var parkedMs = 0L
+            while (parkedMs < 60_000L &&
+                TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis()
+            ) {
+                delay(400L)
+                parkedMs += 400L
+            }
+            retrySections(provider, byIndex, missing, sequential, delayMs)
+            if (feedGen(provider.key) != gen) return@launch
+            val merged = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
+            if (merged.isEmpty() || merged.all { it.items.isEmpty() }) return@launch
+            val existingItems = feedMem[provider.key]?.sections?.sumOf { it.items.size } ?: 0
+            if (merged.sumOf { it.items.size } < existingItems) return@launch
+            cacheFeed(provider.key, merged, System.currentTimeMillis())
+            if (_uiState.value.selectedKey == provider.key) {
+                deriveFromSections(merged, provider.key)
+                onFeedSettledInternal(provider.key)
+            }
+        }
+        feedRetryJobs[provider.key] = job
+    }
+
+    /** One retry attempt per missing section, into [byIndex]. */
+    private suspend fun retrySections(
+        provider: HomeProvider,
+        byIndex: MutableMap<Int, List<HomeSection>>,
+        missing: List<Int>,
+        sequential: Boolean,
+        delayMs: Long,
+    ) {
         suspend fun retrySection(i: Int) {
             try {
                 val data = callData(
                     "homeFeedSection",
-                    JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
+                    JSONObject().put("providerName", provider.name)
+                        .put("repoId", provider.repoId).put("page", 1)
+                        .put("sectionIndex", i),
                 )
                 verifyFeedProvider(data, provider)
                 val secs = parseFeedSections(data, provider)
@@ -1400,7 +1701,7 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Still failing: category stays absent this load,
+                // Still failing: category stays absent this load;
                 // next refresh retries. Never kills the feed.
             }
         }
@@ -1409,21 +1710,14 @@ class HomeViewModel(
                 if (delayMs > 0) delay(delayMs)
                 retrySection(i)
             }
-        } else if (missing.isNotEmpty()) {
+        } else {
             coroutineScope {
-                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out
+                val sem = Semaphore(4)
                 missing.map { i ->
                     async { sem.withPermit { retrySection(i) } }
                 }.forEach { it.await() }
             }
         }
-        return (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
-    }
-
-    /** Progressive paint: publish arrived sections in canonical index order. */
-    private fun publishPartialSections(byIndex: Map<Int, List<HomeSection>>, sectionCount: Int, provider: HomeProvider) {
-        val arrived = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
-        if (arrived.isNotEmpty()) deriveFromSections(arrived, provider.key, partial = true)
     }
 
     private fun parseFeedSections(data: JSONObject, provider: HomeProvider): List<HomeSection> {
@@ -1492,6 +1786,7 @@ class HomeViewModel(
             posterHeaders = parsePosterHeaders(o),
             rawType = cleanNull(rawType),
             quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
+            repoId = provider.repoId,
         ))
     }
 
@@ -1514,8 +1809,17 @@ class HomeViewModel(
         // (v2.1.23 Fix 11) Re-apply healed titles at derive time so a
         // later partial publish never wipes a title enriched earlier
         // (the old WebView applied the heal at render, same idea).
-        val sections = sections.map { s -> s.copy(items = s.items.map(::applyHealed)) }
         val provider = _uiState.value.providers.firstOrNull { it.key == providerKey }
+        val sections = sections.map { s ->
+            s.copy(items = s.items.map { item ->
+                val healedItem = applyHealed(item)
+                if (healedItem.repoId.isBlank() && provider != null) {
+                    healedItem.copy(repoId = provider.repoId)
+                } else {
+                    healedItem
+                }
+            })
+        }
         val nsfw = nsfwOn()
         val named = sections.filter { it.name.isNotBlank() }
         val flat = sections.flatMap { it.items }
@@ -2329,6 +2633,13 @@ class HomeViewModel(
     fun onProfileSwitched() {
         emptyConfirmPending = false
         savedProviderKey = null
+        userSelectedProvider = false
+        diskFeedJob?.cancel()
+        providerPrefetchJob?.cancel()
+        feedRetryJobs.values.forEach { it.cancel() }
+        feedRetryJobs.clear()
+        feedInFlight.values.forEach { it.cancel() }
+        feedInFlight.clear()
         // (v2.1.44 profile isolation) In-memory feed/progress
         // caches are profile data too: a cached feed of the old
         // profile's provider must never paint (or seed search
@@ -2361,6 +2672,9 @@ class HomeViewModel(
         feedJob?.cancel()
         providerJob?.cancel()
         bywLibraryJob?.cancel()
+        diskFeedJob?.cancel()
+        providerPrefetchJob?.cancel()
+        feedRetryJobs.values.forEach { it.cancel() }
         super.onCleared()
     }
 }
