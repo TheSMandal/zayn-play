@@ -32,6 +32,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
 
 /**
  * (Phase 5B native Player) Overlays, ported from Nuvio's PlayerOverlays.kt:
@@ -68,19 +72,17 @@ internal fun GestureFeedbackPill(
     val secondaryMessageText = feedback.secondaryMessage
 
     Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(backgroundBrush)
-            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = modifier.heightIn(min = 38.dp)
+            .background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp, forceDark = true)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(28.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(iconBackgroundBrush),
+                .glassSurface(CircleShape, elevation = 6.dp, forceDark = true),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -99,7 +101,7 @@ internal fun GestureFeedbackPill(
             Text(
                 text = secondaryMessage,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = feedback.secondaryMessageColor ?: Color.White.copy(alpha = 0.92f),
+                color = feedback.secondaryMessageColor ?: PlayerGold,
             )
         }
     }
@@ -231,13 +233,18 @@ internal fun ErrorModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ZaynPlayerTokens.panelBrush(alpha = 0.94f)),
+            .background(Color.Black.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp),
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(38.dp))
+                .background(glassSheetBrush(forceDark = true), RoundedCornerShape(38.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(38.dp))
+                .padding(horizontal = 28.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -265,11 +272,11 @@ internal fun ErrorModal(
             ) {
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 140.dp, max = 200.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ZaynPlayerTokens.glassBrush())
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+                        .widthIn(min = 140.dp, max = 200.dp).height(52.dp)
+                        .background(Color.White, RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onRetry),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = PlayerStrings.RETRY,
@@ -277,16 +284,16 @@ internal fun ErrorModal(
                             .fillMaxWidth()
                             .padding(vertical = 12.dp),
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = Color(0xFF101014),
                         textAlign = TextAlign.Center,
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 140.dp, max = 200.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ZaynPlayerTokens.glassBrush())
+                        .widthIn(min = 140.dp, max = 200.dp).height(52.dp)
+                        .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp, forceDark = true)
                         .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = PlayerStrings.GO_BACK,
