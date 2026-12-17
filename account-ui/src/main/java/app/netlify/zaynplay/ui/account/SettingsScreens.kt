@@ -57,6 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import app.netlify.zaynplay.ui.home.str
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 
 /**
  * (Phase 3) Settings hub + sub-pages, Profile, Backup, Restore,
@@ -318,16 +322,12 @@ private val OPTION_SPEC_BY_KEY = listOf(
 @Composable
 private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
     Box(
-        modifier = Modifier.size(24.dp)
-            .background(
-                if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
-                CircleShape,
-            )
-            .border(2.dp, if (selected) Color.Transparent else pal.faint, CircleShape),
+        modifier = Modifier.size(26.dp)
+            .then(if (selected) Modifier.accentSurface(CircleShape, elevation = 6.dp) else Modifier.glassSurface(CircleShape, elevation = 4.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            Text("✓", color = pal.onAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -386,14 +386,12 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
     Column {
         AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }) {
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    spec.displayLabel(current, bn), color = pal.text, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold,
+                    spec.displayLabel(current, bn), color = pal.muted, fontSize = 14.5.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 130.dp),
                 )
@@ -439,9 +437,9 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
 private fun SettingsSectionTitle(pal: AccountPalette, title: String) {
     Text(
         title.uppercase(),
-        style = pal.gradientMutedStyle(12.sp, FontWeight.ExtraBold, letterSpacing = 1.4.sp),
+        color = pal.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 9.dp),
+        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 18.dp, bottom = 8.dp),
     )
 }
 
@@ -523,7 +521,7 @@ private fun OptionListContent(
 
 @Composable
 private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec) {
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         OptionListContent(pal, vm, spec, reorder = spec.key == "media")
     }
 }
@@ -557,12 +555,8 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         tabs.forEach { tab ->
             val selected = tab.page == current
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
-                        RoundedCornerShape(999.dp),
-                    )
-                    .border(1.dp, if (selected) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
+                modifier = Modifier.height(34.dp)
+                    .then(if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp))
                     .clickable {
                         if (!selected) {
                             when (tab.page) {
@@ -573,15 +567,15 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
                             }
                         }
                     }
-                    .padding(horizontal = 15.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SmokyIcon(tab.icon, if (selected) pal.onAccent else pal.text, size = 17.dp)
+                SmokyIcon(tab.icon, if (selected) GlassThemes.current.onInk else pal.text, size = 16.dp)
                 Spacer(Modifier.width(7.dp))
                 Text(
                     if (bn) tab.bnLabel else tab.en,
-                    color = if (selected) pal.onAccent else pal.text,
-                    fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold,
+                    color = if (selected) GlassThemes.current.onInk else pal.text,
+                    fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
@@ -607,7 +601,7 @@ fun SettingsScaffold(
     // behind shows through; for the standard palette it is the usual bg.
     Box(modifier = Modifier.fillMaxSize()) {
         // (Gradient look) Bg gradient in both modes (preview .scr).
-        Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
+        Column(modifier = Modifier.fillMaxSize()) {
             // (v2.1.25 Fix 8) No on-screen Back/Home buttons any more:
             // the header is the title only; system Back pops via
             // MainActivity → vm.popBack(). `onBack` stays in this
@@ -621,7 +615,7 @@ fun SettingsScaffold(
                     // (v2.1.30) Floating pill nav: content scrolls
                     // full screen behind it; bottom padding (inside
                     // the scroll area) clears the pill.
-                    .padding(bottom = if (smoky) 112.dp else 8.dp),
+                    .padding(bottom = 112.dp),
             ) { content() }
             // (v2.1.25 Fix 3) The hub's floating dock on every Smoky
             // Settings page — same dock, same active item ("settings",
@@ -661,74 +655,67 @@ fun SettingsScaffold(
 @Composable
 private fun ThemePicker(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    val currentId = app.netlify.zaynplay.ui.home.GlassThemes.idForPref(
-        vm.settingString("theme", "dark"),
-    )
+    val currentId = GlassThemes.idForPref(vm.settingString("theme", "dark"))
     Column(
         modifier = Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
             .padding(16.dp),
     ) {
         Text(
             if (bn) "থিম" else "Themes",
-            color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+            color = pal.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
         )
         Text(
             if (bn) "Liquid Glass — ৫টি Dark, ৫টি Dim Light" else "Liquid Glass — 5 Dark, 5 Dim Light",
-            color = pal.muted, fontSize = 12.5.sp,
-            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+            color = pal.muted, fontSize = 13.sp,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
         )
-        app.netlify.zaynplay.ui.home.GLASS_THEMES.chunked(2).forEach { pair ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                pair.forEach { theme ->
-                    val selected = theme.id == currentId
-                    Row(
-                        modifier = Modifier.weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                Brush.linearGradient(listOf(theme.bg1, theme.bg3)),
-                                RoundedCornerShape(16.dp),
+        val groups = listOf(
+            (if (bn) "Dark ১–৫" else "Dark 1–5") to app.netlify.zaynplay.ui.home.GLASS_THEMES.filter { it.dark },
+            (if (bn) "Dim Light ৬–১০" else "Dim Light 6–10") to app.netlify.zaynplay.ui.home.GLASS_THEMES.filter { !it.dark },
+        )
+        groups.forEach { (groupLabel, themes) ->
+            Text(
+                groupLabel.uppercase(), color = pal.muted, fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
+                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
+            )
+            themes.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pair.forEach { theme ->
+                        val selected = theme.id == currentId
+                        Row(
+                            modifier = Modifier.weight(1f)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(Brush.linearGradient(listOf(theme.bg1, theme.bg3)), RoundedCornerShape(26.dp))
+                                .border(if (selected) 2.dp else 1.dp, if (selected) theme.accent2 else theme.line, RoundedCornerShape(26.dp))
+                                .clickable { if (!selected) vm.setSetting("theme", theme.id) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(26.dp).clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(theme.accent1, theme.accent2)), CircleShape)
+                                    .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
                             )
-                            .border(
-                                if (selected) 2.dp else 1.dp,
-                                if (selected) theme.accent2 else theme.line,
-                                RoundedCornerShape(16.dp),
-                            )
-                            .clickable {
-                                if (!selected) vm.setSetting("theme", theme.id)
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(theme.name, color = theme.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (theme.dark) "Dark" else "Dim Light", color = theme.muted, fontSize = 10.5.sp, maxLines = 1)
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier.size(22.dp).clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(theme.accent1, theme.accent2)),
-                                    CircleShape,
-                                )
-                                .border(1.dp, theme.line, CircleShape),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                theme.name, color = theme.ink,
-                                fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                            Text(
-                                if (theme.dark) "Dark" else "Dim Light",
-                                color = theme.muted, fontSize = 10.5.sp, maxLines = 1,
-                            )
-                        }
-                        if (selected) {
-                            Text("✓", color = theme.accent2, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier.size(22.dp).clip(CircleShape)
+                                        .background(theme.accent2, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold) }
+                            }
                         }
                     }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -873,7 +860,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
-    Box(modifier = Modifier.fillMaxSize().background(spal.gradientBgBrush())) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
@@ -883,63 +870,65 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // behind it, bottom padding clears the pill.
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
+                Text(
+                    if (bn) "সেটিংস" else "Settings",
+                    color = spal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+                )
+                Text(
+                    if (bn) "সব সেটিংস এক জায়গায়" else "All your settings in one place",
+                    color = spal.muted, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 14.dp),
+                )
                 // (TEST Liquid Glass) 10-theme picker.
                 Box(modifier = Modifier.padding(bottom = 12.dp)) { ThemePicker(spal, vm) }
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                        .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
                         .clickable {
-                        if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
-                        else vm.navigateTo(AccountDestination.Login)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                            if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
+                            else vm.navigateTo(AccountDestination.Login)
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val name = state.profile.profileName.ifBlank { "Zayn" }
-                    Spacer(Modifier.height(16.dp))
-                    SmokyProfilePhoto(state.profile.photo, name.firstOrNull()?.toString() ?: "Z")
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        name,
-                        style = spal.gradientHeadingStyle(23.sp, FontWeight.ExtraBold),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                    )
-                    // (E4) One email source: profile.email, signedInEmail fallback.
-                    val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
-                    Text(
-                        if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
-                        // (E2) desc token over the ember blob.
-                        color = spal.muted, fontSize = 13.5.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        if (state.signedIn) {
-                            if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
-                        } else {
-                            if (bn) "অ্যাকাউন্ট" else "Account"
-                        },
-                        color = spal.text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    ProfileAvatar(spal, name, "", state.profile.photo, 56.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            name, color = spal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
+                        Text(
+                            if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
+                            color = spal.muted, fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (state.signedIn) {
+                                if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
+                            } else {
+                                if (bn) "অ্যাকাউন্ট" else "Account"
+                            },
+                            color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.accentSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    Text("\u203a", color = spal.faint, fontSize = 22.sp)
                 }
                 // (S14) Search pill = SearchScreen geometry: BasicTextField,
                 // pad h14/v11, 14sp input, 13.5sp muted placeholder.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(spal.gradientChipBrush(), RoundedCornerShape(999.dp))
-                        .border(1.dp, cardBorder, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp).height(44.dp)
+                        .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp)
@@ -982,9 +971,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             searchResults.forEach { result ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                                        .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
                                         .clickable {
                                             when (result.page) {
                                                 "updater" -> vm.navigateTo(AccountDestination.Updater)
@@ -1021,31 +1008,30 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // (Settings redesign preview) Menu rows grouped in
                     // ONE rounded card with dividers + icon tiles.
                     Column(
-                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth()
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
+                            .padding(6.dp),
                     ) {
                         rows.forEachIndexed { idx, menu ->
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .padding(bottom = 10.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(spal.gradientCardBrush(), RoundedCornerShape(20.dp))
-                                    .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+                                    .padding(bottom = 6.dp)
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .glassSurface(RoundedCornerShape(20.dp), elevation = 6.dp)
                                     .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
-                                    modifier = Modifier.size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(spal.gradientChipBrush(), RoundedCornerShape(13.dp))
-                                        .border(1.dp, cardBorder, RoundedCornerShape(13.dp)),
+                                    modifier = Modifier.size(32.dp)
+                                        .accentSurface(RoundedCornerShape(10.dp), elevation = 6.dp),
                                     contentAlignment = Alignment.Center,
-                                ) { SmokyIcon(menu.icon, spal.text, size = 22.dp) }
-                                Spacer(Modifier.width(13.dp))
+                                ) { SmokyIcon(menu.icon, Color.White, size = 18.dp) }
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         menu.title,
-                                        style = spal.gradientHeadingStyle(15.sp, FontWeight.SemiBold),
+                                        color = spal.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -1061,10 +1047,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                         color = spal.text,
                                         fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
-                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                        modifier = Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 4.dp)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
@@ -1164,7 +1148,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
 @Composable
 private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             PickRow(pal, vm, OPT_MODE)
             AccountDivider(pal)
@@ -1257,9 +1241,9 @@ private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
                 valueRange = 5f..60f, steps = 10,
                 onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
                 colors = SliderDefaults.colors(
-                    thumbColor = pal.accent,
-                    activeTrackColor = pal.accent,
-                    inactiveTrackColor = pal.muted.copy(alpha = 0.45f),
+                    thumbColor = Color.White,
+                    activeTrackColor = GlassThemes.current.accent2,
+                    inactiveTrackColor = Color(0xFF787880).copy(alpha = 0.35f),
                     activeTickColor = pal.onAccent,
                     inactiveTickColor = pal.muted,
                 ),
@@ -1356,7 +1340,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val current = vm.settingString("appLang", "English")
     val currentEnglish = APP_LANG_ENGLISH.getOrNull(LANGS.indexOf(current)) ?: current
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             LANGS.forEachIndexed { index, lang ->
                 if (index > 0) AccountDivider(pal)
@@ -1383,7 +1367,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     val backup = vm.uiState.value.backup
     val profile = vm.uiState.value.profile
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             AccountToggleRow(pal, if (bn) "আপডেটের নোটিফিকেশন" else "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
             AccountDivider(pal)
@@ -1464,7 +1448,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             // (v2.1.40 owner) General order: Secure DNS first,
             // then Battery / Clear history / Reset, then the
@@ -1549,7 +1533,7 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
 @Composable
 private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             Text(
                 if (bn) {
@@ -1608,13 +1592,13 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
         Triple("App Email", "ZaynPlayOfficial@gmail.com", "mailto:ZaynPlayOfficial@gmail.com") to
             app.netlify.zaynplay.accountui.R.drawable.ic_social_mail,
     )
-    SmokySettingsCard(pal) {
+    AccountGlassGroup(pal) {
         Column {
             // Poster photo (preview .l6 .poster: 380 tall, cover,
             // gradient into the page background at the bottom).
             Box(
                 Modifier.fillMaxWidth().height(380.dp)
-                    .clip(RoundedCornerShape(28.dp)),
+                    .glassSurface(RoundedCornerShape(30.dp), elevation = 14.dp),
             ) {
                 Image(
                     painter = painterResource(
@@ -1632,7 +1616,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                             0.32f to Color.Transparent,
                             0.46f to Color.Transparent,
                             0.84f to Color.Black.copy(alpha = 0.9f),
-                            1f to pal.bg,
+                            1f to Color.Black.copy(alpha = 0.92f),
                         ),
                     ),
                 )
@@ -1677,22 +1661,19 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                         rowItems.forEach { (info, iconRes) ->
                             Column(
                                 Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(pal.card)
-                                    .border(1.dp, pal.border, RoundedCornerShape(20.dp))
+                                    .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
                                     .clickable { open(info.third) }
                                     .padding(horizontal = 14.dp, vertical = 15.dp),
                             ) {
                                 Box(
-                                    Modifier.size(40.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(pal.card2),
+                                    Modifier.size(36.dp)
+                                        .accentSurface(RoundedCornerShape(11.dp), elevation = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Image(
                                         painter = painterResource(iconRes),
                                         contentDescription = info.first,
-                                        colorFilter = ColorFilter.tint(pal.text),
+                                        colorFilter = ColorFilter.tint(Color.White),
                                         modifier = Modifier.size(21.dp),
                                     )
                                 }
@@ -1728,7 +1709,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun DisclaimerPage(pal: AccountPalette, vm: AccountViewModel) {
-    SmokySettingsCard(pal) { DisclaimerContent(pal, vm) }
+    AccountGlassGroup(pal) { DisclaimerContent(pal, vm) }
 }
 
 @Composable
@@ -1749,7 +1730,7 @@ private fun DisclaimerContent(pal: AccountPalette, vm: AccountViewModel) {
 
 @Composable
 private fun LogcatPage(pal: AccountPalette, vm: AccountViewModel) {
-    SmokySettingsCard(pal) { LogcatContent(pal, vm) }
+    AccountGlassGroup(pal) { LogcatContent(pal, vm) }
 }
 
 @Composable
@@ -1795,7 +1776,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val displayName = profile.profileName.ifBlank { "Zayn" }
     SettingsScaffold(fpal, vm, if (bn) "অ্যাকাউন্ট" else "Account", onBack, smoky = true) {
-        SmokySettingsCard(fpal) {
+        AccountGlassGroup(fpal) {
             Column {
                 if (!state.signedIn) {
                     Text(
@@ -1844,7 +1825,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedTextField(
                             value = editName, onValueChange = { editName = it },
                             label = { Text(if (bn) "দেখানো নাম" else "Display name") }, singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(26.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = fpal.accent,
                                 unfocusedBorderColor = fpal.border,
@@ -1857,11 +1838,11 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 disabledLabelColor = fpal.muted,
                                 disabledBorderColor = fpal.muted.copy(alpha = 0.55f),
                                 disabledPlaceholderColor = fpal.muted,
-                                focusedContainerColor = fpal.card,
-                                unfocusedContainerColor = fpal.card,
-                                disabledContainerColor = fpal.card,
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp),
                         )
                         Spacer(Modifier.height(12.dp))
                         AccountPrimaryButton(fpal, if (bn) "রাখুন" else "Save") {
