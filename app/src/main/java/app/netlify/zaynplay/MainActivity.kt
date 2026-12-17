@@ -1009,7 +1009,7 @@ class MainActivity : AppCompatActivity() {
 
         // (v2.1.33) Splash hide check: providers have been loading
         // behind the splash since onCreate began.
-        splashHandler.postDelayed(splashHideCheck, 100)
+        splashHandler.postDelayed(splashHideCheck, 50)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1148,13 +1148,17 @@ class MainActivity : AppCompatActivity() {
             if (overlay.visibility != View.VISIBLE) return
             val elapsed = SystemClock.elapsedRealtime() - splashStartMs
             val providersReady = ::zaynEngine.isInitialized && zaynEngine.engineReady
-            // ~3 s of loading as the owner asked; if the plugin load
-            // is still running, wait for it up to a 6 s cap, then
-            // open anyway (Home keeps loading in place).
-            if (elapsed >= 3000 && (providersReady || elapsed >= 6000)) {
+            // (v2.1.80 owner: opening took too long) The old fixed
+            // ~3 s minimum (6 s cap) WAS the opening delay: Home
+            // already paints instantly from the disk feed/provider
+            // cache behind the splash. Show the splash only for a
+            // brief brand beat, then open as soon as providers are
+            // ready — and never hold past 1.8 s (Home keeps loading
+            // in place, honestly, on a slow first launch).
+            if (elapsed >= 600 && (providersReady || elapsed >= 1800)) {
                 hideSplashOverlay()
             } else {
-                splashHandler.postDelayed(this, 100)
+                splashHandler.postDelayed(this, 50)
             }
         }
     }
@@ -1215,7 +1219,7 @@ class MainActivity : AppCompatActivity() {
         splashAnimators.clear()
         overlay.animate()
             .alpha(0f)
-            .setDuration(200)
+            .setDuration(150)
             .withEndAction {
                 overlay.visibility = View.GONE
                 overlay.alpha = 1f
