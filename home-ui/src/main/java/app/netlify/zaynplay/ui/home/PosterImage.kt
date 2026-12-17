@@ -271,8 +271,12 @@ object PosterLoader {
                     )
                 }
                 .cache(
-                    Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L)
-                        .also { diskCache = it },
+                    Cache(File(context.cacheDir, "compose-posters"), 40L * 1024L * 1024L) // (v2.1.90) small cache: was 100 MB
+                        .also {
+                            diskCache = it
+                            // One-time trim of an over-cap old cache.
+                            try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { }
+                        },
                 )
                 // (v2.1.38 perf) OkHttp defaults allow only 5 requests
                 // per host — a rail of posters from one CDN queued
