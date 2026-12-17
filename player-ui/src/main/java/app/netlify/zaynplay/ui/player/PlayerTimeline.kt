@@ -37,6 +37,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 
 /**
  * (Phase 5B native Player) Timeline, ported from Nuvio's PlayerTimeline.kt.
@@ -146,7 +151,14 @@ internal fun PlayerTimeline(
             enabled = enabled && durationMs > 0L,
             valueRange = 0f..rangeEnd,
             interactionSource = interactionSource,
-            thumb = {},
+            thumb = {
+                Box(
+                    Modifier.size(17.dp)
+                        .shadow(6.dp, CircleShape, clip = false)
+                        .clip(CircleShape)
+                        .background(Color.White, CircleShape),
+                )
+            },
             track = { state ->
                 Box(
                     Modifier
@@ -160,29 +172,19 @@ internal fun PlayerTimeline(
                                 // (gradient look) Seekbar track/buffered
                                 // are faint B&W gradients; the active
                                 // track below is the white accent gradient.
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.38f),
-                                        Color.White.copy(alpha = 0.20f),
-                                    ),
-                                ),
+                                color = Color.White.copy(alpha = 0.32f),
                                 topLeft = trackOrigin,
                                 size = Size(size.width, trackHeight),
                                 cornerRadius = radius,
                             )
                             drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        accent.copy(alpha = 0.45f),
-                                        accent.copy(alpha = 0.28f),
-                                    ),
-                                ),
+                                color = Color.White.copy(alpha = 0.45f),
                                 topLeft = trackOrigin,
                                 size = Size(size.width * bufferedFraction, trackHeight),
                                 cornerRadius = radius,
                             )
                             drawRoundRect(
-                                brush = accentBrush,
+                                color = Color.White,
                                 topLeft = trackOrigin,
                                 size = Size(size.width * (state.value / rangeEnd).coerceIn(0f, 1f), trackHeight),
                                 cornerRadius = radius,
