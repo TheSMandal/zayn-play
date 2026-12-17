@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.61-FF3B30.svg" alt="Version 2.1.61" />
+  <img src="https://img.shields.io/badge/version-2.1.62-FF3B30.svg" alt="Version 2.1.62" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.62
+
+- The Home top-left logo is now a transparent, larger gradient Z with no dark tile behind it, sized to match the profile picture on the right in both Dark and Light mode. The same transparent, larger gradient Z is also on the splash screen and on the update screen and update popup. The ZAYN PLAY wordmark and everything else stay unchanged.
 
 ## What's new in v2.1.61
 
