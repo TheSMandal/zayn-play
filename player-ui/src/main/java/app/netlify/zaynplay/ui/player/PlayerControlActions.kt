@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -187,7 +186,10 @@ internal fun PlayerControlActions(
                 }
             }
             Box(
-                modifier = Modifier.align(Alignment.CenterEnd).height(48.dp).widthIn(min = 48.dp).clickable(
+                modifier = Modifier.align(Alignment.CenterEnd).height(38.dp)
+                    .background(Color.Black.copy(alpha = 0.22f), androidx.compose.foundation.shape.RoundedCornerShape(999.dp))
+                    .glassSurface(androidx.compose.foundation.shape.RoundedCornerShape(999.dp), elevation = 10.dp, forceDark = true)
+                    .clickable(
                     role = Role.Button,
                     onClickLabel = if (showRemainingTime) PlayerStrings.SHOW_ELAPSED_TIME else PlayerStrings.SHOW_REMAINING_TIME,
                     onClick = {
@@ -195,13 +197,17 @@ internal fun PlayerControlActions(
                         onInteraction()
                     },
                 ),
-                contentAlignment = Alignment.CenterEnd,
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = (metrics.timeSize.value + 2).sp),
-                    color = Color.White.copy(alpha = 0.9f),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = (metrics.timeSize.value + 2).sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    ),
+                    color = PlayerGold,
                     maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
         }
@@ -215,7 +221,7 @@ private fun PlayerAction(
     icon: ImageVector? = null,
     painter: Painter? = null,
     iconSize: Dp = 24.dp,
-    buttonSize: Dp = 48.dp,
+    buttonSize: Dp = 44.dp,
     tint: Color = Color.White,
     // glassCircle = circular smoked-glass button (options row +
     // toolbar lock). (v2.1.43 owner order) There is no white
