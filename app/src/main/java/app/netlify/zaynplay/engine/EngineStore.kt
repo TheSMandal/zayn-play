@@ -179,6 +179,8 @@ class EngineStore(context: Context) : HomeSettings {
             // WebView traffic routed through the same local proxy.
             "extPlayerProxy" to false,
             "webViewProxy" to false,
+            "warpMode" to false,
+            "antiDpiMode" to false,
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
@@ -357,6 +359,8 @@ class EngineStore(context: Context) : HomeSettings {
             },
             "extPlayerProxy" to { v -> isBool(v) },
             "webViewProxy" to { v -> isBool(v) },
+            "warpMode" to { v -> isBool(v) },
+            "antiDpiMode" to { v -> isBool(v) },
             "profileName" to { v -> v is String && v.length <= 40 },
             "profileBg" to { v -> v is String && v.length <= 200 },
             "profilePhoto" to { v -> v is String && v.length <= 200_000 },
