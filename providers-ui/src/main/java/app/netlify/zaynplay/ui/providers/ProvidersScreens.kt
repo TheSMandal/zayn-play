@@ -638,22 +638,12 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val icon = iconUrl96(row.iconUrl)
+                        // (v2.1.67 owner order) Provider icon by
+                        // online search, never the manifest iconUrl.
                         Box(Modifier.alpha(if (isOn) 1f else 0.35f)) {
-                            if (icon != null) {
-                                PosterImage(
-                                    url = icon, contentDescription = row.name,
-                                    modifier = Modifier.size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            pal.gradientChipBrush(),
-                                            RoundedCornerShape(12.dp),
-                                        )
-                                        .border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(12.dp)),
-                                )
-                            } else {
-                                ProviderLogoTile(row.name)
-                            }
+                            app.netlify.zaynplay.ui.home.ProviderIcon(
+                                name = row.name, size = 44.dp,
+                            )
                         }
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(
