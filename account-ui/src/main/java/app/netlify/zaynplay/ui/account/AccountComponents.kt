@@ -367,7 +367,7 @@ fun AccountDivider(pal: AccountPalette, inset: Dp? = null) {
     // exactly as the v2.1.51 hub. Callers may pass a wider inset
     // for poster/avatar rows.
     Box(
-        modifier = Modifier.fillMaxWidth().padding(start = inset ?: 60.dp)
+        modifier = Modifier.fillMaxWidth().padding(start = inset ?: 0.dp)
             .height(1.dp).background(pal.border),
     )
 }
@@ -493,28 +493,28 @@ fun AccountRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
+            .defaultMinSize(minHeight = 70.dp)
             .then(
                 if (highlight) Modifier.background(pal.gradientChipBrush())
                 else Modifier,
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 2.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ZaynIconTile(glyph ?: rowGlyph, tile ?: rowTile)
-        Spacer(Modifier.width(12.dp))
+        ZaynIconTile(glyph ?: rowGlyph, tile ?: rowTile, size = 46.dp)
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                color = pal.text, fontSize = 16.sp,
-                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+                color = pal.text, fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.16).sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
             if (subtitle != null) {
                 Text(
-                    subtitle, color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
+                    subtitle, color = pal.muted, fontSize = 12.8.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp,
                     maxLines = subtitleMaxLines, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
