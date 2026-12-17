@@ -203,7 +203,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                             (dl.usedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0f
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, top = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.size(64.dp), contentAlignment = Alignment.Center) {
