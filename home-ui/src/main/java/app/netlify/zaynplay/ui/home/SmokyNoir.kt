@@ -112,24 +112,10 @@ fun smokyHomeTokens(): SmokyHomeTokens {
  * (Dark #1b1b1f->#060607->#111114 / Light inverse), both modes. */
 @Composable
 fun SmokyHomeMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val glow1 = GlassThemes.current.bg1
-        val glow2 = GlassThemes.current.bg3
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(glow1.copy(alpha = 0.85f), Color.Transparent),
-                center = Offset(size.width * 0.85f, -60f),
-                radius = size.width * 0.95f,
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(glow2.copy(alpha = 0.8f), Color.Transparent),
-                center = Offset(-80f, size.height * 0.55f),
-                radius = size.width * 0.9f,
-            ),
-        )
-    }
+    // (TEST Liquid Glass v6) The preview wallpaper (saturated
+    // radial glows over the theme base) replaces the old mesh;
+    // glass surfaces float over it. Signature kept for call sites.
+    GlassWallpaper(modifier)
 }
 
 // ---- Gradient Look (owner preview zayn-play-gradient-look-preview,
@@ -148,51 +134,33 @@ fun SmokyHomeMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
 // the fixed-dark long-press overlay, dark in both modes.
 val HomePalette.isDarkGrad: Boolean get() = ink.red > 0.5f
 
-private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
-    // (TEST Liquid Glass) Stops from the chosen glass theme;
-    // forceDark overlays in a Dim Light theme use Midnight Onyx.
-    val t = if (dark && !GlassThemes.current.dark) GlassThemes.effective(true) else GlassThemes.current
-    return when (kind) {
-        "bg" -> arrayOf(0f to t.bg1, 0.52f to t.bg2, 1f to t.bg3)
-        "card" -> arrayOf(0f to t.card1, 0.58f to t.card2, 1f to t.card3)
-        "chip" -> arrayOf(0f to t.chip1, 1f to t.chip2)
-        "selected" -> arrayOf(0f to t.accent1, 1f to t.accent2)
-        "heroWatch" -> arrayOf(0f to t.accent1, 1f to t.accent2)
-        "nav" -> arrayOf(0f to t.card1.copy(alpha = 0.92f), 1f to t.card2.copy(alpha = 0.94f))
-        "tile" -> arrayOf(0f to t.chip1, 0.6f to t.chip2, 1f to t.card3)
-        "track" -> arrayOf(0f to t.chip1, 1f to t.chip2)
-        else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
-    }
-}
+// (TEST Liquid Glass v6) Every legacy grad* surface now resolves
+// to the preview glass material so call sites that are not
+// individually redesigned still render as glass: card/chip/nav/
+// tile/track = glassBrush, selected = solid ink (preview
+// .pchip.on / .primarybtn, text = onInk), heroWatch = dark glass
+// over the poster, bg = wallpaper base, sheet = sheet glass.
+fun gradBgBrush(pal: HomePalette, forceDark: Boolean = false): Brush =
+    Brush.verticalGradient(
+        listOf(
+            GlassThemes.effective(forceDark).bg1,
+            GlassThemes.effective(forceDark).bg2,
+        ),
+    )
+fun gradCardBrush(pal: HomePalette, forceDark: Boolean = false): Brush = glassBrush(forceDark)
+fun gradChipBrush(pal: HomePalette, forceDark: Boolean = false): Brush = glassBrush(forceDark)
+fun gradSelectedBrush(pal: HomePalette, forceDark: Boolean = false): Brush =
+    SolidColor(GlassThemes.effective(forceDark).ink)
+fun gradHeroWatchBrush(pal: HomePalette): Brush = glassBrush(forceDark = true)
+fun gradNavBrush(pal: HomePalette): Brush = glassBrush()
+fun gradTileBrush(pal: HomePalette): Brush = glassBrush()
+fun gradTrackBrush(pal: HomePalette): Brush = glassBrush()
+fun gradCardBrushForDark(dark: Boolean): Brush = glassBrush(forceDark = dark)
 
-// (v2.1.38 perf) Brushes are size-independent (Offset.Infinite):
-// cache them instead of allocating a new gradient + stops array on
-// every recomposition of every card/row (owner: slow loading).
-private val gradBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
-private fun gradBrush(dark: Boolean, kind: String): Brush =
-    gradBrushCache.getOrPut("$dark|$kind|${GlassThemes.currentId}") {
-        Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
-    }
+/** Sheet/dialog surface: preview sheet glass (near-opaque). */
+fun gradSheetBrush(pal: HomePalette, forceDark: Boolean = false): Brush =
+    glassSheetBrush(forceDark)
 
-fun gradBgBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "bg")
-fun gradCardBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "card")
-fun gradChipBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "chip")
-fun gradSelectedBrush(pal: HomePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "selected")
-fun gradHeroWatchBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "heroWatch")
-fun gradNavBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "nav")
-fun gradTileBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "tile")
-fun gradTrackBrush(pal: HomePalette): Brush = gradBrush(pal.isDarkGrad, "track")
-fun gradCardBrushForDark(dark: Boolean): Brush = gradBrush(dark, "card")
-
-/** Sheet/dialog surface: card gradient at 97% so text over posters
- * stays fully readable (same reason sheetBg existed). */
-fun gradSheetBrush(pal: HomePalette, forceDark: Boolean = false): Brush {
-    val stops = gradStops(forceDark || pal.isDarkGrad, "card")
-        .map { it.first to it.second.copy(alpha = 0.97f) }.toTypedArray()
-    return Brush.linearGradient(*stops, start = Offset.Zero, end = Offset.Infinite)
-}
-
-/** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
 fun gradAvatarRingBrush(pal: HomePalette): Brush = Brush.sweepGradient(
     with(GlassThemes.current) { listOf(accent1, accent2, card2, accent1, accent2) },
 )
@@ -206,20 +174,18 @@ fun gradHeadingStyle(
     weight: FontWeight,
     forceDark: Boolean = false,
 ): TextStyle = TextStyle(
-    brush = Brush.verticalGradient(
-        0f to GlassThemes.effective(forceDark).ink, 1f to GlassThemes.effective(forceDark).muted,
-    ),
+    color = GlassThemes.effective(forceDark).ink,
     fontSize = size,
     fontWeight = weight,
+    letterSpacing = (-0.3).sp,
 )
 
-/** Muted companion gradient (preview .gm) for the PLAY wordmark half. */
+/** Muted companion style for secondary wordmark/heading text. */
 fun gradMutedStyle(pal: HomePalette, size: TextUnit, weight: FontWeight): TextStyle = TextStyle(
-    brush = Brush.verticalGradient(
-        listOf(GlassThemes.current.muted, GlassThemes.current.faint),
-    ),
+    color = GlassThemes.current.muted,
     fontSize = size,
     fontWeight = weight,
+    letterSpacing = (-0.3).sp,
 )
 
 // ---- Exact Feather icons (preview SVGs, verbatim path data) ----
@@ -368,159 +334,22 @@ private fun IosLineNavIcon(kind: SmokyHomeIconKind, color: Color, knobBg: Color,
  * new one when the screen changes, instead of jumping. */
 object ZaynNavbarSlide { var lastIndex: Int = 0 }
 
-/** (v2.1.49) Navbar Design 3 "Slim Pill" — owner pick 2026-12-17,
- * preview zayn-play-navbar-compact-preview, exact values:
- * height 52dp, bottom gap 12dp, side gap 16dp, radius 26dp,
- * icon 19dp, label 10sp, bg rgba(22,22,25,.82), border
- * white-14%, padding 4dp, white gradient pill (44dp) sliding
- * 450ms cubic-bezier(.3,1.15,.35,1), selected icon scale 1.1.
- * Identical in Browse and Account docks. Light mode inverts. */
+/** (TEST Liquid Glass v6) Floating glass tab bar (68dp, sliding
+ * bubble) — replaces the Slim Pill internals; routes, labels,
+ * callbacks and the cross-screen slide are unchanged. */
 @Composable
 fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
-    val dark = isSystemInDarkTheme()
     val routes = listOf("home", "search", "downloads", "library", "settings")
-    val currentIndex = routes.indexOf("home").coerceAtLeast(0)
-    val slide = remember { Animatable(ZaynNavbarSlide.lastIndex.toFloat()) }
-    LaunchedEffect(currentIndex) {
-        if (slide.value != currentIndex.toFloat()) {
-            slide.animateTo(currentIndex.toFloat(), tween(450, easing = CubicBezierEasing(0.3f, 1.15f, 0.35f, 1f)))
-        }
-        ZaynNavbarSlide.lastIndex = currentIndex
-    }
-    val dockBg = GlassThemes.current.card2.copy(alpha = 0.85f)
-    val dockBorder = GlassThemes.current.line
-    val pillBrush = Brush.verticalGradient(listOf(GlassThemes.current.accent1, GlassThemes.current.accent2))
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-                .shadow(12.dp, RoundedCornerShape(26.dp))
-                .clip(RoundedCornerShape(26.dp))
-                .background(dockBg, RoundedCornerShape(26.dp))
-                .border(1.dp, dockBorder, RoundedCornerShape(26.dp))
-                .padding(4.dp),
-        ) {
-            val slot = (maxWidth) / 5
-            Box(
-                modifier = Modifier.width(slot).height(44.dp)
-                    .offset(x = slot * slide.value)
-                    .shadow(4.dp, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(pillBrush, RoundedCornerShape(999.dp)),
-            )
-            Row(modifier = Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-                run {
-                    val fg by animateColorAsState(
-                        if ("home" == "home") GlassThemes.current.onAccent
-                        else GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if ("home" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { if ("home" != "home") viewModel.openDock("home") },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.HOME, fg, if ("home" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text("Home", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("home" == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if ("search" == "home") GlassThemes.current.onAccent
-                        else GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if ("search" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { if ("search" != "home") viewModel.openDock("search") },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SEARCH, fg, if ("search" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text("Search", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("search" == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if ("downloads" == "home") GlassThemes.current.onAccent
-                        else GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if ("downloads" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { if ("downloads" != "home") viewModel.openDock("downloads") },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.DOWNLOADS, fg, if ("downloads" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text("Downloads", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("downloads" == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if ("library" == "home") GlassThemes.current.onAccent
-                        else GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if ("library" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { if ("library" != "home") viewModel.openDock("library") },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.LIBRARY, fg, if ("library" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text("Library", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("library" == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-                run {
-                    val fg by animateColorAsState(
-                        if ("settings" == "home") GlassThemes.current.onAccent
-                        else GlassThemes.current.muted,
-                        tween(300), label = "navFg",
-                    )
-                    val scale by animateFloatAsState(if ("settings" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(999.dp))
-                            .clickable { if ("settings" != "home") viewModel.openDock("settings") },
-                    ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SETTINGS, fg, if ("settings" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF161619) else Color(0xFFF2F2F4), size = 19.dp)
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text("Settings", color = fg, fontSize = 10.sp, lineHeight = 11.5.sp,
-                            fontWeight = if ("settings" == "home") FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
+    val kinds = listOf(
+        SmokyHomeIconKind.HOME, SmokyHomeIconKind.SEARCH,
+        SmokyHomeIconKind.DOWNLOADS, SmokyHomeIconKind.LIBRARY,
+        SmokyHomeIconKind.SETTINGS,
+    )
+    LiquidGlassTabBar(
+        selectedIndex = 0,
+        labels = listOf("Home", "Search", "Downloads", "Library", "Settings"),
+        onSelect = { i -> if (routes[i] != "home") viewModel.openDock(routes[i]) },
+    ) { i, fg, _ ->
+        IosLineNavIcon(kinds[i], fg, knobBg = Color.Transparent, size = 23.dp)
     }
 }
