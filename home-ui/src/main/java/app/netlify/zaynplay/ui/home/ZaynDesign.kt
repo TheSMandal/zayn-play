@@ -314,6 +314,27 @@ fun ZaynIconTile(
     }
 }
 
+/**
+ * (v2.1.56 owner ask) Navbar colour icons matching Settings: each
+ * tab gets the same gradient icon tile material as the Settings
+ * hub/chips (27dp mini tile, radius 9, white glyph), in the exact
+ * colour that page already uses elsewhere — Home playback pink,
+ * Search language blue, Downloads update green, Library profiles
+ * purple, Settings general slate sliders. One shared mapping so
+ * the Home/Browse/Account docks can never drift apart.
+ */
+@Composable
+fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
+    val (glyph, colors) = when (route) {
+        "search" -> ZaynGlyph.SEARCH to ZaynTiles.language
+        "downloads" -> ZaynGlyph.DOWNLOAD to ZaynTiles.update
+        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.profiles
+        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.general
+        else -> ZaynGlyph.HOME to ZaynTiles.playback
+    }
+    ZaynIconTile(glyph, colors, modifier = modifier, size = 27.dp)
+}
+
 /** Letter tile in the same material (provider/cast/episode badges). */
 @Composable
 fun ZaynLetterTile(
