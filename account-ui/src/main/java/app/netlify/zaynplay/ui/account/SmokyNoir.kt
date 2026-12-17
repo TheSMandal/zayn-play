@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
+import app.netlify.zaynplay.ui.home.ZaynIconTile
 import app.netlify.zaynplay.ui.home.ZaynNavbarSlide
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -183,11 +186,16 @@ fun SmokyMeshBackground(tokens: SmokyTokens, modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxSize().background(AccountDarkPalette.gradientBgBrush()))
 }
 
-/** One glass container (preview rows card: radius 16px, 1px line
- * border) — the Settings sub-page card shape. Callers add their own
- * outer padding; inner padding is 16dp. (v2.1.25 Fix 3) 16dp side
- * margins, matching the hub's tiles/rows — the card no longer spans
- * edge to edge. Callers are the Settings sub-pages only. */
+/**
+ * (v2.1.52) The grouped list container from the v2.1.51 Settings
+ * hub, now on every Settings sub-page and account page: ONE
+ * radius-26 card (app black-and-white gradient surface, hairline
+ * border) holding flat rows separated by AccountDivider hairlines
+ * — no per-row cards, no nested cards. Callers add their own outer
+ * padding via [modifier]; rows pad themselves (16dp), non-row
+ * content pads 16dp horizontally to match. [sideMargin] is the
+ * page inset (16dp; 0 when the parent column already pads 16dp).
+ */
 @Composable
 fun SmokySettingsCard(
     pal: AccountPalette,
@@ -195,12 +203,14 @@ fun SmokySettingsCard(
     sideMargin: Dp = 16.dp,
     content: @Composable () -> Unit,
 ) {
-    // (Settings tabs preview) Transparent container: each option
-    // row is its own card (preview .orow), no outer grouped card.
     Box(
         modifier = modifier
             .padding(horizontal = sideMargin)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(26.dp))
+            .padding(vertical = 4.dp),
     ) { content() }
 }
 
@@ -304,90 +314,30 @@ fun SmokyIcon(kind: SmokyIconKind, color: Color, size: Dp = 21.dp, modifier: Mod
 }
 
 /**
- * (v2.1.51 Settings) SF-Symbols-feeling glyphs for the
- * Settings hub / tab strip / search pill: bolder than the Feather
- * outlines above (2.25 stroke on the 24 grid, round caps/joins)
- * with filled parts where iOS fills them (people's heads, slider
- * knobs, grid squares, play triangle, info dot). SmokyIcon itself
- * is untouched, so the navbar and every other call site keep the
- * exact Feather rendering they had.
+ * (v2.1.52) Settings glyphs/tiles are the shared home-ui
+ * ZaynDesign language (ZaynGlyph/ZaynIconTile — the exact hub
+ * tiles), so Settings sub-pages and every other page render the
+ * identical tile. These wrappers keep the SmokyIconKind call
+ * sites unchanged; the mapping is the only translation.
  */
-private data class SettingsGlyphPath(
-    val stroke: String = "",
-    val fill: String? = null,
-    val fillAlpha: Float = 1f,
-    val strokeWidth: Float = 2.25f,
-)
-
-private fun settingsGlyphPath(kind: SmokyIconKind): SettingsGlyphPath = when (kind) {
-    SmokyIconKind.USERS -> SettingsGlyphPath(
-        stroke = "M3.5 19.5c.6-3.2 2.7-4.8 5.5-4.8s4.9 1.6 5.5 4.8 " +
-            "M15.8 15.2c2.3.2 4 1.7 4.7 4.3",
-        fill = "M5.8 8a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z " +
-            "M14.2 9a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z",
-    )
-    SmokyIconKind.SLIDERS -> SettingsGlyphPath(
-        stroke = "M4 7h9 M17.8 7H20 M4 12h2.2 M10.8 12H20 M4 17h10.2 M18.8 17H20",
-        fill = "M13.2 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
-    )
-    SmokyIconKind.GRID -> SettingsGlyphPath(
-        fill = "M6 4h2.5a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
-            "M15.5 4H18a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
-            "M6 13.5h2.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z " +
-            "M15.5 13.5H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z",
-    )
-    SmokyIconKind.PLAY_CIRCLE -> SettingsGlyphPath(
-        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z",
-        fill = "M10 8.2l6 3.8-6 3.8z",
-    )
-    SmokyIconKind.FILM -> SettingsGlyphPath(
-        stroke = "M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5z " +
-            "M7.5 5v14 M16.5 5v14",
-        fill = "M10.5 9.5l4.5 2.5-4.5 2.5z",
-    )
-    SmokyIconKind.GLOBE -> SettingsGlyphPath(
-        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M3.5 12h17 " +
-            "M12 3.5a13 13 0 0 1 3.4 8.5 13 13 0 0 1-3.4 8.5 13 13 0 0 1-3.4-8.5 13 13 0 0 1 3.4-8.5z",
-        strokeWidth = 2.1f,
-    )
-    SmokyIconKind.UPDATE, SmokyIconKind.DOWNLOADS -> SettingsGlyphPath(
-        stroke = "M12 4v8.5 M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5V16",
-        fill = "M7.5 10.5h9L12 15.5z",
-    )
-    SmokyIconKind.BACKUP -> SettingsGlyphPath(
-        stroke = "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v2A1.5 1.5 0 0 1 18.5 10h-13A1.5 1.5 0 0 1 4 8.5z " +
-            "M6 10v8A1.5 1.5 0 0 0 7.5 19.5h9A1.5 1.5 0 0 0 18 18v-8",
-        fill = "M9.8 13.2h4.4a1.1 1.1 0 0 1 0 2.2h-4.4a1.1 1.1 0 0 1 0-2.2z",
-    )
-    SmokyIconKind.INFO -> SettingsGlyphPath(
-        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M12 11v5.5",
-        fill = "M10.65 7.8a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0-2.7 0z",
-    )
-    SmokyIconKind.SEARCH -> SettingsGlyphPath(
-        stroke = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0z M16 16l4.5 4.5",
-        strokeWidth = 2.5f,
-    )
-    SmokyIconKind.SETTINGS -> SettingsGlyphPath(
-        stroke = FEATHER_SETTINGS,
-        fill = "M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
-        strokeWidth = 2.1f,
-    )
-    SmokyIconKind.EYE -> SettingsGlyphPath(
-        stroke = FEATHER_EYE,
-        fill = "M9.4 12a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z",
-    )
-    SmokyIconKind.LIBRARY -> SettingsGlyphPath(fill = FEATHER_BOOKMARK)
-    SmokyIconKind.MOON -> SettingsGlyphPath(fill = FEATHER_MOON)
-    SmokyIconKind.SUN -> SettingsGlyphPath(
-        stroke = "M12 2.5v2.5 M12 19v2.5 M4.2 4.2l1.8 1.8 M18 18l1.8 1.8 " +
-            "M2.5 12H5 M19 12h2.5 M4.2 19.8L6 18 M18 6l1.8-1.8",
-        fill = "M8.8 12a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z",
-    )
-    SmokyIconKind.HOME -> SettingsGlyphPath(
-        stroke = FEATHER_HOME, fill = FEATHER_HOME, fillAlpha = 0.25f,
-    )
+private fun SmokyIconKind.zaynGlyph(): ZaynGlyph = when (this) {
+    SmokyIconKind.HOME -> ZaynGlyph.HOME
+    SmokyIconKind.SEARCH -> ZaynGlyph.SEARCH
+    SmokyIconKind.LIBRARY -> ZaynGlyph.LIBRARY
+    SmokyIconKind.DOWNLOADS -> ZaynGlyph.DOWNLOAD
+    SmokyIconKind.SETTINGS -> ZaynGlyph.SETTINGS
+    SmokyIconKind.SLIDERS -> ZaynGlyph.SLIDERS
+    SmokyIconKind.GRID -> ZaynGlyph.GRID
+    SmokyIconKind.PLAY_CIRCLE -> ZaynGlyph.PLAY
+    SmokyIconKind.FILM -> ZaynGlyph.FILM
+    SmokyIconKind.EYE -> ZaynGlyph.EYE
+    SmokyIconKind.GLOBE -> ZaynGlyph.GLOBE
+    SmokyIconKind.INFO -> ZaynGlyph.INFO
+    SmokyIconKind.USERS -> ZaynGlyph.USERS
+    SmokyIconKind.MOON -> ZaynGlyph.MOON
+    SmokyIconKind.SUN -> ZaynGlyph.SUN
+    SmokyIconKind.UPDATE -> ZaynGlyph.UPDATE
+    SmokyIconKind.BACKUP -> ZaynGlyph.BACKUP
 }
 
 @Composable
@@ -395,89 +345,21 @@ fun SettingsGlyph(
     kind: SmokyIconKind, color: Color, size: Dp = 19.dp,
     modifier: Modifier = Modifier,
 ) {
-    val vector = remember(kind, color) {
-        val glyph = settingsGlyphPath(kind)
-        val builder = ImageVector.Builder(
-            name = "settings-glyph-${kind.name.lowercase()}",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        )
-        if (glyph.fill != null) {
-            builder.addPath(
-                pathData = PathParser().parsePathString(glyph.fill).toNodes(),
-                pathFillType = PathFillType.NonZero,
-                fill = SolidColor(color.copy(alpha = glyph.fillAlpha)),
-                stroke = SolidColor(color.copy(alpha = glyph.fillAlpha)),
-                strokeLineWidth = 1.2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }
-        if (glyph.stroke.isNotEmpty()) {
-            builder.addPath(
-                pathData = PathParser().parsePathString(glyph.stroke).toNodes(),
-                pathFillType = PathFillType.NonZero,
-                stroke = SolidColor(color),
-                strokeLineWidth = glyph.strokeWidth,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }
-        builder.build()
-    }
-    Icon(
-        painter = rememberVectorPainter(image = vector),
-        contentDescription = null,
-        tint = Color.Unspecified,
-        modifier = modifier.size(size),
-    )
+    ZaynGlyphIcon(kind.zaynGlyph(), color, size = size, modifier = modifier)
 }
 
 /**
  * (v2.1.51 Settings) iOS-style icon tile: 32dp, radius 10,
- * per-row gradient (never the theme accent), top sheen, specular
- * rim, white bold glyph. The gradient pair is supplied per menu so
- * every row keeps its own colour in Dark and Dim Light alike.
+ * per-row gradient, top sheen, specular rim, white bold glyph —
+ * rendered by the shared ZaynIconTile so the colours/material
+ * match the hub exactly on every page.
  */
 @Composable
 fun SettingsIconTile(
     kind: SmokyIconKind, colors: Pair<Color, Color>,
     modifier: Modifier = Modifier, size: Dp = 32.dp,
 ) {
-    val shape = RoundedCornerShape(if (size > 28.dp) 10.dp else 8.dp)
-    Box(
-        modifier = modifier
-            .size(size)
-            .shadow(6.dp, shape, clip = false)
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(colors.first, colors.second),
-                    start = Offset.Zero, end = Offset.Infinite,
-                ),
-                shape,
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.38f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(size * 0.52f)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
-                    ),
-                ),
-        )
-        SettingsGlyph(
-            kind, Color.White,
-            size = if (size > 28.dp) 19.dp else 14.dp,
-        )
-    }
+    ZaynIconTile(kind.zaynGlyph(), colors, modifier = modifier, size = size)
 }
 
 /** Settings #19 menu icon: 44x44 transparent box, 22px amber Feather
@@ -511,14 +393,10 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
     }
 }
 
-/** Settings #19 centred avatar: 84px circle, gradient #ff8a3d ->
- * #e8261c, white initial 38px weight 800 (`.s-centre .av2`). The
- * gallery's ring shadow is NOT drawn (box-shadow not reproducible —
- * see file header). */
+/** Centred avatar: ONE conic ring (3dp) + card-gradient inner
+ * circle + gradient initial. No second ring, no border. */
 @Composable
 fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
-    // (Gradient look) Conic gradient ring + card-gradient inner
-    // circle + gradient initial (preview .ava).
     val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
     Box(
         modifier = modifier
@@ -543,16 +421,15 @@ fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
 }
 
 /** (v2.1.25 Fix 4) Round profile photo, same 84px circle as the hub
- * avatar. The photo is the downscaled JPEG data URL MainActivity
- * writes (`data:image/jpeg;base64,…`, ≤256px, ≤200k chars —
- * downscaleProfilePhoto). It is decoded here with BitmapFactory; a
- * blank, non-data-URL or undecodable value falls back to the hub's
- * gradient initial avatar — never a blank circle, never a crash. */
+ * avatar. Decoded off the main thread; blank/undecodable falls
+ * back to the gradient initial avatar — never a blank circle.
+ * (v2.1.52) Photo layout is exact: single 3dp ring, then the image
+ * fills the whole inner circle (fillMaxSize, Crop, centred,
+ * clipped to the circle) — no offset, no empty corners, no double
+ * ring. A ring baked into the photo data itself cannot be removed
+ * by layout. */
 @Composable
 fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier = Modifier) {
-    // (v2.1.29 P4) Decode off the main thread (Home avatar pattern):
-    // Base64 + BitmapFactory inside remember ran on the UI thread on
-    // every hub/Profile entry.
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, photoDataUrl) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             try {
@@ -572,18 +449,19 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
     }
     val bmp = bitmap
     if (bmp != null) {
-        // (Gradient look) Profile picture inside the conic ring.
         val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
         Box(
             modifier = modifier.size(92.dp)
                 .clip(CircleShape)
                 .background(pal.gradientRingBrush(), CircleShape)
                 .padding(3.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize().clip(CircleShape),
             )
         }
