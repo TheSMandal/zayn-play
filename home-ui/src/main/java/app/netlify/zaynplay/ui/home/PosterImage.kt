@@ -20,6 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
@@ -631,11 +638,37 @@ fun PosterImage(
         animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "posterFade",
     )
-    val dark = isSystemInDarkTheme()
-    // (TEST Liquid Glass) Placeholder is the glass material;
-    // re-remember per glass theme so a theme switch repaints it.
-    val placeholder = remember(dark, GlassThemes.currentId) { gradCardBrushForDark(dark) }
+    // (TEST fix, owner screenshot) A missing/failed poster was a
+    // blank pale glass rectangle. Fallback is now an OPAQUE themed
+    // gradient with the title initial + play glyph, so a rail card
+    // never looks empty/broken while loading or on failure.
+    val theme = GlassThemes.current
+    val placeholder = remember(theme.id) {
+        Brush.linearGradient(
+            listOf(theme.bg3, theme.bg1, theme.bg2),
+            start = androidx.compose.ui.geometry.Offset.Zero,
+            end = androidx.compose.ui.geometry.Offset.Infinite,
+        )
+    }
     Box(modifier = modifier.background(placeholder)) {
+        if (current == null) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = contentDescription?.trim()?.firstOrNull()?.uppercase() ?: "Z",
+                    color = if (theme.dark) Color.White else theme.ink,
+                    fontSize = 34.sp, fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    text = "\u25B6",
+                    color = theme.accent1,
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                )
+            }
+        }
         if (current != null) {
             Image(
                 bitmap = current,
