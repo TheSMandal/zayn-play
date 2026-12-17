@@ -649,31 +649,22 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         SettingsTabItem("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.BACKUP, TILE_BACKUP),
         SettingsTabItem("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO, TILE_ABOUT),
     )
-    // (v2.1.53 preview exact) Hub chips: ONLY the first four
-    // categories, wrapping 2+2, 27dp gradient mini-tile, 2dp inset
-    // ring on the selected chip (Profiles), fill unchanged.
-    val tabs = if (preview) allTabs.take(4) else allTabs
+    // (v2.1.55 owner correction) Chips sit side by side in ONE
+    // line that scrolls sideways — the v2.1.53 hub wrapped the
+    // first four 2+2 into two lines, which the owner rejected.
+    // Same chip material: 27dp gradient mini-tile, 2dp ring on
+    // the selected chip, fill unchanged.
     val chipBg = if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8)
     val chipBorder = if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f)
     val chipText = if (dark) Color.White else Color(0xFF101014)
-    if (preview) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            tabs.chunked(2).forEach { rowTabs ->
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    rowTabs.forEach { SettingsPreviewChip(it, current, preview, bn, chipBg, chipBorder, chipText, vm) }
-                }
-            }
-        }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(horizontal = sidePadding, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) { tabs.forEach { SettingsPreviewChip(it, current, preview, bn, chipBg, chipBorder, chipText, vm) } }
-    }
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(
+                start = sidePadding, end = sidePadding,
+                top = if (preview) 14.dp else 6.dp, bottom = 6.dp,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) { allTabs.forEach { SettingsPreviewChip(it, current, preview, bn, chipBg, chipBorder, chipText, vm) } }
 }
 
 @Composable
@@ -919,11 +910,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val cardBg = spal.card
     val cardBorder = spal.border
     Box(modifier = Modifier.fillMaxSize().background(pvBg)) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // (v2.1.55) Status-bar inset OUTSIDE the scroll: it used to
+        // sit inside the scrolling column, so scrolled content slid
+        // up under the status bar and the Settings title/subtitle
+        // overlapped the clock and status icons.
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
-                    .statusBarsPadding()
                     // (v2.1.30) Floating pill nav: full-screen scroll
                     // behind it, bottom padding clears the pill.
                     .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 112.dp),
