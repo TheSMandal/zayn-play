@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,8 +41,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
-import app.netlify.zaynplay.ui.home.ZaynTiles
-import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlin.math.roundToInt
 
 /**
@@ -126,7 +125,7 @@ internal fun OpeningOverlay(
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
                 .padding(top = 14.dp, start = horizontalSafePadding, end = horizontalSafePadding + 14.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(14.dp)),
+                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
             containerColor = Color.Black.copy(alpha = 0.45f),
             contentColor = Color.White,
             buttonSize = 44.dp,
@@ -183,9 +182,9 @@ internal fun OpeningOverlay(
                         size = arcSize,
                         style = Stroke(width = stroke),
                     )
-                    // Real-progress arc (Settings playback tile).
+                    // Real-progress arc.
                     drawArc(
-                        color = ZaynTiles.playback.first,
+                        color = Color.White,
                         startAngle = -90f,
                         sweepAngle = 360f * shownProgress,
                         useCenter = false,
