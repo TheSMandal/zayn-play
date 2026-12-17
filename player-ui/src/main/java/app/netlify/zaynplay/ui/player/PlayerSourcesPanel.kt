@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +37,7 @@ internal fun PlayerSourcesPanel(
 ) {
     PlayerSidePanel(
         onDismiss = onDismiss,
+        headerGlyph = ZaynGlyph.SERVER, headerColors = ZaynTiles.providers,
         header = { PanelHeaderText(PlayerStrings.SOURCES) },
     ) {
         when {
@@ -83,6 +87,7 @@ internal fun PlayerSourcesPanel(
                                 .ifBlank { "${PlayerStrings.SOURCES} ${link.index + 1}" },
                             subtitle = link.qualityLabel.takeIf { it.isNotBlank() },
                             selected = false,
+                            glyph = ZaynGlyph.SERVER, tileColors = ZaynTiles.providers,
                             onClick = { onSelect(link) },
                         )
                         PlayerPanelDivider()
