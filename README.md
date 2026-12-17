@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.68-FF3B30.svg" alt="Version 2.1.68" />
+  <img src="https://img.shields.io/badge/version-2.1.69-FF3B30.svg" alt="Version 2.1.69" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.69
+
+- The Details page top image no longer changes in front of you: it used to show the poster first and then swap to the wide backdrop when loading finished. Now the top image loads together with the title, description, cast and episodes — one loading shimmer, then everything appears together, and the image never swaps afterwards. If a provider is very slow, the poster appears after a few seconds and stays, so the page never hangs blank.
+
+- Provider icons from online search actually arrive now. The search no longer asks Google first (its page returns no results to the app — that wasted the first attempt for every provider and helped trip the other search engine's rate limit); DuckDuckGo is asked first and Google only as a last resort. A rate-limited or failed search is retried once and is no longer remembered as "no icon" for three days, so one blocked moment cannot hide a provider's icon — and icons wrongly remembered that way in the last build are searched again straight away.
+- Two matching mistakes are fixed: Netflix was rejected as a blocked site because "netflix.com" contains "x.com", and a short fragment of a name (like "rog" in rog.asus.com for Rogmovies) could be trusted as the provider's own site. Hosts are now matched properly and the best match wins, so 4K HDHUB gets its own site's icon, not HDhub4u's.
+- Known brands (Netflix, Hotstar, Prime Video, Disney+, Marvel, Star Wars, Pixar and more) show their real icon immediately while the search runs, instead of sitting on a letter tile waiting for it.
 
 ## What's new in v2.1.68
 
