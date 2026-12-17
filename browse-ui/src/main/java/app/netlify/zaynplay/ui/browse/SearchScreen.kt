@@ -58,7 +58,7 @@ import app.netlify.zaynplay.ui.home.ZaynTiles
  * guards, engine items NOT smart-match filtered, local titles merged from
  * the title store and smart-match filtered, OFF-provider results dropped
  * (global only), honest partial/failure status (never "nothing found" on a
- * timeout), Popular Searches = first 4 provider names (Q8: NO new history
+ * timeout), Popular Searches = real popular titles from provider feeds (v2.1.75),
  * store), genre chips hidden + searchGenre stays 'all' (Q1), no paging UI.
  */
 @Composable
@@ -264,21 +264,11 @@ fun SearchScreen(
                 showYear = fullState.posterShowYear,
                 showRating = fullState.posterShowRating,
                 titleMaxChars = fullState.titleMaxChars,
+                providers = fullState.providers,
                 header = {
                     Column {
-                        if (state.query.isBlank() && !state.filter.isActive) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 6.dp),
-                            ) {
-                                ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.media)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = BrowseStrings.browseAll(bn),
-                                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
-                                )
-                            }
-                        }
+                        // (v2.1.75) "Browse All" heading removed
+                        // (owner order) — known titles simply show.
                         // (v2.1.29 Bug 36) Loading state rendered — a
                         // slow search no longer looks like "no results".
                         if (state.loading) {
