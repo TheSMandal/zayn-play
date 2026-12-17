@@ -245,6 +245,16 @@ class ZaynPlayer(
     private var stallLastProgressAtMs = 0L
     private var stallLastPosMs = -1L
     private var stallLastBufferedMs = -1L
+    // (v2.1.84 codec audit) READY-state frozen-position tracking:
+    // a decoder that claims a format (HEVC Main10 / AV1 / E-AC-3
+    // JOC on marginal hardware, passthrough sink that never
+    // advances the audio clock) can leave the player STATE_READY
+    // + playWhenReady with the position never moving — "plays
+    // but doesn't advance" — which the BUFFERING-only watchdog
+    // never saw. Buffered-ahead data with a frozen position for
+    // 12 s is that shape; pause/suppression/ended reset it.
+    private var readyFrozenSinceMs = 0L
+    private var readyFrozenPosMs = -1L
     private val stallWatchdog = object : Runnable {
         override fun run() {
             if (!stallWatchdogRunning) return
@@ -257,6 +267,8 @@ class ZaynPlayer(
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = -1L
         stallLastBufferedMs = -1L
+        readyFrozenSinceMs = 0L
+        readyFrozenPosMs = -1L
         if (stallWatchdogRunning) return
         stallWatchdogRunning = true
         mainHandler.postDelayed(stallWatchdog, 2_000)
@@ -270,6 +282,38 @@ class ZaynPlayer(
     private fun checkStall() {
         val p = player ?: return
         if (currentLink == null || p.playerError != null) return
+        // (v2.1.84) READY + playWhenReady + frozen position: the
+        // decoder/clock shape above. Only when data is buffered
+        // ahead (or the first frame never arrived) and playback
+        // is not suppressed (audio focus) or at the end.
+        if (p.playbackState == Player.STATE_READY && p.playWhenReady &&
+            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        ) {
+            val pos = p.currentPosition.coerceAtLeast(0)
+            val buffered = p.bufferedPosition.coerceAtLeast(0)
+            val dur = p.duration
+            if (dur > 0 && pos >= dur - 1_000) {
+                readyFrozenSinceMs = 0L
+                readyFrozenPosMs = pos
+                return
+            }
+            if (readyFrozenSinceMs == 0L || pos > readyFrozenPosMs + 500 ||
+                pos < readyFrozenPosMs - 500
+            ) {
+                readyFrozenSinceMs = android.os.SystemClock.elapsedRealtime()
+                readyFrozenPosMs = pos
+                return
+            }
+            val frozenMs = android.os.SystemClock.elapsedRealtime() - readyFrozenSinceMs
+            if (frozenMs >= 12_000L && (buffered > pos + 2_000 || awaitingFirstFrame)) {
+                readyFrozenSinceMs = android.os.SystemClock.elapsedRealtime()
+                readyFrozenPosMs = pos
+                fireStallWatchdog(p, pos, buffered, frozenMs)
+            }
+            return
+        }
+        readyFrozenSinceMs = 0L
+        readyFrozenPosMs = -1L
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
             // Playing, paused, ended or idle: not a stall. Keep the
             // progress clock fresh so a later buffering spell is
@@ -290,6 +334,14 @@ class ZaynPlayer(
         val thresholdMs = if (awaitingFirstFrame) 30_000L else 20_000L
         val stalledMs = android.os.SystemClock.elapsedRealtime() - stallLastProgressAtMs
         if (stalledMs < thresholdMs) return
+        fireStallWatchdog(p, pos, buffered, stalledMs)
+    }
+
+    // (v2.1.84) Shared stall fire for the BUFFERING watchdog and
+    // the READY frozen-position watchdog: same synthetic timeout
+    // through the engine recovery hook (STALLED routes to the
+    // next ranked link, never the same link again).
+    private fun fireStallWatchdog(p: ExoPlayer, pos: Long, buffered: Long, stalledMs: Long) {
         // Give the recovery a full new window before any re-fire.
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = pos
@@ -722,6 +774,22 @@ class ZaynPlayer(
             )
             // (v1.0.12 §8 L7) Decoder Initialized.
             diag("L7", "Decoder Initialized")
+        }
+
+        // (v2.1.84 codec audit) Audio decoder identity too: the
+        // next "plays but doesn't advance" log must show whether
+        // AC-3/E-AC-3/DTS went to hardware, passthrough or the
+        // FFmpeg extension (FfmpegAudioRenderer).
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializationDurationMs: Long,
+        ) {
+            val mime = player?.audioFormat?.sampleMimeType ?: "?"
+            EngineLogger.log(
+                "player",
+                "audio decoder $decoderName mime=$mime",
+            )
         }
     }
 
@@ -1966,6 +2034,12 @@ class ZaynPlayer(
             m.contains("vorbis") -> "Vorbis"
             m.contains("opus") -> "Opus"
             m.contains("mpeg") -> "MP3"
+            m.contains("dts") -> "DTS"
+            m.contains("truehd") -> "TrueHD"
+            m.contains("flac") -> "FLAC"
+            m.contains("alac") -> "ALAC"
+            m.contains("raw") -> "PCM"
+            m.contains("ac4") -> "AC-4"
             else -> null
         }
     }
@@ -1992,6 +2066,8 @@ class ZaynPlayer(
                             .put("width", f.width)
                             .put("height", f.height)
                             .put("bitrate", f.bitrate)
+                            .put("mime", f.sampleMimeType ?: JSONObject.NULL)
+                            .put("supported", group.isTrackSupported(t))
                             .put("selected", group.isTrackSelected(t)),
                     )
                     continue
@@ -2000,6 +2076,8 @@ class ZaynPlayer(
                     .put("id", (if (isAudio) "a" else "s") + ":$g:$t")
                     .put("lang", f.language ?: JSONObject.NULL)
                     .put("label", f.label ?: JSONObject.NULL)
+                    .put("mime", f.sampleMimeType ?: JSONObject.NULL)
+                    .put("supported", group.isTrackSupported(t))
                     .put("selected", group.isTrackSelected(t))
                 if (isAudio) {
                     codecShortName(f.sampleMimeType)?.let { entry.put("codec", it) }
@@ -2054,6 +2132,14 @@ class ZaynPlayer(
                 EngineLogger.log("player", "exo: audio track not found at apply time trackId=$trackId lang=$lang")
                 return@post
             }
+            // (v2.1.84 codec audit) Never force an override onto a
+            // track no renderer supports: it bypasses selector
+            // eligibility and freezes/errors playback. The picker
+            // snapshot now carries supported=false for such rows.
+            if (!foundGroup.isTrackSupported(foundT)) {
+                EngineLogger.log("player", "exo: audio track unsupported, override refused id=a:$foundG:$foundT mime=${foundGroup.getTrackFormat(foundT).sampleMimeType}")
+                return@post
+            }
             val fmt = foundGroup.getTrackFormat(foundT)
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .setOverrideForType(TrackSelectionOverride(foundGroup.mediaTrackGroup, foundT))
@@ -2103,6 +2189,10 @@ class ZaynPlayer(
             }
             if (foundGroup == null) {
                 EngineLogger.log("player", "exo: video track not found at apply time trackId=$trackId")
+                return@post
+            }
+            if (!foundGroup.isTrackSupported(foundT)) {
+                EngineLogger.log("player", "exo: video track unsupported, override refused id=v:$foundG:$foundT mime=${foundGroup.getTrackFormat(foundT).sampleMimeType}")
                 return@post
             }
             val fmt = foundGroup.getTrackFormat(foundT)
