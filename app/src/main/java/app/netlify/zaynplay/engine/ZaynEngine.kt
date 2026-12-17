@@ -826,8 +826,7 @@ class ZaynEngine(
                 // information (INVESTIGATION-4 §3.7). Spend the attempts on
                 // DIFFERENT links instead: next ranked link if one exists,
                 // else one fresh re-resolve (v2.1.13 — a new list may carry
-                // different URLs). (v2.1.87: libmpv already had its
-                // chance inside ZaynPlayer before this hook.) The per-server
+                // different URLs). The per-server
                 // attempt budget still caps it all.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
@@ -888,8 +887,7 @@ class ZaynEngine(
                 errorClass == ZaynPlayer.PlaybackErrorClass.UNSUPPORTED_FORMAT
             ) {
                 // (v1.0.13 P6-B, v1.0.23) DECODE_ERROR / UNSUPPORTED_FORMAT:
-                // (v2.1.87) libmpv already tried this link inside
-                // ZaynPlayer, so the retry is the NEXT ranked link
+                // The retry is the NEXT ranked link
                 // (a different encode may decode) — never the same link,
                 // and never a re-resolve (a fresh token cannot fix a
                 // decoder). Then fail. The per-server budget still caps it.
@@ -986,9 +984,10 @@ class ZaynEngine(
 
     }
 
-    // (v2.1.87) ExoPlayer primary + libmpv fallback inside
-    // ZaynPlayer: no engine setting, the switch is automatic on
-    // decode/stall failure. playActive prepares and plays.
+    // ExoPlayer is the only engine (v2.1.88: the libmpv fallback
+    // was removed at the owner's order to keep the app small;
+    // frozen/seek fixes live in ZaynPlayer's extractor, decoder
+    // selection and recovery). playActive prepares and plays.
     /** (v2.1.29 E-29) One retry at a time per session; a throwing
      * retry fails the session honestly instead of dying silently. */
     private fun launchRetry(ap: ActivePlay, block: suspend () -> Unit) {
@@ -7288,8 +7287,7 @@ class ZaynEngine(
     }
 
     private suspend fun playInternal(params: JSONObject, requestId: String? = null): JSONObject {
-        // (v2.1.87) No engine guard: ExoPlayer primary, libmpv
-        // fallback automatic, so a
+        // No engine guard: ExoPlayer is the only engine, so a
         // persisted engine value naming the removed player is never read
         // (the setting no longer exists — EngineStore rejects it as
         // unknown_setting). Routing happens in playActive() below; link
