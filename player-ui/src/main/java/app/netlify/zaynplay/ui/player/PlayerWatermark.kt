@@ -17,9 +17,10 @@ import app.netlify.zaynplay.ui.home.ZaynLogo14
  * (Phase 5B native Player) THE ONE ZAYN ADDITION to Nuvio's player:
  * the ZAYN PLAY watermark. Values are EXACTLY the WebView values
  * (zaynplay-app.html:863-871, verified):
- * - (v2.1.53 owner pick) logo preview 14 "White + Red-Gold"
- *   colours via ZaynLogo14: "ZAYN" white #FFFFFF, "PLAY"
- *   gradient #F87171 -> #F59E0B, both CAPITAL.
+ * - (v2.1.63 owner correction) same colours as the Home header
+ *   wordmark via ZaynLogo14: "ZAYN" white #FFFFFF, "PLAY" in
+ *   the shared pink -> red -> orange gradient
+ *   #FF4D8D -> #FF2D55 -> #FF7A00, both CAPITAL.
  *   (v2.1.55 owner correction) Name only — the play badge before
  *   the name is removed from the watermark.
  * - Montserrat weight 900 (no Montserrat TTF ships in the app, so
