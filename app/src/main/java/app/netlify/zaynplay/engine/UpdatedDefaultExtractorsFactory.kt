@@ -4,7 +4,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
-import androidx.media3.extractor.aac.AdtsExtractor
+import androidx.media3.extractor.ts.AdtsExtractor
 import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mkv.UpdatedMatroskaExtractor
