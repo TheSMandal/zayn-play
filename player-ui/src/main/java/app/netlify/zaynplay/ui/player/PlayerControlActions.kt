@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (Phase 5B native Player) Control actions row + toolbar, ported from
@@ -82,16 +83,16 @@ internal fun PlayerToolbar(
             description = if (isLocked) PlayerStrings.UNLOCK_CONTROLS else PlayerStrings.LOCK_CONTROLS,
             icon = if (isLocked) PlayerIcons.unlock else PlayerIcons.lock,
             onClick = onLockToggle,
-            iconSize = 25.dp,
-            buttonSize = 46.dp,
+            iconSize = 24.dp,
+            buttonSize = 44.dp,
             glassCircle = true,
         )
         PlayerBackButton(
             onClick = onBack,
             containerColor = Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
-            buttonSize = 46.dp,
-            iconSize = 25.dp,
+            buttonSize = 44.dp,
+            iconSize = 24.dp,
             contentDescription = PlayerStrings.CLOSE_PLAYER,
         )
     }
@@ -243,35 +244,8 @@ private fun PlayerAction(
                 scaleX = scale
                 scaleY = scale
             }
-            .then(
-                if (glassCircle) {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(
-                            // (v2.1.42 Smoked Black) black 48% smoked
-                            // glass, always — no white fill on tap.
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.48f),
-                                    Color.Black.copy(alpha = 0.42f),
-                                ),
-                            ),
-                            CircleShape,
-                        )
-                        .border(
-                            1.dp,
-                            Color.White.copy(alpha = 0.24f),
-                            CircleShape,
-                        )
-                } else {
-                    // (v2.1.42 Smoked Black) Toolbar buttons: black
-                    // 48% smoked glass circle, white 24% border.
-                    Modifier
-                        .clip(CircleShape)
-                        .background(ZaynPlayerTokens.glassBrush(), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-                },
-            )
+            .background(Color.Black.copy(alpha = 0.22f), CircleShape)
+            .glassSurface(CircleShape, elevation = 12.dp, forceDark = true)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
