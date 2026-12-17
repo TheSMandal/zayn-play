@@ -30,6 +30,8 @@
 
 - Settings category chips now sit side by side in one line that scrolls sideways, instead of wrapping into two lines.
 - Settings header no longer slides under the status bar when scrolling, so the title never overlaps the clock and status icons.
+- Player watermark now shows the ZAYN PLAY name only, without the play badge before it.
+- Video links: a play that found zero links (for example Castle TV returning no links for its data) now retries once with a genuinely fresh page load instead of the cached one — an expired data link can regenerate instead of repeating the same dead data — and, for movies only, once with the title's own page link. Movie Play also passes the details data it already has instead of re-loading the page.
 
 ## What's new in v2.1.54
 
