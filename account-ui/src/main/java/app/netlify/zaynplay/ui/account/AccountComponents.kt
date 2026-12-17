@@ -408,7 +408,8 @@ fun accountRowTile(title: String): Pair<ZaynGlyph, Pair<Color, Color>> {
         has("download", "storage", "ডাউনলোড", "স্টোরেজ") ->
             ZaynGlyph.DOWNLOAD to ZaynTiles.update
         has("cache", "buffer", "ক্যাশ", "বাফার") -> ZaynGlyph.SERVER to ZaynTiles.general
-        has("dns") -> ZaynGlyph.GLOBE to ZaynTiles.general
+        has("proxy", "warp", "antidpi", "network", "নেটওয়ার্ক") -> ZaynGlyph.WIFI to ZaynTiles.network
+        has("dns") -> ZaynGlyph.GLOBE to ZaynTiles.network
         has("wi-fi", "wifi") -> ZaynGlyph.GLOBE to ZaynTiles.general
         has("battery", "ব্যাটারি") -> ZaynGlyph.BELL to ZaynTiles.general
         has("history", "continue watching", "ইতিহাস") -> ZaynGlyph.CLOCK to ZaynTiles.general
@@ -537,12 +538,13 @@ fun AccountRow(
 fun AccountToggleRow(
     pal: AccountPalette, title: String, subtitle: String?, checked: Boolean,
     glyph: ZaynGlyph? = null, tile: Pair<Color, Color>? = null,
+    subtitleMaxLines: Int = 1,
     onChange: (Boolean) -> Unit,
 ) {
     // (v2.1.39 settings wiring audit) Whole row toggles, not just
     // the switch — tapping the label used to do nothing. The
     // switch's own clickable consumes its tap, so no double toggle.
-    AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }, glyph = glyph, tile = tile) {
+    AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }, subtitleMaxLines = subtitleMaxLines, glyph = glyph, tile = tile) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (checked) "ON" else "OFF",
