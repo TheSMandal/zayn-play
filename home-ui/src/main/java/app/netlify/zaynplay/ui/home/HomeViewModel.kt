@@ -82,6 +82,12 @@ data class HomeItem(
      * into Details/play so same-named providers in different repos
      * resolve in the right repo. "" = unknown (library/CW rows). */
     val repoId: String = "",
+    /** (v2.1.75) Provider's real icon (repo JSON iconUrl) + plugin
+     * name, stamped at parse so Search/Library/Details cards show
+     * the approved icon instead of the letter tile. "" = unknown
+     * (card resolver then tries the live provider registry). */
+    val providerIconUrl: String = "",
+    val providerPluginName: String = "",
 )
 
 @Immutable
@@ -1787,6 +1793,8 @@ class HomeViewModel(
             rawType = cleanNull(rawType),
             quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
             repoId = provider.repoId,
+            providerIconUrl = provider.iconUrl,
+            providerPluginName = provider.pluginName,
         ))
     }
 
