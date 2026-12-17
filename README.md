@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.86-FF3B30.svg" alt="Version 2.1.86" />
+  <img src="https://img.shields.io/badge/version-2.1.87-FF3B30.svg" alt="Version 2.1.87" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,14 @@
 </p>
 
 ---
+
+## What's new in v2.1.87
+
+- Videos that would not play, or played but never advanced, now get a second engine: when the main player cannot decode or advance a stream, the app automatically switches the same link, at the same position, to the libmpv engine (the engine that plays those titles in other apps) and keeps the same controls. DRM streams still use the main player. This makes the app larger — the extra engine's native libraries add about 44 MB to the universal APK (about 11–13 MB per single-architecture APK).
+- Dead mirror servers are abandoned much faster: a stalled server is detected in seconds instead of up to half a minute, a failed server moves straight to the next mirror (including on 401/403) instead of retrying the same dead link, and the whole recovery is bounded so it cannot sit buffering for minutes.
+- Server probing is honest now: a mirror is only called working when its real video bytes are seen (an HTML error page with a 200 status no longer passes), a proven-working mirror wins over a slower unproven one, duplicate mirrors no longer crowd out real alternatives, and link collection waits for the working mirrors that arrive after the first dead burst.
+- The provider's own User-Agent, cookies and video interceptor are now honoured by the player exactly as the provider supplied them, and the stream cache can no longer serve another link's bytes.
+- The whole app now requests the display's highest refresh rate (up to 120 Hz where the phone supports it) for smoother scrolling.
 
 ## What's new in v2.1.86
 
