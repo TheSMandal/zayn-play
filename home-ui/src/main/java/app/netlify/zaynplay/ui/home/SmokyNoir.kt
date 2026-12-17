@@ -96,21 +96,16 @@ data class SmokyHomeTokens(
 )
 
 /** The preview's exact dark Smoky tokens. Call only in dark mode. */
-fun smokyHomeTokens(): SmokyHomeTokens = SmokyHomeTokens(
-    meshBase = Color(0xFF060607),
-    blobEmber = Color(0xFF1B1B1F),
-    blobDeep = Color(0xFF111114),
-    blobDark = Color(0xFF060607),
-    ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFC9C9CF),
-    glassCard = Color(0xFF232329),
-    line = Color(0xFF34343B),
-    amber = Color(0xFFFFFFFF),
-    redOrange1 = Color(0xFFFFFFFF),
-    redOrange2 = Color(0xFFFFFFFF),
-    avatarFrom = Color(0xFF38383F),
-    avatarTo = Color(0xFF19191D),
-)
+fun smokyHomeTokens(): SmokyHomeTokens {
+    val t = GlassThemes.current
+    return SmokyHomeTokens(
+        meshBase = t.bg2, blobEmber = t.bg1, blobDeep = t.bg3,
+        blobDark = t.bg2, ink = t.ink, muted = t.muted,
+        glassCard = t.card2, line = t.line,
+        amber = t.accent1, redOrange1 = t.accent1, redOrange2 = t.accent2,
+        avatarFrom = t.chip1, avatarTo = t.chip2,
+    )
+}
 
 /** (Gradient Look) Preview screen background highlights: radial
  * glow top-right + bottom-left over the root gradBgBrush gradient
@@ -118,8 +113,8 @@ fun smokyHomeTokens(): SmokyHomeTokens = SmokyHomeTokens(
 @Composable
 fun SmokyHomeMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.fillMaxSize()) {
-        val glow1 = if (dark) Color(0xFF1B1B1F) else Color.White
-        val glow2 = if (dark) Color(0xFF111114) else Color(0xFFF7F7FA)
+        val glow1 = GlassThemes.current.bg1
+        val glow2 = GlassThemes.current.bg3
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(glow1.copy(alpha = 0.85f), Color.Transparent),
@@ -154,29 +149,18 @@ fun SmokyHomeMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
 val HomePalette.isDarkGrad: Boolean get() = ink.red > 0.5f
 
 private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
-    val c = { hex: Long -> Color(hex) }
+    // (TEST Liquid Glass) Stops from the chosen glass theme;
+    // forceDark overlays in a Dim Light theme use Midnight Onyx.
+    val t = if (dark && !GlassThemes.current.dark) GlassThemes.effective(true) else GlassThemes.current
     return when (kind) {
-        "bg" -> if (dark) arrayOf(0f to c(0xFF1B1B1F), 0.52f to c(0xFF060607), 1f to c(0xFF111114))
-            else arrayOf(0f to c(0xFFFFFFFF), 0.52f to c(0xFFECECF0), 1f to c(0xFFF7F7FA))
-        "card" -> if (dark) arrayOf(0f to c(0xFF2E2E34), 0.58f to c(0xFF19191D), 1f to c(0xFF232329))
-            else arrayOf(0f to c(0xFFFFFFFF), 0.58f to c(0xFFEDEDF1), 1f to c(0xFFF7F7FA))
-        "chip" -> if (dark) arrayOf(0f to c(0xFF26262C), 1f to c(0xFF151518))
-            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFE7E7EC))
-        "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFDEDEE4), 1f to c(0xFFA9A9B3))
-            else arrayOf(0f to c(0xFF3A3A41), 0.55f to c(0xFF141417), 1f to c(0xFF000000))
-        // (v2.1.39) Hero Watch Now only: near-solid black/white so the
-        // label stays high-contrast over any poster (owner screenshot:
-        // Light-mode button blended into the hero's dark scrim and the
-        // text was hard to read). Dark = white gradient, black text;
-        // Light = black gradient, white text.
-        "heroWatch" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFF4F4F7), 1f to c(0xFFD9D9E0))
-            else arrayOf(0f to c(0xFF232329), 0.55f to c(0xFF0A0A0C), 1f to c(0xFF000000))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF34343C).copy(alpha = 0.92f), 1f to Color(0xFF121215).copy(alpha = 0.94f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.94f), 1f to Color(0xFFE1E1E7).copy(alpha = 0.95f))
-        "tile" -> if (dark) arrayOf(0f to c(0xFF38383F), 0.6f to c(0xFF19191D), 1f to c(0xFF2A2A31))
-            else arrayOf(0f to c(0xFF3D3D45), 0.55f to c(0xFF151518), 1f to c(0xFF000000))
-        "track" -> if (dark) arrayOf(0f to c(0xFF3A3A41), 1f to c(0xFF1D1D21))
-            else arrayOf(0f to c(0xFFD7D7DE), 1f to c(0xFFECECF0))
+        "bg" -> arrayOf(0f to t.bg1, 0.52f to t.bg2, 1f to t.bg3)
+        "card" -> arrayOf(0f to t.card1, 0.58f to t.card2, 1f to t.card3)
+        "chip" -> arrayOf(0f to t.chip1, 1f to t.chip2)
+        "selected" -> arrayOf(0f to t.accent1, 1f to t.accent2)
+        "heroWatch" -> arrayOf(0f to t.accent1, 1f to t.accent2)
+        "nav" -> arrayOf(0f to t.card1.copy(alpha = 0.92f), 1f to t.card2.copy(alpha = 0.94f))
+        "tile" -> arrayOf(0f to t.chip1, 0.6f to t.chip2, 1f to t.card3)
+        "track" -> arrayOf(0f to t.chip1, 1f to t.chip2)
         else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
     }
 }
@@ -186,7 +170,7 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
 // every recomposition of every card/row (owner: slow loading).
 private val gradBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
 private fun gradBrush(dark: Boolean, kind: String): Brush =
-    gradBrushCache.getOrPut("$dark|$kind") {
+    gradBrushCache.getOrPut("$dark|$kind|${GlassThemes.currentId}") {
         Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
     }
 
@@ -210,11 +194,7 @@ fun gradSheetBrush(pal: HomePalette, forceDark: Boolean = false): Brush {
 
 /** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
 fun gradAvatarRingBrush(pal: HomePalette): Brush = Brush.sweepGradient(
-    if (pal.isDarkGrad) listOf(
-        Color.White, Color(0xFF8A8A93), Color(0xFF2C2C31), Color(0xFFD9D9DE), Color.White,
-    ) else listOf(
-        Color(0xFF101013), Color(0xFF8A8A93), Color(0xFFE3E3E8), Color(0xFF3A3A41), Color(0xFF101013),
-    ),
+    with(GlassThemes.current) { listOf(accent1, accent2, card2, accent1, accent2) },
 )
 
 /** Heading text gradient (preview .gt): white->#d9d9de->#8f8f98 in
@@ -227,11 +207,7 @@ fun gradHeadingStyle(
     forceDark: Boolean = false,
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        *(if (forceDark || pal.isDarkGrad) arrayOf(
-            0f to Color.White, 0.55f to Color(0xFFD9D9DE), 1f to Color(0xFF8F8F98),
-        ) else arrayOf(
-            0f to Color(0xFF050506), 0.55f to Color(0xFF2C2C31), 1f to Color(0xFF76767F),
-        )),
+        0f to GlassThemes.effective(forceDark).ink, 1f to GlassThemes.effective(forceDark).muted,
     ),
     fontSize = size,
     fontWeight = weight,
@@ -240,8 +216,7 @@ fun gradHeadingStyle(
 /** Muted companion gradient (preview .gm) for the PLAY wordmark half. */
 fun gradMutedStyle(pal: HomePalette, size: TextUnit, weight: FontWeight): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        if (pal.isDarkGrad) listOf(Color(0xFFC9C9CF), Color(0xFF8A8A92))
-        else listOf(Color(0xFF4A4A52), Color(0xFF8A8A93)),
+        listOf(GlassThemes.current.muted, GlassThemes.current.faint),
     ),
     fontSize = size,
     fontWeight = weight,
@@ -412,10 +387,9 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF161619).copy(alpha = 0.82f) else Color(0xFFF2F2F4).copy(alpha = 0.88f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
-        else Brush.verticalGradient(listOf(Color(0xFF2A2A2E), Color.Black))
+    val dockBg = GlassThemes.current.card2.copy(alpha = 0.85f)
+    val dockBorder = GlassThemes.current.line
+    val pillBrush = Brush.verticalGradient(listOf(GlassThemes.current.accent1, GlassThemes.current.accent2))
     Box(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     ) {
@@ -438,8 +412,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
             Row(modifier = Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
                 run {
                     val fg by animateColorAsState(
-                        if ("home" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("home" == "home") GlassThemes.current.onAccent
+                        else GlassThemes.current.muted,
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("home" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -460,8 +434,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("search" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("search" == "home") GlassThemes.current.onAccent
+                        else GlassThemes.current.muted,
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("search" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -482,8 +456,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("downloads" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("downloads" == "home") GlassThemes.current.onAccent
+                        else GlassThemes.current.muted,
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("downloads" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -504,8 +478,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("library" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("library" == "home") GlassThemes.current.onAccent
+                        else GlassThemes.current.muted,
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("library" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -526,8 +500,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 }
                 run {
                     val fg by animateColorAsState(
-                        if ("settings" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF5C5C64),
+                        if ("settings" == "home") GlassThemes.current.onAccent
+                        else GlassThemes.current.muted,
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("settings" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
