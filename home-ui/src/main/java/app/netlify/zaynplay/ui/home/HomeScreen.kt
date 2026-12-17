@@ -146,43 +146,22 @@ data class HomePalette(
 // (v2.1.22) Dark is now Smoky Noir (see SmokyNoir.kt): glass panels
 // rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
 // is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
-private val DarkPalette = HomePalette(
-    bg = Color(0xFF060607),
-    panel = Color(0xFF232329),
-    panel2 = Color(0xFF26262C),
-    line = Color(0xFF34343B),
-    ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFC9C9CF),
-    cardBorder = Color(0xFF34343B),
-    dockBg = Color(0xFF232329),
-    sheetBg = Color(0xF7232329),
-    gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFA9A9B3),
-    amber = Color(0xFFFFFFFF),
-    seeAll = Color(0xFFFFFFFF),
-    lineStrong = Color(0xFF3A3A41),
-    dotInactive = Color.White.copy(alpha = 0.35f),
-    onGradient = Color(0xFF0A0A0B),
-)
-
-private val LightPalette = HomePalette(
-    bg = Color(0xFFECECF0),
-    panel = Color(0xFFF7F7FA),
-    panel2 = Color(0xFFE7E7EC),
-    line = Color(0xFFD9D9DF),
-    ink = Color(0xFF101013),
-    ink2 = Color(0xFF4A4A52),
-    cardBorder = Color(0xFFD9D9DF),
-    dockBg = Color.White,
-    sheetBg = Color(0xF7FFFFFF),
-    gradient1 = Color(0xFF3A3A41),
-    gradient2 = Color(0xFF0A0A0B),
-    amber = Color(0xFF000000),
-    seeAll = Color(0xFF000000),
-    lineStrong = Color(0xFFC9C9D1),
-    dotInactive = Color(0xFFBFBFBF),
-    onGradient = Color(0xFFFFFFFF),
-)
+// (TEST Liquid Glass) Legacy names resolve to the chosen theme.
+private fun glassHomePalette(): HomePalette {
+    val t = GlassThemes.current
+    return HomePalette(
+        bg = t.bg2, panel = t.card2, panel2 = t.chip1, line = t.line,
+        ink = t.ink, ink2 = t.muted, cardBorder = t.line,
+        dockBg = t.card2, sheetBg = t.card2.copy(alpha = 0.97f),
+        gradient1 = t.accent1, gradient2 = t.accent2, amber = t.accent1,
+        seeAll = if (t.dark) t.accent1 else t.accent2,
+        lineStrong = t.line,
+        dotInactive = t.muted.copy(alpha = 0.35f),
+        onGradient = t.onAccent,
+    )
+}
+private val DarkPalette: HomePalette get() = glassHomePalette()
+private val LightPalette: HomePalette get() = glassHomePalette()
 
 private val Accent = Color(0xFFFFFFFF) // (v2.1.30 B&W) white badge/check over posters
 private val Accent2 = Color(0xFFDEDEE4)
