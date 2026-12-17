@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.49-E8261C.svg" alt="Version 2.1.49" />
+  <img src="https://img.shields.io/badge/version-2.1.50-E8261C.svg" alt="Version 2.1.50" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.50
+
+- **Player click/seek error fixed** — clicking in the player (seek, play/pause, speed, subtitles) could bring up the "Playback error" overlay even while the video was playing or recovering: a stale dead-session flag refused those controls, and the player screen painted the error from that refusal alone. The flag now clears when recovery starts and when a frame renders again, and the overlay only shows on a real final failure. Picking a subtitle (or Off) also re-fetched the stream without the server's required headers/token, which errored on protected servers — it now rebuilds through the same authenticated path as play and resumes buffering streams instead of leaving them paused. A seek made while the video was still loading was queued, ignored, and then applied stale during a later recovery; it now applies to the loading video once, and stale queued seeks are cleared when playback resumes.
 
 ## What's new in v2.1.49
 
