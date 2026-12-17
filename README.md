@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.58-00C2A8.svg" alt="Version 2.1.58" />
+  <img src="https://img.shields.io/badge/version-2.1.58-FF3B30.svg" alt="Version 2.1.58" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -28,7 +28,7 @@
 
 ## What's new in v2.1.58
 
-- New app icon everywhere (icon preview design 4, "Teal Glass TV"): teal glass gradient tile with a white TV and play mark — now the launcher icon and the logo on Home, login, sign-up, OTP, splash, profiles, the update screen and popup, the OTP email, the website and this README. Navbar icons use the design's five preview colours (teal, green, pink-red, orange-yellow, blue).
+- New app icon everywhere (icon preview design 9, "Dark Gradient Z"): dark tile with a bold pink-to-red-to-orange gradient Z — now the launcher icon and the logo on Home, login, sign-up, OTP, splash, profiles, the update screen and popup, the OTP email, the website and this README. Navbar icons use the design's preview style: dark tiles with a coloured border and glyph per tab.
 
 ## What's new in v2.1.57
 
