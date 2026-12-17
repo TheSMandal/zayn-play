@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (v2.1.36) Sub-profile screens, as previewed and confirmed by the
@@ -115,8 +118,11 @@ fun ProfileAvatar(
         contentAlignment = Alignment.Center,
     ) {
       Box(
-        modifier = Modifier.fillMaxSize().clip(CircleShape)
-            .background(pal.gradientCardBrush(), CircleShape),
+        modifier = Modifier.fillMaxSize()
+            .then(
+                if (bmp == null && !avatar.startsWith("avatar:")) Modifier.accentSurface(CircleShape, elevation = 10.dp)
+                else Modifier.glassSurface(CircleShape, elevation = 10.dp),
+            ),
         contentAlignment = Alignment.Center,
       ) {
         when {
@@ -132,9 +138,7 @@ fun ProfileAvatar(
             }
             else -> Text(
                 name.trim().firstOrNull()?.uppercase() ?: "Z",
-                style = pal.gradientHeadingStyle(
-                    (size.value * 0.42f).sp, FontWeight.ExtraBold,
-                ),
+                color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.ExtraBold,
             )
         }
       }
@@ -144,10 +148,9 @@ fun ProfileAvatar(
 /** One of the 12 bundled black-and-white avatar designs. */
 @Composable
 private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
-    val dark = isSystemInDarkTheme()
-    val fg = if (dark) Color.White else Color.Black
-    val bg = if (dark) Color(0xFF19191D) else Color(0xFFF7F7FA)
-    Canvas(modifier = modifier.background(pal.gradientChipBrush())) {
+    val fg = GlassThemes.current.ink
+    val bg = Color.Transparent
+    Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val cx = w / 2f
@@ -289,13 +292,11 @@ private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
 @Composable
 private fun LockBadge(pal: AccountPalette) {
     Box(
-        modifier = Modifier.size(26.dp).clip(CircleShape)
-            .background(pal.gradientSelectedBrush(), CircleShape)
-            .border(1.dp, pal.border, CircleShape),
+        modifier = Modifier.size(26.dp).accentSurface(CircleShape, elevation = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(14.dp)) {
-            val fg = pal.onAccent
+            val fg = Color.White
             val w = size.width
             val h = size.height
             drawArc(
@@ -318,11 +319,10 @@ private fun LockBadge(pal: AccountPalette) {
 private fun BadgePill(pal: AccountPalette, text: String) {
     Text(
         text,
-        color = pal.onAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+        color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
         maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(99.dp))
-            .background(pal.gradientSelectedBrush(), RoundedCornerShape(99.dp))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.accentSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     )
 }
 
@@ -357,7 +357,7 @@ fun WhoIsWatchingScreen(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .accountContentWidth(vm.formFactor)
                 .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 40.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 112.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(24.dp))
@@ -382,7 +382,7 @@ fun WhoIsWatchingScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.width(140.dp)
-                                .clip(RoundedCornerShape(20.dp))
+                                .glassSurface(RoundedCornerShape(30.dp), elevation = 14.dp)
                                 .clickable {
                                     if (profile.isActive) {
                                         vm.goHome()
@@ -394,7 +394,7 @@ fun WhoIsWatchingScreen(
                                         vm.switchSubProfile(profile.id, "") { vm.goHome() }
                                     }
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 16.dp, horizontal = 8.dp),
                         ) {
                             Box {
                                 ProfileAvatar(
@@ -437,18 +437,17 @@ fun WhoIsWatchingScreen(
             Spacer(Modifier.height(16.dp))
             // Manage Profiles pill (outlined, centred, own B&W design)
             Box(
-                modifier = Modifier.clip(RoundedCornerShape(99.dp))
-                    .background(pal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(99.dp))
+                modifier = Modifier.height(52.dp)
+                    .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                     .clickable {
                         vm.navigateTo(AccountDestination.ManageProfiles)
                     }
-                    .padding(horizontal = 36.dp, vertical = 14.dp),
+                    .padding(horizontal = 36.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
-                    color = pal.muted, fontSize = 16.sp,
+                    color = pal.text, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -458,9 +457,8 @@ fun WhoIsWatchingScreen(
                 modifier = Modifier.align(Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(start = 16.dp, top = 12.dp)
-                    .size(48.dp).clip(CircleShape)
-                    .background(pal.gradientChipBrush(), CircleShape)
-                    .border(1.dp, pal.border, CircleShape)
+                    .size(44.dp)
+                    .glassSurface(CircleShape, elevation = 10.dp)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -513,10 +511,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             Spacer(Modifier.height(14.dp))
             profiles.forEach { profile ->
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-                        .padding(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
+                        .padding(14.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box {
@@ -638,10 +635,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
             }
             Spacer(Modifier.height(16.dp))
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                    .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
+                    .padding(6.dp),
             ) {
                 AccountToggleRow(
                     pal,
@@ -710,10 +706,9 @@ private fun ProfileTextField(
     onChange: (String) -> Unit,
 ) {
     Box(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+        modifier = Modifier.fillMaxWidth()
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
     ) {
         if (value.isEmpty()) {
             Text(placeholder, color = pal.muted, fontSize = 15.sp)
@@ -822,16 +817,11 @@ fun ProfileEditScreen(
                         // (Gradient look) Selected avatar gets the
                         // conic gradient ring; others a hairline.
                         Box(
-                            modifier = Modifier.size(52.dp).clip(CircleShape)
-                                .background(
-                                    if (avatar == av && shownPhoto.isBlank()) {
-                                        pal.gradientRingBrush()
-                                    } else {
-                                        pal.gradientChipBrush()
-                                    },
-                                    CircleShape,
+                            modifier = Modifier.size(52.dp)
+                                .then(
+                                    if (avatar == av && shownPhoto.isBlank()) Modifier.accentSurface(CircleShape, elevation = 8.dp)
+                                    else Modifier.glassSurface(CircleShape, elevation = 6.dp),
                                 )
-                                .border(1.dp, pal.border, CircleShape)
                                 .clickable {
                                     avatar = av
                                     photo = ""
@@ -1078,7 +1068,7 @@ fun ProfilePinScreen(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .accountContentWidth(vm.formFactor)
             .statusBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, top = 36.dp, bottom = 32.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 36.dp, bottom = 112.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (profile != null) {
@@ -1105,13 +1095,8 @@ fun ProfilePinScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             repeat(maxOf(4, pin.length)) { i ->
                 Box(
-                    modifier = Modifier.size(14.dp).clip(CircleShape)
-                        .background(
-                            if (i < pin.length) pal.gradientSelectedBrush()
-                            else pal.gradientChipBrush(),
-                            CircleShape,
-                        )
-                        .border(1.dp, pal.border, CircleShape),
+                    modifier = Modifier.size(14.dp)
+                        .then(if (i < pin.length) Modifier.accentSurface(CircleShape, elevation = 4.dp) else Modifier.glassSurface(CircleShape, elevation = 4.dp)),
                 )
             }
         }
@@ -1130,23 +1115,13 @@ fun ProfilePinScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 rowKeys.forEach { key ->
                     Box(
-                        modifier = Modifier.size(72.dp).clip(CircleShape)
-                            .background(
-                                if (key.isEmpty()) {
-                                    androidx.compose.ui.graphics.Brush.linearGradient(
-                                        listOf(Color.Transparent, Color.Transparent),
-                                    )
-                                } else {
-                                    pal.gradientChipBrush()
-                                },
-                                CircleShape,
-                            )
+                        modifier = Modifier.size(72.dp)
+                            .then(if (key.isEmpty()) Modifier else Modifier.glassSurface(CircleShape, elevation = 10.dp))
                             .then(
                                 if (key.isEmpty()) {
                                     Modifier
                                 } else {
-                                    Modifier.border(1.dp, pal.border, CircleShape)
-                                        .clickable {
+                                    Modifier.clickable {
                                             error = null
                                             if (key == "⌫") {
                                                 pin = pin.dropLast(1)
