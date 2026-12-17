@@ -1786,6 +1786,8 @@ class AccountViewModel(
                     quality = o.optInt("quality", 0),
                     queueSeq = o.optLong("queueSeq", 0L),
                     totalEstimated = o.optBoolean("totalEstimated", false),
+                    providerIconUrl = o.str("providerIconUrl", ""),
+                    providerPluginName = o.str("providerPluginName", ""),
                 ),
             )
         }
