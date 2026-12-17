@@ -153,6 +153,44 @@ class MainActivity : AppCompatActivity() {
     /** Native double-back timestamp for Compose Home (same toast as every other root). */
     private var lastComposeBackPress = 0L
 
+    // (v2.1.74 Back) Module-change stamp for the 500 ms double-back
+    // cooldown, pending posted-navigation count (Back settles it
+    // before acting on a stale module), and the cross-module
+    // return target: Providers entered from Settings backs to
+    // Settings, not Home.
+    private var lastModuleChangeAtMs = 0L
+    private var pendingNavCount = 0
+    private var backSettleAttempts = 0
+    private var providersReturnToSettings = false
+    private var downloadPlayJob: Job? = null
+    private var downloadPlayToken = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Any navigation/module change disarms double-back exit. */
+    private fun noteNavigation() {
+        lastComposeBackPress = 0L
+        lastAccountBackPress = 0L
+    }
+
+    /** Navigation seam hop: immediate on main with nothing
+     * pending, else posted and counted so Back can settle it. */
+    private fun postNavigation(block: () -> Unit) {
+        noteNavigation()
+        if (Looper.myLooper() == Looper.getMainLooper() && pendingNavCount == 0) {
+            block()
+        } else {
+            pendingNavCount++
+            mainHandler.post {
+                pendingNavCount--
+                block()
+            }
+        }
+    }
+
+    /** True inside the 500 ms post-module-change cooldown. */
+    private fun inBackCooldown(): Boolean =
+        SystemClock.uptimeMillis() - lastModuleChangeAtMs < 500L
+
     // Engine bridge (phase B): the store behind settingsGet/settingsSet,
     // the real dispatcher (ZaynEngine), and an IO coroutine scope for
     // engine work.
@@ -172,6 +210,11 @@ class MainActivity : AppCompatActivity() {
 
     // (v2.1.38 perf) Ordered off-main savedProvider writes (see the
     // onProviderSelected wiring in onCreate).
+    // (v2.1.74) In-memory-first saved provider: the tap updates
+    // this synchronously, disk follows ordered behind it, and
+    // reads prefer memory — a stale disk value can never override
+    // the provider the user just picked.
+    @Volatile private var savedProviderMemory: String? = null
     private val savedProviderWriteMutex = Mutex()
     private val savedProviderWriteSeq = AtomicLong(0)
     private var savedProviderWrittenSeq = 0L
@@ -698,6 +741,7 @@ class MainActivity : AppCompatActivity() {
             // the tap's frame on every provider switch. The sequence
             // guard keeps rapid switches ordered: only the latest
             // key is ever written last, a stale write is dropped.
+            savedProviderMemory = key
             val seq = savedProviderWriteSeq.incrementAndGet()
             engineScope.launch {
                 savedProviderWriteMutex.withLock {
@@ -718,7 +762,9 @@ class MainActivity : AppCompatActivity() {
         hvm.updateEngine(zaynEngine)
         hvm.formFactor = form
         readSavedProvider()
-        savedInstanceState?.getString("composeSelectedKey")?.let { hvm.applySavedProvider(it) }
+        // Restore is the ONLY allowOverride=true path.
+        savedInstanceState?.getString("composeSelectedKey")
+            ?.let { hvm.applySavedProvider(it, allowOverride = true) }
         HomeUiHost.attach(composeHomeView, hvm)
 
         // (v2.1.29 Bug 5) Process-death restore: only the module
@@ -750,6 +796,8 @@ class MainActivity : AppCompatActivity() {
             },
         )[BrowseViewModel::class.java]
         browseViewModel = bvm
+        // (v2.1.74) Home hero + first-rail details prefetch.
+        hvm.onFeedSettled = { items -> browseViewModel?.prefetchDetails(items) }
         bvm.onNavigate = ::onComposeBrowseNavigate
         bvm.updateEngine(zaynEngine)
         bvm.formFactor = form
@@ -801,6 +849,9 @@ class MainActivity : AppCompatActivity() {
                 // previous profile's providers into search.
                 browseViewModel?.onProfileSwitched()
                 providersViewModel?.loadCatalog()
+                // New profile's saved provider, remembered/restored.
+                savedProviderMemory = null
+                readSavedProvider(allowOverride = false)
             }
         }
         avm.pullCloudStateOnStart()
@@ -952,6 +1003,35 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 // (v2.1.33) Back does nothing while the splash shows.
                 if (splashOverlay?.visibility == View.VISIBLE) return
+                // (v2.1.74) Pending-navigation settle: a posted
+                // module switch must land before Back decides, or
+                // Back acts on the stale module underneath it.
+                if (pendingNavCount > 0 && backSettleAttempts < 20) {
+                    backSettleAttempts++
+                    mainHandler.postDelayed({
+                        onBackPressedDispatcher.onBackPressed()
+                    }, 50L)
+                    return
+                }
+                backSettleAttempts = 0
+                // (v2.1.74) Back during a play starter (external leg
+                // / download open, player not yet visible) cancels
+                // the starter and stays on this screen.
+                val playerVisible = ::composePlayerView.isInitialized &&
+                    composePlayerView.visibility == View.VISIBLE
+                if (!playerVisible &&
+                    (starterJob?.isActive == true || downloadPlayJob?.isActive == true)
+                ) {
+                    starterJob?.cancel()
+                    downloadPlayJob?.cancel()
+                    downloadPlayToken++
+                    starterToken++
+                    starterInFlightKey = null
+                    currentPlay = null
+                    lastPlayParams = null
+                    noteNavigation()
+                    return
+                }
                 // (Phase 6) Every screen is native: Back pops the topmost
                 // panel/modal, then the module back stack. (v2.1.23) At
                 // a module root Back goes HOME first (same path as the
@@ -961,28 +1041,39 @@ class MainActivity : AppCompatActivity() {
                 // double-back to exit, never Home. No JS back path exists.
                 if (::composePlayerView.isInitialized && composePlayerView.visibility == View.VISIBLE) {
                     val plvm = playerViewModel
-                    if (plvm != null && plvm.popBack()) return
+                    if (plvm != null && plvm.popBack()) { noteNavigation(); return }
+                    noteNavigation()
                     exitNativePlayer()
                     return
                 }
                 if (::composeProvidersView.isInitialized && composeProvidersView.visibility == View.VISIBLE) {
                     val pvm = providersViewModel
-                    if (pvm != null && pvm.popBack()) return
-                    // (v2.1.23) Providers root: Back goes Home first.
-                    showHome()
+                    if (pvm != null && pvm.popBack()) { noteNavigation(); return }
+                    if (inBackCooldown()) { noteNavigation(); return }
+                    noteNavigation()
+                    // (v2.1.74) Entered from Settings: back there.
+                    if (providersReturnToSettings) {
+                        providersReturnToSettings = false
+                        showAccountView(AccountDestination.SettingsHub)
+                    } else {
+                        showHome()
+                    }
                     return
                 }
                 if (::composeAccountView.isInitialized && composeAccountView.visibility == View.VISIBLE) {
                     val avm = accountViewModel
-                    if (avm != null && avm.popBack()) return
+                    if (avm != null && avm.popBack()) { noteNavigation(); return }
                     // (v2.1.23) Account root: Back goes Home first —
                     // EXCEPT in boot-login mode (Phase-5A): a signed-out
                     // user at boot login double-backs to exit, never
                     // Home (same toast + second-press-exits as before).
                     if (avm != null && !avm.bootLoginMode && !avm.profileGateMode) {
+                        if (inBackCooldown()) { noteNavigation(); return }
+                        noteNavigation()
                         showHome()
                         return
                     }
+                    if (inBackCooldown()) { noteNavigation(); return }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastAccountBackPress < 2000) {
                         isEnabled = false
@@ -995,7 +1086,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (::composeBrowseView.isInitialized && composeBrowseView.visibility == View.VISIBLE) {
                     val bvm = browseViewModel
-                    if (bvm != null && bvm.popBack()) return
+                    if (bvm != null && bvm.popBack()) { noteNavigation(); return }
+                    if (inBackCooldown()) { noteNavigation(); return }
+                    noteNavigation()
                     // (v2.1.23) Browse root: Back goes Home first.
                     showHome()
                     return
@@ -1007,8 +1100,10 @@ class MainActivity : AppCompatActivity() {
                     // the double-back exit underneath it.
                     if (homeViewModel?.uiState?.value?.showPicker == true) {
                         homeViewModel?.setPickerVisible(false)
+                        noteNavigation()
                         return
                     }
+                    if (inBackCooldown()) { noteNavigation(); return }
                     val now = SystemClock.uptimeMillis()
                     if (now - lastComposeBackPress < 2000) {
                         isEnabled = false
@@ -1021,6 +1116,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 // No Compose view is visible (should not happen): treat
                 // as the Home root — double-back to exit.
+                if (inBackCooldown()) { noteNavigation(); return }
                 val now = SystemClock.uptimeMillis()
                 if (now - lastComposeBackPress < 2000) {
                     isEnabled = false
@@ -1593,6 +1689,10 @@ class MainActivity : AppCompatActivity() {
         // layer alpha only); the player stays instant. Visibility
         // logic below is unchanged.
         val prevVisible = currentVisibleComposeView()
+        if (prevVisible != null && prevVisible != view) {
+            noteNavigation()
+            lastModuleChangeAtMs = SystemClock.uptimeMillis()
+        }
         if (::composeHomeView.isInitialized) composeHomeView.visibility = if (composeHomeView == view) View.VISIBLE else View.GONE
         if (::composeBrowseView.isInitialized) composeBrowseView.visibility = if (composeBrowseView == view) View.VISIBLE else View.GONE
         if (::composeAccountView.isInitialized) composeAccountView.visibility = if (composeAccountView == view) View.VISIBLE else View.GONE
@@ -1627,7 +1727,9 @@ class MainActivity : AppCompatActivity() {
         accountViewModel?.profileGateMode = false
         if (!::composeHomeView.isInitialized) return
         showOnly(composeHomeView)
-        readSavedProvider(allowOverride = true)
+        // (v2.1.74) Never override the user's explicit choice with
+        // a possibly stale stored key on a plain Home entry.
+        readSavedProvider(allowOverride = false)
         homeViewModel?.onReturnedToHome()
         // (v2.1.29) Post-login Home entry is where the one-time
         // notification permission ask belongs (never before login).
@@ -1665,6 +1767,7 @@ class MainActivity : AppCompatActivity() {
         // guard must not swallow that switch while a resolve runs.
         val playKey = "${item.url}|${item.providerName}|$episodeKey|$episodeIndex"
         if (starterInFlightKey == playKey && starterJob?.isActive == true) return
+        noteNavigation()
         // (v2.1.29) True when this play replaces one already on
         // screen (episode switch): failure/external exits then must
         // not save progress (see exitNativePlayer saveProgress).
@@ -2491,7 +2594,21 @@ class MainActivity : AppCompatActivity() {
      * thread: ViewModels may call onNavigate from Dispatchers.IO.
      */
     private fun onComposeAccountNavigate(nav: AccountNav) {
-        runOnUiThread {
+        // ExitApp IS the double-back: postNavigation's arm reset
+        // would disarm it on every press, so it hops plainly.
+        if (nav is AccountNav.ExitApp) {
+            runOnUiThread {
+                val now = SystemClock.uptimeMillis()
+                if (now - lastAccountBackPress < 2000) {
+                    finish()
+                } else {
+                    lastAccountBackPress = now
+                    Toast.makeText(this, if (isBengaliUi()) "বের হতে আবার Back চাপুন" else "Press Back again to exit", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+        postNavigation {
             when (nav) {
                 is AccountNav.Go -> when (nav.route) {
                     "home" -> showHome()
@@ -2499,7 +2616,10 @@ class MainActivity : AppCompatActivity() {
                     "library" -> showBrowseView(BrowseDestination.Library)
                     "settings" -> showAccountView(AccountDestination.SettingsHub)
                     "downloads" -> showAccountView(AccountDestination.Downloads)
-                    "providers-webview" -> showProvidersView(ProvidersDestination.List)
+                    "providers-webview" -> {
+                        providersReturnToSettings = true
+                        showProvidersView(ProvidersDestination.List)
+                    }
                     // (v2.1.29 Bug 6) Sign-out / session expiry:
                     // boot-login mode, account stack reset to Login,
                     // player hidden — Back can no longer re-enter
@@ -2508,11 +2628,13 @@ class MainActivity : AppCompatActivity() {
                     else -> Unit
                 }
                 is AccountNav.PlayDownload -> {
-                    engineScope.launch {
+                    val dlToken = ++downloadPlayToken
+                    downloadPlayJob = engineScope.launch {
                         val reply = runCatching {
                             zaynEngine.call("downloadOpen", JSONObject().put("id", nav.downloadId), null)
                         }.getOrNull()
                         withContext(Dispatchers.Main) {
+                            if (dlToken != downloadPlayToken) return@withContext
                             // (v2.1.29) downloadOpen replies
                             // ok({playing,title}) — under data.
                             // Reading the top level always missed,
@@ -3124,11 +3246,14 @@ class MainActivity : AppCompatActivity() {
      * navigate only to Home / Settings — both native now. Providers never
      * launches the player and never opens a WebView screen directly. */
     private fun onComposeProvidersNavigate(nav: ProvidersNav) {
-        runOnUiThread {
+        postNavigation {
             when (nav) {
                 is ProvidersNav.Go -> when (nav.route) {
-                    "home" -> showHome()
-                    "settings" -> showAccountView(AccountDestination.SettingsHub)
+                    "home" -> { providersReturnToSettings = false; showHome() }
+                    "settings" -> {
+                        providersReturnToSettings = false
+                        showAccountView(AccountDestination.SettingsHub)
+                    }
                     else -> Unit
                 }
             }
@@ -3313,7 +3438,7 @@ class MainActivity : AppCompatActivity() {
         // Hop to the main thread at the seam: BrowseViewModel.playTrailer()
         // / playFromBeginning() launch on Dispatchers.IO and call onNavigate
         // from there, and showOnly() sets view visibility (main-thread-only).
-        runOnUiThread {
+        postNavigation {
             when (nav) {
                 is BrowseNav.Play -> startNativePlay(
                     nav.item,
@@ -3354,7 +3479,7 @@ class MainActivity : AppCompatActivity() {
      * player starter.
      */
     private fun onComposeNavigate(nav: HomeNav) {
-        runOnUiThread {
+        postNavigation {
             when (nav) {
                 is HomeNav.Details -> showBrowseView(BrowseDestination.Details(nav.item))
                 is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "")
@@ -3387,7 +3512,10 @@ class MainActivity : AppCompatActivity() {
                     // (v2.1.29 Bug 34) Mislabelled entry points now
                     // land where their labels say: Providers list,
                     // Updater, Profile — not the Settings hub.
-                    "providers" -> showProvidersView(ProvidersDestination.List)
+                    "providers" -> {
+                        providersReturnToSettings = false
+                        showProvidersView(ProvidersDestination.List)
+                    }
                     "updater" -> showAccountView(AccountDestination.Updater)
                     "profile" -> showAccountView(AccountDestination.Profile)
                     else -> Unit
@@ -3406,7 +3534,8 @@ class MainActivity : AppCompatActivity() {
      * re-keyed by migrateRepoIdentity keeps resolving.
      */
     private fun readSavedProvider(allowOverride: Boolean = false) {
-        val key = try { engineStore.getSettingString("savedProvider", "") } catch (e: Exception) { "" }
+        val key = savedProviderMemory
+            ?: try { engineStore.getSettingString("savedProvider", "") } catch (e: Exception) { "" }
         if (key.isBlank()) return
         val remapped = try {
             // (v2.1.38 perf) Targeted wrapper read, not
@@ -3426,6 +3555,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             key
         }
+        savedProviderMemory = remapped
         homeViewModel?.applySavedProvider(remapped, allowOverride)
         browseViewModel?.applySavedProvider(remapped, allowOverride)
     }
