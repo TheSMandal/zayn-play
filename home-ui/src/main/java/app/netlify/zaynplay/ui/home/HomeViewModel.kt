@@ -430,8 +430,9 @@ class HomeViewModel(
     private fun onFeedSettledInternal(key: String) {
         if (_uiState.value.selectedKey != key) return
         val state = _uiState.value
-        val firstRail = state.dynamicSections.firstOrNull()?.items ?: state.trending
-        val items = (state.heroItems + firstRail).distinctBy { it.id }.take(12)
+        val rails = state.dynamicSections.take(2).flatMap { it.items }
+            .ifEmpty { state.trending }
+        val items = (state.heroItems + rails).distinctBy { it.id }.take(18)
         if (items.isNotEmpty()) {
             try { onFeedSettled?.invoke(items) } catch (e: Exception) { }
         }
@@ -828,6 +829,10 @@ class HomeViewModel(
         if (updateCheckDone) return
         updateCheckDone = true
         viewModelScope.launch(Dispatchers.IO) {
+            // (v2.1.80) Never compete with cold-start provider/feed
+            // loading for the network: the banner can wait a few
+            // seconds, first paint cannot.
+            delay(4000)
             try {
                 val d = callData("appUpdateCheck", JSONObject().put("manual", false))
                 if (d.optBoolean("updateAvailable", false)) {
