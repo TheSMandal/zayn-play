@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2186
-        versionName = "2.1.86"
+        versionCode = 2187
+        versionName = "2.1.87"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -290,10 +290,19 @@ dependencies {
     // The preBuild check below fails the build instead of silently
     // shipping an APK without the decoder if the AAR is missing.
     implementation(files("libs/lib-decoder-ffmpeg-release.aar"))
-    // (v1.0.23) Second player engine REMOVED (user decision 2026-11-28:
-    // its AAR + bundled native libs took the APK from ~25 MB to 144 MB).
-    // ExoPlayer (media3 1.4.1 above) is the only player — do NOT
-    // re-add a second player engine.
+    // (v2.1.87 owner order) libmpv FALLBACK engine. ExoPlayer stays
+    // primary (DRM/HLS/DASH); when it cannot decode/advance a non-DRM
+    // link, ZaynPlayer switches the SAME link to libmpv (the owner
+    // proved libmpv plays titles ExoPlayer freezes on). Version
+    // 0.5.1 is the LAST pure-Java dev.jdtech.mpv release (verified
+    // from the published AAR 2026-12-18: MPVLib.java, no Kotlin
+    // metadata, minSdk 26, minCompileSdk 1, all four ABIs) — 1.0.0+
+    // and io.github.midasvo 1.5.1 are Kotlin 2.2.10 (midasvo also
+    // pulls coroutines 1.11.0), which the frozen kotlinc 1.9.24 /
+    // patched coroutines-core cannot safely consume. The AAR is
+    // ~44 MB (native libs for 4 ABIs): universal APK grows by
+    // roughly that much, each ABI split by ~11-13 MB. That size is
+    // the owner's explicit trade for playback that works.
     // PINNED: conscrypt-android 2.5.3 crashes everything.
     implementation("org.conscrypt:conscrypt-android:2.5.2")
     // OkHttp 4.12.0 for the vendored NiceHttp source (its 5.3.2 binary is
@@ -395,6 +404,9 @@ dependencies {
     // extractor WebView. 1.11.0 is a Java artifact built for the
     // frozen Kotlin 1.9.24 / compileSdk 36 toolchain.
     implementation("androidx.webkit:webkit:1.11.0")
+    // (v2.1.87) libmpv fallback engine — see the note above the
+    // conscrypt pin. Pure-Java MPVLib; native libs per ABI.
+    implementation("dev.jdtech.mpv:libmpv:0.5.1")
 }
 
 // Force the frozen stdlib: ksoup's transitive deps would otherwise
