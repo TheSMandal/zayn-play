@@ -97,7 +97,11 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            app.netlify.zaynplay.ui.home.ProviderIcon(name = row.name, size = 32.dp)
+                            app.netlify.zaynplay.ui.home.ProviderIcon(
+                                name = row.name, size = 32.dp,
+                                pluginName = row.pluginName,
+                                iconUrl = row.iconUrl ?: "",
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -207,7 +211,17 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                             name
                         }
                         DropdownMenuItem(
-                            leadingIcon = { ProviderLogoTile(name, sizeDp = 32) },
+                            leadingIcon = {
+                                // (v2.1.75) Real provider icon in
+                                // the picker, letter only if none.
+                                val prow = state.providersByRepo[provRepoId]
+                                    ?.firstOrNull { it.name == name }
+                                app.netlify.zaynplay.ui.home.ProviderIcon(
+                                    name = name, size = 32.dp,
+                                    pluginName = prow?.pluginName ?: "",
+                                    iconUrl = prow?.iconUrl ?: "",
+                                )
+                            },
                             text = {
                                 Text(
                                     label, color = pal.text, fontSize = 15.sp,
