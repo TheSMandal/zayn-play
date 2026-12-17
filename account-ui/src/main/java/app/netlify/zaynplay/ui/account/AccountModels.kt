@@ -77,16 +77,6 @@ sealed class AccountDestination {
     object Restore : AccountDestination()
     object Downloads : AccountDestination()
     object Updater : AccountDestination()
-    // (v2.1.36 sub-profiles) Who's watching (boot/switch picker),
-    // Settings > Profiles management, add/edit one profile
-    // (id "" = new), and the PIN pad (action: "switch" | "edit" |
-    // "delete" — what a correct PIN then does).
-    object WhoIsWatching : AccountDestination()
-    object Profiles : AccountDestination()
-    object ManageProfiles : AccountDestination()
-    data class ProfileEdit(val id: String) : AccountDestination()
-    data class ProfilePin(val id: String, val action: String) : AccountDestination()
-
     fun encode(): JSONObject = when (this) {
         is Login -> JSONObject().put("t", "login")
         is Otp -> JSONObject().put("t", "otp").put("email", email)
@@ -98,12 +88,6 @@ sealed class AccountDestination {
         is Restore -> JSONObject().put("t", "restore")
         is Downloads -> JSONObject().put("t", "downloads")
         is Updater -> JSONObject().put("t", "updater")
-        is WhoIsWatching -> JSONObject().put("t", "who")
-        is Profiles -> JSONObject().put("t", "profiles")
-        is ManageProfiles -> JSONObject().put("t", "manageProfiles")
-        is ProfileEdit -> JSONObject().put("t", "profileEdit").put("id", id)
-        is ProfilePin -> JSONObject().put("t", "profilePin").put("id", id)
-            .put("action", action)
     }
 
     /** Route this destination restores from (MainActivity navigation). */
@@ -117,11 +101,6 @@ sealed class AccountDestination {
         is Restore -> "settings"
         is Downloads -> "downloads"
         is Updater -> "settings"
-        is WhoIsWatching -> "settings"
-        is Profiles -> "settings"
-        is ManageProfiles -> "settings"
-        is ProfileEdit -> "settings"
-        is ProfilePin -> "settings"
     }
 
     companion object {
@@ -135,11 +114,6 @@ sealed class AccountDestination {
             "restore" -> Restore
             "downloads" -> Downloads
             "updater" -> Updater
-            "who" -> WhoIsWatching
-            "profiles" -> Profiles
-            "manageProfiles" -> ManageProfiles
-            "profileEdit" -> ProfileEdit(o.str("id", ""))
-            "profilePin" -> ProfilePin(o.str("id", ""), o.str("action", "switch"))
             else -> null
         }
 
@@ -208,29 +182,6 @@ data class ProfileData(
     val photo: String = "",
     val photoSource: String = "",
     val lastBackup: String = "",
-)
-
-/** (v2.1.36 sub-profiles) One sub-profile as the UI sees it (the
- * engine's public state — never PIN hashes or bundles). */
-data class SubProfile(
-    val id: String,
-    val name: String,
-    val avatar: String,
-    val photo: String,
-    val hasPin: Boolean,
-    val isDefault: Boolean,
-    val isActive: Boolean,
-)
-
-data class ProfilesUiState(
-    val profiles: List<SubProfile> = emptyList(),
-    val activeId: String = "",
-    val defaultId: String = "",
-    val askOnOpen: Boolean = false,
-    val loading: Boolean = false,
-    /** Photo staged from the system picker for the edit screen. */
-    val stagedPhoto: String? = null,
-    val busy: Boolean = false,
 )
 
 /** Update record held in-memory from the last appUpdateCheck in this
