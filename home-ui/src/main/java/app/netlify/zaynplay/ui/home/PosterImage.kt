@@ -662,11 +662,7 @@ fun PosterImage(
                     color = if (theme.dark) Color.White else theme.ink,
                     fontSize = 34.sp, fontWeight = FontWeight.ExtraBold,
                 )
-                Text(
-                    text = "\u25B6",
-                    color = theme.accent1,
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                )
+                GlassIcon(GlassIconKind.PLAY, theme.accent1, size = 18.dp, filled = true)
             }
         }
         if (current != null) {
