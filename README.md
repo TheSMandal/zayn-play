@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.75-FF3B30.svg" alt="Version 2.1.75" />
+  <img src="https://img.shields.io/badge/version-2.1.76-FF3B30.svg" alt="Version 2.1.76" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.76
+
+- Search results are now ranked by how well the title matches what you typed, in both Home provider search and the bottom Search tab: an exact title match comes first, then titles starting with your search, then titles containing it (whole-word matches before partial ones), and only then similar or other results. Case, punctuation and extra spaces no longer matter ("Spider-Man", "spider man" and "SPIDER MAN" are the same search), and a title that is your search plus only its year (for example "Dune (2021)") counts as an exact match. Results that match equally well keep your provider order, and each provider's own order inside that, so nothing jumps around as providers answer.
 
 ## What's new in v2.1.75
 
