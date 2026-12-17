@@ -1680,27 +1680,31 @@ private fun NetworkPage(pal: AccountPalette, vm: AccountViewModel) {
             ) { vm.setSetting("webViewProxy", it) }
             AccountDivider(pal)
             SettingsSectionTitle(pal, if (bn) "উন্নত" else "Advanced")
-            UnavailableNetworkRow(
-                pal, bn,
+            AccountToggleRow(
+                pal,
                 "WARP Mode",
                 if (bn) {
-                    "এই বিল্ডে পাওয়া যাচ্ছে না — WARP-এর জন্য নেটিভ WireGuard টানেল ও VPN অনুমতি লাগবে, যা এখনো যোগ হয়নি।"
+                    "Cloudflare WARP VPN দিয়ে সব ট্র্যাফিক যাবে — ISP ব্লক এড়াতে (VPN অনুমতি লাগবে)"
                 } else {
-                    "Not available in this build — WARP needs a native WireGuard tunnel and VPN permission, which are not included yet."
+                    "Route all traffic through Cloudflare WARP VPN — bypass ISP restrictions (needs VPN permission)"
                 },
-                ZaynGlyph.LOCK,
-            )
+                vm.settingBool("warpMode", false),
+                glyph = ZaynGlyph.LOCK, tile = TILE_NETWORK,
+                subtitleMaxLines = 3,
+            ) { vm.setSetting("warpMode", it) }
             AccountDivider(pal)
-            UnavailableNetworkRow(
-                pal, bn,
+            AccountToggleRow(
+                pal,
                 "AntiDPI Mode",
                 if (bn) {
-                    "এই বিল্ডে পাওয়া যাচ্ছে না — AntiDPI-এর জন্য নেটিভ DPI-বাইপাস ইঞ্জিন লাগবে, যা এখনো যোগ হয়নি।"
+                    "VPN ছাড়াই ISP ব্লক এড়ানো — অ্যাপের ট্র্যাফিক ছোট ছোট অংশে পাঠানো হবে"
                 } else {
-                    "Not available in this build — AntiDPI needs a native DPI-bypass engine, which is not included yet."
+                    "Bypass ISP blocking without VPN — app traffic is sent in small fragments"
                 },
-                ZaynGlyph.EYE,
-            )
+                vm.settingBool("antiDpiMode", false),
+                glyph = ZaynGlyph.EYE, tile = TILE_NETWORK,
+                subtitleMaxLines = 3,
+            ) { vm.setSetting("antiDpiMode", it) }
         }
     }
 }
