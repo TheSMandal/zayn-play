@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.ZaynGlyph
 import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
 
@@ -75,16 +76,8 @@ private fun DownloadProviderRow(name: String, muted: Color) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ZaynLetterTile(
-            name.first().uppercaseChar().toString(),
-            ZaynTiles.forName(name), size = 24.dp,
-        ) {
-            Text(
-                text = name.first().uppercaseChar().toString(),
-                color = Color.White, fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
+        // (v2.1.67) Real provider icon (online search) + name.
+        ProviderIcon(name = name, size = 24.dp)
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = name,
