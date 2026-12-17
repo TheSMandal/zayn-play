@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.65-FF3B30.svg" alt="Version 2.1.65" />
+  <img src="https://img.shields.io/badge/version-2.1.66-FF3B30.svg" alt="Version 2.1.66" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,12 @@
 </p>
 
 ---
+
+## What's new in v2.1.66
+
+- The Home header now shows the current provider's name in small text with a red-orange dot, right under the ZAYN PLAY wordmark. Tap another provider icon tile and the name changes to that provider. It shows on phone and TV, in Dark and Light.
+- Provider icons sit properly centred in their square tiles: uneven padding around a fetched icon (Netflix especially) is trimmed and the icon is re-centred so it fills the tile neatly instead of looking off-centre.
+- If a provider's icon cannot be found the direct ways, the app now searches online for that provider (Google first), finds its official site and adds that site's real icon automatically — so a newly added provider gets its original icon without an app update. The coloured letter tile is only the last fallback.
 
 ## What's new in v2.1.65
 
