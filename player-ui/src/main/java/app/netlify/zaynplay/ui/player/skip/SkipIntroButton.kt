@@ -8,7 +8,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,8 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.SkipInterval
-import app.netlify.zaynplay.ui.player.playerTile
-import app.netlify.zaynplay.ui.home.ZaynTiles
+import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
+import app.netlify.zaynplay.ui.player.panelBrush
 import kotlinx.coroutines.delay
 
 /**
@@ -69,9 +72,9 @@ internal fun SkipIntroButton(
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                // (v2.1.52) Skip chip = Settings playback tile.
-                .playerTile(ZaynTiles.playback, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onSkip)
                 .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -90,7 +93,7 @@ internal fun SkipIntroButton(
             Icon(
                 imageVector = PlayerIcons.close,
                 contentDescription = PlayerStrings.DISMISS,
-                tint = Color.White.copy(alpha = 0.85f),
+                tint = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
             )
         }
