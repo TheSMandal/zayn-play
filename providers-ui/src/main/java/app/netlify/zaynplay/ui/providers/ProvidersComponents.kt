@@ -86,37 +86,37 @@ data class ProvidersPalette(
 )
 
 val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFECECF0),
-    card = Color(0xFFF7F7FA),
-    text = Color(0xFF101013),
-    muted = Color(0xFF5C5C64),
-    accent = Color(0xFF141417),
-    accentText = Color(0xFF101013),
-    danger = Color(0xFF101013),
-    success = Color(0xFF101013),
-    border = Color(0xFF101013).copy(alpha = 0.12f),
-    gradient1 = Color(0xFF3A3A41),
-    gradient2 = Color(0xFF000000),
+    bg = Color(0xFFD8D8E2),
+    card = Color.White.copy(alpha = 0.92f),
+    text = Color(0xFF111114),
+    muted = Color(0xFF6B6B76),
+    accent = Color(0xFF121016),
+    accentText = Color(0xFF111114),
+    danger = Color(0xFF111114),
+    success = Color(0xFF30D158),
+    border = Color.White.copy(alpha = 0.80f),
+    gradient1 = Color(0xFF121016),
+    gradient2 = Color(0xFF121016),
     onAccent = Color(0xFFFFFFFF),
     dark = false,
-    faint = Color(0xFF9A9AA2),
+    faint = Color(0xFF6B6B76),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF060607),
-    card = Color(0xFF19191D),
-    text = Color(0xFFF5F5F7),
-    muted = Color(0xFFA7A7AE),
-    accent = Color(0xFFDEDEE4),
+    bg = Color(0xFF0C0C0E),
+    card = Color.White.copy(alpha = 0.15f),
+    text = Color.White,
+    muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+    accent = Color.White,
     accentText = Color(0xFFFFFFFF),
-    danger = Color(0xFFF5F5F7),
-    success = Color(0xFFF5F5F7),
-    border = Color.White.copy(alpha = 0.13f),
+    danger = Color.White,
+    success = Color(0xFF30D158),
+    border = Color.White.copy(alpha = 0.20f),
     gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFA9A9B3),
-    onAccent = Color(0xFF0A0A0B),
+    gradient2 = Color.White,
+    onAccent = Color(0xFF111114),
     dark = true,
-    faint = Color(0xFF6E6E76),
+    faint = Color(0xFFF0EEFF).copy(alpha = 0.66f),
 )
 
 // ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
@@ -131,38 +131,35 @@ private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush
     gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
 
 fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
-    0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
-    1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
+    0.0f to if (dark) Color(0xFF2B2B31) else Color(0xFFF5F5F9),
+    1.0f to if (dark) Color(0xFF0C0C0E) else Color(0xFFD8D8E2),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
-    0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
-    1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
+    0.0f to if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
+    1.0f to if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
-        if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
+        if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
+        if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
-    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
-    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+    0.0f to if (dark) Color.White else Color(0xFF121016),
+    1.0f to if (dark) Color.White else Color(0xFF121016),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
-        if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
+        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
+        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
@@ -173,9 +170,8 @@ fun ProvidersPalette.gradientHeadingStyle(
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
-        0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
-        1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
+        0.0f to if (dark) Color.White else Color(0xFF111114),
+        1.0f to if (dark) Color(0xFFC9C9CF) else Color(0xFF55555C),
     ),
     fontSize = fontSize, fontWeight = fontWeight,
     letterSpacing = letterSpacing, lineHeight = lineHeight,
@@ -210,7 +206,7 @@ fun ProvidersGradientToggle(
         modifier = Modifier.size(width = 52.dp, height = 32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
-                if (checked && enabled) providersTileBrush(ZaynTiles.update) else pal.gradientTrackBrush(),
+                if (checked && enabled) Brush.linearGradient(listOf(Color(0xFF30D158), Color(0xFF30D158))) else pal.gradientTrackBrush(),
                 RoundedCornerShape(999.dp),
             )
             .border(1.dp, pal.border, RoundedCornerShape(999.dp))
