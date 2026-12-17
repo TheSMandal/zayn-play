@@ -632,7 +632,9 @@ fun PosterImage(
         label = "posterFade",
     )
     val dark = isSystemInDarkTheme()
-    val placeholder = remember(dark) { gradCardBrushForDark(dark) }
+    // (TEST Liquid Glass) Placeholder is the glass material;
+    // re-remember per glass theme so a theme switch repaints it.
+    val placeholder = remember(dark, GlassThemes.currentId) { gradCardBrushForDark(dark) }
     Box(modifier = modifier.background(placeholder)) {
         if (current != null) {
             Image(
