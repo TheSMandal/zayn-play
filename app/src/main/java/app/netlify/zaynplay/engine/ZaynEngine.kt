@@ -417,6 +417,29 @@ class ZaynEngine(
     // (v2.1.43) Handle so a real play can stop the background warm
     // loadLinks instead of competing with it for the same provider.
     @Volatile private var warmLinksJob: Job? = null
+
+    // (v2.1.74) Details link-prefetch slot: ONE background
+    // resolveLinks for the open details page's Play target,
+    // TTL 150 s, consumed by the matching foreground play/links
+    // call (awaited if still running), cancelled by a mismatched
+    // foreground resolve so it never competes with a real play.
+    private data class LinkPrefetchSlot(
+        val key: String,
+        val providerName: String,
+        val repoId: String,
+        val url: String,
+        val ep: String,
+        val createdAtMs: Long,
+        val deferred: kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>,
+    )
+    @Volatile private var linkPrefetchSlot: LinkPrefetchSlot? = null
+
+    private fun linkPrefetchKey(params: JSONObject): String? {
+        val data = params.str("episodeData", "").ifBlank { params.str("data", "") }
+        if (data.isBlank()) return null
+        return "${params.str("repoId", "")}|${params.str("providerName", "")}|" +
+            "${params.str("ep", "")}|${sha256Hex16(data)}"
+    }
     private var lastPlayRequestId: String? = null
     private var lastPlayResult: JSONObject? = null
     // (v1.0.14 P4 rank 4) Play dedup is BOUNDED: a params hash (the same
@@ -1017,7 +1040,7 @@ class ZaynEngine(
                 audio = candidate.audio,
                 referer = link.referer,
                 headers = ZaynHeaderManager.headersFor(link),
-                type = link.type,
+                type = effectiveLinkType(link),
                 drm = drmInfoOf(link),
             ),
             ap.safeStartSec * 1000L,
@@ -4948,6 +4971,35 @@ class ZaynEngine(
     private fun warmLinks(params: JSONObject): JSONObject {
         val providerName = params.str("providerName", "")
         if (providerName.isBlank()) return ok(JSONObject().put("warming", false))
+        // (v2.1.74) With Play-target data, warming IS the link
+        // prefetch: resolve for real in the background slot (this
+        // also warms mirror providers' API base, the old job's
+        // whole purpose) and let play consume the result.
+        val prefetchKey = linkPrefetchKey(params)
+        if (prefetchKey != null) {
+            val existing = linkPrefetchSlot
+            if (existing != null && existing.key == prefetchKey &&
+                System.currentTimeMillis() - existing.createdAtMs < 150_000L
+            ) {
+                return ok(JSONObject().put("warming", true))
+            }
+            existing?.deferred?.cancel()
+            val paramsCopy = JSONObject(params.toString())
+            val deferred = bridgeScope.async {
+                resolveLinks(paramsCopy, background = true)
+            }
+            linkPrefetchSlot = LinkPrefetchSlot(
+                key = prefetchKey,
+                providerName = providerName,
+                repoId = params.str("repoId", ""),
+                url = params.str("url", ""),
+                ep = params.str("ep", ""),
+                createdAtMs = System.currentTimeMillis(),
+                deferred = deferred,
+            )
+            EngineLogger.log("bridge", "link prefetch started provider=$providerName")
+            return ok(JSONObject().put("warming", true))
+        }
         if (warmLinksDone.get()) {
             EngineLogger.log("bridge", "warmLinks already warmed this process provider=$providerName — skipping")
             return ok(JSONObject().put("warming", false))
@@ -5154,6 +5206,26 @@ class ZaynEngine(
             null
         }
 
+    /** (v2.1.74 all-video-types audit) Effective stream type:
+     * providers mislabel types (VIDEO on a .m3u8 URL, M3U8 on a
+     * .mp4), and the player forces mime from the type, so a
+     * mislabelled manifest/direct link failed outright. A clear
+     * URL extension wins; extensionless URLs keep the declared
+     * type (the only signal left). */
+    private fun effectiveLinkType(link: ExtractorLink): ExtractorLinkType {
+        val path = link.url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".m3u8") -> ExtractorLinkType.M3U8
+            path.endsWith(".mpd") -> ExtractorLinkType.DASH
+            path.endsWith(".mp4") || path.endsWith(".mkv") ||
+                path.endsWith(".webm") || path.endsWith(".mov") ||
+                path.endsWith(".avi") || path.endsWith(".ts") ||
+                path.endsWith(".m4v") || path.endsWith(".3gp") ->
+                ExtractorLinkType.VIDEO
+            else -> link.type
+        }
+    }
+
     /** A link worth starting the early-play grace for: a real stream
      * type or stream URL, never unsupported DRM, never a
      * torrent/magnet, never an obvious web page / text file. */
@@ -5166,11 +5238,10 @@ class ZaynEngine(
         if (path.endsWith(".txt") || path.endsWith(".html") ||
             path.endsWith(".htm")
         ) return false
-        return link.type == ExtractorLinkType.M3U8 ||
-            link.type == ExtractorLinkType.DASH ||
-            link.type == ExtractorLinkType.VIDEO ||
-            path.endsWith(".m3u8") || path.endsWith(".mpd") ||
-            path.endsWith(".mp4") || path.endsWith(".mkv")
+        val effective = effectiveLinkType(link)
+        return effective == ExtractorLinkType.M3U8 ||
+            effective == ExtractorLinkType.DASH ||
+            effective == ExtractorLinkType.VIDEO
     }
 
     private suspend fun loadLinksEarly(
@@ -5178,7 +5249,7 @@ class ZaynEngine(
         data: String,
         foundLinks: MutableList<ExtractorLink>,
         subtitleCallback: (SubtitleFile) -> Unit,
-        graceMs: Long = 1_500L,
+        graceMs: Long = 700L,
         callback: (ExtractorLink) -> Unit,
     ): EarlyLoadLinksResult {
         // Callback gate: closed before EVERY return path, so a late
@@ -5217,10 +5288,10 @@ class ZaynEngine(
                     // after emitting links — click, wait, wait, play.
                     // Alternatives that arrive in the first burst are
                     // enough for ranking: 3+ playable links after
-                    // 600 ms, or 1.5 s at most (manual server list /
+                    // 400 ms, or 700 ms at most (manual server list /
                     // download keep the long grace via graceMs).
                     val elapsed = now - firstPlayableAtMs
-                    if (elapsed >= graceMs || (playableCount >= 3 && elapsed >= 600L)) {
+                    if (elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)) {
                         closeGate()
                         job.cancel()
                         // Bounded join: give the extractor a moment to
@@ -5257,7 +5328,52 @@ class ZaynEngine(
         }
     }
 
-    private suspend fun resolveLinks(params: JSONObject, repoId: String? = null, graceMs: Long = 1_500L): Pair<ResolvedLinks?, String?> {
+    private suspend fun resolveLinks(
+        params: JSONObject,
+        repoId: String? = null,
+        graceMs: Long = 700L,
+        background: Boolean = false,
+    ): Pair<ResolvedLinks?, String?> {
+        // (v2.1.74) Consume the details link-prefetch slot when it
+        // matches this resolve; a mismatched/expired slot is
+        // cancelled so background work never competes with play.
+        if (!background) {
+            val slot = linkPrefetchSlot
+            if (slot != null) {
+                val wantKey = linkPrefetchKey(params)
+                val matches = if (wantKey != null) {
+                    wantKey == slot.key
+                } else {
+                    // No data in hand (fresh-load play): same
+                    // provider + page + episode identity only.
+                    params.str("providerName", "") == slot.providerName &&
+                        params.str("repoId", "") == slot.repoId &&
+                        params.str("url", "").isNotBlank() &&
+                        params.str("url", "") == slot.url &&
+                        params.str("ep", "") == slot.ep
+                }
+                val fresh = System.currentTimeMillis() - slot.createdAtMs < 150_000L
+                linkPrefetchSlot = null
+                if (matches && fresh) {
+                    val prefetched = try {
+                        slot.deferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        null
+                    }
+                    if (prefetched?.first != null &&
+                        prefetched.first!!.links.isNotEmpty()
+                    ) {
+                        EngineLogger.log("bridge", "link prefetch consumed provider=${slot.providerName} links=${prefetched.first!!.links.size}")
+                        return prefetched
+                    }
+                    EngineLogger.log("bridge", "link prefetch empty — resolving fresh provider=${slot.providerName}")
+                } else {
+                    slot.deferred.cancel()
+                }
+            }
+        }
         // (v2.1.43) A real link resolution supersedes background
         // warming: two concurrent loadLinks calls against the same
         // provider (mirror probe / extractor stages) competed for the
@@ -5269,7 +5385,7 @@ class ZaynEngine(
         // exact competition this was meant to stop) until it noticed.
         // The join is bounded so a warm job stuck in a blocking plugin
         // call can never hang the play.
-        if (warmLinksActive.get() || warmLinksJob?.isActive == true) {
+        if (!background && (warmLinksActive.get() || warmLinksJob?.isActive == true)) {
             val warm = warmLinksJob
             warm?.cancel()
             val joined = warm == null ||
@@ -5298,7 +5414,21 @@ class ZaynEngine(
         val coldProbe = isMirrorProvider(api) && isMirrorApiBaseCold()
         // (v1.0.13 P2-C P1) Provider Loaded.
         providerDiag("P1", "Provider Loaded", "provider=$providerName", providerName)
-        val data = resolveLinkData(params, api) ?: return null to "no_data"
+        // (v2.1.74) TOTAL resolve deadline, scaling with the
+        // timeout setting: default 30 s setting -> 45 s total for
+        // ALL legs combined (the old per-leg timeouts stacked to
+        // many minutes). Every leg below is capped by the
+        // remaining budget via legMs().
+        val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
+        val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
+        val resolveDeadlineAtMs = resolveStartMs +
+            (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
+        fun legMs(): Long = minOf(
+            timeoutSecEarly * 1000L,
+            resolveDeadlineAtMs - System.currentTimeMillis(),
+        ).coerceAtLeast(1L)
+        val data = withTimeoutOrNull(legMs()) { resolveLinkData(params, api) }
+            ?: return null to "no_data"
         // (v1.0.28 D-F3) Short-TTL cache: links() populated this entry
         // <60 s ago for the same provider + data — reuse it instead of
         // running loadLinks a third time for the same play.
@@ -5330,10 +5460,7 @@ class ZaynEngine(
         // "shape=id / titlePresent=false" signature is visible here
         // instead of being inferred from a later line.
         providerDiag("P2", "LoadData Completed", "shape=${loadDataShape(data)} kind=${loadDataKind(data)} len=${data.length} source=$dataSource titlePresent=${playTitle.isNotBlank()} urlPresent=${pageUrl.isNotBlank()}", providerName)
-        val settingSec = parseSeconds(store.getSettingString("timeout", "30s"))
-        // (v1.0.18 P17-07) The 120 s cap silently re-capped the
-        // "Unlimited" 300 s value back down. Cap is the documented 300.
-        val timeoutSec = params.optInt("timeoutSec", settingSec).coerceIn(1, 300)
+        val timeoutSec = timeoutSecEarly
         // (v2.1.29 E-02) Callbacks may fire from plugin threads.
         val foundLinks = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val foundSubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
@@ -5368,7 +5495,7 @@ class ZaynEngine(
         }
         val dataForLinks = normalized ?: data
         try {
-            withTimeout(timeoutSec * 1000L) {
+            withTimeout(legMs()) {
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
@@ -5406,12 +5533,13 @@ class ZaynEngine(
         // report the links, not a stale timeout; on a second timeout
         // the honest timeout stands. No Thread.sleep, no unlimited
         // waiting, no invented data.
-        if (timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30) {
+        if (timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
+            resolveDeadlineAtMs - System.currentTimeMillis() > 3_000L) {
             EngineLogger.log("bridge", "resolveLinks direct loadLinks timed out after ${timeoutSec}s — one bounded retry with a fresh ${timeoutSec}s window")
             timedOut = false
             partial = false
             try {
-                withTimeout(timeoutSec * 1000L) {
+                withTimeout(legMs()) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
                         val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
@@ -5443,7 +5571,7 @@ class ZaynEngine(
         if (skipDirectLoadLinks && foundLinks.isEmpty() && !timedOut) {
             EngineLogger.log("bridge", "resolveLinks raw-dataUrl attempt first — trying loadLinks(dataUrl)")
             try {
-                withTimeout(timeoutSec * 1000L) {
+                withTimeout(legMs()) {
                     loadLinksAttempts++
                     val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                     val rawResult = early.result
@@ -5495,7 +5623,7 @@ class ZaynEngine(
                     // forced load previously had only the provider
                     // loadTimeout (default 120 s) and could starve
                     // every later leg of the play budget.
-                    val loaded = withTimeoutOrNull(timeoutSec * 1000L) {
+                    val loaded = withTimeoutOrNull(legMs()) {
                         APIRepository(api).load(pageUrl, forceReload = true)
                     }
                     val resp = (loaded as? Resource.Success<LoadResponse>)?.value
@@ -5525,7 +5653,7 @@ class ZaynEngine(
                     val retryLinks = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
                     val retrySubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
                     try {
-                        withTimeout(timeoutSec * 1000L) {
+                        withTimeout(legMs()) {
                             loadLinksAttempts++
                             val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs) { l -> retryLinks += l }
                             val retryResult = early.result
@@ -5575,7 +5703,7 @@ class ZaynEngine(
         if (skipDirectLoadLinks && loadLinksAttempts == 0 && !loadLinksOk && foundLinks.isEmpty() && !timedOut) {
             EngineLogger.log("bridge", "resolveLinks raw-dataUrl attempt — fresh load produced no new data, trying loadLinks(dataUrl)")
             try {
-                withTimeout(timeoutSec * 1000L) {
+                withTimeout(legMs()) {
                     loadLinksAttempts++
                     val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                     val rawResult = early.result
@@ -5609,7 +5737,7 @@ class ZaynEngine(
         ) {
             EngineLogger.log("bridge", "resolveLinks pageUrl last-resort attempt — trying loadLinks(pageUrl)")
             try {
-                withTimeout(timeoutSec * 1000L) {
+                withTimeout(legMs()) {
                     loadLinksAttempts++
                     val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
                     val pageResult = early.result
@@ -5644,7 +5772,7 @@ class ZaynEngine(
             if (sibling != null) {
                 EngineLogger.log("bridge", "resolveLinks family fallback — ${api.name} gave no links, trying sibling ${sibling.name}")
                 try {
-                    val sibData = withTimeoutOrNull(timeoutSec * 1000L) {
+                    val sibData = withTimeoutOrNull(legMs()) {
                         val loaded = APIRepository(sibling).load(pageUrl, forceReload = true)
                         val resp = (loaded as? Resource.Success<LoadResponse>)?.value
                         if (resp != null) episodeDataOf(resp, params) else null
@@ -5653,7 +5781,7 @@ class ZaynEngine(
                         val sibNormalized = normalizeLoadData(sibData, playTitle) ?: sibData
                         val sibLinks = java.util.Collections.synchronizedList(mutableListOf<ExtractorLink>())
                         val sibSubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
-                        withTimeout(timeoutSec * 1000L) {
+                        withTimeout(legMs()) {
                             loadLinksAttempts++
                             val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs) { l -> sibLinks += l }
                             if (early.result.ok && sibLinks.isNotEmpty()) {
@@ -5717,7 +5845,10 @@ class ZaynEngine(
         val failErrorClass = linksError?.substringBefore(':') ?: "-"
         providerDiag("P4", "Extractor Completed", "links=${foundLinks.size} subs=${foundSubs.size} loadLinksAttempts=$loadLinksAttempts durationMs=$resolveDurationMs category=$failCategory errorClass=$failErrorClass", providerName)
         // (v1.0.17 P15-01) Link-resolution verdict for the play path.
-        if (providerName.isNotBlank()) {
+        // (v2.1.74) A speculative background prefetch never records
+        // a failure verdict; the consumed/fresh foreground resolve
+        // records the real one.
+        if (providerName.isNotBlank() && !(background && foundLinks.isEmpty())) {
             val upd = JSONObject().put("linkResolution", foundLinks.isNotEmpty()).put("dataValidation", true)
             if (foundLinks.isEmpty()) upd.put("lastError", linksError ?: "no_links")
             recordHealthByName(providerName, upd)
@@ -6174,12 +6305,14 @@ class ZaynEngine(
             // non-manifest link each lose 50 when a playable alternative
             // exists. Below the quality tier, above the TTFB tiebreak.
             if (ql.isEmpty()) score -= 50
-            if (link.type != ExtractorLinkType.M3U8 && link.type != ExtractorLinkType.DASH) score -= 50
+            val effective = effectiveLinkType(link)
+            if (effective != ExtractorLinkType.M3U8 && effective != ExtractorLinkType.DASH) score -= 50
             link to (score to audio)
         }
-        // Measure TTFB for the top 8 by score only (keeps the call fast).
+        // Measure TTFB for the top 8 by score only (keeps the call
+        // fast). (v2.1.74) A single candidate needs no measurement.
         val top = scored.sortedByDescending { it.second.first }.take(8).map { it.first }
-        val ttfb = measureTtfb(top)
+        val ttfb = if (top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
         }.sortedWith(
@@ -6241,9 +6374,9 @@ class ZaynEngine(
                             // (v2.1.46 fast play) awaitAll waited for
                             // the SLOWEST of the top 8 (3 s cap) on
                             // every play before ranking could finish.
-                            // 900 ms is plenty to tell fast from slow;
+                            // 400 ms is plenty to tell fast from slow;
                             // slower servers rank as unmeasured.
-                            withTimeout(900) {
+                            withTimeout(400) {
                                 val probeHeaders = ZaynHeaderManager.headersFor(link)
                                 val req = Request.Builder().url(link.url)
                                     .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
@@ -6294,8 +6427,9 @@ class ZaynEngine(
      * retry that re-probes the same URL does not fetch (or burn) it again.
      */
     private suspend fun probePlayable(link: ExtractorLink, providerName: String = ""): Boolean {
-        val isManifest = link.type == ExtractorLinkType.M3U8 ||
-            link.type == ExtractorLinkType.DASH
+        val effective = effectiveLinkType(link)
+        val isManifest = effective == ExtractorLinkType.M3U8 ||
+            effective == ExtractorLinkType.DASH
         if (isManifest) {
             val validated = validateManifestLink(link)
             if (validated == null) {
@@ -6465,7 +6599,8 @@ class ZaynEngine(
         headers: Map<String, String>,
     ): ManifestValidation {
         val url = link.url
-        val typeName = if (link.type == ExtractorLinkType.DASH) "DASH" else "HLS"
+        val effective = effectiveLinkType(link)
+        val typeName = if (effective == ExtractorLinkType.DASH) "DASH" else "HLS"
         val fetch = fetchManifestText(link, url, headers)
         if (fetch.tooLarge) {
             return ManifestValidation(false, typeName, false, 0, "manifest exceeds 2 MB")
@@ -6481,7 +6616,7 @@ class ZaynEngine(
         // (or contains <MPD). The head pre-filter below still rejects a
         // body that is actually HTML, so this cannot let an error page
         // through. Both the content-type and the body head are logged.
-        val bodyLooksManifest = if (link.type == ExtractorLinkType.DASH) fetch.body.contains("<MPD") else head.startsWith("#EXTM3U")
+        val bodyLooksManifest = if (effective == ExtractorLinkType.DASH) fetch.body.contains("<MPD") else head.startsWith("#EXTM3U")
         if ((fetch.contentType.startsWith("text/html") && !bodyLooksManifest) ||
             head.startsWith("<html", ignoreCase = true) ||
             head.startsWith("<!doctype html", ignoreCase = true)
@@ -6492,10 +6627,10 @@ class ZaynEngine(
         // that fails it is rejected before the real parser runs; a body
         // that passes it is still fully parsed below.
         val headBytes = fetch.body.toByteArray(Charsets.UTF_8)
-        if (!isValidManifest(link.type, headBytes, minOf(headBytes.size, 2048))) {
+        if (!isValidManifest(effective, headBytes, minOf(headBytes.size, 2048))) {
             return ManifestValidation(false, typeName, false, 0, "not a valid M3U8/DASH manifest")
         }
-        return when (link.type) {
+        return when (effective) {
             ExtractorLinkType.DASH -> validateDash(link, url, fetch.body)
             else -> validateHls(link, url, fetch.body, headers)
         }
@@ -7123,16 +7258,63 @@ class ZaynEngine(
                 if (headIdx.isNotEmpty()) {
                     probedHead += headIdx
                     probes += headIdx.size
-                    val verdicts = coroutineScope {
-                        headIdx.map { i ->
-                            async {
-                                i to (withTimeoutOrNull(3_000L) {
+                    // (v2.1.74) Probe-head RACE, 800 ms: awaitAll
+                    // waited for the slowest of the top 4 (3 s cap)
+                    // even when a playable verdict was already in.
+                    // Highest-ranked playable among verdicts that
+                    // land inside the race wins; at the deadline
+                    // with probes still pending and no playable
+                    // verdict, fail open on the highest-ranked
+                    // not-proven-dead candidate (the retry chain
+                    // walks the rest on error). All-dead verdicts
+                    // fall through to the sequential walk below.
+                    pickedIdx = coroutineScope {
+                        val jobs = headIdx.map { i ->
+                            i to async {
+                                withTimeoutOrNull(3_000L) {
                                     probePlayable(playRanked[i].link, params.str("providerName", ""))
-                                } ?: true)
+                                } ?: true
                             }
-                        }.awaitAll()
+                        }
+                        val raceDeadline = System.currentTimeMillis() + 800L
+                        var pick = -1
+                        while (true) {
+                            val done = jobs.filter { it.second.isCompleted }
+                            val playable = done.firstOrNull {
+                                try { it.second.getCompleted() }
+                                catch (t: Throwable) { false }
+                            }
+                            if (playable != null &&
+                                done.all { (i, _) ->
+                                    i >= playable.first ||
+                                        jobs.first { it.first == i }.second.isCompleted
+                                } &&
+                                headIdx.filter { it < playable.first }
+                                    .all { i -> jobs.first { it.first == i }.second.isCompleted }
+                            ) {
+                                pick = playable.first
+                                break
+                            }
+                            if (done.size == jobs.size) {
+                                pick = done.firstOrNull {
+                                    try { it.second.getCompleted() }
+                                    catch (t: Throwable) { false }
+                                }?.first ?: -1
+                                break
+                            }
+                            if (System.currentTimeMillis() >= raceDeadline) {
+                                pick = jobs.firstOrNull { (i, job) ->
+                                    !job.isCompleted ||
+                                        (try { job.getCompleted() }
+                                         catch (t: Throwable) { false })
+                                }?.first ?: -1
+                                break
+                            }
+                            delay(25L)
+                        }
+                        jobs.forEach { it.second.cancel() }
+                        pick
                     }
-                    pickedIdx = verdicts.firstOrNull { it.second }?.first ?: -1
                 }
             }
             for (i in playRanked.indices) {
@@ -7270,7 +7452,7 @@ class ZaynEngine(
             audio = picked.audio,
             referer = link.referer,
             headers = ZaynHeaderManager.headersFor(link),
-            type = link.type,
+            type = effectiveLinkType(link),
             drm = drmInfoOf(link),
         )
         // (v1.0.13 P2-B T1) Log PlayLink.url (token-redacted) at construction:
