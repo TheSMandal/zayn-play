@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -357,10 +358,17 @@ fun AccountHeader(
 /** (v2.1.29 S1) 1dp divider between rows inside a settings card,
  * inset to the row title start (card padding 16 + row padding 8). */
 @Composable
-fun AccountDivider(pal: AccountPalette) {
-    // (Settings tabs preview) Rows are individual cards now; the
-    // divider is just the gap between cards.
-    Spacer(Modifier.height(0.dp))
+fun AccountDivider(pal: AccountPalette, inset: Dp? = null) {
+    // (v2.1.51) Grouped Settings list: hairline inset past the
+    // icon tile. Callers without an inset keep the old gap.
+    if (inset == null) {
+        Spacer(Modifier.height(0.dp))
+    } else {
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(start = inset)
+                .height(1.dp).background(pal.border),
+        )
+    }
 }
 
 /** (v2.1.29 item 4) Live installed version from PackageManager —
