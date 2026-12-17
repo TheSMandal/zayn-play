@@ -653,56 +653,83 @@ fun SettingsScaffold(
 }
 
 /**
- * (v2.1.39 owner) Dark/Light toggle at the top-right of the
- * Settings hub — the ONE theme control (the Look page and its
- * Theme row are removed). Dark is the default: anything that is
- * not a saved "light" (unset, or a legacy "system" from an old
- * snapshot) shows and applies as Dark. Tapping writes the same
- * EngineStore `theme` setting as before, so it syncs to the
- * account and recreates the app in the new mode at once.
+ * (TEST Liquid Glass) Theme picker — replaces the old Dark/Light
+ * toggle: 5 Dark + 5 Dim Light glass themes. Tapping writes the
+ * EngineStore `theme` setting ("glass1".."glass10"), which syncs
+ * and recreates the app in the chosen theme at once.
  */
 @Composable
-private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
+private fun ThemePicker(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
-    val dark = vm.settingString("theme", "dark") != "light"
-    Row(
-        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val currentId = app.netlify.zaynplay.ui.home.GlassThemes.idForPref(
+        vm.settingString("theme", "dark"),
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+            .padding(16.dp),
     ) {
-        listOf(true, false).forEach { optionDark ->
-            val selected = dark == optionDark
+        Text(
+            if (bn) "থিম" else "Themes",
+            color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+        )
+        Text(
+            if (bn) "Liquid Glass — ৫টি Dark, ৫টি Dim Light" else "Liquid Glass — 5 Dark, 5 Dim Light",
+            color = pal.muted, fontSize = 12.5.sp,
+            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+        )
+        app.netlify.zaynplay.ui.home.GLASS_THEMES.chunked(2).forEach { pair ->
             Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
-                        RoundedCornerShape(999.dp),
-                    )
-                    .clickable {
-                        if (!selected) vm.setSetting("theme", if (optionDark) "dark" else "light")
-                    }
-                    .padding(horizontal = 13.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SmokyIcon(
-                    if (optionDark) SmokyIconKind.MOON else SmokyIconKind.SUN,
-                    if (selected) pal.onAccent else pal.text,
-                    size = 16.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        optionDark && bn -> "ডার্ক"
-                        optionDark -> "Dark"
-                        bn -> "লাইট"
-                        else -> "Light"
-                    },
-                    color = if (selected) pal.onAccent else pal.text,
-                    fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                )
+                pair.forEach { theme ->
+                    val selected = theme.id == currentId
+                    Row(
+                        modifier = Modifier.weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.linearGradient(listOf(theme.bg1, theme.bg3)),
+                                RoundedCornerShape(16.dp),
+                            )
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) theme.accent2 else theme.line,
+                                RoundedCornerShape(16.dp),
+                            )
+                            .clickable {
+                                if (!selected) vm.setSetting("theme", theme.id)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(22.dp).clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(theme.accent1, theme.accent2)),
+                                    CircleShape,
+                                )
+                                .border(1.dp, theme.line, CircleShape),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                theme.name, color = theme.ink,
+                                fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            Text(
+                                if (theme.dark) "Dark" else "Dim Light",
+                                color = theme.muted, fontSize = 10.5.sp, maxLines = 1,
+                            )
+                        }
+                        if (selected) {
+                            Text("✓", color = theme.accent2, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
             }
         }
     }
@@ -856,11 +883,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // behind it, bottom padding clears the pill.
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
-                // (v2.1.39 owner) Theme toggle, top-right.
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) { ThemeToggle(spal, vm) }
+                // (TEST Liquid Glass) 10-theme picker.
+                Box(modifier = Modifier.padding(bottom = 12.dp)) { ThemePicker(spal, vm) }
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
