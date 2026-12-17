@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (v2.1.36) Sub-profile screens, as previewed and confirmed by the
@@ -106,38 +109,48 @@ fun ProfileAvatar(
         }
     }
     val bmp = bitmap
-    // (Gradient look) Conic gradient ring around every profile
-    // picture/avatar (preview .ava), card-gradient inner circle.
+    // (v2.1.52) Exact avatar layout: ONE conic ring (3dp), then the
+    // content fills the whole inner circle. A photo is fillMaxSize +
+    // Crop + centred + clipped to the circle — no offset, no empty
+    // corners, no second ring/border, no inner card showing around
+    // it. (A ring baked into the photo data itself cannot be
+    // removed by layout.)
     Box(
         modifier = modifier.size(size).clip(CircleShape)
             .background(pal.gradientRingBrush(), CircleShape)
             .padding(3.dp),
         contentAlignment = Alignment.Center,
     ) {
-      Box(
-        modifier = Modifier.fillMaxSize().clip(CircleShape)
-            .background(pal.gradientCardBrush(), CircleShape),
-        contentAlignment = Alignment.Center,
-      ) {
         when {
             bmp != null -> Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                alignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
             )
             avatar.startsWith("avatar:") -> {
                 val index = avatar.removePrefix("avatar:").toIntOrNull() ?: 0
-                AvatarDesign(pal, index, Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AvatarDesign(pal, index, Modifier.fillMaxSize())
+                }
             }
-            else -> Text(
-                name.trim().firstOrNull()?.uppercase() ?: "Z",
-                style = pal.gradientHeadingStyle(
-                    (size.value * 0.42f).sp, FontWeight.ExtraBold,
-                ),
-            )
+            else -> Box(
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                    .background(pal.gradientCardBrush(), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    name.trim().firstOrNull()?.uppercase() ?: "Z",
+                    style = pal.gradientHeadingStyle(
+                        (size.value * 0.42f).sp, FontWeight.ExtraBold,
+                    ),
+                )
+            }
         }
-      }
     }
 }
 
@@ -290,12 +303,17 @@ private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
 private fun LockBadge(pal: AccountPalette) {
     Box(
         modifier = Modifier.size(26.dp).clip(CircleShape)
-            .background(pal.gradientSelectedBrush(), CircleShape)
-            .border(1.dp, pal.border, CircleShape),
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(ZaynTiles.profiles.first, ZaynTiles.profiles.second),
+                ),
+                CircleShape,
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(14.dp)) {
-            val fg = pal.onAccent
+            val fg = Color.White
             val w = size.width
             val h = size.height
             drawArc(
@@ -318,10 +336,15 @@ private fun LockBadge(pal: AccountPalette) {
 private fun BadgePill(pal: AccountPalette, text: String) {
     Text(
         text,
-        color = pal.onAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+        color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
         maxLines = 1,
         modifier = Modifier.clip(RoundedCornerShape(99.dp))
-            .background(pal.gradientSelectedBrush(), RoundedCornerShape(99.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(ZaynTiles.profiles.first, ZaynTiles.profiles.second),
+                ),
+                RoundedCornerShape(99.dp),
+            )
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
@@ -443,14 +466,18 @@ fun WhoIsWatchingScreen(
                     .clickable {
                         vm.navigateTo(AccountDestination.ManageProfiles)
                     }
-                    .padding(horizontal = 36.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
-                    color = pal.muted, fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 24.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
+                        color = pal.muted, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
         if (fromSettings) {
@@ -511,12 +538,15 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                 color = pal.muted, fontSize = 13.sp, lineHeight = 18.sp,
             )
             Spacer(Modifier.height(14.dp))
-            profiles.forEach { profile ->
+            // (v2.1.52) One grouped radius-26 list, flat profile
+            // rows with hairlines — same as the Settings hub.
+            SmokySettingsCard(pal, sideMargin = 0.dp) {
+              Column {
+                profiles.forEachIndexed { profileIndex, profile ->
+                if (profileIndex > 0) AccountDivider(pal, inset = 80.dp)
                 Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-                        .padding(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box {
@@ -556,8 +586,11 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(start = 56.dp),
+                    ) {
                         if (!profile.isActive) {
                             TextButton(onClick = {
                                 if (profile.hasPin) {
@@ -628,8 +661,10 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                }
+              }
             }
+            Spacer(Modifier.height(14.dp))
             AccountPrimaryButton(
                 pal,
                 if (bn) "নতুন প্রোফাইল যোগ করুন" else "Add profile",
@@ -637,12 +672,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                 vm.navigateTo(AccountDestination.ProfileEdit(""))
             }
             Spacer(Modifier.height(16.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                    .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
+            SmokySettingsCard(pal, sideMargin = 0.dp) {
                 AccountToggleRow(
                     pal,
                     if (bn) "অ্যাপ খুললে প্রোফাইল জিজ্ঞেস করুন" else "Ask profile on app open",
@@ -707,30 +737,39 @@ private fun ProfileTextField(
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
     password: Boolean = false,
+    glyph: ZaynGlyph = ZaynGlyph.USERS,
+    tile: Pair<Color, Color> = ZaynTiles.profiles,
     onChange: (String) -> Unit,
 ) {
-    Box(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+    // (v2.1.52) Same grouped language as Settings rows: radius-26
+    // card-gradient field, colourful icon tile, 16dp inset.
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(26.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (value.isEmpty()) {
-            Text(placeholder, color = pal.muted, fontSize = 15.sp)
+        ZaynIconTile(glyph, tile)
+        Spacer(Modifier.width(12.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = pal.muted, fontSize = 15.sp)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (password) {
+                    PasswordVisualTransformation()
+                } else {
+                    androidx.compose.ui.text.input.VisualTransformation.None
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(color = pal.text, fontSize = 15.sp),
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            visualTransformation = if (password) {
-                PasswordVisualTransformation()
-            } else {
-                androidx.compose.ui.text.input.VisualTransformation.None
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -822,6 +861,8 @@ fun ProfileEditScreen(
                         // (Gradient look) Selected avatar gets the
                         // conic gradient ring; others a hairline.
                         Box(
+                            // Single ring when selected, none
+                            // otherwise — never ring + border.
                             modifier = Modifier.size(52.dp).clip(CircleShape)
                                 .background(
                                     if (avatar == av && shownPhoto.isBlank()) {
@@ -831,13 +872,12 @@ fun ProfileEditScreen(
                                     },
                                     CircleShape,
                                 )
-                                .border(1.dp, pal.border, CircleShape)
                                 .clickable {
                                     avatar = av
                                     photo = ""
                                     photoTouched = true
                                 }
-                                .padding(if (avatar == av && shownPhoto.isBlank()) 3.dp else 1.dp),
+                                .padding(if (avatar == av && shownPhoto.isBlank()) 3.dp else 0.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(modifier = Modifier.fillMaxSize().clip(CircleShape)) {
@@ -854,7 +894,7 @@ fun ProfileEditScreen(
                 if (bn) "প্রোফাইলের নাম" else "Profile name",
             ) { name = it.take(40) }
             Spacer(Modifier.height(16.dp))
-            Column(modifier = Modifier.fillMaxWidth()) {
+            SmokySettingsCard(pal, sideMargin = 0.dp) {
                 AccountToggleRow(
                     pal,
                     if (bn) "ডিফল্ট প্রোফাইল" else "Default profile",
@@ -877,7 +917,7 @@ fun ProfileEditScreen(
                 ProfileTextField(
                     pal, newPin,
                     if (bn) "4–8 সংখ্যার PIN" else "4–8 digit PIN",
-                    KeyboardType.NumberPassword, password = true,
+                    KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
             } else if (existing.hasPin) {
                 Text(
@@ -889,13 +929,13 @@ fun ProfileEditScreen(
                 ProfileTextField(
                     pal, currentPin,
                     if (bn) "বর্তমান PIN" else "Current PIN",
-                    KeyboardType.NumberPassword, password = true,
+                    KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { currentPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 ProfileTextField(
                     pal, newPin,
                     if (bn) "নতুন PIN" else "New PIN",
-                    KeyboardType.NumberPassword, password = true,
+                    KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -937,7 +977,7 @@ fun ProfileEditScreen(
                 ProfileTextField(
                     pal, newPin,
                     if (bn) "4–8 সংখ্যার PIN" else "4–8 digit PIN",
-                    KeyboardType.NumberPassword, password = true,
+                    KeyboardType.NumberPassword, password = true, glyph = ZaynGlyph.LOCK,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 TextButton(
@@ -1090,6 +1130,8 @@ fun ProfilePinScreen(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.height(12.dp))
+        ZaynIconTile(ZaynGlyph.LOCK, ZaynTiles.profiles)
         Spacer(Modifier.height(8.dp))
         Text(
             when {
@@ -1229,7 +1271,7 @@ private fun ForgotPinDialog(
                     ProfileTextField(
                         pal, code,
                         if (bn) "6 সংখ্যার কোড" else "6-digit code",
-                        KeyboardType.NumberPassword, password = false,
+                        KeyboardType.NumberPassword, password = false, glyph = ZaynGlyph.LOCK,
                     ) { code = it.filter { c -> c.isDigit() }.take(6) }
                 }
                 if (message != null) {
