@@ -70,6 +70,8 @@ object ZaynTiles {
     val update = Color(0xFF5BE584) to Color(0xFF16A34A)
     val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
     val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
+    // (v2.1.77) Network menu tile: cyan, its own iOS-classic pair.
+    val network = Color(0xFF22D3EE) to Color(0xFF0E7490)
 
     // Navbar colours from the same preview (design 1): Home
     // orange-red, Search magenta, Downloads teal, Library blue,
@@ -85,7 +87,7 @@ object ZaynTiles {
 
     val all = listOf(
         profiles, general, providers, playback, media,
-        language, update, backup, about,
+        language, update, backup, about, network,
     )
 
     /** Stable per-name tile (provider badges, cast, episodes): the
@@ -104,7 +106,7 @@ enum class ZaynGlyph {
     HOME, SEARCH, LIBRARY, DOWNLOAD, SETTINGS, SLIDERS, GRID,
     PLAY, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE,
     BACKUP, CHECK, STAR, HEART, PLUS, X, BELL, LOCK, MAIL,
-    PHONE, CALENDAR, LIST, CLOCK, SHARE, TRASH, EDIT, SERVER, CHEVRON_RIGHT,
+    PHONE, CALENDAR, LIST, CLOCK, SHARE, TRASH, EDIT, SERVER, CHEVRON_RIGHT, WIFI,
 }
 
 private data class GlyphPath(
@@ -231,6 +233,11 @@ private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
     )
     ZaynGlyph.EDIT -> GlyphPath(
         fill = "M16.8 3.6a2.3 2.3 0 0 1 3.2 0l.4.4a2.3 2.3 0 0 1 0 3.2L8.6 19 3.5 20.5 5 15.4z",
+    )
+    ZaynGlyph.WIFI -> GlyphPath(
+        // Feather "wifi".
+        stroke = "M5 12.55a11 11 0 0 1 14.08 0 M1.42 9a16 16 0 0 1 21.16 0 " +
+            "M8.53 16.11a6 6 0 0 1 6.95 0 M12 20h.01",
     )
     ZaynGlyph.SERVER -> GlyphPath(
         stroke = "M5 4h14a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 19 11H5a1.5 1.5 0 0 1-1.5-1.5v-4A1.5 1.5 0 0 1 5 4z " +
