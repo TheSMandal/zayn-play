@@ -155,7 +155,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
+                modifier = Modifier.weight(1f).statusBarsPadding().verticalScroll(rememberScrollState())
                     .accountContentWidth(vm.formFactor)
                     // (v2.1.23 Fix 6, refined: Home-aligned)
                     // Edge-to-edge: this column starts at y=0, so the
@@ -164,8 +164,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     // 6dp = the title starts at statusBar + 10dp,
                     // exactly Home's AppBar top. The mesh background
                     // stays full-bleed behind the bar.
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp), // (v2.1.30) clear floating pill nav
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp), // (v2.1.30) clear floating pill nav
             ) {
                 Text(
                     if (bn) "ডাউনলোড" else "Downloads",
