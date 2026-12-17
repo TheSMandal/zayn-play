@@ -50,6 +50,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynLetterTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 3) Downloads, Backup, Restore, Updater screens.
@@ -62,41 +66,26 @@ import app.netlify.zaynplay.ui.home.PosterImage
  * (audit §9); the 5-check verifyApk stays entirely native.
  */
 
-/** (v2.1.23) Provider tile colours — same rule as BrowseComponents'
- * providerTileColor (twin copy: :account-ui cannot depend on :browse-ui).
- * The four preview providers keep their exact preview colours; any other
- * provider gets a deterministic colour from the same palette. */
-private val DOWNLOAD_PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
-
-private fun downloadProviderTileColor(name: String): Color = Color(0xFF262626) // (v2.1.30 B&W)
-
-/** (v2.1.23) Provider row under a download row's poster: 24dp rounded
- * tile with the provider's first letter in white bold + the provider
- * name in muted 13sp. Sits below the poster+text row, left-aligned
- * with the poster; the existing row layout above it is untouched. */
+/** (v2.1.52) Provider row under a download: the shared colourful
+ * letter tile (stable ZaynTiles colour per provider name, same on
+ * every page) + provider name in muted 13sp. */
 @Composable
 private fun DownloadProviderRow(name: String, muted: Color) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tilePal = if (isSmokyDark()) AccountDarkPalette else AccountLightPalette
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(tilePal.gradientChipBrush(), RoundedCornerShape(7.dp))
-                .border(1.dp, tilePal.border, RoundedCornerShape(7.dp)),
-            contentAlignment = Alignment.Center,
+        ZaynLetterTile(
+            name.first().uppercaseChar().toString(),
+            ZaynTiles.forName(name), size = 24.dp,
         ) {
             Text(
                 text = name.first().uppercaseChar().toString(),
-                style = tilePal.gradientHeadingStyle(13.sp, FontWeight.ExtraBold),
-                fontSize = 13.sp,
+                color = Color.White, fontSize = 13.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = name,
             color = muted,
@@ -168,13 +157,16 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 // (S11) SmokySettingsCard everywhere; sideMargin 0 because
                 // this column already pads 16dp (no double inset).
                 SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
-                    Column {
-                        Text(
-                            if (bn) "স্টোরেজ" else "Storage",
-                            color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                if (bn) "স্টোরেজ" else "Storage",
+                                color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         // (v2.1.23 Fix 10) Downloads #4 'Storage Gauge' from the approved
                         // gallery (cloud/downloads-designs-5.html, phone #4): big usage
                         // bar (12dp, radius 99, track White .12, fill red-orange
@@ -201,7 +193,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     .fillMaxHeight()
                                     .fillMaxWidth(usedFrac)
                                     .clip(RoundedCornerShape(99.dp))
-                                    .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(ZaynTiles.update.first, ZaynTiles.update.second),
+                                        ),
+                                        RoundedCornerShape(99.dp),
+                                    ),
                             )
                         }
                         Row(
@@ -232,17 +229,21 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 }
                 if (dl.orphans.isNotEmpty()) {
                     SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
-                        Column {
-                            Text(
-                                if (bn) {
-                                    "${dl.orphans.size}টি অনাথ ফাইল — কোনো ডাউনলোডের সঙ্গে নেই।"
-                                } else {
-                                    "${dl.orphans.size} orphan file(s) — files with no download row."
-                                },
-                                color = spal.text, fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                            )
-                            Spacer(Modifier.height(8.dp))
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ZaynIconTile(ZaynGlyph.TRASH, ZaynTiles.general)
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    if (bn) {
+                                        "${dl.orphans.size}টি অনাথ ফাইল — কোনো ডাউনলোডের সঙ্গে নেই।"
+                                    } else {
+                                        "${dl.orphans.size} orphan file(s) — files with no download row."
+                                    },
+                                    color = spal.text, fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
                             AccountSecondaryButton(spal, if (bn) "অনাথ ফাইল মুছুন" else "Delete orphan files") { vm.deleteOrphans() }
                         }
                     }
@@ -270,11 +271,17 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 }
                 if (dl.items.isEmpty() && !dl.loading) {
                     SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
-                        Text(
-                            if (bn) "এখনো কোনো ডাউনলোড নেই।" else "No downloads yet.",
-                            color = spal.muted, fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                if (bn) "এখনো কোনো ডাউনলোড নেই।" else "No downloads yet.",
+                                color = spal.muted, fontSize = 13.sp,
+                            )
+                        }
                     }
                 }
                 // (v2.1.38) Overall summary: what is downloading now,
@@ -303,7 +310,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     val doneN = dl.items.count { it.status == "done" }
                     val failN = dl.items.count { it.status == "failed" }
                     SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
-                        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Text(
                                 when {
                                     dlNow.isNotEmpty() -> (if (bn) "ডাউনলোড হচ্ছে: " else "Downloading: ") +
@@ -329,15 +336,17 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         }
                     }
                 }
-                sortedItems.forEach { row ->
-                    Box(
-                        modifier = Modifier.fillMaxWidth()
-                            .padding(vertical = 5.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                            .border(1.dp, spal.border, RoundedCornerShape(24.dp))
-                            .padding(12.dp),
-                    ) {
+                // (v2.1.52) Downloads in ONE grouped radius-26
+                // list: flat rows, hairlines inset past the poster.
+                if (sortedItems.isNotEmpty()) {
+                  SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                    Column {
+                      sortedItems.forEachIndexed { rowIndex, row ->
+                        if (rowIndex > 0) AccountDivider(spal, inset = 84.dp)
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 PosterImage(
@@ -417,14 +426,14 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     }
                                 }
                                 if (row.status == "done" && !row.fileMissing) {
-                                    val green = if (dark) tokens!!.green else spal.green
+                                    val green = ZaynTiles.update.second
                                     Text(
                                         if (bn) "✓ ডাউনলোড হয়েছে" else "✓ Downloaded",
                                         color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(99.dp))
                                             .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                                            .border(1.dp, spal.border, RoundedCornerShape(99.dp))
+                                            .border(1.dp, green.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
@@ -455,7 +464,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                 .fillMaxWidth()
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(99.dp)),
-                                            color = spal.accentText,
+                                            color = ZaynTiles.update.second,
                                             trackColor = Color.Transparent,
                                         )
                                     } else {
@@ -467,7 +476,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                         .coerceAtLeast(0.02f),
                                                 )
                                                 .clip(RoundedCornerShape(99.dp))
-                                                .background(spal.gradientSelectedBrush(), RoundedCornerShape(99.dp)),
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(ZaynTiles.update.first, ZaynTiles.update.second),
+                                                    ),
+                                                    RoundedCornerShape(99.dp),
+                                                ),
                                         )
                                     }
                                 }
@@ -556,7 +570,10 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 }
                             }
                         }
+                        }
+                      }
                     }
+                  }
                 }
                 ErrorText(spal, dl.error)
             }
@@ -594,8 +611,11 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
-            Column {
-                Text(
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    ZaynIconTile(ZaynGlyph.BACKUP, ZaynTiles.backup)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
                     if (bn) {
                         "আপনার সেটিংস, লাইব্রেরি, অগ্রগতি ও ডাউনলোডের তালিকা ডাউনলোডে একটি ফাইলে ব্যাকআপ করুন। " +
                             "সাইন-ইন টোকেন কখনো রপ্তানি হয় না — নতুন ইনস্টলে রিস্টোরের পর আবার সাইন ইন করুন।"
@@ -604,8 +624,9 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                             "Your sign-in token is never exported — sign in again after a restore on a fresh install."
                     },
                     color = spal.text, fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                )
+                    modifier = Modifier.weight(1f),
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 AccountPrimaryButton(
                     spal,
@@ -621,7 +642,7 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                 }
                 if (!backup.lastFile.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text((if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile, color = spal.text, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
+                    Text((if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile, color = spal.text, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 0.dp))
                     if (!backup.lastPath.isNullOrBlank()) Text(backup.lastPath!!, color = spal.muted, fontSize = 13.sp)
                     Text("${AccountStrings.formatBytes(backup.lastBytes)}", color = spal.muted, fontSize = 13.sp)
                 }
@@ -636,7 +657,7 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
                             "Change it in Settings → Backup & Restore. The latest 4 backup files are kept."
                         },
                     color = spal.muted, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(horizontal = 0.dp),
                 )
             }
         }
@@ -656,16 +677,20 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
-            Column {
-                Text(
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    ZaynIconTile(ZaynGlyph.BACKUP, ZaynTiles.backup)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
                     if (bn) {
                         "রিস্টোর ব্যাকআপ ফাইল এই ডিভাইসে মিশিয়ে দেয়। ডিভাইসের কিছু হারাবে না।"
                     } else {
                         "Restore merges a backup file into this device. Nothing on the device is lost."
                     },
                     color = spal.text, fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                )
+                    modifier = Modifier.weight(1f),
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 AccountPrimaryButton(
                     spal,
@@ -753,7 +778,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     // SettingsScreens.kt) with the "Check for updates" option on it.
     SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true, subtitle = if (bn) "আপডেট দেখুন" else "Check for updates", currentTab = "updater") {
         SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
-            Column {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 // (v2.1.36 owner: update popup/screen must match the
                 // app UI and look stylish) Same header as the update
                 // popup: centred transparent logo, centred title
@@ -826,17 +851,16 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         Spacer(Modifier.height(12.dp))
                         // (v2.1.36) What's new inside an inner surface
                         // card, matching the update popup.
-                        Column(
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(spal.gradientChipBrush(), RoundedCornerShape(16.dp))
-                                .border(1.dp, spal.border, RoundedCornerShape(16.dp))
-                                .padding(16.dp),
-                        ) {
-                            Text(
-                                if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
-                                color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                            )
+                        // Flat inside the grouped card — no nested card.
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ZaynIconTile(ZaynGlyph.UPDATE, ZaynTiles.update, size = 24.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    if (record.version.isNotBlank()) (if (bn) "v${record.version}-এ নতুন কী" else "What's new in v${record.version}") else (if (bn) "নতুন কী" else "What's new"),
+                                    color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
                             Text(notes, color = spal.muted, fontSize = 13.sp, lineHeight = 18.sp)
                         }
@@ -881,13 +905,13 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             LinearProgressIndicator(
                                 progress = { update.downloadPct / 100f },
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = spal.accent,
+                                color = ZaynTiles.update.second,
                                 trackColor = spal.muted.copy(alpha = 0.35f),
                             )
                         } else {
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = spal.accent,
+                                color = ZaynTiles.update.second,
                                 trackColor = spal.muted.copy(alpha = 0.35f),
                             )
                         }
@@ -995,7 +1019,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         "Updates are verified before installing. The installer never fires on bad bytes."
                     },
                     color = spal.muted, fontSize = 12.sp, lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(horizontal = 0.dp),
                 )
             }
         }
