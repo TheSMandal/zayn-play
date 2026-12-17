@@ -569,7 +569,7 @@ class EngineStore(context: Context) : HomeSettings {
             var total = files.sumOf { it.length() }
             var count = files.size
             for (old in files) {
-                if (count <= 48 && total <= 8_000_000L) break
+                if (count <= 24 && total <= 4_000_000L) break
                 if (old == file) continue
                 total -= old.length()
                 count--
