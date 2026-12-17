@@ -14,6 +14,7 @@ import org.conscrypt.Conscrypt
 import java.io.File
 import java.security.Security
 import app.netlify.zaynplay.engine.EngineApp
+import app.netlify.zaynplay.engine.ZaynAntiDpi
 
 // Backwards compatible constructor, mark as deprecated later
 fun Requests.initClient(context: Context) {
@@ -69,6 +70,8 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     
     val dns = EngineApp.dnsMode
     val baseClient = OkHttpClient.Builder()
+        // (v2.1.81) AntiDPI fragmentation socket (live flag check per write)
+        .socketFactory(ZaynAntiDpi.socketFactory)
         .followRedirects(true)
         .followSslRedirects(true)
         // (combined fix) OkHttp's default Dispatcher caps 5 requests per
