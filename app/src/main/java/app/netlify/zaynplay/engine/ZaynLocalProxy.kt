@@ -556,7 +556,7 @@ object ZaynLocalProxy {
                 val bytes = readUpTo(stream, MAX_PLAYLIST_BYTES)
                 if (bytes != null && bytes.size <= MAX_PLAYLIST_BYTES && isPlaylist(bytes)) {
                     val rewritten = rewritePlaylist(
-                        String(bytes, Charsets.UTF_8), finalUrl, session.headers,
+                        String(bytes, Charsets.UTF_8), finalUrl, session!!.headers,
                     ).toByteArray(Charsets.UTF_8)
                     head.append("Content-Length: ").append(rewritten.size).append("\r\n")
                     head.append("Connection: close\r\n\r\n")
