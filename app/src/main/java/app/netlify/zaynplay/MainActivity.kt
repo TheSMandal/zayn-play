@@ -510,7 +510,9 @@ class MainActivity : AppCompatActivity() {
             // native Compose player when it is mounted. Posted to the UI
             // thread: Compose state must only mutate on the main thread,
             // and the player callback may arrive on a player thread.
-            runOnUiThread { playerViewModel?.onEngineEvent(type, data) }
+            // (v2.1.54) Single delivery: pushEngineEvent below
+            // already routes to the player ViewModel; the extra
+            // direct forward delivered every event twice.
             if (type == "playerFirstFrame") {
                 // (v1.0.20 P21-B3) First-frame timing: the engine logs
                 // request -> first frame for the current play session.
@@ -883,6 +885,7 @@ class MainActivity : AppCompatActivity() {
             },
         )[PlayerViewModel::class.java]
         playerViewModel = plvm
+        plvm.updateEngine(playerEngine)
         composePlayerView = findViewById(R.id.compose_player)
         composePlayerView.visibility = View.GONE
         // Toolbar / opening-overlay Back re-dispatches through the
@@ -1748,7 +1751,7 @@ class MainActivity : AppCompatActivity() {
                             withContext(Dispatchers.Main) {
                                 if (d == null || !d.optBoolean("ok", false)) {
                                     exitNativePlayer(
-                                        stopPlayback = false,
+                                        stopPlayback = true,
                                         saveProgress = !wasPlayerVisible,
                                     )
                                     Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
@@ -1765,7 +1768,7 @@ class MainActivity : AppCompatActivity() {
                         if (token == starterToken && (d == null || !d.optBoolean("ok", false))) {
                             withContext(Dispatchers.Main) {
                                 exitNativePlayer(
-                                    stopPlayback = false,
+                                    stopPlayback = true,
                                     saveProgress = !wasPlayerVisible,
                                 )
                                 Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
@@ -1791,7 +1794,7 @@ class MainActivity : AppCompatActivity() {
                 if (token == starterToken) {
                     withContext(Dispatchers.Main) {
                         exitNativePlayer(
-                            stopPlayback = false,
+                            stopPlayback = true,
                             saveProgress = !wasPlayerVisible,
                         )
                         Toast.makeText(this@MainActivity, "Could not start playback", Toast.LENGTH_SHORT).show()
@@ -1916,6 +1919,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (d == null || !d.optBoolean("ok", false)) {
                 withContext(Dispatchers.Main) {
+                    // (v2.1.54) A failed switch must not leave the
+                    // quality panel stuck in its switching state.
+                    playerViewModel?.clearServerSwitching()
                     Toast.makeText(this@MainActivity, playErrorText(d), Toast.LENGTH_SHORT).show()
                 }
             }
