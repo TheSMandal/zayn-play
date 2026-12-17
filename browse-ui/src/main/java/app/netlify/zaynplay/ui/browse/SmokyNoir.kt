@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.browse
 
+import app.netlify.zaynplay.ui.home.GlassThemes
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -163,7 +165,7 @@ fun SmokyGlassCard(tokens: SmokyBrowseTokens, modifier: Modifier = Modifier, con
 
 /** Dark-mode gate for the Smoky theme (existing mechanism). */
 @Composable
-fun isSmokyBrowseDark(): Boolean = isSystemInDarkTheme()
+fun isSmokyBrowseDark(): Boolean = GlassThemes.current.dark
 
 // ---- Gradient Look (owner preview zayn-play-gradient-look-preview,
 // 2026-12-16): every surface is a soft B&W gradient, Dark and Light
