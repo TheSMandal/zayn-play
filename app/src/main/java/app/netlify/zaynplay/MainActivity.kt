@@ -64,6 +64,7 @@ import app.netlify.zaynplay.engine.ZaynLogRedactor
 import app.netlify.zaynplay.engine.ZaynBackupScheduler
 import app.netlify.zaynplay.engine.ZaynDownloads
 import app.netlify.zaynplay.engine.ZaynEngine
+import app.netlify.zaynplay.engine.ZaynLocalProxy
 import app.netlify.zaynplay.engine.ZaynPrefsStore
 import app.netlify.zaynplay.engine.ZaynPlayer
 import app.netlify.zaynplay.engine.ZaynUpdater
@@ -528,6 +529,17 @@ class MainActivity : AppCompatActivity() {
             false,
         )
         app.initClient(this)
+        // (v2.1.77 Network) WebView Proxy restored at app start: if
+        // the toggle is ON, point the extractor WebView at the local
+        // proxy again (the override does not survive process death).
+        // Unsupported devices keep it honestly off in the engine.
+        try {
+            if (engineStore.getSettingBoolean("webViewProxy", false)) {
+                ZaynLocalProxy.applyWebViewProxy(true)
+            }
+        } catch (t: Throwable) {
+            EngineLogger.log("proxy", "WebView proxy restore failed: ${t.javaClass.simpleName}")
+        }
         setContext(applicationContext)
         // Phase C: the headless player + downloads, owned here. Their
         // events flow back into the page via pushEngineEvent.
