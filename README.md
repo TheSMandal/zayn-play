@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.77-FF3B30.svg" alt="Version 2.1.77" />
+  <img src="https://img.shields.io/badge/version-2.1.80-FF3B30.svg" alt="Version 2.1.80" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,25 @@
 </p>
 
 ---
+
+## What's new in v2.1.80
+
+- The app opens much faster: the splash no longer holds for a fixed three to six seconds — it shows only briefly and opens as soon as providers are ready (Home already paints instantly from its on-device cache behind it).
+- Provider icons arrive immediately: they are warmed as soon as the provider list loads, travel on their own priority lane instead of queuing behind poster rows, and no longer trigger a pointless online icon search for every icon that already has a real approved/repository icon. Icon centring is cached instead of re-scanned for every row.
+- The update check no longer competes with cold-start loading; it runs a few seconds after opening.
+
+## What's new in v2.1.79
+
+- Details pages open much faster: cached and prefetched titles appear instantly, a fresh tap shows the banner and title as soon as the provider replies (cast and episode photos fill in right after instead of holding the whole page grey), and a slow provider shows what is already known after a few seconds rather than a long grey loading screen. The banner paints the poster immediately and upgrades to the wide backdrop once it loads.
+- Background prefetch now covers the hero and the first two Home rows, so more titles are ready before they are tapped.
+
+## What's new in v2.1.78
+
+- Smoother playback: the player now keeps a much larger buffer cushion ahead of the playhead (matching the stock Media3/CloudStream minimum) while keeping the same fast start, so brief network dips no longer turn into rebuffering and adaptive quality can step down and up smoothly instead of stalling.
+- The on-disk stream cache is now actually used by the real play path (it previously never attached in a session), so seek-back, replay and recovery serve already-fetched segments from disk instead of re-downloading them; signed segment URLs are recognised across token changes, and a cache fault can never break playback.
+- Decoder fallback is on: if the first-choice decoder cannot handle a stream, the next decoder is tried instead of restarting playback.
+- Slow-but-alive segment hosts no longer kill playback at the old 10-second read timeout; the player waits out dips, with the stall watchdog still bounding a truly dead stream.
+- A quality pin or resolution cap from a previous title no longer leaks into the next title's adaptive selection.
 
 ## What's new in v2.1.77
 
