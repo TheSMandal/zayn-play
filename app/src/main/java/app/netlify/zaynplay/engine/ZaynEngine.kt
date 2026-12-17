@@ -2292,6 +2292,7 @@ class ZaynEngine(
                                 .put("pluginName", pairName)
                                 .put("lang", JSONObject.NULL)
                                 .put("mainUrl", JSONObject.NULL)
+                                .put("iconUrl", snapshotRowFor(repo, pairName)?.str("iconUrl", "")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
                                 .put("types", JSONArray())
                                 .put("on", true)
                                 .put("autoOff", false)
@@ -2313,6 +2314,7 @@ class ZaynEngine(
                         .put("pluginName", JSONObject.NULL)
                         .put("lang", JSONObject.NULL)
                         .put("mainUrl", JSONObject.NULL)
+                        .put("iconUrl", snapshotRowFor(repo, pairName)?.str("iconUrl", "")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
                         .put("types", JSONArray())
                         .put("on", true)
                         .put("autoOff", false)
@@ -2474,6 +2476,10 @@ class ZaynEngine(
             .put("pluginName", snapshotRow.str("pluginName", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("lang", snapshotRow.str("lang", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("mainUrl", snapshotRow.str("mainUrl", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            // (v2.1.65) Original provider icon for the Home icon
+            // tiles — carried from the snapshot so cold-start tabs
+            // paint the real icon without a manifest fetch.
+            .put("iconUrl", snapshotRow.str("iconUrl", "").takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("types", snapshotRow.optJSONArray("types") ?: JSONArray())
             .put("on", true)
             .put("autoOff", row?.autoOff ?: false)
