@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.GlassThemes
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -485,7 +487,7 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
                 .height(3.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(
-                    (if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette)
+                    (if (GlassThemes.current.dark) AccountDarkPalette else AccountLightPalette)
                         .gradientSelectedBrush(),
                     RoundedCornerShape(9.dp),
                 ),
@@ -501,7 +503,7 @@ fun SmokyMenuIcon(kind: SmokyIconKind, color: Color, modifier: Modifier = Modifi
 fun SmokyAvatar(initial: String, modifier: Modifier = Modifier) {
     // (Gradient look) Conic gradient ring + card-gradient inner
     // circle + gradient initial (preview .ava).
-    val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
+    val pal = if (GlassThemes.current.dark) AccountDarkPalette else AccountLightPalette
     Box(
         modifier = modifier
             .size(92.dp)
@@ -555,7 +557,7 @@ fun SmokyProfilePhoto(photoDataUrl: String, initial: String, modifier: Modifier 
     val bmp = bitmap
     if (bmp != null) {
         // (Gradient look) Profile picture inside the conic ring.
-        val pal = if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
+        val pal = if (GlassThemes.current.dark) AccountDarkPalette else AccountLightPalette
         Box(
             modifier = modifier.size(92.dp)
                 .clip(CircleShape)
@@ -701,4 +703,4 @@ fun SmokyDock(
 
 /** Dark-mode gate for the Smoky theme (existing mechanism). */
 @Composable
-fun isSmokyDark(): Boolean = isSystemInDarkTheme()
+fun isSmokyDark(): Boolean = GlassThemes.current.dark
