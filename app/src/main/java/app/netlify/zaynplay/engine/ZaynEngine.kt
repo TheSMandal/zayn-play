@@ -681,11 +681,16 @@ class ZaynEngine(
             // failed URL is deliberately NOT recorded yet — recording
             // it here poisoned the fresh re-resolve and the manual
             // Retry for 10 minutes.
+            // (v2.1.84) STALLED is deliberately NOT same-source: the
+            // watchdog already waited 12-30 s with no progress on
+            // this link (dead server, or a decoder that cannot
+            // advance this encode), so re-preparing the same link
+            // twice only repeats the stall. It routes to the next
+            // ranked link / fresh resolve below instead.
             val transientClass = !rateLimited && (errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_HTTP ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.PLAYBACK_INTERRUPTED ||
-                errorClass == ZaynPlayer.PlaybackErrorClass.STALLED ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.OTHER)
             val sameSourceSpent = if (ap != null) ap.sameSourceRetries else noSessionSameSourceRetries
             if (transientClass && sameSourceSpent < 2 && player.currentLink() != null) {
@@ -875,6 +880,22 @@ class ZaynEngine(
                     EngineLogger.log("player", "error ${error.errorCodeName} — no retry left (DECODE: no next link, attempts=${ap.attempts} ranked.size=${ap.ranked.size})")
                     false
                 }
+            } else if (errorClass == ZaynPlayer.PlaybackErrorClass.SOURCE_NOT_FOUND &&
+                ap.index + 1 < ap.ranked.size
+            ) {
+                // (v2.1.84 Movies4u) A 404 is one dead MIRROR, not a
+                // dead title: HubCloud-family lists carry several
+                // servers for the same file and the first is often
+                // gone (PixelServer 404 live-checked 2026-12-18)
+                // while FSL mirrors in the SAME list work. The old
+                // route re-resolved fresh first, which returned the
+                // same dead mirror and burned a full resolve before
+                // trying a working server. Spend the attempt on the
+                // next ranked mirror; fresh re-resolve stays for
+                // LINK_EXPIRED and for a list with nothing left.
+                EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
+                launchRetry(ap) { retryNextLink(ap) }
+                true
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.SOURCE_NOT_FOUND ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.LINK_EXPIRED
             ) {
@@ -6454,6 +6475,31 @@ class ZaynEngine(
             if (ql.isEmpty()) score -= 50
             val effective = effectiveLinkType(link)
             if (effective != ExtractorLinkType.M3U8 && effective != ExtractorLinkType.DASH) score -= 50
+            // (v2.1.84 codec audit) Codec-aware tiebreak inside the
+            // language tier: there is NO software HEVC/AV1 decoder
+            // in this build (Media3 1.4.1 FFmpeg extension is
+            // audio-only; its video renderer is a stub), so an
+            // HEVC Main10 / AV1 encode depends entirely on the
+            // phone's hardware decoder and can sit frozen on
+            // marginal hardware while the same title's x264
+            // encode plays. Direct-file providers name the codec
+            // in the link (live-checked Movies4u 2026-12-18:
+            // "720p.10Bit...HEVC.x265" beside "720p...x264"), so
+            // demote HEVC/AV1/VP9/10-bit-named links below AVC at
+            // the same tier — never exclude them: with no AVC
+            // alternative the HEVC link still wins and plays.
+            // A named 4K direct file is likewise demoted under
+            // Auto (huge file, hardest decode); an explicit 4K
+            // resolution setting keeps its ladder untouched.
+            val codecName = (link.name + " " + link.source).lowercase()
+            if (codecName.contains("hevc") || codecName.contains("x265") ||
+                codecName.contains("h265") || codecName.contains("10bit") ||
+                codecName.contains("10-bit") || codecName.contains("av1") ||
+                codecName.contains("vp9")
+            ) score -= 25
+            if (resPref == "Auto" &&
+                codecName.contains("2160p")
+            ) score -= 25
             link to (score to audio)
         }
         // Measure TTFB for the top 8 by score only (keeps the call
@@ -7450,10 +7496,21 @@ class ZaynEngine(
                                 break
                             }
                             if (System.currentTimeMillis() >= raceDeadline) {
-                                pick = jobs.firstOrNull { (i, job) ->
-                                    !job.isCompleted ||
-                                        (try { job.getCompleted() }
-                                         catch (t: Throwable) { false })
+                                // (v2.1.84 Movies4u) A PROVEN playable
+                                // verdict beats a still-pending higher
+                                // candidate: the old deadline pick took
+                                // the first pending job, so a dead
+                                // first mirror (PixelServer 404, probe
+                                // ~1.2 s live-checked 2026-12-18) was
+                                // picked over an already-proven FSL
+                                // mirror whose signed probe returns
+                                // instantly. Fail open on a pending
+                                // candidate only when nothing is proven.
+                                pick = done.firstOrNull {
+                                    try { it.second.getCompleted() }
+                                    catch (t: Throwable) { false }
+                                }?.first ?: jobs.firstOrNull { (_, job) ->
+                                    !job.isCompleted
                                 }?.first ?: -1
                                 break
                             }
