@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,7 +75,7 @@ import kotlin.math.roundToInt
  * tiles are gone (same reasons as PlayerControls.kt); badges are Zayn
  * PlayerBadge chips; NuvioTokens values are local constants.
  */
-private val TileShape = RoundedCornerShape(PlayerRadiusXl)
+private val TileShape = RoundedCornerShape(32.dp)
 private val TileBorder = Color.White.copy(alpha = 0.24f) // (v2.1.42 Smoked Black)
 private val TileGap = 10.dp
 private val RowHeight = 60.dp
@@ -294,9 +295,8 @@ private fun Tile(
 ) {
     Box(
         modifier = modifier
-            .clip(TileShape)
-            .background(background)
-            .border(PlayerBorderThin, TileBorder, TileShape)
+            .background(Color.Black.copy(alpha = 0.22f), TileShape)
+            .glassSurface(TileShape, elevation = 12.dp, forceDark = true)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
         content = content,
@@ -489,7 +489,7 @@ private fun LevelTile(
             .fillMaxHeight()
             .clip(TileShape)
             .background(ZaynPlayerTokens.glassBrush())
-            .border(PlayerBorderThin, TileBorder, TileShape)
+            .border(PlayerBorderThin, Color.White.copy(alpha = 0.45f), TileShape)
             .drawBehind {
                 clipRect(top = size.height * (1f - fraction)) {
                     drawRect(brush = accent, alpha = 0.5f)
@@ -517,7 +517,7 @@ private fun LevelTile(
             modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            TimeLabel("${(fraction * 100).roundToInt()}")
+            Text("${(fraction * 100).roundToInt()}%", color = PlayerGold, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
             Spacer(Modifier.weight(1f))
             Icon(icon(fraction), null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
         }
