@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.LayoutDirection
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (Phase 5B native Player) Controls shell, ported from Nuvio's
@@ -335,12 +336,9 @@ private fun SideControlButton(
 ) {
     Box(
         modifier = Modifier
-            // (v2.1.42 Smoked Black) centre seek buttons sit in the
-            // same smoked glass circle as every other player button.
-            .clip(CircleShape)
-            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
-            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .size(maxOf(58.dp, metrics.playIconSize + 24.dp))
+            .size(52.dp)
+            .background(Color.Black.copy(alpha = 0.22f), CircleShape)
+            .glassSurface(CircleShape, elevation = 14.dp, forceDark = true)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -348,7 +346,7 @@ private fun SideControlButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(maxOf(58.dp, metrics.playIconSize + 24.dp) * 0.55f),
+            modifier = Modifier.size(28.dp),
         )
     }
 }
@@ -362,16 +360,15 @@ internal fun PlayPauseControlButton(
 ) {
     Box(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
-            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .size(maxOf(72.dp, metrics.playIconSize + 30.dp))
+            .size(80.dp)
+            .background(Color.Black.copy(alpha = 0.22f), CircleShape)
+            .glassSurface(CircleShape, elevation = 18.dp, forceDark = true)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (isBuffering) {
             PlayerLoadingIndicator(
-                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
+                modifier = Modifier.size(36.dp),
             )
         } else {
             Icon(
@@ -382,7 +379,7 @@ internal fun PlayPauseControlButton(
                     PlayerStrings.PLAY
                 },
                 tint = Color.White,
-                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
+                modifier = Modifier.size(36.dp),
             )
         }
     }
@@ -423,12 +420,9 @@ internal fun LockedPlayerOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(78.dp)
-                    .clip(CircleShape)
-                    // (v2.1.43 owner order) Glass like every other
-                    // player button — never a white fill.
-                    .background(ZaynPlayerTokens.glassBrush(), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                    .size(80.dp)
+                    .background(Color.Black.copy(alpha = 0.22f), CircleShape)
+                    .glassSurface(CircleShape, elevation = 18.dp, forceDark = true)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
