@@ -359,6 +359,7 @@ internal fun ZaynPlayerScreen(
                     // screen — no "Building player…" text; the ring
                     // shows the real milestone percentage instead.
                     openingProgress = runtime.openingProgress,
+                    openingSession = runtime.openingSession,
                     onOpeningAnimationComplete = { runtime.openingAnimationCompleted = true },
                     currentGestureFeedback = runtime.currentGestureFeedback,
                     renderedGestureFeedback = runtime.renderedGestureFeedback,
