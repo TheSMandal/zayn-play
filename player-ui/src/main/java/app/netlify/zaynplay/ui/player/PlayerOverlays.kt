@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Overlays, ported from Nuvio's PlayerOverlays.kt:
@@ -49,12 +52,13 @@ internal fun GestureFeedbackPill(
     val backgroundBrush = ZaynPlayerTokens.panelBrush(
         alpha = if (feedback.isDanger) 0.96f else 0.88f,
     )
-    val iconBackgroundBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (feedback.isDanger) 0.28f else 0.20f),
-            Color.White.copy(alpha = if (feedback.isDanger) 0.14f else 0.08f),
-        ),
-    )
+    // (v2.1.52) Feedback icon tile colour matches its action.
+    val iconTileColors = when (feedback.icon) {
+        GestureFeedbackIcon.Speed -> ZaynTiles.playback
+        GestureFeedbackIcon.Brightness -> ZaynTiles.media
+        GestureFeedbackIcon.Volume, GestureFeedbackIcon.VolumeMuted -> ZaynTiles.language
+        GestureFeedbackIcon.SeekForward, GestureFeedbackIcon.SeekBackward -> ZaynTiles.general
+    }
     val icon = when (feedback.icon) {
         GestureFeedbackIcon.Speed -> PlayerIcons.speed
         GestureFeedbackIcon.Brightness -> PlayerIcons.sun
@@ -79,8 +83,8 @@ internal fun GestureFeedbackPill(
         Box(
             modifier = Modifier
                 .size(28.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(iconBackgroundBrush),
+                .clip(RoundedCornerShape(9.dp))
+                .playerTile(iconTileColors, RoundedCornerShape(9.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -159,12 +163,15 @@ internal fun PauseMetadataOverlay(
                 ),
             verticalArrangement = Arrangement.Bottom,
         ) {
-            Text(
-                text = PlayerStrings.YOURE_WATCHING,
-                style = MaterialTheme.typography.bodyLarge,
-                // (v2.1.25 full-app audit) Smoky muted #b8b8c4; was #B8B8B8.
-                color = Color(0xFFA3A3A3),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZaynIconTile(ZaynGlyph.FILM, ZaynTiles.playback, size = 28.dp)
+                Spacer(modifier = Modifier.size(10.dp))
+                Text(
+                    text = PlayerStrings.YOURE_WATCHING,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color(0xFFA3A3A3),
+                )
+            }
             Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 12.dp))
 
             Text(
@@ -241,6 +248,7 @@ internal fun ErrorModal(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.playback, size = 48.dp)
             Text(
                 text = PlayerStrings.PLAYBACK_ERROR,
                 style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
@@ -266,9 +274,8 @@ internal fun ErrorModal(
                 Box(
                     modifier = Modifier
                         .widthIn(min = 140.dp, max = 200.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ZaynPlayerTokens.glassBrush())
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .playerTile(ZaynTiles.update, RoundedCornerShape(16.dp))
                         .clickable(onClick = onRetry),
                 ) {
                     Text(
@@ -284,8 +291,8 @@ internal fun ErrorModal(
                 Box(
                     modifier = Modifier
                         .widthIn(min = 140.dp, max = 200.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ZaynPlayerTokens.glassBrush())
+                        .clip(RoundedCornerShape(16.dp))
+                        .playerTile(ZaynTiles.about, RoundedCornerShape(16.dp))
                         .clickable(onClick = onDismiss),
                 ) {
                     Text(
