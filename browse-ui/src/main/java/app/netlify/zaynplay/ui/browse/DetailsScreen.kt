@@ -66,6 +66,8 @@ import app.netlify.zaynplay.ui.home.ZaynIconTile
 import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -170,57 +172,85 @@ fun DetailsScreen(
     // network first. Cache-only: no UI state, nothing fake.
     val appContext = LocalContext.current.applicationContext
     val recPosterKey = details.recommendations.take(8).joinToString("|") { it.poster }
-    // (v2.1.64) Cast photos warm with the same pass, so the cast
-    // row paints with faces instead of blank circles filling in
-    // one by one after the names land.
-    val castPosterKey = details.cast.take(10).joinToString("|") { it.image }
-    // (v2.1.69 hero-swap fix) The hero used to paint the feed
-    // poster instantly (backgroundPoster is blank while the
-    // details load runs) and then visibly SWAP to the wide
-    // backdrop the moment the reply landed — Samim: "one image
-    // comes, then another image comes; everything must load
-    // together". Now the hero joins the matched loading: it
-    // holds the same shimmer skeleton as title/meta/cast while
-    // loading, the backdrop is preloaded, and the hero is
-    // revealed ONCE (backdrop when the provider gives one, else
-    // the poster) in the same frame the rest of the details
-    // swap in. Bounded: if the provider is slower than 4 s the
-    // poster is revealed and LOCKED, so a late backdrop can
-    // never swap in afterwards and the page never hangs blank.
+    // (v2.1.74 reveal gate) Banner, name, cast and description
+    // reveal TOGETHER: the whole page holds one shimmer until the
+    // details reply is parsed AND the hero/backdrop, first 10
+    // cast photos and first 12 episode thumbs have loaded or
+    // failed. Suggestions ("More Like This") are NOT in the gate:
+    // they load after, below the fold. Bounded: reveal by
+    // min(tap + 10 s, reply + 3 s) whatever is still missing, so
+    // a slow provider never hangs the page; the hero image is
+    // locked at reveal and never swaps afterwards. Back works
+    // during the shimmer (button below + system Back).
     val backdropUrl = details.backgroundPoster
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+    var revealed by remember(details.item.id) {
+        mutableStateOf(details.item.id in viewModel.detailsRevealedIds)
+    }
     var heroUrl by remember(details.item.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(details.item.id) {
-        delay(4_000)
-        if (heroUrl == null) heroUrl = item.poster
+    var imagesSettled by remember(details.item.id) { mutableStateOf(false) }
+    val tapAtMs = remember(details.item.id) { System.currentTimeMillis() }
+    var replyAtMs by remember(details.item.id) { mutableStateOf(0L) }
+    LaunchedEffect(details.item.id, details.loading) {
+        if (!details.loading && replyAtMs == 0L) {
+            replyAtMs = System.currentTimeMillis()
+        }
     }
     LaunchedEffect(details.item.id, details.loading, backdropUrl) {
-        if (details.loading || heroUrl != null) return@LaunchedEffect
-        val target = backdropUrl.ifBlank { item.poster }
-        if (target.isNotBlank() && target != item.poster) {
-            // Preload the backdrop (bounded) so the reveal paints
-            // the real image at once, not placeholder-then-image.
-            withTimeoutOrNull(2_500) {
-                PosterLoader.load(appContext, target, 1200, item.posterHeaders)
+        if (details.loading || imagesSettled) return@LaunchedEffect
+        val heroTarget = backdropUrl.ifBlank { item.poster }
+        coroutineScope {
+            val jobs = mutableListOf<kotlinx.coroutines.Deferred<*>>()
+            if (heroTarget.isNotBlank()) {
+                jobs += async {
+                    PosterLoader.load(appContext, heroTarget, 1200, item.posterHeaders)
+                }
             }
+            for (member in details.cast.take(10)) {
+                val url = member.image
+                if (url.isNotBlank() && !url.equals("null", ignoreCase = true)) {
+                    jobs += async {
+                        PosterLoader.load(appContext, url, 400, emptyMap())
+                    }
+                }
+            }
+            for (ep in visibleEpisodes.take(12)) {
+                val url = ep.posterUrl
+                if (url.isNotBlank() && !url.equals("null", ignoreCase = true)) {
+                    jobs += async {
+                        PosterLoader.load(appContext, url, 400, item.posterHeaders)
+                    }
+                }
+            }
+            jobs.forEach { it.await() }
         }
-        if (heroUrl == null) heroUrl = target
+        imagesSettled = true
     }
-    LaunchedEffect(details.item.id, recPosterKey, castPosterKey) {
-        if (castPosterKey.isNotBlank()) {
-            PosterLoader.prefetch(
-                appContext,
-                details.cast.take(10)
-                    .map { it.image to emptyMap<String, String>() }
-                    .filter { it.first.isNotBlank() && !it.first.equals("null", ignoreCase = true) },
-            )
+    LaunchedEffect(details.item.id, details.loading, imagesSettled, replyAtMs) {
+        if (revealed) {
+            if (heroUrl == null) heroUrl = backdropUrl.ifBlank { item.poster }
+            return@LaunchedEffect
         }
-        if (recPosterKey.isBlank()) return@LaunchedEffect
+        if (!details.loading && imagesSettled) {
+            heroUrl = backdropUrl.ifBlank { item.poster }
+            revealed = true
+            viewModel.detailsRevealedIds.add(details.item.id)
+            return@LaunchedEffect
+        }
+        val now = System.currentTimeMillis()
+        var deadline = tapAtMs + 10_000L
+        if (replyAtMs > 0L) deadline = minOf(deadline, replyAtMs + 3_000L)
+        delay((deadline - now).coerceAtLeast(0L))
+        if (!revealed) {
+            heroUrl = backdropUrl.ifBlank { item.poster }
+            revealed = true
+            viewModel.detailsRevealedIds.add(details.item.id)
+        }
+    }
+    // Suggestions load AFTER the main reveal, below the fold.
+    LaunchedEffect(details.item.id, revealed, recPosterKey) {
+        if (!revealed || recPosterKey.isBlank()) return@LaunchedEffect
         delay(400)
-        // (v2.1.42 perf) Parallel prefetch with headers — the old
-        // loop awaited each poster before starting the next, so
-        // eight round-trips stacked serially (and headerless
-        // hotlink posters failed outright).
         PosterLoader.prefetch(
             appContext,
             details.recommendations.take(8)
@@ -244,6 +274,70 @@ fun DetailsScreen(
     DisposableEffect(details.item.id) {
         viewModel.startDetailsDownloadPolling()
         onDispose { viewModel.stopDetailsDownloadPolling() }
+    }
+
+    if (!revealed) {
+        // One shimmer for banner/name/cast/description; back works.
+        Box(
+            modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(340.dp)
+                        .background(skeletonColor),
+                )
+                Column(
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp),
+                ) {
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.fillMaxWidth().height(54.dp),
+                        RoundedCornerShape(16.dp),
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.fillMaxWidth(0.85f).height(14.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.fillMaxWidth(0.7f).height(14.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.fillMaxWidth(0.55f).height(14.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        repeat(5) {
+                            Box(
+                                modifier = Modifier.size(56.dp)
+                                    .clip(CircleShape).background(skeletonColor),
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(top = 10.dp, start = 14.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
+                    .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "‹", color = Color.White, fontSize = 20.sp)
+            }
+        }
+        return
     }
 
     // (v2.1.40 Design 1) Meta values computed once for the hero
