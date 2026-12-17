@@ -2552,7 +2552,7 @@ class ZaynPlayer(
                 path.endsWith(".mkv") -> MimeTypes.VIDEO_MATROSKA
                 path.endsWith(".webm") -> MimeTypes.VIDEO_WEBM
                 path.endsWith(".avi") -> MimeTypes.VIDEO_AVI
-                path.endsWith(".mov") -> MimeTypes.VIDEO_QUICKTIME
+                path.endsWith(".mov") -> "video/quicktime"
                 path.endsWith(".ts") -> MimeTypes.VIDEO_MP2T
                 path.endsWith(".flv") -> MimeTypes.VIDEO_FLV
                 else -> MimeTypes.VIDEO_MP4
