@@ -148,6 +148,7 @@ private fun capitalise(v: String): String =
  */
 private val TILE_PROFILES = Color(0xFFA259FF) to Color(0xFF5856D6)
 private val TILE_GENERAL = Color(0xFF7A8699) to Color(0xFF46536A)
+private val TILE_LOOKS = Color(0xFFBF5AF2) to Color(0xFFFF375F)
 private val TILE_PROVIDERS = Color(0xFF40C8E0) to Color(0xFF0E8C7F)
 private val TILE_PLAYBACK = Color(0xFFFF6482) to Color(0xFFFF2D55)
 private val TILE_MEDIA = Color(0xFFFFB340) to Color(0xFFFF7A00)
@@ -578,6 +579,7 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     val tabs = listOf(
         Tab("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS, TILE_PROFILES),
         Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS, TILE_GENERAL),
+        Tab("g-looks", "Looks", "লুকস", SmokyIconKind.EYE, TILE_LOOKS),
         Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID, TILE_PROVIDERS),
         Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE, TILE_PLAYBACK),
         Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM, TILE_MEDIA),
@@ -687,7 +689,7 @@ fun SettingsScaffold(
 
 /**
  * (TEST Liquid Glass) Theme picker — 5 Dark + 5 Dim Light glass
- * themes, inside General > Looks (owner: not on the hub top).
+ * themes, inside the separate Looks menu right after General.
  * Tapping writes the EngineStore `theme` setting
  * ("glass1".."glass10") and applies INSTANTLY via snapshot state
  * (AccountViewModel) — the app never closes/reopens for a pick.
@@ -783,11 +785,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         val icon: SmokyIconKind, val tile: Pair<Color, Color>,
         val badge: String? = null, val onClick: (() -> Unit)? = null,
     )
-    // (v2.1.39 owner preview) Exactly these 9 menus, in this
-    // order, as flat rows in one grouped glass list. Account is
-    // the card above;
-    // Downloads/Cache live in General, Subtitles/Gestures in
-    // Playback, and there is no Look menu (top-right toggle).
+    // (TEST Liquid Glass, owner) 10 menus: the original 9 in
+    // order plus Looks as its OWN menu right after General
+    // (themes inside it), flat rows in one grouped glass list.
     val rows = listOf(
         HubMenu(
             if (bn) "প্রোফাইলসমূহ" else "Profiles",
@@ -799,6 +799,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history",
             "g-gen", SmokyIconKind.SLIDERS, TILE_GENERAL,
+        ),
+        HubMenu(
+            if (bn) "লুকস" else "Looks",
+            if (bn) "Liquid Glass থিম — ৫টি Dark, ৫টি Dim Light" else "Liquid Glass themes — 5 Dark, 5 Dim Light",
+            "g-looks", SmokyIconKind.EYE, TILE_LOOKS,
         ),
         HubMenu(
             if (bn) "প্রোভাইডার" else "Providers",
@@ -854,7 +859,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Subtitle position", "সাবটাইটেলের অবস্থান", "Subtitles", "সাবটাইটেল", "subtitle position অবস্থান", "opt:subPosV"),
         entry("Gestures", "জেসচার", "Playback", "প্লেব্যাক", "gesture gestures swipe seek brightness volume জেসচার", "g-play"),
         entry("Seek amount", "সিকের পরিমাণ", "Playback", "প্লেব্যাক", "seek amount seconds", "g-play"),
-        entry("Looks", "লুকস", "General", "সাধারণ", "looks theme themes liquid glass dark dim light থিম লুকস", "g-gen"),
+        entry("Looks", "লুকস", "Looks", "লুকস", "looks theme themes liquid glass dark dim light থিম লুকস", "g-looks"),
+        entry("Themes", "থিম", "Looks", "লুকস", "theme themes liquid glass dark dim light থিম", "g-looks"),
         entry("Cache", "ক্যাশ", "General", "সাধারণ", "cache clear buffer ক্যাশ", "g-gen"),
         entry("Buffering", "বাফারিং", "General", "সাধারণ", "buffer buffering বাফার", "opt:buffer"),
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
@@ -1143,7 +1149,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "play-subs" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Subtitles link lands on Playback
         "play-gesture" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Gestures link lands on Playback
         "play-cache" -> if (bn) "সাধারণ" else "General" // legacy Cache link lands on General
-        "g-look" -> if (bn) "সাধারণ" else "General" // legacy Look link lands on General
+        "g-looks", "g-look" -> if (bn) "লুকস" else "Looks" // legacy Look link lands on Looks
         "g-lang" -> if (bn) "ভাষা" else "Language"
         "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
         "g-gen" -> if (bn) "সাধারণ" else "General"
@@ -1157,7 +1163,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val subtitle = when (page) {
         "g-play" -> if (bn) "প্লেয়ার, সাবটাইটেল, জেসচার" else "Player, subtitles, gestures"
-        "g-look" -> if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history"
+        "g-looks", "g-look" -> if (bn) "Liquid Glass থিম" else "Liquid Glass themes"
         "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
         "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
         "g-gen" -> if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history"
@@ -1171,7 +1177,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "play-subs" -> PlaybackPage(fpal, vm) // options moved into Playback
             "play-gesture" -> PlaybackPage(fpal, vm) // options moved into Playback
             "play-cache" -> GeneralPage(fpal, vm) // options moved into General
-            "g-look" -> GeneralPage(fpal, vm) // legacy Look link; options moved here
+            "g-looks", "g-look" -> LooksPage(fpal, vm)
             "g-lang" -> LanguagePage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
             "g-gen" -> GeneralPage(fpal, vm)
@@ -1503,6 +1509,20 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     }
 }
 
+/**
+ * (TEST Liquid Glass, owner) Looks — its own Settings menu,
+ * right after General. The 10 glass themes live here (not
+ * inside General); picking applies instantly, no restart.
+ */
+@Composable
+private fun LooksPage(pal: AccountPalette, vm: AccountViewModel) {
+    AccountGlassGroup(pal, flatRows = true) {
+        Column {
+            ThemePicker(pal, vm)
+        }
+    }
+}
+
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
@@ -1564,11 +1584,6 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
                     }
                 },
             )
-            // (TEST Liquid Glass, owner) Looks: the 10 glass themes
-            // live here inside General, not on the Settings hub top.
-            AccountDivider(pal)
-            SettingsSectionTitle(pal, if (bn) "লুকস" else "Looks")
-            ThemePicker(pal, vm)
             // (v2.1.39 owner) Former Look options (minus theme).
             AccountDivider(pal)
             SettingsSectionTitle(pal, if (bn) "হোম ও পোস্টার" else "Home & posters")
