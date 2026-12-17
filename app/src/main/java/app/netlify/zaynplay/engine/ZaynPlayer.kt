@@ -182,6 +182,13 @@ class ZaynPlayer(
     @Volatile private var lastVideoW = 0
     @Volatile private var lastVideoH = 0
     @Volatile private var aspectMode = "fill"
+    // (v2.1.53 pinch zoom) Owner report: pinch zoom did nothing —
+    // proven: no transform gesture existed anywhere in the player,
+    // so a two-finger pinch fell into the single-finger drag. The
+    // pinch factor multiplies the aspect frame scale; 1 = the plain
+    // aspect mode. Reset by the resize button (setAspectRatio) and
+    // by every new play (lastVideoW/H reset site).
+    @Volatile private var userZoom = 1f
 
     private var currentLink: PlayLink? = null
     // (stability audit) Play generation, main-thread only: bumped by
@@ -1062,9 +1069,21 @@ class ZaynPlayer(
             return false
         }
         aspectMode = m
+        // (v2.1.53 pinch zoom) The resize button is the reset: a
+        // fresh aspect mode starts un-zoomed.
+        userZoom = 1f
         EngineLogger.log("player", "aspect mode=$m video=${lastVideoW}x${lastVideoH}")
         applyAspectTransform()
         return true
+    }
+
+    /** (v2.1.53 pinch zoom) Absolute pinch factor from the UI
+     *  (1 = aspect mode as-is, up to 3x). Returns the clamped
+     *  factor actually applied. */
+    fun setUserZoom(scale: Float): Float {
+        userZoom = scale.coerceIn(1f, 3f)
+        applyAspectTransform()
+        return userZoom
     }
 
     // (v1.0.22 C ITEM 7) Own the TextureView transform for the current
@@ -1144,6 +1163,13 @@ class ZaynPlayer(
                     sy = ch * k / vh
                     matrix.setScale(sx, sy, vw / 2f, vh / 2f)
                 }
+            }
+            // (v2.1.53 pinch zoom) The pinch factor scales the
+            // aspect frame about the centre, whatever the mode.
+            if (userZoom != 1f) {
+                matrix.postScale(userZoom, userZoom, vw / 2f, vh / 2f)
+                sx *= userZoom
+                sy *= userZoom
             }
             val frameW = vw * sx
             val frameH = vh * sy
@@ -1395,6 +1421,8 @@ class ZaynPlayer(
             // transform, never the stale one.
             lastVideoW = 0
             lastVideoH = 0
+            // (v2.1.53 pinch zoom) A new play starts un-zoomed.
+            userZoom = 1f
             applyAspectTransform()
             ensurePlayer(cacheSizeBytes)
             // (v1.0.9) NO raw-Surface attach here: setVideoSurface calls
