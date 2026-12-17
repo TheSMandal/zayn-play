@@ -97,7 +97,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ProviderLogoTile(row.name, sizeDp = 32)
+                            app.netlify.zaynplay.ui.home.ProviderIcon(name = row.name, size = 32.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
