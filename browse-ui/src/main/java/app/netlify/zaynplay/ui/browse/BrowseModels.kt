@@ -108,33 +108,55 @@ sealed class BrowseDestination {
     }
 }
 
-fun itemToJson(item: HomeItem): JSONObject = JSONObject()
-    .put("id", item.id).put("title", item.title).put("type", item.type)
-    .put("poster", item.poster).put("year", item.year)
-    .put("rating", item.rating ?: JSONObject.NULL).put("url", item.url)
-    .put("apiName", item.apiName).put("providerName", item.providerName)
-    .put("mainUrl", item.mainUrl)
-    .put("rawType", item.rawType).put("quality", item.quality)
+fun itemToJson(item: HomeItem): JSONObject {
+    val headers = JSONObject()
+    for ((k, v) in item.posterHeaders) headers.put(k, v)
+    return JSONObject()
+        .put("id", item.id).put("title", item.title).put("type", item.type)
+        .put("poster", item.poster).put("year", item.year)
+        .put("rating", item.rating ?: JSONObject.NULL).put("url", item.url)
+        .put("apiName", item.apiName).put("providerName", item.providerName)
+        .put("mainUrl", item.mainUrl)
+        .put("rawType", item.rawType).put("quality", item.quality)
+        // (v2.1.74) Repo identity + poster headers survive process
+        // death, so a restored Details still resolves in its repo.
+        .put("repoId", item.repoId)
+        .put("posterHeaders", headers)
+}
 
 /** (v2.1.34) Literal "null" in restored/provider JSON is absent,
  * never a title/poster/url shown or fetched. */
 private fun cleanNullStr(v: String): String =
     if (v.trim().equals("null", ignoreCase = true)) "" else v
 
-fun itemFromJson(o: JSONObject): HomeItem = HomeItem(
-    id = cleanNullStr(o.str("id", "")),
-    title = cleanNullStr(o.str("title", "")),
-    type = cleanNullStr(o.str("type", "movie")).ifBlank { "movie" },
-    poster = if (o.isNull("poster")) "" else cleanNullStr(o.str("poster", "")),
-    year = if (o.isNull("year")) "" else cleanNullStr(o.str("year", "")),
-    rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
-    url = cleanNullStr(o.str("url", "")),
-    apiName = cleanNullStr(o.str("apiName", "")),
-    providerName = cleanNullStr(o.str("providerName", "")),
-    mainUrl = cleanNullStr(o.str("mainUrl", "")),
-    rawType = cleanNullStr(o.str("rawType", "")),
-    quality = cleanNullStr(o.str("quality", "")),
-)
+fun itemFromJson(o: JSONObject): HomeItem {
+    val headers = mutableMapOf<String, String>()
+    val h = o.optJSONObject("posterHeaders")
+    if (h != null) {
+        val keys = h.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = h.optString(k, "")
+            if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
+        }
+    }
+    return HomeItem(
+        id = cleanNullStr(o.str("id", "")),
+        title = cleanNullStr(o.str("title", "")),
+        type = cleanNullStr(o.str("type", "movie")).ifBlank { "movie" },
+        poster = if (o.isNull("poster")) "" else cleanNullStr(o.str("poster", "")),
+        year = if (o.isNull("year")) "" else cleanNullStr(o.str("year", "")),
+        rating = if (o.isNull("rating")) null else o.optDouble("rating").takeIf { !it.isNaN() },
+        url = cleanNullStr(o.str("url", "")),
+        apiName = cleanNullStr(o.str("apiName", "")),
+        providerName = cleanNullStr(o.str("providerName", "")),
+        mainUrl = cleanNullStr(o.str("mainUrl", "")),
+        posterHeaders = headers,
+        rawType = cleanNullStr(o.str("rawType", "")),
+        quality = cleanNullStr(o.str("quality", "")),
+        repoId = cleanNullStr(o.str("repoId", "")),
+    )
+}
 
 /** Healed-titles store bridge (Q4 decision (i)): the store lives in the
  * native EngineStore (`healedTitles` setting, key `prov|url`, max 2000)
