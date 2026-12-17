@@ -2830,9 +2830,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // Transparent Logo Design 40, centred — same as login/Home.
+        // Icon preview design 4 "Teal Glass TV", centred — same
+        // as login/Home (owner pick 2026-12-17).
         val logo = ImageView(this).apply {
-            // White artwork in Dark, black in Light; no tile/border.
             setImageResource(R.drawable.ic_logo_splash)
             contentDescription = "Zayn Play"
         }
