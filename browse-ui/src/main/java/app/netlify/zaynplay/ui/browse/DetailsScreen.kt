@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
@@ -56,6 +56,12 @@ import androidx.compose.ui.window.Dialog
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.PosterLoader
+import app.netlify.zaynplay.ui.home.GlassWallpaper
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassRimBrush
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 import kotlinx.coroutines.delay
 
 /**
@@ -116,9 +122,6 @@ fun DetailsScreen(
     viewModel: BrowseViewModel,
     onBack: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val tokens = if (dark) smokyBrowseTokens() else null
-
     val state by viewModel.uiState.collectAsState()
     val details = state.details ?: return
     val item = details.item
@@ -210,17 +213,26 @@ fun DetailsScreen(
         if (seasonCount == 1) "1 Season" else "$seasonCount Seasons"
     } else ""
 
+    Box(modifier = Modifier.fillMaxSize()) {
+    GlassWallpaper()
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
-        contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 112.dp), // clear the floating 68dp tab bar (bottom 22)
     ) {
         item {
             // Hero (Design 1: 340dp, full-bleed): backdrop +
             // scrim + badge/title/meta on the hero + back button.
+            // (TEST Liquid Glass v6) Inset backdrop card,
+            // radius28, specular rim + shadow over the wallpaper.
             Box(
                 modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp)
                     .fillMaxWidth()
-                    .height(340.dp),
+                    .height(330.dp)
+                    .shadow(20.dp, RoundedCornerShape(28.dp), clip = false)
+                    .clip(RoundedCornerShape(28.dp))
+                    .border(1.dp, glassRimBrush(forceDark = true), RoundedCornerShape(28.dp)),
             ) {
                 PosterImage(
                     // (v2.1.34) Real wide backdrop when the provider
@@ -239,16 +251,15 @@ fun DetailsScreen(
                 // zayn-play-details-page-preview) Full-hero scrim:
                 // rgba(0,0,0,.25) -> transparent 35% ->
                 // rgba(0,0,0,.55) 72% -> black (light: page bg).
-                val fadeTo = if (dark) Color.Black else Color(0xFFECECF0)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.25f),
+                                0f to Color.Black.copy(alpha = 0.22f),
                                 0.35f to Color.Transparent,
-                                0.72f to fadeTo.copy(alpha = 0.55f),
-                                1f to fadeTo,
+                                0.72f to Color.Black.copy(alpha = 0.55f),
+                                1f to Color.Black.copy(alpha = 0.78f),
                             ),
                         ),
                 )
@@ -261,23 +272,18 @@ fun DetailsScreen(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                        .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
                 ) {
                     if (item.type.isNotBlank()) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.White, Color(0xFFC9C9D1)),
-                                    ),
-                                )
+                                .accentSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                                 .clickable { viewModel.openTypeList(item.type) }
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         ) {
                             Text(
                                 text = item.type.uppercase(),
-                                color = Color.Black, fontSize = 11.sp,
+                                color = pal.onGradient, fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 1.2.sp,
                             )
@@ -285,8 +291,8 @@ fun DetailsScreen(
                     }
                     Text(
                         text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
-                        style = gradHeadingStyle(pal, 30.sp, FontWeight.ExtraBold),
-                        lineHeight = 34.sp,
+                        color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                        lineHeight = 32.sp,
                         letterSpacing = (-0.5).sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -308,8 +314,8 @@ fun DetailsScreen(
                             if (displayYear.isNotBlank()) {
                                 Text(
                                     text = displayYear,
-                                    color = pal.ink2, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium, lineHeight = 20.sp,
+                                    color = Color.White.copy(alpha = 0.82f), fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium, lineHeight = 18.sp,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { viewModel.openYearSearch(displayYear) }
@@ -325,7 +331,7 @@ fun DetailsScreen(
                                 }
                                 if (item.rating != null) {
                                     if (needSep) append("  ·  ")
-                                    withStyle(SpanStyle(color = tokens?.star ?: pal.ink, fontWeight = FontWeight.ExtraBold)) {
+                                    withStyle(SpanStyle(color = BrowseGold, fontWeight = FontWeight.ExtraBold)) {
                                         append("★")
                                     }
                                     append(" %.1f".format(item.rating))
@@ -354,8 +360,8 @@ fun DetailsScreen(
                             if (rest.isNotEmpty()) {
                                 Text(
                                     text = rest,
-                                    color = pal.ink2, fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium, lineHeight = 20.sp,
+                                    color = Color.White.copy(alpha = 0.82f), fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium, lineHeight = 18.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -375,16 +381,13 @@ fun DetailsScreen(
                 // reproducible in Compose — listed in REPORT.md.)
                 Box(
                     modifier = Modifier
-                        .statusBarsPadding()
-                        .padding(top = 10.dp, start = 14.dp)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
-                        .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                        .padding(top = 14.dp, start = 14.dp)
+                        .size(40.dp)
+                        .glassSurface(CircleShape, elevation = 12.dp, forceDark = true)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "‹", color = Color.White, fontSize = 20.sp)
+                    Text(text = "‹", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -392,15 +395,14 @@ fun DetailsScreen(
             // (v2.1.40 Design 1) Body (preview `.d1 .body`):
             // padding 4px top, 18px sides; Play is the first
             // element, directly under the hero.
-            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
                 // Play (preview `.play`): full width, 54dp, radius
                 // 16, white gradient, black 17sp ExtraBold.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(gradSelectedBrush(pal))
-                        .height(54.dp)
+                        .height(52.dp)
+                        .inkSurface(RoundedCornerShape(999.dp), elevation = 14.dp)
                         .combinedClickable(
                             onClick = { viewModel.playDetails() },
                             onLongClick = { lpPlay = true },
@@ -427,9 +429,9 @@ fun DetailsScreen(
                             resumeSec > 0 -> "Resume • ${formatMmss(resumeSec)}"
                             else -> "▶ Play"
                         },
-                        color = pal.onGradient,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        color = pal.onInk,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
                 // (v2.1.40 series preview) Resume progress under
@@ -442,16 +444,16 @@ fun DetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 10.dp)
-                            .height(4.dp)
+                            .height(5.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(gradTrackBrush(pal)),
+                            .background(pal.ink.copy(alpha = 0.12f)),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(frac.coerceIn(0.02f, 1f))
-                                .height(4.dp)
+                                .height(5.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(gradSelectedBrush(pal)),
+                                .background(Brush.linearGradient(listOf(pal.gradient1, pal.gradient2))),
                         )
                     }
                     val seTxt = listOfNotNull(
@@ -481,20 +483,20 @@ fun DetailsScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(15.dp))
+                            .height(52.dp)
                             .then(
-                                if (isPtw) Modifier.background(gradSelectedBrush(pal))
-                                else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(15.dp)),
+                                if (isPtw) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
+                                else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp),
                             )
-                            .height(50.dp)
                             .clickable { viewModel.togglePlanToWatch(item) }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = if (isPtw) "✓ Plan to Watch" else "+ Plan to Watch",
-                            color = if (isPtw) pal.onGradient else pal.ink,
-                            fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                            color = if (isPtw) pal.onInk else pal.ink,
+                            fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     // Download (`.dact.s`): glass card, 1px
@@ -503,10 +505,8 @@ fun DetailsScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(gradCardBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(15.dp))
-                            .height(50.dp)
+                            .height(52.dp)
+                            .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                             .clickable { viewModel.downloadDetails() }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
@@ -534,7 +534,7 @@ fun DetailsScreen(
                             }
                             Text(
                                 text = dlLabel, color = pal.ink, fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -550,11 +550,11 @@ fun DetailsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, top = 24.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 26.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = BrowseStrings.EPISODES, style = gradHeadingStyle(pal, 16.sp, FontWeight.Bold))
+                    Text(text = BrowseStrings.EPISODES, color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
                     if (visibleEpisodes.isNotEmpty()) {
                         val seasonName = when (details.seasonSel) {
                             "all" -> BrowseStrings.ALL_SEASONS
@@ -564,7 +564,7 @@ fun DetailsScreen(
                         Text(
                             text = "$seasonName · ${visibleEpisodes.size} " +
                                 if (visibleEpisodes.size == 1) "Episode" else "Episodes",
-                            color = pal.ink2, fontSize = 12.sp,
+                            color = pal.ink2, fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -600,12 +600,10 @@ fun DetailsScreen(
                     }
                     Column(
                         modifier = Modifier
-                            .padding(start = 18.dp, end = 18.dp, top = 12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(gradCardBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+                            .padding(16.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -656,11 +654,10 @@ fun DetailsScreen(
                                     color = pal.ink, fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(gradChipBrush(pal))
-                                        .border(1.dp, pal.line, RoundedCornerShape(99.dp))
+                                        .heightIn(min = 36.dp)
+                                        .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp)
                                         .clickable { viewModel.cancelSeasonDownload() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
                             } else if (doneN < visibleEpisodes.size) {
                                 Text(
@@ -669,13 +666,13 @@ fun DetailsScreen(
                                     } else {
                                         BrowseStrings.downloadSeason(bnDl)
                                     },
-                                    color = pal.onGradient, fontSize = 13.sp,
+                                    color = pal.onInk, fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(gradSelectedBrush(pal))
+                                        .heightIn(min = 36.dp)
+                                        .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                                         .clickable { viewModel.downloadSeason() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
                             }
                         }
@@ -685,14 +682,14 @@ fun DetailsScreen(
                                 .padding(top = 10.dp)
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(gradTrackBrush(pal)),
+                                .background(pal.ink.copy(alpha = 0.12f)),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(overall.coerceAtLeast(0.01f))
                                     .height(6.dp)
                                     .clip(RoundedCornerShape(99.dp))
-                                    .background(gradSelectedBrush(pal)),
+                                    .background(Brush.linearGradient(listOf(pal.gradient1, pal.gradient2))),
                             )
                         }
                     }
@@ -700,48 +697,51 @@ fun DetailsScreen(
             }
             if (details.episodes.isEmpty() && !details.loading && details.error == null) {
                 item {
-                    Text(
-                        text = BrowseStrings.NO_EPISODES,
-                        color = pal.ink2,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp),
-                    )
+                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                        GlassEmptyState(pal, BrowseStrings.NO_EPISODES)
+                    }
                 }
-            } else {
-                itemsIndexed(
-                    visibleEpisodes,
-                    key = { index, ep ->
-                        index.toString() + "-" + (ep.season?.toString() ?: "x") + "-" +
-                            (ep.episode?.toString() ?: ep.name) + "-" + ep.data
-                    },
-                ) { _, ep ->
-                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
-                        val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
-                        val watch = viewModel.episodeWatchState(item, ep)
-                        EpisodeRowView(
-                            pal, ep, item.poster,
-                            posterHeaders = item.posterHeaders,
-                            onClick = { viewModel.playEpisode(ep) },
-                            onLongClick = { lpEpisode = ep },
-                            downloadState = epDl,
-                            bn = viewModel.isBengali(),
-                            selected = playTarget != null &&
-                                ep.season == playTarget.season &&
-                                ep.episode == playTarget.episode &&
-                                ep.data == playTarget.data,
-                            watchFraction = watch.first,
-                            watched = watch.second,
-                            onDownloadClick = {
-                                when (epDl?.status) {
-                                    "downloading" -> viewModel.controlEpisodeDownload(ep, "pause")
-                                    "queued" -> viewModel.controlEpisodeDownload(ep, "cancel")
-                                    "paused" -> viewModel.controlEpisodeDownload(ep, "resume")
-                                    "failed" -> viewModel.downloadEpisode(ep)
-                                    "done" -> viewModel.goDownloads()
-                                    else -> viewModel.downloadEpisode(ep)
-                                }
-                            },
-                        )
+            } else if (visibleEpisodes.isNotEmpty()) {
+                // (TEST Liquid Glass v6) Episodes in one grouped
+                // glass container: radius26, padding6; rows
+                // radius20 (EpisodeRowView).
+                item {
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                            .fillMaxWidth()
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+                            .padding(6.dp),
+                    ) {
+                        visibleEpisodes.forEachIndexed { index, ep ->
+                            val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
+                            val watch = viewModel.episodeWatchState(item, ep)
+                            EpisodeRowView(
+                                pal, ep, item.poster,
+                                posterHeaders = item.posterHeaders,
+                                onClick = { viewModel.playEpisode(ep) },
+                                onLongClick = { lpEpisode = ep },
+                                downloadState = epDl,
+                                bn = viewModel.isBengali(),
+                                selected = playTarget != null &&
+                                    ep.season == playTarget.season &&
+                                    ep.episode == playTarget.episode &&
+                                    ep.data == playTarget.data,
+                                watchFraction = watch.first,
+                                watched = watch.second,
+                                showDivider = index != visibleEpisodes.lastIndex,
+                                onDownloadClick = {
+                                    when (epDl?.status) {
+                                        "downloading" -> viewModel.controlEpisodeDownload(ep, "pause")
+                                        "queued" -> viewModel.controlEpisodeDownload(ep, "cancel")
+                                        "paused" -> viewModel.controlEpisodeDownload(ep, "resume")
+                                        "failed" -> viewModel.downloadEpisode(ep)
+                                        "done" -> viewModel.goDownloads()
+                                        else -> viewModel.downloadEpisode(ep)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -749,41 +749,40 @@ fun DetailsScreen(
         // (v2.1.40 series preview) Provider / chips / synopsis
         // below the episode list (movies: directly below actions).
         item {
-            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp)) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp)) {
                 // (v2.1.40 Design 1) Provider below the buttons
                 // (preview `.provider`, margin-top 20): 30dp tile
                 // radius 9, name 13.5 SemiBold, URL small below.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .padding(top = 20.dp)
-                        .heightIn(min = 30.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .padding(top = 22.dp)
+                        .fillMaxWidth()
+                        .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
                         .clickable { viewModel.openProviderList() }
-                        .padding(vertical = 2.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(gradTileBrush(pal)),
+                            .size(32.dp)
+                            .accentSurface(RoundedCornerShape(10.dp), elevation = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
-                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                            color = pal.onGradient, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
                         )
                     }
-                    Spacer(modifier = Modifier.width(9.dp))
+                    Spacer(modifier = Modifier.width(11.dp))
                     Column {
                         Text(
-                            text = item.providerName, color = pal.ink, fontSize = 13.5.sp,
+                            text = item.providerName, color = pal.ink, fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (item.mainUrl.isNotBlank()) {
                             Text(
-                                text = item.mainUrl, color = pal.ink2, fontSize = 11.5.sp,
+                                text = item.mainUrl, color = pal.ink2, fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -829,7 +828,7 @@ fun DetailsScreen(
                         modifier = Modifier.padding(top = 20.dp),
                     ) {
                         repeat(3) {
-                            Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
+                            Box(modifier = Modifier.width(72.dp).height(34.dp).glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp))
                         }
                     }
                 }
@@ -879,22 +878,32 @@ fun DetailsScreen(
                 if (details.error != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 16.dp),
+                        modifier = Modifier
+                            .padding(top = 16.dp)
+                            .fillMaxWidth()
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
                         Text(
                             text = details.error,
-                            color = pal.ink2, fontSize = 14.sp,
+                            color = pal.ink2, fontSize = 13.5.sp, lineHeight = 19.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = BrowseStrings.retry(viewModel.isBengali()),
-                            color = pal.ink, fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .height(44.dp)
+                                .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
                                 .clickable { viewModel.retryDetails() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                                .padding(horizontal = 18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = BrowseStrings.retry(viewModel.isBengali()),
+                                color = pal.onInk, fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
                 // Synopsis (`.ddesc`): margin-top 16, #d6d6e2 (dark) /
@@ -909,9 +918,13 @@ fun DetailsScreen(
                 val shownSyn = if (!synExpanded && syn.length > 220) syn.take(220) + "…" else syn
                 if (shownSyn.isNotBlank()) Text(
                     text = shownSyn,
-                    color = if (dark) tokens!!.desc else pal.ink,
-                    fontSize = 14.sp, lineHeight = 23.sp,
-                    modifier = Modifier.padding(top = 20.dp),
+                    color = pal.ink2,
+                    fontSize = 14.5.sp, lineHeight = 23.5.sp,
+                    modifier = Modifier
+                        .padding(top = 20.dp)
+                        .fillMaxWidth()
+                        .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                 )
                 if (syn.length > 220) {
                     Text(
@@ -919,10 +932,10 @@ fun DetailsScreen(
                         // (v2.1.25 full-app audit) Smoky amber link in
                         // dark (was the off-token red #FF5347); light
                         // keeps its existing red.
-                        color = if (dark) tokens!!.amber else pal.ink,
-                        fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        color = pal.gradient1,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
-                            .padding(top = 8.dp)
+                            .padding(start = 4.dp, top = 10.dp)
                             .clickable { synExpanded = !synExpanded },
                     )
                 }
@@ -934,14 +947,15 @@ fun DetailsScreen(
             item {
                 Text(
                     text = "Cast",
-                    style = gradHeadingStyle(pal, 16.sp, FontWeight.Bold),
-                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 24.dp, bottom = 12.dp),
+                    color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 12.dp),
                 )
             }
             item {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
                     itemsIndexed(details.cast, key = { index, member -> "${member.name}|$index" }, contentType = { _, _ -> "cast" }) { _, member ->
                         CastFigure(pal, member) { viewModel.openCastSearch(member.name) }
@@ -950,12 +964,9 @@ fun DetailsScreen(
             }
         } else if (!details.loading && details.error == null) {
             item {
-                Text(
-                    text = BrowseStrings.NO_CAST,
-                    color = pal.ink2,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp),
-                )
+                Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp)) {
+                    GlassEmptyState(pal, BrowseStrings.NO_CAST)
+                }
             }
         }
         // More Like This — only when recommendations are non-empty.
@@ -963,13 +974,14 @@ fun DetailsScreen(
             item {
                 Text(
                     text = BrowseStrings.MORE_LIKE_THIS,
-                    style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
+                    color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    modifier = Modifier.padding(start = 16.dp, top = 26.dp, bottom = 12.dp),
                 )
             }
             item {
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                 ) {
                     items(details.recommendations, key = { it.id }, contentType = { "poster" }) { rec ->
@@ -988,6 +1000,7 @@ fun DetailsScreen(
             }
         }
     }
+    }
 
 
     // (v2.1.38) Movie download sheet: server list beside that
@@ -999,55 +1012,66 @@ fun DetailsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(gradSheetBrush(pal))
-                    .border(1.dp, pal.line, RoundedCornerShape(24.dp))
-                    .padding(18.dp),
+                    .shadow(24.dp, RoundedCornerShape(38.dp), clip = false)
+                    .clip(RoundedCornerShape(38.dp))
+                    .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                    .border(1.dp, glassRimBrush(), RoundedCornerShape(38.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
+                GlassGrabber(modifier = Modifier.align(Alignment.CenterHorizontally))
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = item.title,
-                    style = gradHeadingStyle(pal, 18.sp, FontWeight.ExtraBold),
+                    color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp, lineHeight = 24.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = BrowseStrings.dlChoose(bnDl),
-                    color = pal.ink2, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+                    color = pal.ink2, fontSize = 13.5.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
                 )
                 when {
                     sheet.loading -> Text(
                         text = BrowseStrings.dlLoadingLinks(bnDl),
-                        color = pal.ink, fontSize = 14.sp,
+                        color = pal.ink2, fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 18.dp),
                     )
                     sheet.options.isEmpty() -> {
                         Text(
                             text = sheet.error ?: BrowseStrings.dlNoLinks(bnDl),
-                            color = pal.ink, fontSize = 14.sp,
+                            color = pal.ink2, fontSize = 14.sp, lineHeight = 19.sp,
                             modifier = Modifier.padding(vertical = 12.dp),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = BrowseStrings.retry(bnDl),
-                                color = pal.onGradient, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(gradSelectedBrush(pal))
-                                    .clickable { viewModel.openMovieDownloadSheet() }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
-                            Text(
-                                text = if (bnDl) "বন্ধ করুন" else "Close",
-                                color = pal.ink, fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                                    .clickable { viewModel.openMovieDownloadSheet() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = BrowseStrings.retry(bnDl),
+                                    color = pal.onInk, fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(gradChipBrush(pal))
-                                    .border(1.dp, pal.line, RoundedCornerShape(99.dp))
-                                    .clickable { viewModel.closeMovieDownloadSheet() }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                                    .clickable { viewModel.closeMovieDownloadSheet() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (bnDl) "বন্ধ করুন" else "Close",
+                                    color = pal.ink, fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                     else -> {
@@ -1075,21 +1099,20 @@ fun DetailsScreen(
                                     val sel = src == sheet.selectedSource
                                     Text(
                                         text = src,
-                                        color = if (sel) pal.onGradient else pal.ink,
+                                        color = if (sel) pal.onInk else pal.ink,
                                         fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = 6.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (sel) gradSelectedBrush(pal)
-                                                else gradChipBrush(pal),
+                                            .padding(bottom = 8.dp)
+                                            .heightIn(min = 48.dp)
+                                            .then(
+                                                if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 10.dp)
+                                                else Modifier.glassSurface(RoundedCornerShape(20.dp), elevation = 6.dp),
                                             )
-                                            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                                             .clickable { viewModel.selectMovieDownloadSource(src) }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            .padding(horizontal = 14.dp, vertical = 13.dp),
                                     )
                                 }
                             }
@@ -1108,21 +1131,20 @@ fun DetailsScreen(
                                     val sel = q.quality == sheet.selectedQuality
                                     Text(
                                         text = q.qualityLabel,
-                                        color = if (sel) pal.onGradient else pal.ink,
+                                        color = if (sel) pal.onInk else pal.ink,
                                         fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = 6.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (sel) gradSelectedBrush(pal)
-                                                else gradChipBrush(pal),
+                                            .padding(bottom = 8.dp)
+                                            .heightIn(min = 48.dp)
+                                            .then(
+                                                if (sel) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 10.dp)
+                                                else Modifier.glassSurface(RoundedCornerShape(20.dp), elevation = 6.dp),
                                             )
-                                            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                                             .clickable { viewModel.selectMovieDownloadQuality(q.quality) }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            .padding(horizontal = 14.dp, vertical = 13.dp),
                                     )
                                 }
                             }
@@ -1138,12 +1160,11 @@ fun DetailsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 14.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(gradSelectedBrush(pal))
+                                .height(52.dp)
+                                .inkSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                                 .clickable(enabled = !sheet.starting) {
                                     viewModel.confirmMovieDownload()
-                                }
-                                .padding(vertical = 14.dp),
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -1156,8 +1177,8 @@ fun DetailsScreen(
                                             it.quality == sheet.selectedQuality
                                         }?.let { " • ${it.qualityLabel}" } ?: "")
                                 },
-                                color = pal.onGradient, fontSize = 14.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                color = pal.onInk, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp),
                             )
