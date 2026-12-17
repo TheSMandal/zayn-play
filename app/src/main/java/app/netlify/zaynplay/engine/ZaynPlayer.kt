@@ -42,6 +42,14 @@ import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.aac.AdtsExtractor
+import androidx.media3.extractor.amr.AmrExtractor
+import androidx.media3.extractor.mp3.Mp3Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.ts.TsExtractor
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -53,7 +61,6 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import dev.jdtech.mpv.MPVLib
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -261,6 +268,12 @@ class ZaynPlayer(
     // 12 s is that shape; pause/suppression/ended reset it.
     private var readyFrozenSinceMs = 0L
     private var readyFrozenPosMs = -1L
+    // (v2.1.88) One same-source re-prepare per seek target when a
+    // seek lands frozen (extractor/decoder wedged at the target):
+    // re-preparing the SAME link at the target unwedges most
+    // cues/edit-list stalls without spending a mirror; a second
+    // freeze at the same target goes to engine recovery.
+    private var seekRecoveryTriedForMs = -1L
     private val stallWatchdog = object : Runnable {
         override fun run() {
             if (!stallWatchdogRunning) return
@@ -286,11 +299,6 @@ class ZaynPlayer(
     }
 
     private fun checkStall() {
-        // (v2.1.87) libmpv has its own stall check on this watchdog.
-        if (mpvActive) {
-            checkMpvStall()
-            return
-        }
         val p = player ?: return
         if (currentLink == null || p.playerError != null) return
         // (v2.1.84) READY + playWhenReady + frozen position: the
@@ -363,12 +371,21 @@ class ZaynPlayer(
             "player",
             "stall watchdog fired stalledMs=$stalledMs posMs=$pos bufferedMs=$buffered uri=${redactUrlForLog(currentLink?.url)} errorClass=STALLED",
         )
-        // (v2.1.87 owner order) A stall/frozen position is exactly
-        // where libmpv plays what ExoPlayer cannot advance: switch
-        // the same link to mpv before spending a mirror.
-        if (trySwitchToMpv(PlaybackErrorClass.STALLED, pos, true)) {
-            EngineLogger.log("player", "stall — switched to libmpv fallback")
-            return
+        val seekTarget = seekAwaitingPlaybackMs
+        if (seekTarget >= 0 && seekTarget != seekRecoveryTriedForMs &&
+            currentLink != null
+        ) {
+            seekRecoveryTriedForMs = seekTarget
+            EngineLogger.log(
+                "player",
+                "stall after seek — same-source re-prepare at targetMs=$seekTarget",
+            )
+            if (recoverCurrent(seekTarget, true)) {
+                lastPlaying = false
+                lastBuffering = true
+                pushState()
+                return
+            }
         }
         val synthetic = PlaybackException(
             "Playback stalled: no progress for ${stalledMs / 1000}s",
@@ -514,7 +531,7 @@ class ZaynPlayer(
         }
         EngineLogger.log(
             "player",
-            "diag $code $name session=$diagSessionId engine=${if (mpvActive) "mpv" else "exo"} " +
+            "diag $code $name session=$diagSessionId engine=exo " +
                 "ts=${System.currentTimeMillis()} " +
                 "texId=${System.identityHashCode(textureView?.surfaceTexture)} " +
                 "surfaceSize=${surfaceSizeText()} " +
@@ -753,13 +770,7 @@ class ZaynPlayer(
 
     private val ticker = object : Runnable {
         override fun run() {
-            // (v2.1.87) Same 1 s state push, from libmpv when it
-            // is the active engine.
-            if (mpvActive) {
-                pollMpv()
-                pushState()
-            }
-            val p = if (mpvActive) null else player
+            val p = player
             if (p != null) {
                 lastPosMs = p.currentPosition.coerceAtLeast(0)
                 lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
@@ -823,9 +834,6 @@ class ZaynPlayer(
         // setTextOutput on ExoPlayer (0 occurrences in the shipped dex).
         // Cues flow to the HTML subtitle overlay, styled from Settings.
         override fun onCues(cueGroup: CueGroup) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             val text = cueGroup.cues.mapNotNull { it.text?.toString() }
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
@@ -834,9 +842,6 @@ class ZaynPlayer(
 
         // (v1.0.22 B) Track inventory: ExoPlayer reports the manifest's real audio/text tracks here. Cached (never invented) for the bridge's playerTracks reply.
         override fun onTracksChanged(tracks: Tracks) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             lastTracksJson = tracksSnapshotFrom(tracks)
             // (v2.1.38 original values) Report the ACTUAL selected
             // tracks, not the link's claimed audio/quality: a
@@ -886,9 +891,6 @@ class ZaynPlayer(
         }
 
         override fun onPlaybackStateChanged(state: Int) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             lastPlaybackState = state
             val p = player ?: return
             lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
@@ -913,9 +915,6 @@ class ZaynPlayer(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             lastPlaying = isPlaying
             // (v2.1.42 seek recheck) Do NOT clear the seek marker
             // the instant isPlaying flips true: ExoPlayer can resume
@@ -958,9 +957,6 @@ class ZaynPlayer(
         // video track selected (854x480) and frames rendered, yet the
         // visible TextureView stayed black.
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             // (v1.0.7) Log the actual video track alongside the size, so
             // the next log shows whether the track is a real video track
             // and whether it is DRM-protected.
@@ -1015,9 +1011,6 @@ class ZaynPlayer(
         }
 
         override fun onRenderedFirstFrame() {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             // (v1.0.10 L2/L3) texId at first-frame time + tell MainActivity
             // to re-report the stage rect NOW, so the page-hole state is
             // captured AT the first frame, not only at stage-open.
@@ -1064,9 +1057,6 @@ class ZaynPlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // (v2.1.87) libmpv owns playback: late ExoPlayer
-            // callbacks must not clobber mpv state/events.
-            if (mpvActive) return
             lastPlayWhenReady = player?.playWhenReady ?: lastPlaying
             lastErrorClass = classifyPlaybackError(error)
             // (v1.0.13 P2-B) Log the failure in full: message + cause chain +
@@ -1078,32 +1068,6 @@ class ZaynPlayer(
                 "player",
                 "player error ${error.errorCodeName} message=${redactUrlForLog(error.message)} cause=${causeChainForLog(error)} uri=${redactUrlForLog(currentLink?.url)} errorClass=${classifyPlaybackError(error)}",
             )
-            // (v2.1.87 owner order) Decode/unsupported/malformed (and
-            // an unclassified pre-first-frame failure) switch the
-            // SAME link to libmpv first — those are container/codec
-            // failures another mirror of the same encode will not
-            // fix, and libmpv is proven to play them. Network/auth/
-            // 404 failures skip mpv: the next mirror is the fix.
-            val errorClassNow = lastErrorClass
-            val mpvEligible = errorClassNow ==
-                PlaybackErrorClass.DECODE_ERROR ||
-                errorClassNow == PlaybackErrorClass.UNSUPPORTED_FORMAT ||
-                errorClassNow == PlaybackErrorClass.MANIFEST_MALFORMED ||
-                (errorClassNow == PlaybackErrorClass.OTHER &&
-                    awaitingFirstFrame)
-            if (mpvEligible && errorClassNow != null &&
-                trySwitchToMpv(
-                    errorClassNow,
-                    lastPosMs,
-                    lastPlayWhenReady,
-                )
-            ) {
-                EngineLogger.log(
-                    "player",
-                    "error ${error.errorCodeName} — switched to libmpv fallback",
-                )
-                return
-            }
             // (v1.0.5 B2) Offer the engine the retry first: a started retry
             // suppresses the playerError toast/event until retries run out.
             val retrying = try {
@@ -1276,6 +1240,57 @@ class ZaynPlayer(
         dataSpec.uri.toString()
     }
 
+    /**
+     * (v2.1.88 extractor/seek, no size increase) Explicit extractor
+     * flags instead of DefaultMediaSourceFactory's implicit stock
+     * set: Matroska seek-for-cues stays ON (cues at the back of the
+     * file are fetched so seeking works), fragmented MP4 merges
+     * sidx boxes (seek index for fMP4 direct files, CloudStream
+     * parity), TS allows non-IDR keyframes + access-unit detection
+     * (seek lands instead of freezing on sparse-IDR encodes), and
+     * MP3/ADTS/AMR get constant-bitrate seeking so a seek in those
+     * containers is a real seek, not a restart/no-op.
+     */
+    private fun extractorsFactory() = DefaultExtractorsFactory()
+        .setMatroskaExtractorFlags(0)
+        .setFragmentedMp4ExtractorFlags(
+            FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX,
+        )
+        .setTsExtractorFlags(
+            TsExtractor.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                TsExtractor.FLAG_DETECT_ACCESS_UNITS,
+        )
+        .setMp3ExtractorFlags(
+            Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        )
+        .setAdtsExtractorFlags(
+            AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        )
+        .setAmrExtractorFlags(
+            AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING,
+        )
+
+    /**
+     * (v2.1.88 decoder, no size increase) AC-3/E-AC-3/DTS/TrueHD/
+     * FLAC/ALAC never go to a hardware/passthrough decoder: on
+     * marginal hardware those claim the format then never advance
+     * the audio clock — video "plays" but position freezes and
+     * seek does nothing. Returning no MediaCodec for those mimes
+     * makes MediaCodecAudioRenderer report unsupported, so the
+     * already-bundled FFmpeg audio renderer (software, same AAR)
+     * decodes them. Every other mime keeps the stock list.
+     */
+    private val codecSelector = MediaCodecSelector { mimeType, secure, tunneling ->
+        when (mimeType) {
+            MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3,
+            MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD,
+            MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_FLAC,
+            MimeTypes.AUDIO_ALAC,
+            -> emptyList()
+            else -> MediaCodecUtil.getDecoderInfos(mimeType, secure, tunneling)
+        }
+    }
+
     private fun ensurePlayer(cacheSizeBytes: Long) {
         if (player != null) return
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient())
@@ -1327,9 +1342,10 @@ class ZaynPlayer(
                     // Default is false, so a decoder hiccup here was
                     // a restart where CloudStream just continues.
                     .setEnableDecoderFallback(true)
+                    .setMediaCodecSelector(codecSelector)
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
             )
-            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()))
             .setLoadControl(loadControlFor(pendingBufferLevel))
             // (v2.1.64 seek-restart) +-0.3 s seek tolerance
             // (CloudStream parity): land on the nearest sync sample
@@ -1389,20 +1405,6 @@ class ZaynPlayer(
      *  setVideoTextureView(null) in releaseNow. */
     fun setTextureView(view: TextureView?) {
         textureView = view
-        // (v2.1.87) While libmpv owns the surface, a new view gets
-        // an mpv surface, not ExoPlayer's.
-        if (mpvActive) {
-            try { MPVLib.detachSurface() } catch (e: Exception) {}
-            try { mpvSurface?.release() } catch (e: Exception) {}
-            mpvSurface = null
-            val st = view?.surfaceTexture
-            if (view != null && st != null) {
-                val surface = android.view.Surface(st)
-                mpvSurface = surface
-                try { MPVLib.attachSurface(surface) } catch (e: Exception) {}
-            }
-            return
-        }
         if (view != null) player?.setVideoTextureView(view)
         if (view != null && player != null) {
             transitionTo(SurfaceLifecycle.SURFACE_ATTACHED, "setTextureView")
@@ -1719,7 +1721,7 @@ class ZaynPlayer(
      *  apply; non-DRM links keep the exact previous factory. */
     @OptIn(UnstableApi::class)
     private fun mediaSourceFor(link: PlayLink, item: MediaItem, dataFactory: DataSource.Factory) =
-        DefaultMediaSourceFactory(dataFactory).apply {
+        DefaultMediaSourceFactory(dataFactory, extractorsFactory()).apply {
             val drm = link.drm ?: return@apply
             val callback = if (!drm.key.isNullOrBlank() && !drm.kid.isNullOrBlank()) {
                 // ClearKey: upstream's exact JSON interpolation —
@@ -1801,12 +1803,6 @@ class ZaynPlayer(
         // on the main thread. Fixed names, max 2 files, no accumulation.
         val prewrittenSubtitleFile = if (subtitleText != null) writeSubtitleFile(subtitleText) else null
         mainHandler.post {
-            // (v2.1.87) A new play always starts on ExoPlayer: stop
-            // any libmpv session and give each link its one mpv
-            // attempt afresh.
-            val wasMpv = mpvActive
-            if (wasMpv) stopMpv(reattachExo = false)
-            mpvTriedUrls.clear()
             // (stability audit) This play supersedes any surface-wait /
             // recovery armed by the previous one (see playGeneration).
             val generation = ++playGeneration
@@ -1856,13 +1852,6 @@ class ZaynPlayer(
             userZoom = 1f
             applyAspectTransform()
             ensurePlayer(cacheSizeBytes)
-            // (v2.1.87) After an mpv session ExoPlayer's texture was
-            // detached; re-attach it for this play.
-            if (wasMpv) {
-                textureView?.let { tv ->
-                    try { player?.setVideoTextureView(tv) } catch (e: Exception) {}
-                }
-            }
             // (v1.0.9) NO raw-Surface attach here: setVideoSurface calls
             // removeSurfaceCallbacks(), which would remove Media3's
             // componentListener and break the size notifications. The view
@@ -1926,6 +1915,22 @@ class ZaynPlayer(
             // reused player kept the PREVIOUS title's preferred
             // audio/text language when this play had none, so a
             // multi-audio manifest could pick the old language.
+            // (v2.1.88) No tunneling / no audio offload: both hand
+            // the clock to hardware paths that can freeze position
+            // while claiming to play. Prefer an H.264 rendition
+            // when a manifest offers both H.264 and HEVC — the
+            // HEVC hardware path is the frozen one on marginal
+            // decoders; an explicit quality pin still wins.
+            tspBuilder.setTunnelingEnabled(false)
+            tspBuilder.setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(
+                        TrackSelectionParameters.AudioOffloadPreferences
+                            .AUDIO_OFFLOAD_MODE_DISABLED,
+                    )
+                    .build(),
+            )
+            tspBuilder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
             tspBuilder.setPreferredAudioLanguage(preferredAudioLang)
             tspBuilder.setPreferredTextLanguage(subtitleLang)
             if (capH > 0) tspBuilder.setMaxVideoSize(Int.MAX_VALUE, capH)
@@ -2236,26 +2241,6 @@ class ZaynPlayer(
         val wantId = trackId?.takeIf { it.isNotBlank() }
         val wantLang = lang?.takeIf { it.isNotBlank() }
         mainHandler.post {
-            // (v2.1.87) libmpv audio pick by language (alang); the
-            // ExoPlayer track ids do not exist inside mpv.
-            if (mpvActive) {
-                val langNow = wantLang
-                if (!langNow.isNullOrBlank()) {
-                    try {
-                        val aid = mpvTrackIdFor("audio", langNow)
-                        if (aid != null) {
-                            MPVLib.setPropertyInt("aid", aid)
-                        } else {
-                            MPVLib.setPropertyString("alang", langNow)
-                        }
-                        lastAudio = langNow
-                        EngineLogger.log("player", "mpv: audio language set lang=$langNow aid=$aid")
-                    } catch (e: Exception) {}
-                } else {
-                    EngineLogger.log("player", "mpv: audio track id pick has no mpv mapping trackId=$wantId")
-                }
-                return@post
-            }
             val p = player ?: return@post
             val tracks = p.currentTracks
             var foundGroup: Tracks.Group? = null
@@ -2306,12 +2291,6 @@ class ZaynPlayer(
     fun setVideoTrack(trackId: String?): Boolean {
         val wantId = trackId?.takeIf { it.isNotBlank() }
         mainHandler.post {
-            // (v2.1.87) A direct file in libmpv has its own single
-            // rendition; there is no adaptive ladder to pin.
-            if (mpvActive) {
-                EngineLogger.log("player", "mpv: quality is the file's own rendition trackId=$wantId")
-                return@post
-            }
             val p = player ?: return@post
             if (wantId == null) {
                 val capH = currentLink?.let { resolutionHeightFor(it.qualityLabel) } ?: 0
@@ -2367,24 +2346,6 @@ class ZaynPlayer(
         val wantId = trackId?.takeIf { it.isNotBlank() }
         val wantLang = lang?.takeIf { it.isNotBlank() }
         mainHandler.post {
-            if (mpvActive) {
-                val langNow = wantLang
-                if (!langNow.isNullOrBlank()) {
-                    try {
-                        val sid = mpvTrackIdFor("sub", langNow)
-                        if (sid != null) {
-                            MPVLib.setPropertyInt("sid", sid)
-                        } else {
-                            MPVLib.setPropertyString("slang", langNow)
-                        }
-                        currentSubtitleLang = langNow
-                        EngineLogger.log("player", "mpv: subtitle language set lang=$langNow sid=$sid")
-                    } catch (e: Exception) {}
-                } else {
-                    EngineLogger.log("player", "mpv: subtitle track id pick has no mpv mapping trackId=$wantId")
-                }
-                return@post
-            }
             val p = player ?: return@post
             val tracks = p.currentTracks
             var foundGroup: Tracks.Group? = null
@@ -2420,21 +2381,6 @@ class ZaynPlayer(
     /** (v1.0.22 B) Attach a provider subtitle URL to the current item, keeping position (mirror of setSubtitleText). */
     fun setSubtitleUrl(url: String?, lang: String?) {
         mainHandler.post {
-            // (v2.1.87) libmpv subtitle attach, same position.
-            if (mpvActive) {
-                currentSubtitleText = null
-                currentSubtitleUrl = url
-                currentSubtitleLang = lang
-                try {
-                    MPVLib.command(arrayOf("sub-remove"))
-                    if (!url.isNullOrBlank()) {
-                        MPVLib.command(arrayOf("sub-add", url, "select"))
-                    }
-                } catch (e: Exception) {
-                    EngineLogger.log("player", "mpv setSubtitleUrl failed ${e.javaClass.simpleName}")
-                }
-                return@post
-            }
             val p = player ?: return@post
             val link = currentLink ?: return@post
             // (v1.0.28 E-F3) Dedupe: same URL + language already active.
@@ -2456,16 +2402,6 @@ class ZaynPlayer(
     /** (v1.0.22 B) Off: clear any attached external subtitle AND disable the manifest's embedded text tracks, so nothing can re-appear. */
     fun setSubtitleOff() {
         mainHandler.post {
-            if (mpvActive) {
-                currentSubtitleText = null
-                currentSubtitleUrl = null
-                currentSubtitleLang = null
-                onEvent("subtitleCues", JSONObject().put("text", ""))
-                try {
-                    MPVLib.setPropertyString("sid", "no")
-                } catch (e: Exception) {}
-                return@post
-            }
             val p = player ?: return@post
             // (v1.0.28 E-F3) Already off (no external subtitle and the
             // text track already disabled): nothing to do — the old
@@ -2494,26 +2430,6 @@ class ZaynPlayer(
         // thread, not the main thread.
         val prewritten = if (text != null) writeSubtitleFile(text) else null
         mainHandler.post {
-            if (mpvActive) {
-                currentSubtitleText = text
-                currentSubtitleUrl = null
-                currentSubtitleLang = lang
-                try {
-                    MPVLib.command(arrayOf("sub-remove"))
-                    if (prewritten != null) {
-                        MPVLib.command(
-                            arrayOf(
-                                "sub-add",
-                                prewritten.absolutePath,
-                                "select",
-                            ),
-                        )
-                    }
-                } catch (e: Exception) {
-                    EngineLogger.log("player", "mpv setSubtitleText failed ${e.javaClass.simpleName}")
-                }
-                return@post
-            }
             val p = player ?: return@post
             val link = currentLink ?: return@post
             // (v1.0.28 E-F3) Dedupe: re-selecting the already-active
@@ -2561,486 +2477,6 @@ class ZaynPlayer(
         else -> null
     }
 
-    // ----------------------------------------------------------------
-    // (v2.1.87 owner order) libmpv FALLBACK engine.
-    //
-    // ExoPlayer stays primary (DRM, HLS, DASH, adaptive quality).
-    // When ExoPlayer cannot decode or cannot advance a NON-DRM link
-    // (decoder error, unsupported container/codec, stall watchdog,
-    // READY-frozen position, malformed container), the SAME link at
-    // the SAME position with the SAME headers/referer/UA/subtitle
-    // switches to libmpv, rendering into the same TextureView.
-    // State is mapped into the existing last* fields + pushState()
-    // shape, so the player UI is unchanged. If libmpv also fails,
-    // the failure routes into the existing engine recovery (next
-    // mirror), exactly like an ExoPlayer error. Native load failure
-    // is honest: the switch declines and normal recovery runs.
-    // One mpv attempt per link URL per play() — never a loop.
-    // ----------------------------------------------------------------
-    @Volatile private var mpvActive = false
-    private var mpvCreated = false
-    private var mpvSurface: android.view.Surface? = null
-    @Volatile private var mpvPlayWhenReady = false
-    @Volatile private var mpvLoaded = false
-    @Volatile private var mpvFirstFrame = false
-    private var mpvStartedAtMs = 0L
-    private var mpvLastProgressAtMs = 0L
-    private var mpvLastPosMs = -1L
-    private var mpvLastBufferedMs = -1L
-    private var mpvStartPosMs = 0L
-    private var mpvPendingSubtitle = false
-    private val mpvTriedUrls = mutableSetOf<String>()
-
-    private val mpvObserver = object : MPVLib.EventObserver {
-        override fun eventProperty(property: String, value: Long) {}
-        override fun eventProperty(property: String, value: Double) {}
-        override fun eventProperty(property: String, value: Boolean) {}
-        override fun eventProperty(property: String, value: String) {}
-        override fun eventProperty(property: String) {}
-        override fun event(eventId: Int) {
-            // mpv events arrive on mpv's thread: hop to main for
-            // every state change.
-            mainHandler.post {
-                if (!mpvActive) return@post
-                when (eventId) {
-                    MPVLib.MPV_EVENT_FILE_LOADED -> onMpvFileLoaded()
-                    MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
-                        if (mpvLoaded) emitMpvFirstFrame()
-                    }
-                    MPVLib.MPV_EVENT_VIDEO_RECONFIG -> {
-                        val w = try {
-                            MPVLib.getPropertyInt("width") ?: 0
-                        } catch (e: Exception) { 0 }
-                        val h = try {
-                            MPVLib.getPropertyInt("height") ?: 0
-                        } catch (e: Exception) { 0 }
-                        if (w > 0 && h > 0) {
-                            lastVideoW = w
-                            lastVideoH = h
-                            applyAspectTransform()
-                            pushState()
-                        }
-                    }
-                    MPVLib.MPV_EVENT_END_FILE -> {
-                        val eof = try {
-                            MPVLib.getPropertyBoolean("eof-reached") ?: false
-                        } catch (e: Exception) { false }
-                        val nearEnd = lastDurMs > 0 &&
-                            lastPosMs >= lastDurMs - 2_000
-                        if (eof || nearEnd) {
-                            lastPlaying = false
-                            lastBuffering = false
-                            onPlayingChanged(false)
-                            onEvent(
-                                "playerEnded",
-                                JSONObject().put("source", lastSource),
-                            )
-                            pushState()
-                        } else {
-                            failMpvToRecovery("end-file before end of stream")
-                        }
-                    }
-                    MPVLib.MPV_EVENT_SHUTDOWN -> {
-                        failMpvToRecovery("mpv shutdown")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun onMpvFileLoaded() {
-        if (!mpvActive) return
-        mpvLoaded = true
-        mpvLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
-        val durSec = try {
-            MPVLib.getPropertyDouble("duration")
-        } catch (e: Exception) { null }
-        if (durSec != null && durSec > 0) {
-            lastDurMs = (durSec * 1000).toLong()
-        }
-        try {
-            MPVLib.setPropertyDouble("speed", lastRate.toDouble())
-            MPVLib.setPropertyBoolean("pause", !mpvPlayWhenReady)
-            if (mpvStartPosMs > 0) {
-                MPVLib.command(
-                    arrayOf(
-                        "seek",
-                        (mpvStartPosMs / 1000.0).toString(),
-                        "absolute",
-                    ),
-                )
-            }
-        } catch (e: Exception) {
-            EngineLogger.log("player", "mpv file-loaded setup failed ${e.javaClass.simpleName}")
-        }
-        if (mpvPendingSubtitle) {
-            mpvPendingSubtitle = false
-            attachMpvSubtitle()
-        }
-        lastBuffering = mpvPlayWhenReady
-        EngineLogger.log(
-            "player",
-            "mpv file loaded durMs=$lastDurMs startPosMs=$mpvStartPosMs",
-        )
-        pushState()
-    }
-
-    private fun attachMpvSubtitle() {
-        try {
-            val url = currentSubtitleUrl
-            val text = currentSubtitleText
-            when {
-                !url.isNullOrBlank() ->
-                    MPVLib.command(arrayOf("sub-add", url, "select"))
-                !text.isNullOrBlank() -> {
-                    val f = writeSubtitleFile(text)
-                    if (f != null) {
-                        MPVLib.command(
-                            arrayOf("sub-add", f.absolutePath, "select"),
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            EngineLogger.log("player", "mpv subtitle attach failed ${e.javaClass.simpleName}")
-        }
-    }
-
-    private fun emitMpvFirstFrame() {
-        if (!mpvActive || mpvFirstFrame) return
-        mpvFirstFrame = true
-        awaitingFirstFrame = false
-        textureView?.visibility = View.VISIBLE
-        EngineLogger.log("player", "mpv first frame (playback-restart)")
-        onEvent("playerFirstFrame", JSONObject())
-    }
-
-    /** Create + initialise libmpv once. False (honest) when the
-     *  native libraries cannot load on this device. */
-    private fun ensureMpv(): Boolean {
-        if (mpvCreated) return true
-        return try {
-            MPVLib.create(context.applicationContext)
-            // Options that must exist before init. keepaspect=no:
-            // the TextureView transform owns aspect (same model as
-            // ExoPlayer), mpv fills the surface.
-            val options = listOf(
-                "config" to "no",
-                "terminal" to "no",
-                "osc" to "no",
-                "input-default-bindings" to "no",
-                "load-scripts" to "no",
-                "ytdl" to "no",
-                "vo" to "gpu",
-                "gpu-context" to "android",
-                "gpu-api" to "opengl",
-                "opengl-es" to "yes",
-                "hwdec" to "mediacodec-copy",
-                "ao" to "audiotrack",
-                "keepaspect" to "no",
-                "cache" to "yes",
-                "demuxer-max-bytes" to "64MiB",
-                "demuxer-readahead-secs" to "30",
-                "network-timeout" to "30",
-                "hr-seek" to "yes",
-                "force-seekable" to "yes",
-                "sub-auto" to "no",
-                "tls-verify" to "yes",
-            )
-            for ((k, v) in options) {
-                val rc = MPVLib.setOptionString(k, v)
-                if (rc < 0) {
-                    EngineLogger.log("player", "mpv option $k=$v rejected rc=$rc")
-                }
-            }
-            MPVLib.init()
-            MPVLib.addObserver(mpvObserver)
-            mpvCreated = true
-            EngineLogger.log("player", "mpv engine created (libmpv fallback)")
-            true
-        } catch (t: Throwable) {
-            EngineLogger.log(
-                "player",
-                "mpv native load failed ${t.javaClass.simpleName}: ${t.message}",
-            )
-            mpvCreated = false
-            false
-        }
-    }
-
-    /**
-     * Switch the current link to libmpv. Main thread only.
-     * Returns false when ineligible/unavailable — the caller then
-     * runs the normal engine recovery, unchanged.
-     */
-    private fun trySwitchToMpv(
-        reason: PlaybackErrorClass,
-        posMs: Long,
-        playWhenReady: Boolean,
-    ): Boolean {
-        val link = currentLink ?: return false
-        if (mpvActive || link.drm != null) return false
-        if (link.url in mpvTriedUrls) return false
-        if (link.isLocalFile && !link.url.startsWith("file://")) return false
-        val tv = textureView ?: return false
-        val st = tv.surfaceTexture ?: return false
-        if (!ensureMpv()) return false
-        mpvTriedUrls.add(link.url)
-        return try {
-            // ExoPlayer releases the surface first; it stays alive
-            // for the next play()/recovery (texture re-attached
-            // there), it just stops owning this frame.
-            try { player?.pause() } catch (e: Exception) {}
-            try { player?.setVideoTextureView(null) } catch (e: Exception) {}
-            val surface = android.view.Surface(st)
-            mpvSurface = surface
-            MPVLib.attachSurface(surface)
-            // Same headers/referer/UA as the ExoPlayer path; the
-            // provider UA wins here too. A provider video
-            // interceptor cannot run inside mpv's own HTTP stack —
-            // headers still apply, and that limit is logged.
-            val headers = ZaynHeaderManager.headersForPlayLink(link)
-            val providerUa = headers.entries.firstOrNull {
-                it.key.equals("user-agent", ignoreCase = true)
-            }?.value
-            val referer = link.referer.ifBlank {
-                headers.entries.firstOrNull {
-                    it.key.equals("referer", ignoreCase = true)
-                }?.value ?: ""
-            }
-            val uaRc = MPVLib.setOptionString(
-                "user-agent", providerUa ?: USER_AGENT,
-            )
-            val refRc = if (referer.isNotBlank()) {
-                MPVLib.setOptionString("referrer", referer)
-            } else {
-                0
-            }
-            EngineLogger.log(
-                "player",
-                "mpv options user-agent rc=$uaRc referrer rc=$refRc headerFields=${headers.size}",
-            )
-            val headerFields = headers.entries
-                .filter {
-                    !it.key.equals("user-agent", ignoreCase = true) &&
-                        !it.key.equals("referer", ignoreCase = true)
-                }
-                .map { "${it.key}: ${it.value}" }
-            if (headerFields.isNotEmpty()) {
-                // mpv list-option escaping: %<len>%<entry> per item,
-                // so commas inside values (Cookie) survive.
-                MPVLib.setOptionString(
-                    "http-header-fields",
-                    headerFields.joinToString(",") { "%${it.length}%$it" },
-                )
-            }
-            if (link.videoInterceptor != null) {
-                EngineLogger.log(
-                    "player",
-                    "mpv switch: provider video interceptor cannot run in mpv HTTP; headers applied",
-                )
-            }
-            currentSubtitleLang?.takeIf { it.isNotBlank() }?.let {
-                try { MPVLib.setPropertyString("slang", it) } catch (e: Exception) {}
-            }
-            mpvActive = true
-            mpvLoaded = false
-            mpvFirstFrame = false
-            mpvPlayWhenReady = playWhenReady
-            mpvStartPosMs = posMs.coerceAtLeast(0)
-            mpvStartedAtMs = android.os.SystemClock.elapsedRealtime()
-            mpvLastProgressAtMs = mpvStartedAtMs
-            mpvLastPosMs = -1L
-            mpvLastBufferedMs = -1L
-            mpvPendingSubtitle =
-                currentSubtitleUrl != null || currentSubtitleText != null
-            awaitingFirstFrame = true
-            tv.visibility = View.INVISIBLE
-            lastPlaying = false
-            lastBuffering = true
-            lastPosMs = mpvStartPosMs
-            val mpvUrl = if (link.url.startsWith("file://")) {
-                Uri.parse(link.url).path ?: link.url
-            } else {
-                link.url
-            }
-            MPVLib.command(arrayOf("loadfile", mpvUrl, "replace"))
-            EngineLogger.log(
-                "player",
-                "engine switch exo->mpv reason=$reason posMs=$mpvStartPosMs " +
-                    "source=${link.source} url=${redactUrlForLog(link.url)}",
-            )
-            armStallWatchdog()
-            startTicker()
-            pushState()
-            true
-        } catch (t: Throwable) {
-            EngineLogger.log(
-                "player",
-                "mpv switch failed ${t.javaClass.simpleName}: ${t.message}",
-            )
-            stopMpv(reattachExo = true)
-            false
-        }
-    }
-
-    /** Stop libmpv playback and release its surface. The engine
-     *  itself stays created for the next switch (destroyed only
-     *  in releaseNow). Main thread only. */
-    private fun stopMpv(reattachExo: Boolean) {
-        if (!mpvActive && mpvSurface == null) return
-        val wasActive = mpvActive
-        mpvActive = false
-        mpvLoaded = false
-        mpvFirstFrame = false
-        mpvPlayWhenReady = false
-        if (mpvCreated) {
-            try { MPVLib.command(arrayOf("stop")) } catch (e: Exception) {}
-            try { MPVLib.detachSurface() } catch (e: Exception) {}
-        }
-        try { mpvSurface?.release() } catch (e: Exception) {}
-        mpvSurface = null
-        if (wasActive) {
-            EngineLogger.log("player", "mpv stopped")
-        }
-        if (reattachExo) {
-            textureView?.let { tv ->
-                try { player?.setVideoTextureView(tv) } catch (e: Exception) {}
-            }
-        }
-    }
-
-    /** libmpv failed too: hand the failure to the existing engine
-     *  recovery (next mirror / fresh resolve), or surface the
-     *  honest error when recovery is exhausted. Main thread. */
-    private fun failMpvToRecovery(reason: String) {
-        if (!mpvActive) return
-        val posMs = lastPosMs
-        EngineLogger.log(
-            "player",
-            "mpv failed ($reason) posMs=$posMs uri=${redactUrlForLog(currentLink?.url)} — engine recovery",
-        )
-        lastPlayWhenReady = mpvPlayWhenReady
-        lastErrorClass = PlaybackErrorClass.DECODE_ERROR
-        stopMpv(reattachExo = true)
-        val synthetic = PlaybackException(
-            "libmpv fallback failed: $reason",
-            RuntimeException("libmpv: $reason"),
-            PlaybackException.ERROR_CODE_DECODING_FAILED,
-        )
-        val retrying = try {
-            onPlaybackError?.invoke(synthetic) ?: false
-        } catch (e: Exception) {
-            false
-        }
-        if (retrying) {
-            lastPlaying = false
-            lastBuffering = true
-            pushState()
-            return
-        }
-        disarmStallWatchdog()
-        stopTicker()
-        lastPlaying = false
-        lastBuffering = false
-        onPlayingChanged(false)
-        onEvent(
-            "playerError",
-            JSONObject()
-                .put("code", "playback_error")
-                .put("message", "Video could not be played")
-                .put("errorClass", "DECODE_ERROR")
-                .put("retryable", true),
-        )
-        pushState()
-    }
-
-    /** Poll libmpv into the shared last* state (ticker + watchdog).
-     *  Main thread only. */
-    private fun pollMpv() {
-        if (!mpvActive) return
-        try {
-            MPVLib.getPropertyDouble("time-pos")?.let {
-                if (it >= 0) lastPosMs = (it * 1000).toLong()
-            }
-            MPVLib.getPropertyDouble("duration")?.let {
-                if (it > 0) lastDurMs = (it * 1000).toLong()
-            }
-            MPVLib.getPropertyDouble("demuxer-cache-time")?.let {
-                if (it >= 0) lastBufferedMs = (it * 1000).toLong()
-            }
-            val paused = MPVLib.getPropertyBoolean("pause") ?: !mpvPlayWhenReady
-            val pausedForCache =
-                MPVLib.getPropertyBoolean("paused-for-cache") ?: false
-            val playing = mpvLoaded && mpvPlayWhenReady &&
-                !paused && !pausedForCache
-            if (playing != lastPlaying) {
-                lastPlaying = playing
-                onPlayingChanged(playing)
-            }
-            lastBuffering = mpvPlayWhenReady && (!mpvLoaded || pausedForCache)
-            // First-frame fallback when PLAYBACK_RESTART is missed:
-            // position genuinely advancing past the start point.
-            if (mpvLoaded && !mpvFirstFrame &&
-                lastPosMs > mpvStartPosMs + 500
-            ) {
-                emitMpvFirstFrame()
-            }
-        } catch (e: Exception) {
-            EngineLogger.log("player", "mpv poll failed ${e.javaClass.simpleName}")
-        }
-    }
-
-    /** (v2.1.87) mpv track id for a language, from the real
-     *  track-list property (JSON in current libmpv). Null when
-     *  the property is not JSON or no track matches — the caller
-     *  then sets alang/slang, which applies to the next file. */
-    private fun mpvTrackIdFor(type: String, lang: String): Int? {
-        return try {
-            val raw = MPVLib.getPropertyString("track-list") ?: return null
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) {
-                val t = arr.optJSONObject(i) ?: continue
-                if (t.optString("type") == type &&
-                    t.optString("lang").equals(lang, ignoreCase = true)
-                ) {
-                    return t.optInt("id", -1).takeIf { it >= 0 }
-                }
-            }
-            null
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    /** libmpv stall check, driven by the same 2 s watchdog.
-     *  Main thread only. */
-    private fun checkMpvStall() {
-        if (!mpvActive) return
-        if (!mpvPlayWhenReady) {
-            mpvLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
-            return
-        }
-        pollMpv()
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (lastPosMs > mpvLastPosMs + 500 ||
-            lastBufferedMs > mpvLastBufferedMs + 500
-        ) {
-            mpvLastPosMs = maxOf(mpvLastPosMs, lastPosMs)
-            mpvLastBufferedMs = maxOf(mpvLastBufferedMs, lastBufferedMs)
-            mpvLastProgressAtMs = now
-            return
-        }
-        val thresholdMs = if (!mpvLoaded) 15_000L else 12_000L
-        if (now - mpvLastProgressAtMs >= thresholdMs) {
-            failMpvToRecovery(
-                if (!mpvLoaded) "load timeout ${thresholdMs / 1000}s"
-                else "position frozen ${thresholdMs / 1000}s",
-            )
-        }
-    }
-
-    /** Player controls from the bridge. value is seconds / rate / 0..1 volume. */
     fun control(action: String, value: Double?): JSONObject {
         // (v1.0.13 P6-C) Dead-session guard (INVESTIGATION-4 §7.3): seek /
         // resume on a player with no loaded media is a silent no-op that
@@ -3077,83 +2513,6 @@ class ZaynPlayer(
                 return@post
             }
             try {
-            // (v2.1.87) Controls drive whichever engine is active.
-            // Volume/mute stay system-volume (mpv gain stays 100).
-            if (mpvActive) {
-                when (action) {
-                    "pause" -> {
-                        mpvPlayWhenReady = false
-                        MPVLib.setPropertyBoolean("pause", true)
-                        lastPlaying = false
-                        onPlayingChanged(false)
-                    }
-                    "resume" -> {
-                        mpvPlayWhenReady = true
-                        MPVLib.setPropertyBoolean("pause", false)
-                        armStallWatchdog()
-                    }
-                    "toggle" -> {
-                        val wantPlay = !mpvPlayWhenReady
-                        mpvPlayWhenReady = wantPlay
-                        MPVLib.setPropertyBoolean("pause", !wantPlay)
-                        if (!wantPlay) {
-                            lastPlaying = false
-                            onPlayingChanged(false)
-                        } else {
-                            armStallWatchdog()
-                        }
-                    }
-                    "seek" -> {
-                        val target = ((value ?: 0.0) * 1000).toLong()
-                            .coerceAtLeast(0)
-                        val clamped = if (lastDurMs > 0) {
-                            target.coerceAtMost(lastDurMs)
-                        } else {
-                            target
-                        }
-                        seekAwaitingPlaybackMs = clamped
-                        seekAwaitingSinceMs = System.currentTimeMillis()
-                        lastPosMs = clamped
-                        mpvLastPosMs = -1L
-                        mpvLastProgressAtMs =
-                            android.os.SystemClock.elapsedRealtime()
-                        MPVLib.command(
-                            arrayOf(
-                                "seek",
-                                (clamped / 1000.0).toString(),
-                                "absolute",
-                            ),
-                        )
-                    }
-                    "rate" -> {
-                        val r = (value ?: 1.0).toFloat().coerceIn(0.25f, 4f)
-                        MPVLib.setPropertyDouble("speed", r.toDouble())
-                        lastRate = r
-                    }
-                    "volume" -> {
-                        val v = (value ?: 1.0).toFloat().coerceIn(0f, 1f)
-                        lastVolume = applySystemVolume(v)
-                        muted = lastVolume <= 0f
-                    }
-                    "mute" -> {
-                        val wantMute = when (value) {
-                            null -> !muted
-                            else -> value >= 1.0
-                        }
-                        if (wantMute) {
-                            if (!muted) preMuteVolume = lastVolume
-                            muted = true
-                            lastVolume = applySystemVolume(0f)
-                        } else {
-                            muted = false
-                            lastVolume = applySystemVolume(preMuteVolume)
-                        }
-                    }
-                }
-                pollMpv()
-                pushState()
-                return@post
-            }
             when (action) {
                 "pause" -> p?.pause()
                 "resume" -> p?.play()
@@ -3227,12 +2586,8 @@ class ZaynPlayer(
 
     fun stateSnapshot(): JSONObject = JSONObject()
         .put("playing", lastPlaying)
-        .put(
-            "playWhenReady",
-            if (mpvActive) mpvPlayWhenReady
-            else player?.playWhenReady ?: lastPlayWhenReady,
-        )
-        .put("engine", if (mpvActive) "mpv" else "exo")
+        .put("playWhenReady", player?.playWhenReady ?: lastPlayWhenReady)
+        .put("engine", "exo")
         .put("buffering", lastBuffering)
         .put("posSec", (lastPosMs / 1000).toInt())
         .put("durSec", (lastDurMs / 1000).toInt())
@@ -3269,39 +2624,6 @@ class ZaynPlayer(
             // never set playbackFailed / latch here.
             try {
             controlCoalescePosted = false
-            // (v2.1.87) Coalesced seek/volume on libmpv.
-            if (mpvActive) {
-                pendingVolume?.let { v ->
-                    pendingVolume = null
-                    lastVolume = applySystemVolume(v)
-                    muted = lastVolume <= 0f
-                }
-                pendingSeekSec?.let { sec ->
-                    pendingSeekSec = null
-                    val target = (sec * 1000).toLong().coerceAtLeast(0)
-                    val clamped = if (lastDurMs > 0) {
-                        target.coerceAtMost(lastDurMs)
-                    } else {
-                        target
-                    }
-                    seekAwaitingPlaybackMs = clamped
-                    seekAwaitingSinceMs = System.currentTimeMillis()
-                    lastPosMs = clamped
-                    mpvLastPosMs = -1L
-                    mpvLastProgressAtMs =
-                        android.os.SystemClock.elapsedRealtime()
-                    MPVLib.command(
-                        arrayOf(
-                            "seek",
-                            (clamped / 1000.0).toString(),
-                            "absolute",
-                        ),
-                    )
-                }
-                pollMpv()
-                pushState()
-                return
-            }
             val p = player
             var volumeOnly = false
             pendingVolume?.let { v ->
@@ -3430,9 +2752,6 @@ class ZaynPlayer(
             val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong() }
             pendingSeekSec = null
             val targetMs = queuedSeekMs ?: positionMs
-            // (v2.1.87) Same-source recovery is an ExoPlayer path:
-            // hand the surface back first.
-            if (mpvActive) stopMpv(reattachExo = true)
             try {
                 EngineLogger.log(
                     "player",
@@ -3467,17 +2786,7 @@ class ZaynPlayer(
 
     fun pauseForBackground() {
         mainHandler.post {
-            if (mpvActive) {
-                mpvPlayWhenReady = false
-                try {
-                    MPVLib.setPropertyBoolean("pause", true)
-                } catch (e: Exception) {}
-                lastPlaying = false
-                onPlayingChanged(false)
-                pushState()
-            } else {
-                player?.pause()
-            }
+            player?.pause()
         }
     }
 
@@ -3497,8 +2806,6 @@ class ZaynPlayer(
             playGeneration++
             stopTicker()
             disarmStallWatchdog()
-            // (v2.1.87) libmpv stops with the session too.
-            stopMpv(reattachExo = false)
             lastPlaying = false
             try {
                 player?.stop()
@@ -3532,28 +2839,6 @@ class ZaynPlayer(
      *  a no-op (never infinite). */
     fun recoverSurface() {
         mainHandler.post {
-            // (v2.1.87) libmpv surface recovery: re-attach a fresh
-            // Surface from the (now visible) TextureView.
-            if (mpvActive) {
-                val tvMpv = textureView
-                if (tvMpv != null) {
-                    tvMpv.visibility = View.VISIBLE
-                    val stMpv = tvMpv.surfaceTexture
-                    if (stMpv != null) {
-                        try { MPVLib.detachSurface() } catch (e: Exception) {}
-                        try { mpvSurface?.release() } catch (e: Exception) {}
-                        val surface = android.view.Surface(stMpv)
-                        mpvSurface = surface
-                        try {
-                            MPVLib.attachSurface(surface)
-                            EngineLogger.log("player", "mpv surface re-attached")
-                        } catch (e: Exception) {
-                            EngineLogger.log("player", "mpv surface re-attach failed")
-                        }
-                    }
-                }
-                return@post
-            }
             if (surfaceRecoveriesThisPlay >= 1) {
                 EngineLogger.log("player", "player: recovery surface re-attach skipped — already used this play")
                 return@post
@@ -3601,8 +2886,6 @@ class ZaynPlayer(
         // lastPlaybackState (main-thread listener) is the signal. A stale
         // IDLE in the first instants after play() fails safe (seek refused
         // with an ok snapshot / dedup missed and the title replays).
-        // (v2.1.87) libmpv session is active media too.
-        if (mpvActive) return currentLink != null
         if (player == null) return false
         return lastPlaybackState != Player.STATE_IDLE && lastPlaybackState != Player.STATE_ENDED
     }
@@ -3645,15 +2928,6 @@ class ZaynPlayer(
     private fun releaseNow() {
         stopTicker()
         disarmStallWatchdog()
-        // (v2.1.87) libmpv is destroyed with the player; the next
-        // switch re-creates it. Native destroy is guarded — a
-        // failure here must never block release.
-        stopMpv(reattachExo = false)
-        if (mpvCreated) {
-            try { MPVLib.removeObserver(mpvObserver) } catch (e: Exception) {}
-            try { MPVLib.destroy() } catch (e: Throwable) {}
-            mpvCreated = false
-        }
         try {
             // (v1.0.9) Detach the view-managed surface on release only.
             player?.setVideoTextureView(null)
