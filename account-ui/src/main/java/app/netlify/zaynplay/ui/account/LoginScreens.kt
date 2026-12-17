@@ -64,6 +64,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.accountui.R
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
+import androidx.compose.foundation.layout.heightIn
 
 /**
  * (Phase 5B) Hero Poster login restyle — gallery design #1, 100% exact.
@@ -160,9 +164,9 @@ private fun heroPalette(dark: Boolean): HeroPalette {
         pageBg = t.bg2,
         field = t.card2.copy(alpha = 0.65f),
         fieldBd = t.line,
-        text = t.ink, muted = t.muted, redText = t.ink,
+        text = t.ink, muted = t.muted, redText = if (t.dark) Color(0xFFFF453A) else Color(0xFFD70015),
         accent = if (t.dark) t.accent1 else t.accent2,
-        ok = t.ink, cta = t.accent2, onCta = t.onAccent,
+        ok = Color(0xFF30D158), cta = t.ink, onCta = t.onInk,
         dark = t.dark,
     )
 }
@@ -231,12 +235,8 @@ private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) 
 @Composable
 private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (String) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 18.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (pal.dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.07f),
-                RoundedCornerShape(999.dp),
-            )
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -244,14 +244,10 @@ private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (Strin
             .forEach { (m, label) ->
                 val selected = mode == m
                 Box(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) pal.accountPal().gradientSelectedBrush()
-                            else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)),
-                            RoundedCornerShape(999.dp),
-                        )
-                        .clickable { onMode(m) }
-                        .padding(vertical = 9.dp),
+                    modifier = Modifier.weight(1f).height(38.dp)
+                        .then(if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp) else Modifier)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onMode(m) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -278,9 +274,9 @@ private fun HeroCredit(pal: HeroPalette) {
 
 /** (Design 18) Leading outline field icon drawn on canvas. */
 @Composable
-private fun HeroFieldIcon(pal: HeroPalette, kind: String) {
+private fun HeroFieldIcon(pal: HeroPalette, kind: String, color: Color = pal.muted) {
     Canvas(modifier = Modifier.size(18.dp)) {
-        val c = pal.muted
+        val c = color
         val w = 1.8.dp.toPx()
         when (kind) {
             "mail" -> {
@@ -334,10 +330,13 @@ private fun HeroFieldIcon(pal: HeroPalette, kind: String) {
 /** Gallery `.phone .pad`: 28px vertical, 24px sides. */
 @Composable
 private fun HeroPad(content: @Composable () -> Unit) {
+    // (Liquid Glass v6) Login/signup/OTP form = glass card radius 38.
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, start = 32.dp, end = 32.dp, bottom = 20.dp),
+            .padding(top = 14.dp, start = 20.dp, end = 20.dp, bottom = 20.dp)
+            .glassSurface(RoundedCornerShape(38.dp), elevation = 20.dp)
+            .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 24.dp),
     ) { content() }
 }
 
@@ -346,7 +345,7 @@ private fun HeroPad(content: @Composable () -> Unit) {
 private fun HeroTitle(text: String, pal: HeroPalette) {
     Text(
         text,
-        style = pal.accountPal().gradientHeadingStyle(23.sp, FontWeight.Black),
+        color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 6.dp),
     )
@@ -359,16 +358,11 @@ private fun HeroTitle(text: String, pal: HeroPalette) {
 private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxWidth().heightIn(min = 52.dp)
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (enabled) pal.accountPal().gradientSelectedBrush()
-                else pal.accountPal().gradientTrackBrush(),
-                RoundedCornerShape(14.dp),
-            )
+            .then(if (enabled) Modifier.inkSurface(RoundedCornerShape(999.dp)) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 15.dp),
+            .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -384,13 +378,11 @@ private fun HeroPrimaryButton(pal: HeroPalette, text: String, enabled: Boolean =
 private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxWidth().heightIn(min = 52.dp)
             .padding(top = 16.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.Transparent, RoundedCornerShape(14.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(14.dp))
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
             .clickable(onClick = onClick)
-            .padding(vertical = 13.dp),
+            .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
 }
@@ -421,9 +413,8 @@ private fun HeroField(
         cursorBrush = SolidColor(pal.text),
         modifier = Modifier
             .fillMaxWidth()
-            .background(pal.field, RoundedCornerShape(13.dp))
-            .border(1.dp, pal.fieldBd, RoundedCornerShape(13.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         decorationBox = { innerTextField ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 HeroFieldIcon(pal, icon)
@@ -506,16 +497,9 @@ private fun HeroSexRow(pal: HeroPalette, bn: Boolean, sex: String, onSexChange: 
 private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (selected) pal.accountPal().gradientSelectedBrush()
-                else pal.accountPal().gradientChipBrush(),
-                RoundedCornerShape(12.dp),
-            )
-            .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
+            .weight(1f).height(44.dp)
+            .then(if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 8.dp) else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp))
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -547,13 +531,11 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(49.dp)
-                .clip(CircleShape)
-                .background(pal.accountPal().gradientChipBrush(), CircleShape)
-                .dashedCircleBorder(pal.fieldBd),
+            modifier = Modifier.size(56.dp)
+                .accentSurface(CircleShape, elevation = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            HeroFieldIcon(pal, "user")
+            HeroFieldIcon(pal, "user", Color.White)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -567,10 +549,7 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, hasPhoto: Boolean, onAd
                     Text(
                         if (bn) "ঐচ্ছিক" else "Optional",
                         color = pal.ok, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(pal.accountPal().gradientChipBrush(), RoundedCornerShape(20.dp))
-                            .border(1.dp, pal.fieldBd, RoundedCornerShape(20.dp))
+                        modifier = Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 4.dp)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
@@ -614,9 +593,8 @@ private fun HeroOtpBoxes(pal: HeroPalette, code: String, onCodeChange: (String) 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .background(pal.field, RoundedCornerShape(11.dp))
-                                .border(1.dp, pal.fieldBd, RoundedCornerShape(11.dp))
-                                .padding(vertical = 12.dp),
+                                .glassSurface(RoundedCornerShape(18.dp), elevation = 8.dp)
+                                .padding(vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -655,8 +633,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
-            .statusBarsPadding()
+                        .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
         // vertically. The Box centres the scrollable column when it is
@@ -842,8 +819,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
-            .statusBarsPadding()
+                        .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
