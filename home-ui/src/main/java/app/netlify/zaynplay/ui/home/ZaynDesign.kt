@@ -316,42 +316,24 @@ fun ZaynIconTile(
 }
 
 /**
- * (v2.1.58 owner pick) Icon preview design 9 "Dark Gradient Z"
- * navbar, exactly as previewed: dark radial tiles (#23232F ->
- * #121218) with a coloured border and coloured glyph per tab
- * (HSL h+28 border at 50% lightness, h glyph at 64%). One shared
- * mapping so Home/Browse/Account docks cannot drift apart.
+ * (v2.1.57 owner pick from preview, restored in v2.1.59) Navbar
+ * brighter colours: same Settings gradient-tile material (27dp
+ * mini tile, radius 9, white glyph), in the brighter set he
+ * selected — Home pink/red, Search purple, Downloads green,
+ * Library blue, Settings orange. One shared mapping so
+ * Home/Browse/Account docks cannot drift apart. The design-9
+ * app icon does not change the navbar.
  */
 @Composable
 fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
-    val (glyph, glyphColor, borderColor) = when (route) {
-        "search" -> Triple(ZaynGlyph.SEARCH, Color(0xFF9D47FF), Color(0xFFEE00FF))
-        "downloads" -> Triple(ZaynGlyph.DOWNLOAD, Color(0xFF47FF94), Color(0xFF00FFE1))
-        "library" -> Triple(ZaynGlyph.LIBRARY, Color(0xFF479DFF), Color(0xFF0000FF))
-        "settings" -> Triple(ZaynGlyph.SLIDERS, Color(0xFFFFA947), Color(0xFFFFFF00))
-        else -> Triple(ZaynGlyph.HOME, Color(0xFFFF4775), Color(0xFFFF3700))
+    val (glyph, colors) = when (route) {
+        "search" -> ZaynGlyph.SEARCH to ZaynTiles.profiles
+        "downloads" -> ZaynGlyph.DOWNLOAD to ZaynTiles.update
+        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.language
+        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.media
+        else -> ZaynGlyph.HOME to ZaynTiles.playback
     }
-    val shape = RoundedCornerShape(9.dp)
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val sizePx = with(density) { 27.dp.toPx() }
-    Box(
-        modifier = modifier
-            .size(27.dp)
-            .shadow(6.dp, shape, clip = false)
-            .clip(shape)
-            .background(
-                Brush.radialGradient(
-                    listOf(Color(0xFF23232F), Color(0xFF121218)),
-                    center = Offset(sizePx * 0.5f, sizePx * 0.3f),
-                    radius = sizePx * 0.9f,
-                ),
-                shape,
-            )
-            .border(1.5.dp, borderColor, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        ZaynGlyphIcon(glyph, glyphColor, size = 15.dp)
-    }
+    ZaynIconTile(glyph, colors, modifier = modifier, size = 27.dp)
 }
 
 /**
