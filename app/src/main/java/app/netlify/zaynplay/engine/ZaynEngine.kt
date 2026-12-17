@@ -5159,7 +5159,15 @@ class ZaynEngine(
                 }
                 delay(100)
             }
-            return EarlyLoadLinksResult(job.await(), earlyPartial = false)
+            val awaited = job.await()
+            // (v2.1.55) A provider returning false with no error and
+            // zero links was invisible in the log (Castle TV: P4
+            // category=no_links errorClass=-, no failure line at
+            // all). Name it, so the next log proves which leg died.
+            if (!awaited.ok && awaited.error == null) {
+                EngineLogger.log("bridge", "loadLinks returned false with no error links=${synchronized(foundLinks) { foundLinks.size }}")
+            }
+            return EarlyLoadLinksResult(awaited, earlyPartial = false)
         } finally {
             // Outer timeout / user exit: close the gate and cancel the
             // child (parent cancellation already propagates through
@@ -5234,7 +5242,7 @@ class ZaynEngine(
         // source, title presence and URL presence — so the
         // "shape=id / titlePresent=false" signature is visible here
         // instead of being inferred from a later line.
-        providerDiag("P2", "LoadData Completed", "shape=${loadDataShape(data)} source=$dataSource titlePresent=${playTitle.isNotBlank()} urlPresent=${pageUrl.isNotBlank()}", providerName)
+        providerDiag("P2", "LoadData Completed", "shape=${loadDataShape(data)} kind=${loadDataKind(data)} len=${data.length} source=$dataSource titlePresent=${playTitle.isNotBlank()} urlPresent=${pageUrl.isNotBlank()}", providerName)
         val settingSec = parseSeconds(store.getSettingString("timeout", "30s"))
         // (v1.0.18 P17-07) The 120 s cap silently re-capped the
         // "Unlimited" 300 s value back down. Cap is the documented 300.
@@ -5343,10 +5351,21 @@ class ZaynEngine(
         // (v1.0.13 P2-A) The fallback also runs when the direct loadLinks
         // was skipped for non-JSON data (skipDirectLoadLinks) — the fresh
         // load IS the path for that data.
-        if ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut)) {
+        // (v2.1.55 Castle no_links) It also runs on ANY zero-link
+        // outcome that did not time out — including loadLinks
+        // returning false (or true) with zero links and no error,
+        // which previously got no retry at all and reported a bare
+        // no_links. And the fresh load FORCES a reload: the 10-minute
+        // APIRepository cache otherwise returns the identical
+        // response (owner log: P1->P2 in 6 ms, fresh data == data,
+        // fallback skipped, raw attempt repeated the same dead
+        // dataUrl three plays in a row), so an expired signed
+        // dataUrl could never regenerate.
+        val zeroLinkFailure = foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()
+        if ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut) || zeroLinkFailure) {
             if (pageUrl.isNotBlank()) {
                 var freshData = try {
-                    val loaded = APIRepository(api).load(pageUrl)
+                    val loaded = APIRepository(api).load(pageUrl, forceReload = true)
                     val resp = (loaded as? Resource.Success<LoadResponse>)?.value
                     // (v2.1.43 season fix) Exact requested episode,
                     // never loadDataOf's first-episode default.
@@ -5357,8 +5376,10 @@ class ZaynEngine(
                 if (freshData != null && freshData.isNotBlank() && freshData != data) {
                     if (skipDirectLoadLinks) {
                         EngineLogger.log("bridge", "resolveLinks non-JSON data — retrying loadLinks with fresh load() data")
-                    } else {
+                    } else if (linksError != null && isDeserializationError(linksError)) {
                         EngineLogger.log("bridge", "resolveLinks deserialization failure — retrying loadLinks with fresh load() data")
+                    } else {
+                        EngineLogger.log("bridge", "resolveLinks zero links — retrying loadLinks with forced fresh load() data")
                     }
                     // (v1.0.13 P2-A) The fresh data can be Id JSON too —
                     // normalize it before the retry, same as the direct data.
@@ -5374,7 +5395,7 @@ class ZaynEngine(
                             loadLinksAttempts++
                             val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs) { l -> retryLinks += l }
                             val retryResult = early.result
-                            if (retryResult.ok) {
+                            if (retryResult.ok && retryLinks.isNotEmpty()) {
                                 synchronized(foundLinks) {
                                     foundLinks.clear()
                                     foundLinks += retryLinks.toList()
@@ -5386,6 +5407,10 @@ class ZaynEngine(
                                 partial = false
                                 linksError = null
                                 loadLinksOk = true
+                            } else if (retryResult.ok) {
+                                // (v2.1.55) Ok-but-empty fresh retry must
+                                // never clear links already in hand.
+                                EngineLogger.log("bridge", "resolveLinks fresh retry ok but zero links — keeping original result")
                             } else {
                                 retryResult.error?.let { EngineLogger.log("bridge", "resolveLinks fallback loadLinks failed: $it") }
                                 if (isDeserializationError(retryResult.error)) logDataShapeOnFailure(freshData, "fresh")
@@ -5396,6 +5421,10 @@ class ZaynEngine(
                         partial = true
                         timedOut = true
                     }
+                } else {
+                    // (v2.1.55) Name the no-new-data outcome instead of
+                    // silently falling through (the Castle log gap).
+                    EngineLogger.log("bridge", "resolveLinks forced fresh load produced no new data sameAsData=${freshData == data} freshPresent=${!freshData.isNullOrBlank()}")
                 }
             }
         }
@@ -5429,9 +5458,43 @@ class ZaynEngine(
                 timedOut = true
             }
         }
+        // (v2.1.55 Castle no_links) Last resort, MOVIE only: every
+        // data-based attempt returned zero links, so try the title's
+        // own page URL as the loadLinks input once. Some providers
+        // parse the id back out of the page URL inside loadLinks and
+        // reject the bare dataUrl their load() emitted. Never for a
+        // series/episode play — a series page URL could resolve to
+        // the wrong episode. Bounded like every other attempt, and
+        // only on the already-failing path.
+        val isEpisodePlay = params.str("ep", "").isNotBlank() ||
+            (params.has("season") && !params.isNull("season")) ||
+            (params.has("episode") && !params.isNull("episode")) ||
+            params.str("type", "").equals("series", ignoreCase = true)
+        if (foundLinks.isEmpty() && !timedOut && !isEpisodePlay &&
+            pageUrl.isNotBlank() && pageUrl != data && pageUrl != dataForLinks
+        ) {
+            EngineLogger.log("bridge", "resolveLinks pageUrl last-resort attempt — trying loadLinks(pageUrl)")
+            try {
+                withTimeout(timeoutSec * 1000L) {
+                    loadLinksAttempts++
+                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val pageResult = early.result
+                    if (pageResult.ok && foundLinks.isNotEmpty()) {
+                        loadLinksOk = true
+                        linksError = null
+                    } else {
+                        pageResult.error?.let { EngineLogger.log("bridge", "resolveLinks pageUrl loadLinks failed: $it") }
+                    }
+                    if (early.earlyPartial) partial = true
+                }
+            } catch (e: TimeoutCancellationException) {
+                partial = true
+                timedOut = true
+            }
+        }
         // (v1.0.13 P2-C P3) LoadLinks Completed — only when a loadLinks call
         // actually returned ok (direct or fallback).
-        if (loadLinksOk) {
+        if (loadLinksOk && foundLinks.isNotEmpty()) {
             providerDiag("P3", "LoadLinks Completed", "links=${foundLinks.size} partial=$partial", providerName)
         }
         // (v1.0.13 P2-C P4) Extractor Completed — the extraction result as
@@ -5455,7 +5518,8 @@ class ZaynEngine(
         }
         val resolveDurationMs = System.currentTimeMillis() - resolveStartMs
         val failCategory = when {
-            loadLinksOk -> "ok"
+            // (v2.1.55) Ok-but-empty is no_links, never "ok".
+            loadLinksOk && foundLinks.isNotEmpty() -> "ok"
             timedOut && coldProbe -> "mirror_probe_timeout"
             timedOut -> "timeout"
             linksError != null -> "error"
@@ -5520,6 +5584,21 @@ class ZaynEngine(
         return when {
             !obj.isNull("title") -> "loaddata"
             !obj.isNull("id") -> "id"
+            else -> "other"
+        }
+    }
+
+    /** (v2.1.55) Coarse kind of a non-JSON data string for the P2
+     * diagnostic — kind and length only, never the content: a plain
+     * URL, a bare numeric id, a JSON array, or anything else. The
+     * Castle TV log showed shape=other with no way to tell which. */
+    private fun loadDataKind(data: String): String {
+        val t = data.trim()
+        return when {
+            t.startsWith("http://") || t.startsWith("https://") -> "url"
+            t.isNotEmpty() && t.all { it.isDigit() } -> "numeric"
+            t.startsWith("[") -> "array"
+            isJsonObject(t) -> "object"
             else -> "other"
         }
     }
