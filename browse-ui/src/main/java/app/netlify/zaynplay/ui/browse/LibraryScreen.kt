@@ -163,7 +163,7 @@ fun LibraryScreen(
             modifier = Modifier.weight(1f),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = sizes.sidePad, end = sizes.sidePad,
-                top = 14.dp, bottom = 112.dp, // clear the floating 68dp tab bar (bottom 22)
+                top = 14.dp, bottom = 128.dp, // clear the floating 68dp tab bar (bottom 22)
             ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
