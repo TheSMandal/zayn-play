@@ -322,7 +322,7 @@ class EngineStore(context: Context) : HomeSettings {
             "seekAmt" to { v -> v is Number && v.toInt() in 5..60 },
             "bufDisk" to { v -> isPick(v, "100 MB", "250 MB", "500 MB", "1 GB") },
             "buffer" to { v -> isPick(v, "verylow", "low", "normal", "high", "veryhigh") },
-            "theme" to { v -> isPick(v, "system", "dark", "light") },
+            "theme" to { v -> isPick(v, "system", "dark", "light", "glass1", "glass2", "glass3", "glass4", "glass5", "glass6", "glass7", "glass8", "glass9", "glass10") },
             // (v1.0.21) "tablet" joins the layout pick: without it
             // setSetting rejects the value as invalid_value and the
             // Settings row can never persist — a dead row. The native
