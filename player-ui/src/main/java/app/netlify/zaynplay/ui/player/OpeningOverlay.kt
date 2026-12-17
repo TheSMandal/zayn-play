@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.player
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -23,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +54,10 @@ import kotlin.math.roundToInt
  * glass ring whose centre is fully transparent — the artwork shows
  * through — with the real loading percentage in the middle.
  *
- * The percentage is REAL: [progress] is advanced by the runtime
- * only on engine milestones (player open -> buffering -> tracks
- * known -> buffered ahead -> playing -> first frame = 100%). The
- * ring animates smoothly between milestones but never past one,
+ * The percentage is REAL: [progress] is mapped by the runtime
+ * from engine signals (player open 1% -> buffering -> tracks ->
+ * buffered-ahead continuously -> playing -> first frame = 100%).
+ * The ring travels evenly toward that value but never past it,
  * so it never claims loading that has not happened. At 100% the
  * first frame has rendered and this overlay fades out, opening
  * the player.
@@ -79,12 +82,34 @@ internal fun OpeningOverlay(
         animationSpec = tween(durationMillis = 500, easing = LinearEasing),
         label = "openingOverlayContentAlpha",
     )
-    // Smooth travel between real milestones (never past the latest).
-    val shownProgress by animateFloatAsState(
-        targetValue = (progress ?: 0.05f).coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 650, easing = LinearEasing),
-        label = "openingOverlayProgress",
-    )
+    // (v2.1.74) Even travel 1 -> 100: rate-limited linear motion
+    // toward the real mapped progress (never past it, never
+    // backwards except a new play's reset), so the percent counts
+    // evenly instead of sitting stuck then jumping 30 points.
+    // ~80%/s: a full sweep takes ~1.25 s; the final leg to 100%
+    // (first frame) is capped at 450 ms so play is never delayed
+    // behind the ring.
+    val shownAnim = remember { Animatable(0.01f) }
+    LaunchedEffect(progress) {
+        val target = (progress ?: 0.01f).coerceIn(0.01f, 1f)
+        if (target < shownAnim.value) {
+            shownAnim.snapTo(target)
+        } else {
+            val dist = target - shownAnim.value
+            if (dist > 0f) {
+                var durationMs = (dist / 0.80f * 1000f).toInt()
+                if (target >= 1f) durationMs = minOf(durationMs, 450)
+                shownAnim.animateTo(
+                    target,
+                    tween(
+                        durationMillis = durationMs.coerceIn(90, 1_600),
+                        easing = LinearEasing,
+                    ),
+                )
+            }
+        }
+    }
+    val shownProgress = shownAnim.value
 
     BoxWithConstraints(
         modifier = modifier
