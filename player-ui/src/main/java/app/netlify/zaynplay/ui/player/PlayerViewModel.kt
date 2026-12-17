@@ -21,6 +21,18 @@ class PlayerViewModel(
 ) : ViewModel() {
     internal val runtime = ZaynPlayerRuntime(engine, viewModelScope)
 
+    /** (v2.1.54) Rebind to the current activity's engine on every
+     *  onCreate, like every other ViewModel: this VM survives
+     *  recreate() but the old activity's engine/player is released,
+     *  which silently killed drag/options while video played. */
+    fun updateEngine(engine: PlayerEngine) {
+        runtime.updateEngine(engine)
+    }
+
+    fun clearServerSwitching() {
+        runtime.serverSwitching = false
+    }
+
     /** MainActivity's playerEventCallback forwards engine events here:
      *  playerState / playerTracksChanged / subtitleCues / playerFirstFrame
      *  / playerEnded (see MainActivity wiring in the port report). */
