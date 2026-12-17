@@ -787,9 +787,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // (v2.1.62 owner pick) Same transparent,
-                    // bigger gradient Z as Home/splash, no tile.
-                    AccountGradientLogo(spal, 96.dp, transparent = true)
+                    // (v2.1.62 owner pick) Bigger design-9 icon
+                    // (larger Z, dark tile kept, not transparent).
+                    AccountGradientLogo(spal, 96.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (record != null && record.updateAvailable) {
