@@ -103,7 +103,23 @@ class TitleEnricher(
          * newer note's gate. Play paths note without clearing — the
          * gate simply expires.
          */
+        // (v2.1.90) Smart background: prefetch jobs register here;
+        // any foreground tap/play cancels them immediately instead
+        // of only parking before the next item. Shared single-flight
+        // fetches a foreground caller also awaits are NOT cancelled
+        // (they live in viewModelScope, not in the prefetch job).
+        private val backgroundJobs =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<kotlinx.coroutines.Job, Boolean>(),
+            )
+
+        fun registerBackgroundJob(job: kotlinx.coroutines.Job) {
+            backgroundJobs.add(job)
+            job.invokeOnCompletion { backgroundJobs.remove(job) }
+        }
+
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
+            backgroundJobs.forEach { it.cancel() }
             val token = foregroundSeq.incrementAndGet()
             foregroundOwner = token
             val until = System.currentTimeMillis() + durationMs
