@@ -233,7 +233,7 @@ fun DetailsScreen(
             viewModel.detailsRevealedIds.add(details.item.id)
             return@LaunchedEffect
         }
-        val waitMs = (tapAtMs + 4_000L - System.currentTimeMillis())
+        val waitMs = (tapAtMs + 700L - System.currentTimeMillis())
             .coerceAtLeast(0L)
         delay(waitMs)
         if (!revealed) {
