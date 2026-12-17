@@ -787,9 +787,9 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Icon preview design 9 "Dark Gradient Z"
-                    // (owner pick 2026-12-17), shown whole.
-                    AccountGradientLogo(spal, 80.dp)
+                    // (v2.1.62 owner pick) Same transparent,
+                    // bigger gradient Z as Home/splash, no tile.
+                    AccountGradientLogo(spal, 96.dp, transparent = true)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (record != null && record.updateAvailable) {
