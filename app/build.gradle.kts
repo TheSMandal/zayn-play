@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2152
-        versionName = "2.1.52"
+        versionCode = 2153
+        versionName = "2.1.53"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
