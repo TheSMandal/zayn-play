@@ -281,7 +281,7 @@ fun AccountGradientDialog(
     }
 }
 
-/** App icon preview design 4 "Teal Glass TV" (owner pick
+/** App icon preview design 9 "Dark Gradient Z" (owner pick
  * 2026-12-17): teal glass gradient tile (#00B386 -> #00C2A8 ->
  * #12D6C3), white filled TV glyph with V antenna and dark
  * translucent play triangle, 30% corner radius. Same artwork in
