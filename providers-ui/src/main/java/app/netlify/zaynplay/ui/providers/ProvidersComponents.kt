@@ -5,6 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +33,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynLetterTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 4) Shared Providers UI tokens + rows.
@@ -51,6 +60,11 @@ import androidx.compose.ui.unit.sp
  * line border, the Smoky card — Compose has no backdrop blur, so the
  * Glass look is the 18dp radius + translucent surface; do NOT revert
  * to plain 14dp).
+ * (v2.1.52) Settings-hub parity: grouped radius-26 lists and the
+ * shared colourful iOS gradient icon tiles (home-ui ZaynDesign,
+ * exact nine ZaynTiles pairs) on every Providers page. Page/card
+ * backgrounds stay the black-and-white Dark/Light gradients above;
+ * only icon tiles, badges, chips and primary actions carry colour.
  */
 data class ProvidersPalette(
     val bg: Color,
@@ -180,6 +194,12 @@ fun ProvidersPalette.gradientMutedStyle(
     fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
 )
 
+/** Settings-hub tile gradient (exact ZaynTiles pair, diagonal). */
+fun providersTileBrush(colors: Pair<Color, Color>): Brush = Brush.linearGradient(
+    listOf(colors.first, colors.second),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
 /** Gradient toggle (preview .tog); same contract as the M3 Switch. */
 @Composable
 fun ProvidersGradientToggle(
@@ -190,7 +210,7 @@ fun ProvidersGradientToggle(
         modifier = Modifier.size(width = 52.dp, height = 32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
-                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                if (checked && enabled) providersTileBrush(ZaynTiles.update) else pal.gradientTrackBrush(),
                 RoundedCornerShape(999.dp),
             )
             .border(1.dp, pal.border, RoundedCornerShape(999.dp))
@@ -204,7 +224,6 @@ fun ProvidersGradientToggle(
                 .background(
                     Brush.linearGradient(
                         when {
-                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
                             checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
                             pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
                             else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
@@ -221,13 +240,17 @@ fun ProvidersGradientToggle(
 @Composable
 fun ProvidersPrimaryButton(
     pal: ProvidersPalette, text: String, enabled: Boolean = true,
-    modifier: Modifier = Modifier, onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    // (v2.1.52) Primary actions wear their Settings tile colour
+    // (providers teal by default; update green, playback pink…).
+    tileColors: Pair<Color, Color> = ZaynTiles.providers,
+    onClick: () -> Unit,
 ) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(
-                if (enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                if (enabled) providersTileBrush(tileColors) else pal.gradientTrackBrush(),
                 RoundedCornerShape(999.dp),
             )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -235,7 +258,7 @@ fun ProvidersPrimaryButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, color = if (enabled) pal.onAccent else pal.muted,
+            text, color = if (enabled) Color.White else pal.muted,
             fontSize = 14.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
@@ -276,7 +299,11 @@ fun providersContentWidthModifier(formFactor: String): Modifier =
     else Modifier.fillMaxWidth().padding(horizontal = 24.dp)
 
 @Composable
-fun ProvidersHeader(pal: ProvidersPalette, title: String) {
+fun ProvidersHeader(
+    pal: ProvidersPalette, title: String,
+    glyph: ZaynGlyph? = null,
+    tileColors: Pair<Color, Color> = ZaynTiles.providers,
+) {
     // (v2.1.25 Fix 8) Back + Home buttons REMOVED (owner order) — the
     // header is the title only. Back stays via the system Back
     // button/gesture: MainActivity.handleOnBackPressed pops the
@@ -298,12 +325,17 @@ fun ProvidersHeader(pal: ProvidersPalette, title: String) {
         modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp).defaultMinSize(minHeight = 42.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (glyph != null) {
+            ZaynIconTile(glyph, tileColors)
+            Spacer(Modifier.width(12.dp))
+        }
         Text(
             title,
             style = pal.gradientHeadingStyle(20.sp, FontWeight.Bold),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
+            textAlign = if (glyph != null) TextAlign.Start else TextAlign.Center,
+            modifier = Modifier.weight(1f),
         )
+        if (glyph != null) Spacer(Modifier.width(44.dp))
     }
 }
 
@@ -319,14 +351,48 @@ fun ProvidersCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(pal.gradientCardBrush(), RoundedCornerShape(24.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(26.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(26.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         content()
     }
+}
+
+/**
+ * (v2.1.52) The Settings-hub grouped list: ONE radius-26 card,
+ * flat rows inside, hairline dividers inset past the icon tile.
+ * Background stays the B&W card gradient in Dark and Light alike.
+ */
+@Composable
+fun ProvidersGroupedList(
+    pal: ProvidersPalette,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+            .border(1.dp, pal.border, RoundedCornerShape(26.dp))
+            .padding(vertical = 4.dp),
+        content = content,
+    )
+}
+
+/** Hairline divider inset past the row's icon tile (Settings hub). */
+@Composable
+fun ProvidersDivider(pal: ProvidersPalette, inset: androidx.compose.ui.unit.Dp = 60.dp) {
+    Box(
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = inset, end = 16.dp)
+            .height(1.dp)
+            .background(pal.border),
+    )
 }
 
 // ---- provider logo tile (provLogo, HTML:3066-3072; BRAND HTML:3044-3063; PALETTE HTML:3040) ----
@@ -412,16 +478,17 @@ fun providerLogo(name: String): Triple<Color, Color, String> {
 
 @Composable
 fun ProviderLogoTile(name: String, sizeDp: Int = 44) {
+    // (v2.1.52) Colourful Settings-material letter tile: the same
+    // provider name always gets the same exact ZaynTiles pair on
+    // every page (ZaynTiles.forName); brand mark text is kept.
     val (_, _, mark) = providerLogo(name)
-    val pal = if (isSystemInDarkTheme()) ProvidersDarkPalette else ProvidersLightPalette
-    Box(
-        modifier = Modifier.size(sizeDp.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(pal.gradientChipBrush(), RoundedCornerShape(10.dp))
-            .border(1.dp, pal.border, RoundedCornerShape(10.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(mark, style = pal.gradientHeadingStyle(15.sp, FontWeight.Bold), textAlign = TextAlign.Center)
+    ZaynLetterTile(mark, ZaynTiles.forName(name), size = sizeDp.dp) {
+        Text(
+            mark, color = Color.White,
+            fontSize = if (sizeDp >= 54) 17.sp else if (sizeDp >= 44) 15.sp else 12.sp,
+            fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
     }
 }
 
