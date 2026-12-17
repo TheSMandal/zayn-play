@@ -4,11 +4,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -18,6 +22,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -27,7 +32,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -44,15 +56,15 @@ import kotlin.math.sin
  * the tokens live here and every screen reads the exact same values.
  */
 object ZaynTiles {
-    val profiles = Color(0xFFA259FF) to Color(0xFF5856D6)
-    val general = Color(0xFF7A8699) to Color(0xFF46536A)
-    val providers = Color(0xFF40C8E0) to Color(0xFF0E8C7F)
-    val playback = Color(0xFFFF6482) to Color(0xFFFF2D55)
-    val media = Color(0xFFFFB340) to Color(0xFFFF7A00)
-    val language = Color(0xFF32ADE6) to Color(0xFF0A6CFF)
-    val update = Color(0xFF30D158) to Color(0xFF1F9D4D)
-    val backup = Color(0xFF7D7AFF) to Color(0xFF3634A3)
-    val about = Color(0xFFAEAEB2) to Color(0xFF636366)
+    val profiles = Color(0xFF9A6BFF) to Color(0xFF6A35E8)
+    val general = Color(0xFF6D8794) to Color(0xFF42525C)
+    val providers = Color(0xFF14C8B8) to Color(0xFF00897B)
+    val playback = Color(0xFFFF5C7A) to Color(0xFFE81E4D)
+    val media = Color(0xFFFFB340) to Color(0xFFF07D00)
+    val language = Color(0xFF42A5F5) to Color(0xFF1565D8)
+    val update = Color(0xFF3DDC74) to Color(0xFF12A150)
+    val backup = Color(0xFF7A7AF0) to Color(0xFF4545C9)
+    val about = Color(0xFFA8A8B3) to Color(0xFF767680)
 
     /** Facebook-style verified blue. */
     val verifiedBlue = Color(0xFF1877F2)
@@ -78,60 +90,60 @@ enum class ZaynGlyph {
     HOME, SEARCH, LIBRARY, DOWNLOAD, SETTINGS, SLIDERS, GRID,
     PLAY, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE,
     BACKUP, CHECK, STAR, HEART, PLUS, X, BELL, LOCK, MAIL,
-    PHONE, CALENDAR, LIST, CLOCK, SHARE, TRASH, EDIT, SERVER,
+    PHONE, CALENDAR, LIST, CLOCK, SHARE, TRASH, EDIT, SERVER, CHEVRON_RIGHT,
 }
 
 private data class GlyphPath(
     val stroke: String = "",
     val fill: String? = null,
     val fillAlpha: Float = 1f,
-    val strokeWidth: Float = 2.25f,
+    val strokeWidth: Float = 2f,
 )
 
 // Same bold SF-Symbols-feeling paths as the Settings hub glyphs
 // (account-ui SettingsGlyph), extended for the other pages.
 private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
     ZaynGlyph.HOME -> GlyphPath(
-        stroke = "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10",
-        fill = "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10",
-        fillAlpha = 0.25f,
+        stroke = "M3 9.5L12 3l9 6.5V20a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 20z M9.5 21.5v-7h5v7",
     )
     ZaynGlyph.SEARCH -> GlyphPath(
-        stroke = "M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0z M16 16l4.5 4.5",
-        strokeWidth = 2.5f,
+        stroke = "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0z M16.2 16.2L21 21",
+        strokeWidth = 2.2f,
     )
     ZaynGlyph.LIBRARY -> GlyphPath(
-        fill = "M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z",
+        stroke = "M12 6.5C10 5 7.5 4.5 4 4.5v14c3.5 0 6 .5 8 2 2-1.5 4.5-2 8-2v-14c-3.5 0-6 .5-8 2z M12 6.5v14",
     )
-    ZaynGlyph.DOWNLOAD, ZaynGlyph.UPDATE -> GlyphPath(
-        stroke = "M12 4v8.5 M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5V16",
-        fill = "M7.5 10.5h9L12 15.5z",
+    ZaynGlyph.DOWNLOAD -> GlyphPath(
+        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M12 7.5V15 M8.8 12L12 15.2l3.2-3.2",
+    )
+    ZaynGlyph.UPDATE -> GlyphPath(
+        stroke = "M12 4v10.5 M6.8 10L12 15.2l5.2-5.2 M4.5 20h15",
+        strokeWidth = 2.2f,
     )
     ZaynGlyph.SETTINGS -> GlyphPath(
-        stroke = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z " +
-            "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
-        fill = "M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0z",
-        strokeWidth = 2.1f,
+        stroke = "M4 7h8.8 M17.2 7H20 M4 12h2.8 M11.2 12H20 M4 17h10.8 M19.2 17H20 " +
+            "M12.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M6.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z",
     )
     ZaynGlyph.SLIDERS -> GlyphPath(
-        stroke = "M4 7h9 M17.8 7H20 M4 12h2.2 M10.8 12H20 M4 17h10.2 M18.8 17H20",
-        fill = "M13.2 7a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M6.2 12a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z " +
-            "M14.2 17a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0z",
+        stroke = "M4 7h8.8 M17.2 7H20 M4 12h2.8 M11.2 12H20 M4 17h10.8 M19.2 17H20",
+        fill = "M12.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M6.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z",
     )
     ZaynGlyph.GRID -> GlyphPath(
-        fill = "M6 4h2.5a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
-            "M15.5 4H18a2 2 0 0 1 2 2v2.5a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z " +
-            "M6 13.5h2.5a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z " +
-            "M15.5 13.5H18a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-2.5a2 2 0 0 1-2-2v-2.5a2 2 0 0 1 2-2z",
+        fill = "M6 3.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z " +
+            "M16 3.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z " +
+            "M6 14.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z " +
+            "M16 14.5h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-2a2 2 0 0 1 2-2z",
     )
     ZaynGlyph.PLAY -> GlyphPath(
         stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z",
         fill = "M10 8.2l6 3.8-6 3.8z",
     )
     ZaynGlyph.FILM -> GlyphPath(
-        stroke = "M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5z M7.5 5v14 M16.5 5v14",
-        fill = "M10.5 9.5l4.5 2.5-4.5 2.5z",
+        stroke = "M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5z M3.5 9h17 M7.5 5v14 M16.5 5v14",
     )
     ZaynGlyph.EYE -> GlyphPath(
         stroke = "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z",
@@ -140,29 +152,26 @@ private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
     ZaynGlyph.GLOBE -> GlyphPath(
         stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M3.5 12h17 " +
             "M12 3.5a13 13 0 0 1 3.4 8.5 13 13 0 0 1-3.4 8.5 13 13 0 0 1-3.4-8.5 13 13 0 0 1 3.4-8.5z",
-        strokeWidth = 2.1f,
     )
     ZaynGlyph.INFO -> GlyphPath(
         stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z M12 11v5.5",
-        fill = "M10.65 7.8a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0-2.7 0z",
+        fill = "M10.7 7.8a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0z",
     )
     ZaynGlyph.USERS -> GlyphPath(
-        stroke = "M3.5 19.5c.6-3.2 2.7-4.8 5.5-4.8s4.9 1.6 5.5 4.8 M15.8 15.2c2.3.2 4 1.7 4.7 4.3",
-        fill = "M5.8 8a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z " +
-            "M14.2 9a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z",
+        stroke = "M5.8 8a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z " +
+            "M14.4 9a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0z " +
+            "M2.8 19.5c.7-3.4 3-5 6.2-5s5.5 1.6 6.2 5 M16.4 14.7c2.4.3 4.1 1.8 4.8 4.8",
     )
     ZaynGlyph.MOON -> GlyphPath(
         fill = "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z",
     )
     ZaynGlyph.SUN -> GlyphPath(
-        stroke = "M12 2.5v2.5 M12 19v2.5 M4.2 4.2l1.8 1.8 M18 18l1.8 1.8 " +
-            "M2.5 12H5 M19 12h2.5 M4.2 19.8L6 18 M18 6l1.8-1.8",
-        fill = "M8.8 12a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0z",
+        stroke = "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0z M12 2.5v2.2 M12 19.3v2.2 " +
+            "M4.6 4.6l1.6 1.6 M17.8 17.8l1.6 1.6 M2.5 12h2.2 M19.3 12h2.2 " +
+            "M4.6 19.4l1.6-1.6 M17.8 6.2l1.6-1.6",
     )
     ZaynGlyph.BACKUP -> GlyphPath(
-        stroke = "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v2A1.5 1.5 0 0 1 18.5 10h-13A1.5 1.5 0 0 1 4 8.5z " +
-            "M6 10v8A1.5 1.5 0 0 0 7.5 19.5h9A1.5 1.5 0 0 0 18 18v-8",
-        fill = "M9.8 13.2h4.4a1.1 1.1 0 0 1 0 2.2h-4.4a1.1 1.1 0 0 1 0-2.2z",
+        stroke = "M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9",
     )
     ZaynGlyph.CHECK -> GlyphPath(stroke = "M4 12.5l5 5L20 6.5", strokeWidth = 2.6f)
     ZaynGlyph.STAR -> GlyphPath(
@@ -214,6 +223,9 @@ private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
             "M5 13.5h14a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 19 20.5H5a1.5 1.5 0 0 1-1.5-1.5v-4A1.5 1.5 0 0 1 5 13.5z",
         fill = "M6.2 7.5a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0z " +
             "M6.2 17a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0z",
+    )
+    ZaynGlyph.CHEVRON_RIGHT -> GlyphPath(
+        stroke = "M9 5l7 7-7 7", strokeWidth = 2.4f,
     )
 }
 
@@ -268,7 +280,7 @@ fun ZaynIconTile(
     kind: ZaynGlyph, colors: Pair<Color, Color>,
     modifier: Modifier = Modifier, size: Dp = 32.dp,
 ) {
-    val shape = RoundedCornerShape(if (size > 28.dp) 10.dp else 8.dp)
+    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 30.dp -> 10.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
     Box(
         modifier = modifier
             .size(size)
@@ -281,7 +293,7 @@ fun ZaynIconTile(
                 ),
                 shape,
             )
-            .border(1.dp, Color.White.copy(alpha = 0.38f), shape),
+            .border(1.dp, Color.White.copy(alpha = 0.35f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -291,13 +303,13 @@ fun ZaynIconTile(
                 .height(size * 0.52f)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
+                        listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
                     ),
                 ),
         )
         ZaynGlyphIcon(
             kind, Color.White,
-            size = if (size > 28.dp) 19.dp else 14.dp,
+            size = when { size >= 40.dp -> 23.dp; size >= 30.dp -> 19.dp; size >= 26.dp -> 15.dp; else -> 14.dp },
         )
     }
 }
@@ -309,7 +321,7 @@ fun ZaynLetterTile(
     modifier: Modifier = Modifier, size: Dp = 32.dp,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(if (size > 28.dp) 10.dp else 8.dp)
+    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 30.dp -> 10.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
     Box(
         modifier = modifier
             .size(size)
@@ -322,7 +334,7 @@ fun ZaynLetterTile(
                 ),
                 shape,
             )
-            .border(1.dp, Color.White.copy(alpha = 0.38f), shape),
+            .border(1.dp, Color.White.copy(alpha = 0.35f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -332,7 +344,7 @@ fun ZaynLetterTile(
                 .height(size * 0.52f)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
+                        listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
                     ),
                 ),
         )
@@ -374,5 +386,114 @@ fun ZaynVerifiedBadge(size: Dp = 18.dp, modifier: Modifier = Modifier) {
                 cap = StrokeCap.Round, join = StrokeJoin.Round,
             ),
         )
+    }
+}
+
+/**
+ * (v2.1.53 owner pick) Logo preview design 14 "White + Red-Gold",
+ * exactly as previewed, shared by the Home header and the player
+ * watermark so the two can never drift: rounded play badge
+ * (1.18em, radius .34em, diagonal #DC2626 -> #D97706, white
+ * triangle), "ZAYN" solid white #FFFFFF (near-black #14141C on a
+ * light home background, the preview's readability exception),
+ * "PLAY" left-to-right gradient #F87171 -> #F59E0B, both CAPITAL,
+ * weight 900, letter-spacing .015em, .34em gap between the words.
+ */
+@Composable
+fun ZaynLogo14(
+    fontSize: TextUnit,
+    darkBackground: Boolean,
+    modifier: Modifier = Modifier,
+    alpha: Float = 1f,
+    textShadow: Shadow? = null,
+    boldStroke: Boolean = false,
+) {
+    val em = fontSize.value
+    val logoText = buildAnnotatedString {
+        withStyle(
+            SpanStyle(
+                color = (if (darkBackground) Color.White else Color(0xFF14141C))
+                    .copy(alpha = alpha),
+            ),
+        ) { append("ZAYN") }
+    }
+    val playText = buildAnnotatedString {
+        withStyle(
+            SpanStyle(
+                brush = Brush.linearGradient(
+                    listOf(
+                        Color(0xFFF87171).copy(alpha = alpha),
+                        Color(0xFFF59E0B).copy(alpha = alpha),
+                    ),
+                ),
+            ),
+        ) { append("PLAY") }
+    }
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size((em * 1.18f).dp)
+                .shadow(4.dp, RoundedCornerShape((em * 0.34f).dp))
+                .clip(RoundedCornerShape((em * 0.34f).dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Color(0xFFDC2626).copy(alpha = alpha),
+                            Color(0xFFD97706).copy(alpha = alpha),
+                        ),
+                        start = Offset.Zero, end = Offset.Infinite,
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size((em * 0.55f).dp)) {
+                val w = size.width
+                val h = size.height
+                val tri = Path().apply {
+                    moveTo(w * 0.30f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.50f)
+                    lineTo(w * 0.30f, h * 0.82f)
+                    close()
+                }
+                drawPath(tri, color = Color.White.copy(alpha = alpha))
+            }
+        }
+        Spacer(modifier = Modifier.width((em * 0.34f).dp))
+        val baseStyle = TextStyle(
+            fontSize = fontSize,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (em * 0.015f).sp,
+            shadow = textShadow,
+        )
+        Box {
+            if (boldStroke) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = logoText,
+                        style = baseStyle.copy(
+                            drawStyle = Stroke(
+                                width = em * 0.08f, join = StrokeJoin.Round,
+                            ),
+                        ),
+                        maxLines = 1, softWrap = false,
+                    )
+                    Spacer(modifier = Modifier.width((em * 0.34f).dp))
+                    Text(
+                        text = playText,
+                        style = baseStyle.copy(
+                            drawStyle = Stroke(
+                                width = em * 0.08f, join = StrokeJoin.Round,
+                            ),
+                        ),
+                        maxLines = 1, softWrap = false,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = logoText, style = baseStyle, maxLines = 1, softWrap = false)
+                Spacer(modifier = Modifier.width((em * 0.34f).dp))
+                Text(text = playText, style = baseStyle, maxLines = 1, softWrap = false)
+            }
+        }
     }
 }
