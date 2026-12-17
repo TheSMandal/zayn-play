@@ -402,11 +402,12 @@ class BrowseViewModel(
      * and a new batch supersedes the old. Failures are silent —
      * the tap path fetches for real and reports honestly. */
     fun prefetchDetails(items: List<HomeItem>) {
-        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(18)
+        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(6) // (v2.1.90) smart: hero only
         if (targets.isEmpty()) return
         detailsPrefetchJob?.cancel()
         detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val sem = Semaphore(4)
+            TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
+            val sem = Semaphore(1) // (v2.1.90) one at a time, never compete with foreground
             coroutineScope {
                 targets.map { item ->
                     async {
@@ -655,7 +656,7 @@ class BrowseViewModel(
                         _uiState.update { it.copy(providersLoading = false) }
                         return@launch
                     }
-                    delay(3_000L)
+                    delay(6_000L) // (v2.1.90) idle only
                 }
             }
         }
@@ -4719,13 +4720,14 @@ class BrowseViewModel(
         }
         val terms = buildList {
             parsed.genres.firstOrNull { it.isNotBlank() }?.let { add(it.trim()) }
-            parsed.cast.take(2).forEach {
+            parsed.cast.take(0).forEach { // (v2.1.90) genre only
                 if (it.name.isNotBlank()) add(it.name.trim())
             }
         }.distinctBy { it.lowercase() }
         if (terms.isEmpty()) return
         topicPrefetchJob?.cancel()
         topicPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
             try {
                 delay(3_000L)
                 for (term in terms) {
