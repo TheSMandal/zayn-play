@@ -85,6 +85,10 @@ internal class ZaynPlayerRuntime(
     // playing -> first frame = 100%), never by a timer. The overlay
     // animates smoothly between milestones but never past one.
     var openingProgress by mutableStateOf(0.01f)
+    // (v2.1.83) True once the loading ring has visibly counted
+    // to 100%; the overlay lifts only then, even though the
+    // first frame may already be playing behind it.
+    var openingAnimationCompleted by mutableStateOf(false)
 
     // ---- Metadata (set by MainActivity from the played item) ----
     var title by mutableStateOf("")
@@ -513,7 +517,8 @@ internal class ZaynPlayerRuntime(
         serverSwitching = false
         subtitleCueText = ""
         initialLoadCompleted = false
-        openingProgress = 0.05f
+        openingProgress = 0.01f
+        openingAnimationCompleted = false
         controlsVisible = true
         val retry = onRetryPlayback
         if (retry != null) retry() else engineCall("retry")
@@ -1412,6 +1417,7 @@ internal class ZaynPlayerRuntime(
             // (v2.1.41 Glass Ring) A genuinely new play restarts the
             // real-milestone percentage from the player-open step.
             openingProgress = 0.01f
+            openingAnimationCompleted = false
         }
         errorMessage = null
         deadSessionLatched = false
