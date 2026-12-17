@@ -71,39 +71,20 @@ data class ProvidersPalette(
     val faint: Color = Color(0xFF6E6E76),
 )
 
-val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFECECF0),
-    card = Color(0xFFF7F7FA),
-    text = Color(0xFF101013),
-    muted = Color(0xFF5C5C64),
-    accent = Color(0xFF141417),
-    accentText = Color(0xFF101013),
-    danger = Color(0xFF101013),
-    success = Color(0xFF101013),
-    border = Color(0xFF101013).copy(alpha = 0.12f),
-    gradient1 = Color(0xFF3A3A41),
-    gradient2 = Color(0xFF000000),
-    onAccent = Color(0xFFFFFFFF),
-    dark = false,
-    faint = Color(0xFF9A9AA2),
-)
-
-val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF060607),
-    card = Color(0xFF19191D),
-    text = Color(0xFFF5F5F7),
-    muted = Color(0xFFA7A7AE),
-    accent = Color(0xFFDEDEE4),
-    accentText = Color(0xFFFFFFFF),
-    danger = Color(0xFFF5F5F7),
-    success = Color(0xFFF5F5F7),
-    border = Color.White.copy(alpha = 0.13f),
-    gradient1 = Color(0xFFFFFFFF),
-    gradient2 = Color(0xFFA9A9B3),
-    onAccent = Color(0xFF0A0A0B),
-    dark = true,
-    faint = Color(0xFF6E6E76),
-)
+// (TEST Liquid Glass) Legacy names resolve to the chosen theme.
+fun glassProvidersPalette(): ProvidersPalette {
+    val t = app.netlify.zaynplay.ui.home.GlassThemes.current
+    return ProvidersPalette(
+        bg = t.bg2, card = t.card2, text = t.ink, muted = t.muted,
+        accent = t.accent2,
+        accentText = if (t.dark) t.accent1 else t.accent2,
+        danger = t.ink, success = t.ink, border = t.line,
+        gradient1 = t.accent1, gradient2 = t.accent2,
+        onAccent = t.onAccent, dark = t.dark, faint = t.faint,
+    )
+}
+val ProvidersLightPalette: ProvidersPalette get() = glassProvidersPalette()
+val ProvidersDarkPalette: ProvidersPalette get() = glassProvidersPalette()
 
 // ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
 // Twin of account-ui's brushes (modules do not depend on each
@@ -114,41 +95,40 @@ val ProvidersDarkPalette = ProvidersPalette(
 // palette+kind instead of allocating on every recomposition.
 private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
 private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
-    gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
+    gradientBrushCache.getOrPut("$kind|${app.netlify.zaynplay.ui.home.GlassThemes.currentId}|${hashCode()}") { make() }
 
 fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF1B1B1F) else Color(0xFFFFFFFF),
-    0.52f to if (dark) Color(0xFF060607) else Color(0xFFECECF0),
-    1.0f to if (dark) Color(0xFF111114) else Color(0xFFF7F7FA),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg1,
+    0.52f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg2,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.bg3,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF2E2E34) else Color(0xFFFFFFFF),
-    0.58f to if (dark) Color(0xFF19191D) else Color(0xFFEDEDF1),
-    1.0f to if (dark) Color(0xFF232329) else Color(0xFFF7F7FA),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card1,
+    0.58f to app.netlify.zaynplay.ui.home.GlassThemes.current.card2,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.card3,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF26262C) else Color(0xFFFFFFFF),
-        if (dark) Color(0xFF151518) else Color(0xFFE7E7EC),
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF3A3A41),
-    0.55f to if (dark) Color(0xFFDEDEE4) else Color(0xFF141417),
-    1.0f to if (dark) Color(0xFFA9A9B3) else Color(0xFF000000),
+    0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent1,
+    1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.accent2,
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF3A3A41) else Color(0xFFD7D7DE),
-        if (dark) Color(0xFF1D1D21) else Color(0xFFECECF0),
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip1,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.chip2,
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
@@ -159,9 +139,8 @@ fun ProvidersPalette.gradientHeadingStyle(
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        0.0f to if (dark) Color(0xFFFFFFFF) else Color(0xFF050506),
-        0.55f to if (dark) Color(0xFFD9D9DE) else Color(0xFF2C2C31),
-        1.0f to if (dark) Color(0xFF8F8F98) else Color(0xFF76767F),
+        0.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.ink,
+        1.0f to app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
     ),
     fontSize = fontSize, fontWeight = fontWeight,
     letterSpacing = letterSpacing, lineHeight = lineHeight,
@@ -171,12 +150,7 @@ fun ProvidersPalette.gradientMutedStyle(
     fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
-    brush = Brush.verticalGradient(
-        listOf(
-            if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
-            if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
-        ),
-    ),
+    brush = Brush.verticalGradient(listOf(app.netlify.zaynplay.ui.home.GlassThemes.current.muted, app.netlify.zaynplay.ui.home.GlassThemes.current.faint)),
     fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
 )
 
