@@ -715,6 +715,12 @@ class ZaynPlayer(
             // is the returning seek error. The marker is one-shot
             // and already expires after 90 s in
             // consumeSeekAwaitingPlaybackMs().
+            // (v2.1.50 click/seek error) Playback actually resumed:
+            // any seek still queued from an IDLE/ENDED spell is stale
+            // now (recovery and prepareAndPlay consume it before
+            // playing) — clear it so a later error recovery cannot
+            // jump to that old target.
+            if (isPlaying) pendingSeekSec = null
             // (v1.0.29) Single funnel for real playback state: keep the
             // screen on while playing (incl. buffering), release on
             // pause/end/error so the phone's timeout setting applies.
@@ -1252,6 +1258,66 @@ class ZaynPlayer(
     }
 
     /**
+     * (v2.1.50 click/seek error) The per-link data-source factory:
+     * this link's Referer + extractor headers (Cookie included) on
+     * every manifest/child/segment request, plus child-URI token
+     * re-attach for signed manifests. play() always built this —
+     * but the subtitle rebuilds (setSubtitleUrl/Text/Off) used
+     * p.setMediaItem(item), which goes through the PLAYER-level
+     * factory from ensurePlayer: no headers, no token re-attach.
+     * On a Referer/token-protected host, tapping a subtitle (or
+     * Off) therefore re-fetched the stream unauthenticated and
+     * the player errored on that click. Every rebuild of the
+     * current link's media source must use this factory.
+     * Header keys (NAMES only, never values) are logged.
+     */
+    private fun mediaSourceFactoryFor(link: PlayLink): DataSource.Factory {
+        if (link.isLocalFile) return DefaultDataSource.Factory(context)
+        val headers = ZaynHeaderManager.headersForPlayLink(link)
+        EngineLogger.log("player", "play headers source=${link.source} keys=${headers.keys.sorted().joinToString(",")}")
+        val httpFactory = OkHttpDataSource.Factory(app.baseClient)
+            .setUserAgent(USER_AGENT)
+            .setDefaultRequestProperties(headers)
+        val reattachedLogged = HashSet<String>()
+        val playFactory: DataSource.Factory =
+            if (ZaynHeaderManager.isSignedUrl(link.url)) {
+                EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
+                TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
+                    val redacted = redactUrlForLog(rewritten)
+                    if (reattachedLogged.add(redacted)) {
+                        EngineLogger.log("player", "child token re-attached uri=$redacted manifest=${redactUrlForLog(link.url)}")
+                    }
+                }
+            } else {
+                httpFactory
+            }
+        return DefaultDataSource.Factory(context, playFactory)
+    }
+
+    /** (v2.1.50) Rebuild the current item (subtitle attach/remove)
+     *  through the per-link factory above, keeping position — never
+     *  p.setMediaItem, which drops the link's headers/token. The
+     *  re-fetch at [posMs] is a user-action seek: arm the seek
+     *  marker so a failure there gets the fresh bounded recovery
+     *  budget at that position instead of the spent start-up one. */
+    private fun rebuildAndResume(
+        p: ExoPlayer,
+        link: PlayLink,
+        item: MediaItem,
+        posMs: Long,
+        playWhenReady: Boolean,
+    ) {
+        p.setMediaSource(
+            DefaultMediaSourceFactory(mediaSourceFactoryFor(link)).createMediaSource(item),
+        )
+        seekAwaitingPlaybackMs = posMs.coerceAtLeast(0)
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        p.seekTo(posMs)
+        p.prepare()
+        if (playWhenReady) p.play() else p.pause()
+    }
+
+    /**
      * Play a picked link. Runs on the main thread; the bridge returns
      * at once and progress arrives via playerState events.
      * subtitleText = downloaded subtitle file text (E18); subtitleUrl =
@@ -1356,47 +1422,7 @@ class ZaynPlayer(
             lastQuality = link.qualityLabel
             lastSource = link.source
             lastAudio = link.audio
-            // (v1.0.13 P3-C) Headers via the header manager: the same
-            // per-link Referer + headers the probe/validator sends for
-            // this link (deduped on "referer" — the snapshot already
-            // contains it via getAllHeaders()).
-            val headers = ZaynHeaderManager.headersForPlayLink(link)
-            // (v1.0.13 P4-A header audit) Header keys (NAMES only, never
-            // values — a Cookie/Authorization value must never be
-            // logged) sent to this MediaSource: the extractor's headers
-            // — Cookie included, when the extractor returns one — flow
-            // via getAllHeaders() -> PlayLink.headers -> here, and
-            // setDefaultRequestProperties applies them to the manifest,
-            // child-playlist AND segment requests of this MediaSource
-            // (one factory for the whole source). Verified, not rebuilt.
-            EngineLogger.log("player", "play headers source=${link.source} keys=${headers.keys.sorted().joinToString(",")}")
-            val dataFactory = if (link.isLocalFile) {
-                DefaultDataSource.Factory(context)
-            } else {
-                val httpFactory = OkHttpDataSource.Factory(app.baseClient)
-                    .setUserAgent(USER_AGENT)
-                    .setDefaultRequestProperties(headers)
-                // (v1.0.13 P4-A) Child-URI token preservation, signed
-                // manifests only: the wrapper re-attaches this play's
-                // manifest query to child/segment requests that lack
-                // one (INVESTIGATION-4 §3.7 L2). Unsigned links (e.g.
-                // Castle TV) keep the exact pre-P4 factory. Logged
-                // token-redacted, at most once per child URI per play.
-                val reattachedLogged = HashSet<String>()
-                val playFactory: DataSource.Factory =
-                    if (ZaynHeaderManager.isSignedUrl(link.url)) {
-                        EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
-                        TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
-                            val redacted = redactUrlForLog(rewritten)
-                            if (reattachedLogged.add(redacted)) {
-                                EngineLogger.log("player", "child token re-attached uri=$redacted manifest=${redactUrlForLog(link.url)}")
-                            }
-                        }
-                    } else {
-                        httpFactory
-                    }
-                DefaultDataSource.Factory(context, playFactory)
-            }
+            val dataFactory = mediaSourceFactoryFor(link)
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8
                 ExtractorLinkType.DASH -> MimeTypes.APPLICATION_MPD
@@ -1488,7 +1514,16 @@ class ZaynPlayer(
         p.setPlaybackSpeed(lastRate)
         transitionTo(SurfaceLifecycle.PREPARED, "prepare()")
         diag("L5", "Player Prepared")
-        if (startAtMs > 0) p.seekTo(startAtMs)
+        // (v2.1.50 click/seek error) A seek the user made while this
+        // play was still loading (surface wait / IDLE) was queued in
+        // pendingSeekSec and never consumed here: it did nothing at
+        // the time, then a later error recovery consumed the STALE
+        // target and jumped there. The queued user seek wins over
+        // the resume position, exactly once.
+        val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong().coerceAtLeast(0) }
+        pendingSeekSec = null
+        val effectiveStartMs = queuedSeekMs ?: startAtMs
+        if (effectiveStartMs > 0) p.seekTo(effectiveStartMs)
         p.play()
         armStallWatchdog()
         transitionTo(SurfaceLifecycle.PLAYING, "play()")
@@ -1806,13 +1841,13 @@ class ZaynPlayer(
             currentSubtitleUrl = url
             currentSubtitleLang = lang
             val pos = p.currentPosition
-            val wasPlaying = p.isPlaying
+            // (v2.1.50) playWhenReady, not isPlaying: a buffering
+            // stream (isPlaying=false) must resume after the rebuild,
+            // not stay paused behind the click.
+            val wasPlaying = p.playWhenReady
             val item = buildMediaItem(link, mimeOf(link), null, lang, url)
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
-            p.setMediaItem(item)
-            p.seekTo(pos)
-            p.prepare()
-            if (wasPlaying) p.play()
+            rebuildAndResume(p, link, item, pos, wasPlaying)
         }
     }
 
@@ -1835,11 +1870,8 @@ class ZaynPlayer(
             if (hadExternal) {
                 val link = currentLink ?: return@post
                 val pos = p.currentPosition
-                val wasPlaying = p.isPlaying
-                p.setMediaItem(buildMediaItem(link, mimeOf(link), null, null, null))
-                p.seekTo(pos)
-                p.prepare()
-                if (wasPlaying) p.play()
+                val wasPlaying = p.playWhenReady
+                rebuildAndResume(p, link, buildMediaItem(link, mimeOf(link), null, null, null), pos, wasPlaying)
             }
         }
     }
@@ -1860,14 +1892,9 @@ class ZaynPlayer(
             currentSubtitleLang = lang
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
             val pos = p.currentPosition
-            val wasPlaying = p.isPlaying
+            val wasPlaying = p.playWhenReady
             val item = buildMediaItem(link, mimeOf(link), text, lang, null, prewritten)
-            // Media3 1.4.1 has no 3-arg setMediaItem(item, pos, reset): set the
-            // item, then seek to the saved position before preparing.
-            p.setMediaItem(item)
-            p.seekTo(pos)
-            p.prepare()
-            if (wasPlaying) p.play()
+            rebuildAndResume(p, link, item, pos, wasPlaying)
         }
     }
 
