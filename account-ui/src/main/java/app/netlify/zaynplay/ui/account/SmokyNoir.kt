@@ -259,7 +259,7 @@ private const val FEATHER_SUN =
 
 enum class SmokyIconKind {
     HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
-    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE, BACKUP,
+    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE, BACKUP, WIFI,
 }
 
 private fun SmokyIconKind.pathData(): String = when (this) {
@@ -276,6 +276,9 @@ private fun SmokyIconKind.pathData(): String = when (this) {
     SmokyIconKind.GLOBE -> FEATHER_GLOBE
     SmokyIconKind.INFO -> FEATHER_INFO
     SmokyIconKind.UPDATE -> FEATHER_DOWNLOAD
+    SmokyIconKind.WIFI ->
+        "M5 12.55a11 11 0 0 1 14.08 0 M1.42 9a16 16 0 0 1 21.16 0 " +
+            "M8.53 16.11a6 6 0 0 1 6.95 0 M12 20h.01"
     SmokyIconKind.BACKUP ->
         "M21 8v13H3V8 M1 3h22v5H1z M10 12h4"
     SmokyIconKind.MOON -> FEATHER_MOON
@@ -338,6 +341,7 @@ private fun SmokyIconKind.zaynGlyph(): ZaynGlyph = when (this) {
     SmokyIconKind.MOON -> ZaynGlyph.MOON
     SmokyIconKind.SUN -> ZaynGlyph.SUN
     SmokyIconKind.UPDATE -> ZaynGlyph.UPDATE
+    SmokyIconKind.WIFI -> ZaynGlyph.WIFI
     SmokyIconKind.BACKUP -> ZaynGlyph.BACKUP
 }
 
