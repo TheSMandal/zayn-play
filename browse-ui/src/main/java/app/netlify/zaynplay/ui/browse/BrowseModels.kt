@@ -121,6 +121,8 @@ fun itemToJson(item: HomeItem): JSONObject {
         // (v2.1.74) Repo identity + poster headers survive process
         // death, so a restored Details still resolves in its repo.
         .put("repoId", item.repoId)
+        .put("providerIconUrl", item.providerIconUrl)
+        .put("providerPluginName", item.providerPluginName)
         .put("posterHeaders", headers)
 }
 
@@ -155,6 +157,8 @@ fun itemFromJson(o: JSONObject): HomeItem {
         rawType = cleanNullStr(o.str("rawType", "")),
         quality = cleanNullStr(o.str("quality", "")),
         repoId = cleanNullStr(o.str("repoId", "")),
+        providerIconUrl = cleanNullStr(o.str("providerIconUrl", "")),
+        providerPluginName = cleanNullStr(o.str("providerPluginName", "")),
     )
 }
 
@@ -337,6 +341,9 @@ data class LibraryEntry(
     val progressSec: Int,
     val durationSec: Int,
     val progressEp: String,
+    /** (v2.1.75) Real provider icon identity (engine-stamped). */
+    val providerIconUrl: String = "",
+    val providerPluginName: String = "",
 )
 
 /** One Watch History row (from progressAll, finished included). */
