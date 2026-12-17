@@ -2204,7 +2204,8 @@ class ZaynEngine(
      * ungated the same way, so no new content is exposed).
      * Row shape matches repoProviders (plus repoId/parent), so the
      * caller parses it with the same code. Order matches
-     * fetchProviders: stored providerOrder first, then A–Z.
+     * fetchProviders: stored providerOrder first, then manifest
+     * (repo JSON) order.
      */
     private fun providersLocal(nsfw: Boolean): JSONObject {
         val out = JSONArray()
@@ -2356,12 +2357,15 @@ class ZaynEngine(
             }
             all.filter { it in keep }
         }
-        // Same order as fetchProviders: stored providerOrder, then A–Z.
+        // (v2.1.68) Stored providerOrder first; unordered keep
+        // manifest (repo JSON) order — snapshot rows are in
+        // plugins.json order with inner APIs grouped, repos in
+        // stored order, and the stable sort preserves both.
+        // Default (no arrangement / after reset) = repo order.
         val order = try { store.getSettingStringList("providerOrder", emptyList()) } catch (e: Exception) { emptyList() }
         val rows = deduped
         val sorted = rows.sortedWith(
-            compareBy<JSONObject> { order.indexOf(it.str("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
-                .thenBy { it.str("name", "").lowercase() },
+            compareBy<JSONObject> { order.indexOf(it.str("key", "")).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } },
         )
         val arr = JSONArray()
         for (r in sorted) arr.put(r)
@@ -7986,8 +7990,13 @@ class ZaynEngine(
             val localOrder = store.getSettingStringList("providerOrder", emptyList())
             val localOrderAt = store.getSettingLong("providerOrderAt", 0L)
             val incomingOrderAt = (settingsObj.opt("providerOrderAt") as? Number)?.toLong() ?: 0L
+            // (v2.1.68) An empty local order with a timestamp is a
+            // deliberate reset to default, not "no arrangement":
+            // it must also win over a stale pull, or the old
+            // arrangement resurrects before the reset pushes.
             val keepLocalOrder = settingsObj.has("providerOrder") &&
-                localOrder.isNotEmpty() && incomingOrderAt <= localOrderAt
+                (localOrder.isNotEmpty() || localOrderAt > 0L) &&
+                incomingOrderAt <= localOrderAt
             val keys = settingsObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
@@ -9308,17 +9317,37 @@ class ZaynEngine(
         return PluginManager.plugins[path] as? Plugin
     }
 
-    /** ON provider display names, in the stored providerOrder first, then the rest by name. */
+    /** (v2.1.68) Provider keys in manifest (repo JSON) order:
+     * repos in stored order, snapshot rows in plugins.json order
+     * with inner APIs grouped. The default order everywhere. */
+    private fun manifestKeyOrder(): List<String> {
+        val out = mutableListOf<String>()
+        val hidden = store.hiddenRepoIds()
+        for (repo in RepositoryManager.getRepositories()) {
+            val rid = repoId(repo.url)
+            if (rid in hidden) continue
+            for (row in snapshotRowsFor(repo)) {
+                val name = row.str("name", "")
+                if (name.isNotBlank()) out.add("$rid|$name")
+            }
+        }
+        return out.distinct()
+    }
+
+    /** ON provider display names: stored providerOrder first, then manifest order. */
     // (v2.1.12) The stored order holds provider KEYS ("repoId|apiName")
     // — the JS writes keys, not bare names. Match a stored entry by key
     // first (its name part); a bare name still matches (legacy entries
-    // written before keys existed). Unordered providers follow, A–Z.
+    // written before keys existed). (v2.1.68) Unordered providers
+    // follow in manifest order; A–Z only for names no snapshot knows.
     private fun onProviderNamesOrdered(): List<String> {
         val on = store.providerOnNames()
         val order = store.getSettingStringList("providerOrder", emptyList())
         val orderedNames = order.map { it.substringAfter('|', it) }
+        val manifestNames = manifestKeyOrder().map { it.substringAfter('|', it) }
         val ordered = orderedNames.filter { it in on }.distinct() +
-            (on - orderedNames.toSet()).sorted()
+            manifestNames.filter { it in on && it !in orderedNames }.distinct() +
+            (on - orderedNames.toSet() - manifestNames.toSet()).sorted()
         return ordered
     }
 
@@ -9328,12 +9357,17 @@ class ZaynEngine(
         val order = store.getSettingStringList("providerOrder", emptyList())
         // (v2.1.12) Match each stored entry by full key first
         // ("repoId|apiName"), falling back to a bare-name match for
-        // legacy entries. Unordered pairs follow, A–Z by name.
+        // legacy entries. (v2.1.68) Unordered pairs follow in
+        // manifest order; A–Z only when no snapshot knows them.
         val keyOf: (Pair<String, String>) -> String = { it.first + "|" + it.second }
         val ordered = order.mapNotNull { e ->
             pairs.firstOrNull { keyOf(it) == e } ?: pairs.firstOrNull { it.second == e }
         }.distinct()
-        val rest = (pairs - ordered.toSet()).sortedBy { it.second }
+        val manifestIndex = manifestKeyOrder().withIndex().associate { (i, k) -> k to i }
+        val rest = (pairs - ordered.toSet()).sortedWith(
+            compareBy<Pair<String, String>> { manifestIndex[keyOf(it)] ?: Int.MAX_VALUE }
+                .thenBy { it.second.lowercase() },
+        )
         // (v2.1.46 duplicate providers) Same family collapse as
         // Home tabs: searching both MovieBox and MovieBoxIN ran
         // the same catalogue twice and doubled every result.
