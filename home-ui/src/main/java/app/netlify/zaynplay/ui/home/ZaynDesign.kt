@@ -324,12 +324,15 @@ fun ZaynIconTile(
  */
 @Composable
 fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
+    // (v2.1.58 owner pick) Icon preview design 4 "Teal Glass TV"
+    // navbar: five hue-rotated gradients exactly as previewed
+    // (HSL h->h+28, 64%->50% lightness), white glyphs.
     val (glyph, colors) = when (route) {
-        "search" -> ZaynGlyph.SEARCH to ZaynTiles.profiles
-        "downloads" -> ZaynGlyph.DOWNLOAD to ZaynTiles.update
-        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.language
-        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.media
-        else -> ZaynGlyph.HOME to ZaynTiles.playback
+        "search" -> ZaynGlyph.SEARCH to (Color(0xFFA9FF47) to Color(0xFF11FF00))
+        "downloads" -> ZaynGlyph.DOWNLOAD to (Color(0xFFFF47B2) to Color(0xFFFF001E))
+        "library" -> ZaynGlyph.LIBRARY to (Color(0xFFFFA947) to Color(0xFFFFFF00))
+        "settings" -> ZaynGlyph.SLIDERS to (Color(0xFF479DFF) to Color(0xFF0000FF))
+        else -> ZaynGlyph.HOME to (Color(0xFF47FFD1) to Color(0xFF00C8FF))
     }
     ZaynIconTile(glyph, colors, modifier = modifier, size = 27.dp)
 }
