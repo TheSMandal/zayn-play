@@ -26,6 +26,12 @@
 
 ---
 
+## Download Zayn Play APK
+
+Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
+
+**Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
 ## What's new in v2.1.88
 
 - The extra libmpv engine from the previous build is removed again, so the app is back to its smaller size. Videos that played but never advanced, and seeks that did nothing, are fixed in the main player instead: AC-3/E-AC-3/DTS/TrueHD/FLAC/ALAC audio now always decodes in software (hardware passthrough could freeze the position), tunneling and audio offload are off, an H.264 rendition is preferred when a stream offers both H.264 and HEVC, Matroska/fragmented-MP4/TS seeking indexes are handled explicitly, and a seek that lands frozen re-prepares the same link at the target once before moving to another server.
