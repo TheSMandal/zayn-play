@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.72-FF3B30.svg" alt="Version 2.1.72" />
+  <img src="https://img.shields.io/badge/version-2.1.73-FF3B30.svg" alt="Version 2.1.73" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.73
+
+- SonyLIV now always sits immediately after Hotstar/JioHotstar in the Home provider tabs and the Select Provider list. SonyLIV is an outer provider and Hotstar lives inside another provider, so repository order alone could not place them together; the app now applies this ordering rule by name (the provider itself is not bundled in the app and only appears if you add a repository containing it). Every other provider keeps your dragged order, or the repository default order after using Default order.
 
 ## What's new in v2.1.72
 
