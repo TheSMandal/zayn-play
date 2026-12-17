@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import app.netlify.zaynplay.ui.home.GlassSpring
 import app.netlify.zaynplay.ui.home.GlassThemes
-import app.netlify.zaynplay.ui.home.accentSurface
 import app.netlify.zaynplay.ui.home.glassBrush
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
@@ -350,30 +349,59 @@ private fun hexColor(hex: String): Color {
     return if (clean.length == 6) Color(0xFF000000L or v) else Color(v)
 }
 
-/** provLogo (HTML:3066-3072): brand tile, else initials over a hashed palette colour. */
+/** provLogo: brand tile, else initials over a hashed palette colour.
+ * (Liquid Glass v6) Distinct iOS gradient tiles: the brand colour
+ * (or a hashed varied colour) lightened at the top-left, white
+ * bold glyph — never one monochrome/accent tile for every row. */
 fun providerLogo(name: String): Triple<Color, Color, String> {
-    // (v2.1.30 B&W) Provider tiles are monochrome: dark grey tile,
-    // white initials, in both modes (brand mark text kept).
-    BRAND_TILES[name]?.let { return Triple(Color(0xFF262626), Color.White, it.third) }
+    BRAND_TILES[name]?.let { return Triple(hexColor(it.first), Color.White, it.third) }
     val words = name.replace(Regex("[^A-Za-z0-9 ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
     val mark = if (words.size > 1) {
         (words[0].first().toString() + words[1].first().toString()).uppercase()
     } else {
         name.take(2).uppercase()
     }
-    return Triple(Color(0xFF262626), Color.White, mark)
+    return Triple(hexColor(TILE_PALETTE[hashStr(name) % TILE_PALETTE.size]), Color.White, mark)
+}
+
+private fun Color.lightened(f: Float): Color = Color(
+    red = red + (1f - red) * f,
+    green = green + (1f - green) * f,
+    blue = blue + (1f - blue) * f,
+    alpha = alpha,
+)
+
+/** (Liquid Glass v6) 32dp iOS icon tile, radius 9, two-stop
+ * gradient, white bold glyph. [colors] vary per row/action. */
+@Composable
+fun ProviderIconTile(glyph: String, colors: Pair<Color, Color>, sizeDp: Int = 32) {
+    val radius = (sizeDp * 0.28f).dp
+    Box(
+        modifier = Modifier.size(sizeDp.dp)
+            .shadow(6.dp, RoundedCornerShape(radius), clip = false)
+            .clip(RoundedCornerShape(radius))
+            .background(
+                Brush.linearGradient(
+                    listOf(colors.first, colors.second),
+                    start = Offset.Zero, end = Offset.Infinite,
+                ),
+                RoundedCornerShape(radius),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(radius)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            glyph, color = Color.White,
+            fontSize = (sizeDp * 0.44f).sp, fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center, maxLines = 1,
+        )
+    }
 }
 
 @Composable
-fun ProviderLogoTile(name: String, sizeDp: Int = 44) {
-    val (_, _, mark) = providerLogo(name)
-    val pal = if (isSystemInDarkTheme()) ProvidersDarkPalette else ProvidersLightPalette
-    Box(
-        modifier = Modifier.size(sizeDp.dp).accentSurface(RoundedCornerShape(12.dp), elevation = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(mark, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-    }
+fun ProviderLogoTile(name: String, sizeDp: Int = 32) {
+    val (bg, _, mark) = providerLogo(name)
+    ProviderIconTile(mark, bg.lightened(0.38f) to bg, sizeDp)
 }
 
 /** Repo/provider iconUrl with %size% replaced (HTML:3089: '96'), else null. */
