@@ -1,6 +1,10 @@
 package app.netlify.zaynplay.engine
 
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import okhttp3.Cookie
+import okhttp3.Interceptor
+import okhttp3.Response
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * (v1.0.13 P3-C) Header manager — the ONE place that builds request
@@ -108,6 +112,66 @@ object ZaynHeaderManager {
         } else {
             "$childUrl?$query"
         }
+    }
+
+    /**
+     * (v2.1.87 playback audit) Cookie capture/replay for the player
+     * and probe clients. There was NO cookie jar anywhere: a CDN
+     * that sets a session cookie on the manifest/redirect and
+     * demands it on segments (or on the next mirror) 403'd every
+     * segment while other players, which keep cookies, played.
+     * This is an interceptor, NOT OkHttp's CookieJar, on purpose:
+     * BridgeInterceptor REPLACES the request's Cookie header with
+     * the jar's, which would silently drop a provider-supplied
+     * Cookie header. Here a provider Cookie always stays; stored
+     * cookies only fill in names the provider did not send.
+     * Cookies are matched with OkHttp's own Cookie.matches
+     * (domain/path/secure/expiry), kept in memory only, capped.
+     */
+    private val storedCookies = ConcurrentHashMap<String, Cookie>()
+
+    val cookieInterceptor: Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        val now = System.currentTimeMillis()
+        val matching = storedCookies.values.filter {
+            it.expiresAt > now && it.matches(url)
+        }
+        val outgoing = if (matching.isEmpty()) {
+            request
+        } else {
+            val existing = request.header("Cookie") ?: ""
+            val existingNames = existing.split(';')
+                .map { it.substringBefore('=').trim().lowercase() }
+                .filter { it.isNotEmpty() }.toSet()
+            val extra = matching
+                .filter { it.name.lowercase() !in existingNames }
+                .joinToString("; ") { "${it.name}=${it.value}" }
+            if (extra.isEmpty()) {
+                request
+            } else {
+                request.newBuilder()
+                    .header(
+                        "Cookie",
+                        if (existing.isBlank()) extra else "$existing; $extra",
+                    )
+                    .build()
+            }
+        }
+        val response: Response = chain.proceed(outgoing)
+        try {
+            val setCookies = response.headers("Set-Cookie")
+            if (setCookies.isNotEmpty()) {
+                if (storedCookies.size > 256) storedCookies.clear()
+                for (header in setCookies) {
+                    val cookie = Cookie.parse(url, header) ?: continue
+                    storedCookies["${cookie.domain}|${cookie.path}|${cookie.name}"] = cookie
+                }
+            }
+        } catch (e: Exception) {
+            // Cookie capture must never break a segment fetch.
+        }
+        response
     }
 
     /** Per-provider isolation check: [candidateHeaders] (for one
