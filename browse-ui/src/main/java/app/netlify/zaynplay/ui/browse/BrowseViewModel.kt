@@ -2576,6 +2576,17 @@ class BrowseViewModel(
                 BrowseNav.Play(
                     item,
                     if (fromBeginning) 0 else resumeSecFor(item, ""),
+                    // (v2.1.55 Castle no_links) Movie Play dropped the
+                    // details dataUrl the engine had just produced, so
+                    // play re-loaded the page (cache-served) to get
+                    // the same data back — source=fresh in the log.
+                    // Pass the real data through like episodes do;
+                    // a series with no episode rows keeps null (its
+                    // details.data is the series page URL, not an
+                    // episode's loadLinks input).
+                    episodeData = if (item.type == "series") null
+                        else details.episodes.firstOrNull()?.data?.ifBlank { null }
+                            ?: details.data.ifBlank { null },
                     forceExternal = forceExternal,
                 ),
             )
