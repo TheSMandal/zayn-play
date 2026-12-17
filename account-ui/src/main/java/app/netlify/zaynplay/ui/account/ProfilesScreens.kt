@@ -61,6 +61,10 @@ import kotlinx.coroutines.withContext
 import app.netlify.zaynplay.ui.home.GlassThemes
 import app.netlify.zaynplay.ui.home.accentSurface
 import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState as rememberHScrollState
+import androidx.compose.ui.graphics.Brush
 
 /**
  * (v2.1.36) Sub-profile screens, as previewed and confirmed by the
@@ -148,9 +152,33 @@ fun ProfileAvatar(
 /** One of the 12 bundled black-and-white avatar designs. */
 @Composable
 private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
-    val fg = GlassThemes.current.ink
-    val bg = Color.Transparent
+    // (Liquid Glass v6) Each bundled avatar is a distinct iOS
+    // gradient with a white glyph (was ink-on-glass monochrome).
+    val pairs = listOf(
+        Color(0xFF64D2FF) to Color(0xFF0A84FF),
+        Color(0xFFBF5AF2) to Color(0xFF5E5CE6),
+        Color(0xFFFFD60A) to Color(0xFFFF9F0A),
+        Color(0xFF5E5CE6) to Color(0xFF1C1C3A),
+        Color(0xFFFF9F0A) to Color(0xFFFF375F),
+        Color(0xFFFF6482) to Color(0xFFBF5AF2),
+        Color(0xFF40C8E0) to Color(0xFF0E7490),
+        Color(0xFF30D158) to Color(0xFF248A3D),
+        Color(0xFFFFD60A) to Color(0xFFB8862F),
+        Color(0xFF64D2FF) to Color(0xFF30D158),
+        Color(0xFFBF5AF2) to Color(0xFFFF6482),
+        Color(0xFFFF9F0A) to Color(0xFF30D158),
+    )
+    val pair = pairs[((index % 12) + 12) % 12]
+    val fg = Color.White
+    val bg = pair.second
     Canvas(modifier = modifier) {
+        drawRect(
+            brush = Brush.linearGradient(
+                listOf(pair.first, pair.second),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            ),
+        )
         val w = size.width
         val h = size.height
         val cx = w / 2f
@@ -292,7 +320,9 @@ private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
 @Composable
 private fun LockBadge(pal: AccountPalette) {
     Box(
-        modifier = Modifier.size(26.dp).accentSurface(CircleShape, elevation = 6.dp),
+        modifier = Modifier.size(26.dp).clip(CircleShape)
+            .background(Brush.linearGradient(listOf(Color(0xFFFF9F0A), Color(0xFFFF6B00))), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(14.dp)) {
@@ -319,9 +349,9 @@ private fun LockBadge(pal: AccountPalette) {
 private fun BadgePill(pal: AccountPalette, text: String) {
     Text(
         text,
-        color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+        color = GlassThemes.current.onInk, fontSize = 10.sp, fontWeight = FontWeight.Bold,
         maxLines = 1,
-        modifier = Modifier.accentSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+        modifier = Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
             .padding(horizontal = 9.dp, vertical = 3.dp),
     )
 }
@@ -437,7 +467,7 @@ fun WhoIsWatchingScreen(
             // Manage Profiles pill (outlined, centred, own B&W design)
             Box(
                 modifier = Modifier.height(52.dp)
-                    .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
+                    .inkSurface(RoundedCornerShape(999.dp), elevation = 12.dp)
                     .clickable {
                         vm.navigateTo(AccountDestination.ManageProfiles)
                     }
@@ -446,7 +476,7 @@ fun WhoIsWatchingScreen(
             ) {
                 Text(
                     if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
-                    color = pal.text, fontSize = 16.sp,
+                    color = GlassThemes.current.onInk, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -480,6 +510,31 @@ fun WhoIsWatchingScreen(
                 }
             }
         }
+    }
+}
+
+/** (Liquid Glass v6) Glass action chip, pill 38; danger text stays red. */
+@Composable
+private fun ProfileActionChip(
+    pal: AccountPalette, label: String, danger: Boolean = false,
+    enabled: Boolean = true, onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier.height(38.dp)
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = when {
+                !enabled -> pal.muted
+                danger -> pal.danger
+                else -> pal.text
+            },
+            fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        )
     }
 }
 
@@ -553,9 +608,13 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberHScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (!profile.isActive) {
-                            TextButton(onClick = {
+                            ProfileActionChip(pal, if (bn) "বদলান" else "Switch") {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "switch"),
@@ -563,14 +622,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 } else {
                                     vm.switchSubProfile(profile.id, "") { vm.goHome() }
                                 }
-                            }) {
-                                Text(
-                                    if (bn) "বদলান" else "Switch",
-                                    color = pal.accentText, fontWeight = FontWeight.Bold,
-                                )
                             }
                         }
-                        TextButton(onClick = {
+                        ProfileActionChip(pal, if (bn) "সম্পাদনা" else "Edit") {
                             if (profile.hasPin) {
                                 vm.navigateTo(
                                     AccountDestination.ProfilePin(profile.id, "edit"),
@@ -578,11 +632,9 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             } else {
                                 vm.navigateTo(AccountDestination.ProfileEdit(profile.id))
                             }
-                        }) {
-                            Text(if (bn) "সম্পাদনা" else "Edit", color = pal.text)
                         }
                         if (!profile.isDefault) {
-                            TextButton(onClick = {
+                            ProfileActionChip(pal, if (bn) "ডিফল্ট করুন" else "Make default") {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "default"),
@@ -590,27 +642,17 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 } else {
                                     vm.setDefaultSubProfile(profile.id)
                                 }
-                            }) {
-                                Text(
-                                    if (bn) "ডিফল্ট করুন" else "Make default",
-                                    color = pal.text,
-                                )
                             }
                         }
                         if (profile.hasPin) {
-                            TextButton(onClick = {
+                            ProfileActionChip(pal, if (bn) "PIN সরান" else "Remove PIN") {
                                 vm.navigateTo(
                                     AccountDestination.ProfilePin(profile.id, "removepin"),
-                                )
-                            }) {
-                                Text(
-                                    if (bn) "PIN সরান" else "Remove PIN",
-                                    color = pal.text,
                                 )
                             }
                         }
                         if (profiles.size > 1) {
-                            TextButton(onClick = {
+                            ProfileActionChip(pal, if (bn) "মুছুন" else "Delete", danger = true) {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "delete"),
@@ -618,8 +660,6 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 } else {
                                     deleteTarget = profile
                                 }
-                            }) {
-                                Text(if (bn) "মুছুন" else "Delete", color = pal.danger)
                             }
                         }
                     }
@@ -707,7 +747,8 @@ private fun ProfileTextField(
     Box(
         modifier = Modifier.fillMaxWidth()
             .glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 16.dp, vertical = 17.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         if (value.isEmpty()) {
             Text(placeholder, color = pal.muted, fontSize = 15.sp)
@@ -786,18 +827,13 @@ fun ProfileEditScreen(
             ProfileAvatar(pal, name.ifBlank { "Z" }, avatar, shownPhoto, 96.dp)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { vm.requestSubProfilePhoto() }) {
-                    Text(
-                        if (bn) "নিজের ছবি দিন" else "Use my photo",
-                        color = pal.accentText, fontWeight = FontWeight.Bold,
-                    )
+                ProfileActionChip(pal, if (bn) "নিজের ছবি দিন" else "Use my photo") {
+                    vm.requestSubProfilePhoto()
                 }
                 if (shownPhoto.isNotBlank()) {
-                    TextButton(onClick = {
+                    ProfileActionChip(pal, if (bn) "ছবি সরান" else "Remove photo") {
                         photo = ""
                         photoTouched = true
-                    }) {
-                        Text(if (bn) "ছবি সরান" else "Remove photo", color = pal.text)
                     }
                 }
             }
@@ -843,7 +879,11 @@ fun ProfileEditScreen(
                 if (bn) "প্রোফাইলের নাম" else "Profile name",
             ) { name = it.take(40) }
             Spacer(Modifier.height(16.dp))
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
+                    .padding(6.dp),
+            ) {
                 AccountToggleRow(
                     pal,
                     if (bn) "ডিফল্ট প্রোফাইল" else "Default profile",
@@ -888,32 +928,25 @@ fun ProfileEditScreen(
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        onClick = {
+                    ProfileActionChip(
+                        pal, if (bn) "PIN বদলান" else "Change PIN",
+                        enabled = currentPin.isNotBlank() && newPin.length >= 4,
+                    ) {
                             vm.setSubProfilePin(existing.id, currentPin, newPin) {
                                 currentPin = ""
                                 newPin = ""
                                 vm.toast(if (bn) "PIN বদলে গেছে" else "PIN changed")
                             }
-                        },
-                        enabled = currentPin.isNotBlank() && newPin.length >= 4,
-                    ) {
-                        Text(
-                            if (bn) "PIN বদলান" else "Change PIN",
-                            color = pal.accentText, fontWeight = FontWeight.Bold,
-                        )
                     }
-                    TextButton(
-                        onClick = {
+                    ProfileActionChip(
+                        pal, if (bn) "PIN সরান" else "Remove PIN",
+                        enabled = currentPin.isNotBlank(),
+                    ) {
                             vm.setSubProfilePin(existing.id, currentPin, "") {
                                 currentPin = ""
                                 newPin = ""
                                 vm.toast(if (bn) "PIN সরানো হয়েছে" else "PIN removed")
                             }
-                        },
-                        enabled = currentPin.isNotBlank(),
-                    ) {
-                        Text(if (bn) "PIN সরান" else "Remove PIN", color = pal.text)
                     }
                 }
             } else {
@@ -929,19 +962,14 @@ fun ProfileEditScreen(
                     KeyboardType.NumberPassword, password = true,
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
-                TextButton(
-                    onClick = {
+                ProfileActionChip(
+                    pal, if (bn) "PIN বসান" else "Set PIN",
+                    enabled = newPin.length >= 4,
+                ) {
                         vm.setSubProfilePin(existing.id, "", newPin) {
                             newPin = ""
                             vm.toast(if (bn) "PIN বসানো হয়েছে" else "PIN set")
                         }
-                    },
-                    enabled = newPin.length >= 4,
-                ) {
-                    Text(
-                        if (bn) "PIN বসান" else "Set PIN",
-                        color = pal.accentText, fontWeight = FontWeight.Bold,
-                    )
                 }
             }
             Spacer(Modifier.height(20.dp))
