@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2180
-        versionName = "2.1.80"
+        versionCode = 2181
+        versionName = "2.1.81"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -213,6 +213,8 @@ configurations.all {
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
+    // (v2.1.81) Official WireGuard tunnel (GoBackend/VpnService) for WARP
+    implementation("com.wireguard.android:tunnel:1.0.20230706")
 
     // Phase B — engine core (engine-design.md §2.3, versions PROVEN against
     // the frozen Kotlin 1.9.24 toolchain with a local kotlinc 1.9.24 probe:
