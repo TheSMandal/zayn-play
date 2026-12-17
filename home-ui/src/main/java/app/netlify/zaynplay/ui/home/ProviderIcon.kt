@@ -128,8 +128,20 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
     var failedUrls by remember(name, pluginName, iconUrl) {
         mutableStateOf<Set<String>>(emptySet())
     }
-    LaunchedEffect(name, pluginName) {
-        searchedUrl = PosterLoader.searchProviderIconUrl(context, name, pluginName)
+    // (v2.1.80) Search ONLY when no immediate icon exists or every
+    // immediate icon failed. Before, EVERY icon instance launched
+    // an online search at startup even when the approved/JSON icon
+    // was already painting — dozens of DuckDuckGo searches queued
+    // on a 2-permit semaphore, competing with the icon/poster
+    // fetches themselves and slowing opening for nothing (the
+    // searched URL ranked after brand, so it was almost never
+    // even shown).
+    val immediateUrls = listOfNotNull(approvedUrl, jsonUrl, brandUrl).distinct()
+    val needsSearch = immediateUrls.all { it in failedUrls }
+    LaunchedEffect(name, pluginName, needsSearch) {
+        if (needsSearch && searchedUrl == null) {
+            searchedUrl = PosterLoader.searchProviderIconUrl(context, name, pluginName)
+        }
     }
     val url = listOfNotNull(approvedUrl, jsonUrl, brandUrl, searchedUrl)
         .distinct()
@@ -158,7 +170,8 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
                 // inside the square, centred, never clipped.
                 modifier = Modifier.fillMaxSize().padding(size * 0.06f),
                 contentScale = ContentScale.Fit,
-                targetMaxPx = 256,
+                targetMaxPx = 192,
+                priority = true,
                 onError = { failedUrls = failedUrls + url },
                 showPlaceholder = false,
                 centerIconContent = true,
@@ -166,3 +179,11 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
         }
     }
 }
+
+/** (v2.1.80) The icon URL a provider will paint first (approved
+ * inner / JSON / brand), for startup prefetch warming. Null when
+ * only online search could find one — search stays on demand. */
+fun providerIconPrefetchUrl(name: String, pluginName: String, iconUrl: String): String? =
+    approvedInnerIconUrl(name)
+        ?: iconUrl.takeIf { it.isNotBlank() }?.replace("%size%", "256")
+        ?: brandIconUrl(name, pluginName)
