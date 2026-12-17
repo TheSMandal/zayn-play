@@ -2,13 +2,14 @@ package app.netlify.zaynplay.ui.home
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +31,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -58,9 +58,9 @@ import kotlin.math.sin
  * the tokens live here and every screen reads the exact same values.
  */
 object ZaynTiles {
-    // (v2.1.61 owner pick) Icon preview design 8 "iOS Vibrant":
-    // exact preview c1 -> c2 pairs; deepFor() carries the preview
-    // --deep third stop used at 118% of the 135deg gradient.
+    // (v2.1.61 owner pick) Icon preview design 1 "iOS Classic":
+    // exact preview c1 (top) -> c2 (bottom) pairs, vertical
+    // gradient, no third stop.
     val profiles = Color(0xFFC084FC) to Color(0xFF7C3AED)
     val general = Color(0xFF9DB2CC) to Color(0xFF54637C)
     val providers = Color(0xFF2FD8C4) to Color(0xFF0D9488)
@@ -71,31 +71,14 @@ object ZaynTiles {
     val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
     val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
 
-    // Navbar colours from the same preview (design 8): Home
+    // Navbar colours from the same preview (design 1): Home
     // orange-red, Search magenta, Downloads teal, Library blue,
-    // Settings yellow — each tab its own vibrant tile.
+    // Settings yellow — each tab its own classic tile.
     val navHome = Color(0xFFFF9A5C) to Color(0xFFF43F2E)
     val navSearch = Color(0xFFE879F9) to Color(0xFFA21CAF)
     val navDownloads = Color(0xFF2FD8C4) to Color(0xFF0D9488)
     val navLibrary = Color(0xFF5B8CFF) to Color(0xFF1D3FD1)
     val navSettings = Color(0xFFFFE14D) to Color(0xFFF59E0B)
-
-    /** Preview --deep third gradient stop for a tile pair. */
-    fun deepFor(colors: Pair<Color, Color>): Color = when (colors) {
-        profiles -> Color(0xFF6D28D9)
-        general -> Color(0xFF475569)
-        providers, navDownloads -> Color(0xFF0F766E)
-        playback -> Color(0xFFBE123C)
-        media, navHome -> Color(0xFFC2410C)
-        language -> Color(0xFF1D4ED8)
-        update -> Color(0xFF15803D)
-        backup -> Color(0xFF4338CA)
-        about -> Color(0xFF52525B)
-        navSearch -> Color(0xFFA21CAF)
-        navLibrary -> Color(0xFF1E40AF)
-        navSettings -> Color(0xFFA16207)
-        else -> colors.second
-    }
 
     /** Facebook-style verified blue. */
     val verifiedBlue = Color(0xFF1877F2)
@@ -264,8 +247,9 @@ private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
 fun ZaynGlyphIcon(
     kind: ZaynGlyph, color: Color, size: Dp = 19.dp,
     modifier: Modifier = Modifier, boldStroke: Boolean = false,
+    strokeWidth: Float? = null,
 ) {
-    val vector = remember(kind, color, boldStroke) {
+    val vector = remember(kind, color, boldStroke, strokeWidth) {
         val glyph = glyphPath(kind)
         val builder = ImageVector.Builder(
             name = "zayn-glyph-${kind.name.lowercase()}",
@@ -290,7 +274,7 @@ fun ZaynGlyphIcon(
                 pathData = PathParser().parsePathString(glyph.stroke).toNodes(),
                 pathFillType = PathFillType.NonZero,
                 stroke = SolidColor(color),
-                strokeLineWidth = if (boldStroke) 2.4f else glyph.strokeWidth,
+                strokeLineWidth = strokeWidth ?: if (boldStroke) 2.4f else glyph.strokeWidth,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )
@@ -305,41 +289,23 @@ fun ZaynGlyphIcon(
     )
 }
 
-// CSS saturate(1.25) from the preview, applied per channel.
-private fun Color.vibrant(): Color {
-    val gray = 0.299f * red + 0.587f * green + 0.114f * blue
-    fun ch(c: Float) = (gray + (c - gray) * 1.25f).coerceIn(0f, 1f)
-    return Color(ch(red), ch(green), ch(blue), alpha)
-}
-
 /**
- * (v2.1.61) Design 8 tile material, shared by every icon tile in
- * the app: 135deg gradient c1 0% -> c2 55% -> deep 118% (the
- * 118% stop lands at 71% of the visible c2->deep run),
- * saturate(1.25), white radial glow top-left, inset top
- * highlight, coloured drop shadow.
+ * (v2.1.61) Design 1 "iOS Classic" tile material, shared by
+ * every icon tile in the app: vertical gradient c1 -> c2,
+ * inset top highlight white 45%, coloured shadow c2 at 35%.
+ * No gloss, no border, no saturation.
  */
-private fun vibrantBrush(colors: Pair<Color, Color>): Brush =
-    Brush.linearGradient(
-        0f to colors.first.vibrant(),
-        0.55f to colors.second.vibrant(),
-        1f to lerp(colors.second, ZaynTiles.deepFor(colors), 0.71f).vibrant(),
-        start = Offset.Zero, end = Offset.Infinite,
-    )
+private fun classicBrush(colors: Pair<Color, Color>): Brush =
+    Brush.verticalGradient(listOf(colors.first, colors.second))
 
 @Composable
-private fun VibrantGlow() {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val centre = Offset(size.width * 0.12f, size.height * 0.05f)
-        val radius = size.width * 0.85f
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color.White.copy(alpha = 0.40f), Color.Transparent),
-                center = centre, radius = radius,
-            ),
-            radius = radius, center = centre,
-        )
-    }
+private fun ClassicTopHighlight() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(Color.White.copy(alpha = 0.45f)),
+    )
 }
 
 /** The Settings-hub icon tile, shared verbatim by every page. */
@@ -353,33 +319,35 @@ fun ZaynIconTile(
         modifier = modifier
             .size(size)
             .shadow(
-                8.dp, shape, clip = false,
-                ambientColor = colors.second, spotColor = colors.second,
+                6.dp, shape, clip = false,
+                ambientColor = colors.second.copy(alpha = 0.35f),
+                spotColor = colors.second.copy(alpha = 0.35f),
             )
             .clip(shape)
-            .background(vibrantBrush(colors), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.50f), shape),
+            .background(classicBrush(colors), shape),
         contentAlignment = Alignment.Center,
     ) {
-        VibrantGlow()
-        // Preview glyph: 57% of the tile, stroke 2.4, soft shadow.
+        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+            ClassicTopHighlight()
+        }
+        // Preview glyph: 55% of the tile, stroke 2.2, soft shadow.
         ZaynGlyphIcon(
-            kind, Color.Black.copy(alpha = 0.35f),
-            size = size * 0.57f, boldStroke = true,
+            kind, Color.Black.copy(alpha = 0.20f),
+            size = size * 0.55f, strokeWidth = 2.2f,
             modifier = Modifier.offset(y = 1.dp),
         )
         ZaynGlyphIcon(
             kind, Color.White,
-            size = size * 0.57f, boldStroke = true,
+            size = size * 0.55f, strokeWidth = 2.2f,
         )
     }
 }
 
 /**
- * (v2.1.61 owner pick) Navbar in icon preview design 8
- * "iOS Vibrant" — the preview's own navbar colours (Home
+ * (v2.1.61 owner pick) Navbar in icon preview design 1
+ * "iOS Classic" — the preview's own navbar colours (Home
  * orange-red, Search magenta, Downloads teal, Library blue,
- * Settings yellow) in the same vibrant tile material as the
+ * Settings yellow) in the same classic tile material as the
  * Settings menus. One shared mapping so Home/Browse/Account
  * docks cannot drift apart.
  */
@@ -448,15 +416,17 @@ fun ZaynLetterTile(
         modifier = modifier
             .size(size)
             .shadow(
-                8.dp, shape, clip = false,
-                ambientColor = colors.second, spotColor = colors.second,
+                6.dp, shape, clip = false,
+                ambientColor = colors.second.copy(alpha = 0.35f),
+                spotColor = colors.second.copy(alpha = 0.35f),
             )
             .clip(shape)
-            .background(vibrantBrush(colors), shape)
-            .border(1.dp, Color.White.copy(alpha = 0.50f), shape),
+            .background(classicBrush(colors), shape),
         contentAlignment = Alignment.Center,
     ) {
-        VibrantGlow()
+        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+            ClassicTopHighlight()
+        }
         content()
     }
 }
