@@ -42,7 +42,10 @@ import com.lagradost.cloudstream3.plugins.RepositoryManager
 import com.lagradost.cloudstream3.plugins.RepositoryManager.RepoLoadError
 import com.lagradost.cloudstream3.plugins.RepositoryManager.RepoPluginsResult
 import com.lagradost.cloudstream3.plugins.SitePlugin
+import com.lagradost.cloudstream3.utils.CLEARKEY_DRM_UUID
 import com.lagradost.cloudstream3.utils.DrmExtractorLink
+import com.lagradost.cloudstream3.utils.PLAYREADY_DRM_UUID
+import com.lagradost.cloudstream3.utils.WIDEVINE_DRM_UUID
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.HlsPlaylistParser
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -1015,6 +1018,7 @@ class ZaynEngine(
                 referer = link.referer,
                 headers = ZaynHeaderManager.headersFor(link),
                 type = link.type,
+                drm = drmInfoOf(link),
             ),
             ap.safeStartSec * 1000L,
             ap.subtitleText,
@@ -1091,7 +1095,7 @@ class ZaynEngine(
         // playable links untried. The first playable untried link wins.
         while (next < ranked.size && System.currentTimeMillis() < probeDeadlineMs) {
             val c = ranked[next]
-            if (c.link is DrmExtractorLink) {
+            if (isUnsupportedDrm(c.link)) {
                 next++
                 continue
             }
@@ -1112,7 +1116,7 @@ class ZaynEngine(
             // untried links — play the first untried one and let
             // ExoPlayer + recovery judge it.
             val untried = ranked.withIndex().firstOrNull { (_, c) ->
-                c.link !is DrmExtractorLink && c.link.url !in ap.triedUrls
+                !isUnsupportedDrm(c.link) && c.link.url !in ap.triedUrls
             }
             if (untried != null) {
                 next = untried.index
@@ -1145,7 +1149,7 @@ class ZaynEngine(
         val probeDeadlineMs = System.currentTimeMillis() + 20_000
         while (next < ap.ranked.size && System.currentTimeMillis() < probeDeadlineMs) {
             val c = ap.ranked[next]
-            if (c.link is DrmExtractorLink) {
+            if (isUnsupportedDrm(c.link)) {
                 next++
                 continue
             }
@@ -1172,7 +1176,7 @@ class ZaynEngine(
             // (v2.1.64) Deadline fail-open (see reresolveAndRetry).
             val untried = (ap.index + 1 until ap.ranked.size).firstOrNull { i ->
                 val c = ap.ranked[i]
-                c.link !is DrmExtractorLink && c.link.url !in ap.triedUrls
+                !isUnsupportedDrm(c.link) && c.link.url !in ap.triedUrls
             }
             if (untried != null) {
                 next = untried
@@ -5119,11 +5123,42 @@ class ZaynEngine(
         val earlyPartial: Boolean,
     )
 
+    /** (v2.1.72 SonyLIV) DRM this player can actually play, the
+     *  same two shapes upstream CloudStream supports: ClearKey with
+     *  a kid+key, or Widevine/PlayReady with a license URL. SonyLIV's
+     *  only link is the ClearKey shape; the old blanket DRM skip
+     *  made every such title fail with "No playable links found"
+     *  (auto) / "This stream uses DRM, which is not supported"
+     *  (explicit pick). Unsupported DRM is still skipped/rejected. */
+    private fun isSupportedDrm(link: ExtractorLink): Boolean =
+        link is DrmExtractorLink && when (link.uuid) {
+            CLEARKEY_DRM_UUID -> !link.kid.isNullOrBlank() && !link.key.isNullOrBlank()
+            WIDEVINE_DRM_UUID, PLAYREADY_DRM_UUID -> !link.licenseUrl.isNullOrBlank()
+            else -> false
+        }
+
+    private fun isUnsupportedDrm(link: ExtractorLink): Boolean =
+        link is DrmExtractorLink && !isSupportedDrm(link)
+
+    private fun drmInfoOf(link: ExtractorLink): ZaynPlayer.DrmInfo? =
+        if (link is DrmExtractorLink && isSupportedDrm(link)) {
+            ZaynPlayer.DrmInfo(
+                kid = link.kid,
+                key = link.key,
+                uuid = link.uuid,
+                kty = link.kty,
+                licenseUrl = link.licenseUrl,
+                keyRequestParameters = link.keyRequestParameters,
+            )
+        } else {
+            null
+        }
+
     /** A link worth starting the early-play grace for: a real stream
-     * type or stream URL, never DRM (unplayable here), never a
+     * type or stream URL, never unsupported DRM, never a
      * torrent/magnet, never an obvious web page / text file. */
     private fun isPlausiblyPlayable(link: ExtractorLink): Boolean {
-        if (link is DrmExtractorLink) return false
+        if (isUnsupportedDrm(link)) return false
         if (link.type == ExtractorLinkType.TORRENT ||
             link.type == ExtractorLinkType.MAGNET
         ) return false
@@ -7050,7 +7085,7 @@ class ZaynEngine(
                         }
                         else -> -1
                     }
-                    if (reuseIdx >= 0 && playRanked[reuseIdx].link !is DrmExtractorLink &&
+                    if (reuseIdx >= 0 && !isUnsupportedDrm(playRanked[reuseIdx].link) &&
                         probePlayable(playRanked[reuseIdx].link, params.str("providerName", ""))
                     ) {
                         pickedIdx = reuseIdx
@@ -7083,7 +7118,7 @@ class ZaynEngine(
             val probedHead = mutableSetOf<Int>()
             if (pickedIdx < 0) {
                 val headIdx = playRanked.indices
-                    .filter { playRanked[it].link !is DrmExtractorLink }
+                    .filter { !isUnsupportedDrm(playRanked[it].link) }
                     .take(4)
                 if (headIdx.isNotEmpty()) {
                     probedHead += headIdx
@@ -7104,7 +7139,7 @@ class ZaynEngine(
                 if (pickedIdx >= 0) break
                 if (i in probedHead) continue // already probed in parallel above
                 val c = playRanked[i]
-                if (c.link is DrmExtractorLink) continue
+                if (isUnsupportedDrm(c.link)) continue
                 if (probes >= 12 || System.currentTimeMillis() > probeDeadline) {
                     // (v2.1.43) Remember the first candidate the probe
                     // budget never reached — it must not be reported
@@ -7144,7 +7179,7 @@ class ZaynEngine(
         }
         val picked = playRanked[pickedIdx]
         val link = picked.link
-        if (link is DrmExtractorLink) {
+        if (isUnsupportedDrm(link)) {
             return reject("playback_error", "This stream uses DRM, which is not supported", requestId)
         }
         // (v1.0.12 §7) Same title + same explicit link while that session is
@@ -7236,6 +7271,7 @@ class ZaynEngine(
             referer = link.referer,
             headers = ZaynHeaderManager.headersFor(link),
             type = link.type,
+            drm = drmInfoOf(link),
         )
         // (v1.0.13 P2-B T1) Log PlayLink.url (token-redacted) at construction:
         // the V1.0.12 log showed the probe validating one token and the player
