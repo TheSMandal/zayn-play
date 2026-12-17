@@ -9,13 +9,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,14 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.SkipInterval
-import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
-import app.netlify.zaynplay.ui.player.panelBrush
 import kotlinx.coroutines.delay
 
 /**
@@ -72,11 +70,11 @@ internal fun SkipIntroButton(
     ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
-                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
+                .height(44.dp)
+                .background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+                .glassSurface(RoundedCornerShape(999.dp), elevation = 12.dp, forceDark = true)
                 .clickable(onClick = onSkip)
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 18.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
