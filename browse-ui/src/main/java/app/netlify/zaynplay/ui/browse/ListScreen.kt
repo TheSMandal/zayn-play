@@ -72,7 +72,7 @@ fun ListScreen(
                     state = gridState,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = sizes.sidePad, end = sizes.sidePad,
-                        top = 10.dp, bottom = 32.dp,
+                        top = 10.dp, bottom = 112.dp, // clear the floating 68dp tab bar
                     ),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp),
