@@ -71,13 +71,19 @@ import app.netlify.zaynplay.ui.home.ZaynTiles
  * letter tile (stable ZaynTiles colour per provider name, same on
  * every page) + provider name in muted 13sp. */
 @Composable
-private fun DownloadProviderRow(name: String, muted: Color) {
+private fun DownloadProviderRow(
+    name: String,
+    muted: Color,
+    iconUrl: String = "",
+    pluginName: String = "",
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.67) Real provider icon (online search) + name.
-        ProviderIcon(name = name, size = 24.dp)
+        // (v2.1.67) Real provider icon + name. (v2.1.75) The
+        // engine-stamped JSON icon now reaches this row.
+        ProviderIcon(name = name, size = 24.dp, pluginName = pluginName, iconUrl = iconUrl)
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = name,
@@ -432,7 +438,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 }
                             }
                             if (row.providerName.isNotBlank()) {
-                                DownloadProviderRow(row.providerName, spal.muted)
+                                DownloadProviderRow(row.providerName, spal.muted, row.providerIconUrl, row.providerPluginName)
                             }
                             // (v2.1.38) Per-row gradient progress bar.
                             if (row.status == "downloading" || row.status == "queued" ||
