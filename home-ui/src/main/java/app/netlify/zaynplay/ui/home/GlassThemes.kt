@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Color
  * wallpaper linear endpoints per theme; ink #FFFFFF dark /
  * #141824 dim, sub rgba(235,235,245,.66) / rgba(20,24,36,.68),
  * onink #101014 / #FFFFFF. bg1/bg2 = wallpaper top/bottom,
- * bg3 = dominant radial-glow colour. card*/chip* are the glass
+ * bg3 = dominant radial-glow colour. card/chip are the glass
  * material itself: translucent white (preview .g gradient
  * .30/.10/.18 dark, .50/.24/.37 dim — see LiquidGlass.kt, which
  * draws the full specular material; these alphas are the
