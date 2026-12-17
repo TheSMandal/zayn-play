@@ -44,6 +44,7 @@ object ZaynHeaderManager {
         if (query.isBlank()) return false
         val signedKeys = setOf(
             "in", "sign", "signature", "token", "auth", "expires",
+            "t", "exp", "expiry", "hash",
             "x-amz-signature", "x-amz-credential", "x-goog-signature",
         )
         return query.split("&").any { part ->
