@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import app.netlify.zaynplay.ui.home.ZaynNavbarIcon
 import app.netlify.zaynplay.ui.home.ZaynNavbarSlide
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -498,7 +499,7 @@ fun SmokyBrowseDock(
                             .clickable { onHome() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyBrowseIconKind.HOME, fg, if (current == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("home")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -520,7 +521,7 @@ fun SmokyBrowseDock(
                             .clickable { onSearch() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyBrowseIconKind.SEARCH, fg, if (current == "search") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("search")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -542,7 +543,7 @@ fun SmokyBrowseDock(
                             .clickable { onDownloads() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyBrowseIconKind.DOWNLOADS, fg, if (current == "downloads") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("downloads")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -564,7 +565,7 @@ fun SmokyBrowseDock(
                             .clickable { onLibrary() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyBrowseIconKind.LIBRARY, fg, if (current == "library") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("library")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -586,7 +587,7 @@ fun SmokyBrowseDock(
                             .clickable { onSettings() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyBrowseIconKind.SETTINGS, fg, if (current == "settings") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("settings")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
