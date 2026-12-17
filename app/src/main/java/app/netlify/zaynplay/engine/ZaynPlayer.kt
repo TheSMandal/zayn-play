@@ -350,7 +350,7 @@ class ZaynPlayer(
             stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
             return
         }
-        val thresholdMs = if (awaitingFirstFrame) 12_000L else 12_000L
+        val thresholdMs = if (awaitingFirstFrame) 20_000L else 12_000L
         val stalledMs = android.os.SystemClock.elapsedRealtime() - stallLastProgressAtMs
         if (stalledMs < thresholdMs) return
         fireStallWatchdog(p, pos, buffered, stalledMs)
@@ -748,7 +748,7 @@ class ZaynPlayer(
             "low" -> intArrayOf(15_000, 30_000, 1_000, 2_000)
             "high" -> intArrayOf(60_000, 120_000, 2_500, 5_000)
             "veryhigh" -> intArrayOf(90_000, 180_000, 5_000, 8_000)
-            else -> intArrayOf(50_000, 60_000, 1_500, 3_000) // normal
+            else -> intArrayOf(50_000, 60_000, 750, 1_500) // normal
         }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(min, max, play, rebuf)
