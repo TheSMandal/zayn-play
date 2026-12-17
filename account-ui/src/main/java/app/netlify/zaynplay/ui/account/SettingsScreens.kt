@@ -56,6 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
+import app.netlify.zaynplay.ui.home.ZaynVerifiedBadge
 import app.netlify.zaynplay.ui.home.str
 
 /**
@@ -139,15 +143,48 @@ private fun capitalise(v: String): String =
 // iOS-style gradient in Dark and Light alike (owner pick from the
 // Liquid Glass test screenshot; the app background stays the
 // black-and-white Dark/Light theme, no glass themes).
-private val TILE_PROFILES = Color(0xFFA259FF) to Color(0xFF5856D6)
-private val TILE_GENERAL = Color(0xFF7A8699) to Color(0xFF46536A)
-private val TILE_PROVIDERS = Color(0xFF40C8E0) to Color(0xFF0E8C7F)
-private val TILE_PLAYBACK = Color(0xFFFF6482) to Color(0xFFFF2D55)
-private val TILE_MEDIA = Color(0xFFFFB340) to Color(0xFFFF7A00)
-private val TILE_LANGUAGE = Color(0xFF32ADE6) to Color(0xFF0A6CFF)
-private val TILE_UPDATE = Color(0xFF30D158) to Color(0xFF1F9D4D)
-private val TILE_BACKUP = Color(0xFF7D7AFF) to Color(0xFF3634A3)
-private val TILE_ABOUT = Color(0xFFAEAEB2) to Color(0xFF636366)
+private val TILE_PROFILES = ZaynTiles.profiles
+private val TILE_GENERAL = ZaynTiles.general
+private val TILE_PROVIDERS = ZaynTiles.providers
+private val TILE_PLAYBACK = ZaynTiles.playback
+private val TILE_MEDIA = ZaynTiles.media
+private val TILE_LANGUAGE = ZaynTiles.language
+private val TILE_UPDATE = ZaynTiles.update
+private val TILE_BACKUP = ZaynTiles.backup
+private val TILE_ABOUT = ZaynTiles.about
+
+/** (v2.1.52) Category tile for an option spec / search target —
+ * the same nine hub colours, by the page the row belongs to. */
+private fun specTile(key: String): Pair<ZaynGlyph, Pair<Color, Color>> = when (key) {
+    "mode", "player", "playSpeed", "res", "audio1", "audio2", "audio3",
+    "timeout", "reuseDur", "srcPrio", "extApp", "titleChars" ->
+        ZaynGlyph.PLAY to TILE_PLAYBACK
+    "subLang", "subFilter", "subSize", "subColor", "subStyle", "subPosV", "subPosH" ->
+        ZaynGlyph.EYE to TILE_PLAYBACK
+    "buffer", "bufDisk" -> ZaynGlyph.SERVER to TILE_GENERAL
+    "layout" -> ZaynGlyph.GRID to TILE_GENERAL
+    "posterUI" -> ZaynGlyph.FILM to TILE_GENERAL
+    "backupFreq", "backupFolder" -> ZaynGlyph.BACKUP to TILE_BACKUP
+    "dlQuality" -> ZaynGlyph.DOWNLOAD to TILE_GENERAL
+    "dns" -> ZaynGlyph.GLOBE to TILE_GENERAL
+    "media" -> ZaynGlyph.FILM to TILE_MEDIA
+    else -> ZaynGlyph.SLIDERS to TILE_GENERAL
+}
+
+private fun searchTile(page: String): Pair<ZaynGlyph, Pair<Color, Color>> = when {
+    page.startsWith("opt:") -> specTile(page.removePrefix("opt:"))
+    page == "g-play" -> ZaynGlyph.PLAY to TILE_PLAYBACK
+    page == "g-gen" -> ZaynGlyph.SLIDERS to TILE_GENERAL
+    page == "g-media" -> ZaynGlyph.FILM to TILE_MEDIA
+    page == "g-lang" -> ZaynGlyph.GLOBE to TILE_LANGUAGE
+    page == "g-upd" -> ZaynGlyph.BACKUP to TILE_BACKUP
+    page == "updater" -> ZaynGlyph.UPDATE to TILE_UPDATE
+    page == "g-about" -> ZaynGlyph.INFO to TILE_ABOUT
+    page == "profile" || page == "profiles" -> ZaynGlyph.USERS to TILE_PROFILES
+    page == "providers" -> ZaynGlyph.GRID to TILE_PROVIDERS
+    page == "logcat" -> ZaynGlyph.LIST to TILE_BACKUP
+    else -> ZaynGlyph.SETTINGS to TILE_GENERAL
+}
 
 // Playback page (rPlay).
 private val OPT_MODE = OptionSpec(
@@ -357,8 +394,15 @@ private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
  * "checked".
  */
 @Composable
-private fun OptionRow(pal: AccountPalette, label: String, selected: Boolean, onClick: () -> Unit) {
-    AccountRow(pal, label, onClick = onClick, highlight = selected, opticalCenterTitle = true) {
+private fun OptionRow(
+    pal: AccountPalette, label: String, selected: Boolean,
+    glyph: ZaynGlyph? = null, tile: Pair<Color, Color>? = null,
+    onClick: () -> Unit,
+) {
+    AccountRow(
+        pal, label, onClick = onClick, highlight = selected,
+        opticalCenterTitle = true, glyph = glyph, tile = tile,
+    ) {
         SelectionIndicator(pal, selected)
     }
 }
@@ -398,7 +442,8 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
     val current = currentPickValue(vm, spec)
     var expanded by remember(spec.key) { mutableStateOf(false) }
     Column {
-        AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }) {
+        val (pickGlyph, pickTile) = specTile(spec.key)
+        AccountRow(pal, spec.title(bn), null, onClick = { expanded = !expanded }, glyph = pickGlyph, tile = pickTile) {
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))
                     .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
@@ -431,10 +476,11 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
     val shown = current.map { spec.displayLabel(it, bn) }.joinToString(", ").ifBlank { "\u2014" }
     var expanded by remember(spec.key) { mutableStateOf(false) }
     Column {
+        val (multiGlyph, multiTile) = specTile(spec.key)
         AccountRow(
             pal, spec.title(bn), shown,
             onClick = { expanded = !expanded },
-            subtitleMaxLines = 2,
+            subtitleMaxLines = 2, glyph = multiGlyph, tile = multiTile,
         ) {
             Text(
                 if (expanded) "\u25b4" else "\u25be",
@@ -455,7 +501,7 @@ private fun SettingsSectionTitle(pal: AccountPalette, title: String) {
         title.uppercase(),
         style = pal.gradientMutedStyle(12.sp, FontWeight.ExtraBold, letterSpacing = 1.4.sp),
         maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 9.dp),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 9.dp),
     )
 }
 
@@ -474,6 +520,7 @@ private fun OptionListContent(
     onPicked: (() -> Unit)? = null, reorder: Boolean = false,
 ) {
     val bn = vm.uiState.value.isBengali
+    val (optGlyph, optTile) = specTile(spec.key)
     Column {
         if (spec.multi) {
             val current = currentMultiValue(vm, spec)
@@ -486,6 +533,7 @@ private fun OptionListContent(
                         pal, spec.label(i, bn),
                         onClick = { vm.setSetting(spec.key, JSONArray(current - opt)) },
                         highlight = true, opticalCenterTitle = true,
+                        glyph = optGlyph, tile = optTile,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -515,7 +563,7 @@ private fun OptionListContent(
                         }
                     }
                 } else {
-                    OptionRow(pal, spec.label(i, bn), checked) {
+                    OptionRow(pal, spec.label(i, bn), checked, optGlyph, optTile) {
                         val next = if (current.contains(opt)) current - opt else current + opt
                         vm.setSetting(spec.key, JSONArray(next))
                     }
@@ -526,7 +574,7 @@ private fun OptionListContent(
             spec.options.forEachIndexed { i, opt ->
                 if (i > 0) AccountDivider(pal)
                 val selected = opt == current
-                OptionRow(pal, spec.label(i, bn), selected) {
+                OptionRow(pal, spec.label(i, bn), selected, optGlyph, optTile) {
                     vm.setSetting(spec.key, opt)
                     onPicked?.invoke()
                 }
@@ -912,10 +960,17 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     ProfileAvatar(spal, name, "", state.profile.photo, 56.dp)
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            name, color = spal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                name, color = spal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (state.signedIn) {
+                                Spacer(Modifier.width(6.dp))
+                                ZaynVerifiedBadge(18.dp)
+                            }
+                        }
                         // (E4) One email source: profile.email, signedInEmail fallback.
                         val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
                         Text(
@@ -986,16 +1041,22 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
                         )
                     } else {
+                        // (v2.1.52) Search results in the same
+                        // grouped radius-26 list as the hub menu:
+                        // flat rows, hairlines, category tiles.
                         Column(
-                            modifier = Modifier.padding(top = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(top = 14.dp).fillMaxWidth()
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(spal.gradientCardBrush(), RoundedCornerShape(26.dp))
+                                .border(1.dp, cardBorder, RoundedCornerShape(26.dp))
+                                .padding(vertical = 4.dp),
                         ) {
-                            searchResults.forEach { result ->
+                            searchResults.forEachIndexed { idx, result ->
+                                if (idx > 0) AccountDivider(spal, inset = 60.dp)
+                                val (resultGlyph, resultTile) = searchTile(result.page)
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .clickable {
                                             when (result.page) {
                                                 "updater" -> vm.navigateTo(AccountDestination.Updater)
@@ -1007,23 +1068,30 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                                                 else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
                                             }
                                         }
-                                        .padding(12.dp),
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    ZaynIconTile(resultGlyph, resultTile)
+                                    Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             result.title,
-                                            style = spal.gradientHeadingStyle(15.sp, FontWeight.Bold),
+                                            color = spal.text, fontSize = 16.sp,
+                                            fontWeight = FontWeight.Medium,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            result.subtitle, color = spal.muted, fontSize = 12.sp,
-                                            lineHeight = 16.sp,
+                                            result.subtitle, color = spal.muted, fontSize = 13.sp,
+                                            lineHeight = 17.sp,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(top = 2.dp),
                                         )
                                     }
-                                    Text("›", color = spal.muted, fontSize = 19.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "\u203a", color = spal.faint, fontSize = 20.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
                             }
                         }
@@ -1255,25 +1323,33 @@ private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
                 10
             }
             var sliderVal by remember(seek) { mutableStateOf(seek.toFloat()) }
-            Text(
-                if (bn) "সিকের পরিমাণ: ${sliderVal.toInt()}s" else "Seek amount: ${sliderVal.toInt()}s",
-                color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 12.dp),
-            )
-            Slider(
-                value = sliderVal, onValueChange = { sliderVal = it },
-                valueRange = 5f..60f, steps = 10,
-                onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
-                colors = SliderDefaults.colors(
-                    thumbColor = pal.accent,
-                    activeTrackColor = pal.accent,
-                    inactiveTrackColor = pal.muted.copy(alpha = 0.45f),
-                    activeTickColor = pal.onAccent,
-                    inactiveTickColor = pal.muted,
-                ),
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ZaynIconTile(ZaynGlyph.SLIDERS, TILE_PLAYBACK)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (bn) "সিকের পরিমাণ: ${sliderVal.toInt()}s" else "Seek amount: ${sliderVal.toInt()}s",
+                        color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Slider(
+                        value = sliderVal, onValueChange = { sliderVal = it },
+                        valueRange = 5f..60f, steps = 10,
+                        onValueChangeFinished = { vm.setSetting("seekAmt", sliderVal.toInt()) },
+                        colors = SliderDefaults.colors(
+                            thumbColor = pal.accent,
+                            activeTrackColor = pal.accent,
+                            inactiveTrackColor = pal.muted.copy(alpha = 0.45f),
+                            activeTickColor = pal.onAccent,
+                            inactiveTickColor = pal.muted,
+                        ),
+                    )
+                }
+            }
     }
 }
 
@@ -1305,29 +1381,44 @@ private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
                 areaLabels.forEach { (area, label) ->
                     val bytes = areas?.optLong(area, -1) ?: -1
                     if (bytes >= 0) {
-                        if (!shownAny) {
-                            AccountDivider(pal)
-                            shownAny = true
-                        }
+                        if (shownAny) AccountDivider(pal, inset = 52.dp)
+                        else AccountDivider(pal)
+                        shownAny = true
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .defaultMinSize(minHeight = 48.dp)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            ZaynIconTile(
+                                when (area) {
+                                    "exoplayer" -> ZaynGlyph.PLAY
+                                    "posters" -> ZaynGlyph.FILM
+                                    "http_cache" -> ZaynGlyph.GLOBE
+                                    "subtitle" -> ZaynGlyph.EYE
+                                    "updater" -> ZaynGlyph.UPDATE
+                                    "db" -> ZaynGlyph.BACKUP
+                                    "plugins" -> ZaynGlyph.GRID
+                                    else -> ZaynGlyph.DOWNLOAD
+                                },
+                                TILE_GENERAL, size = 24.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
                             Text(
-                                label, color = pal.muted, fontSize = 13.sp,
+                                label, color = pal.text, fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                AccountStrings.formatBytes(bytes), color = pal.text, fontSize = 13.sp,
+                                AccountStrings.formatBytes(bytes), color = pal.muted, fontSize = 13.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             } else {
-                TextButton(onClick = { vm.loadCacheInfo() }) {
+                TextButton(onClick = { vm.loadCacheInfo() }, modifier = Modifier.padding(start = 8.dp)) {
                     Text(if (bn) "ক্যাশের আকার দেখুন" else "Show cache sizes", color = pal.accentText, fontSize = 14.sp)
                 }
             }
@@ -1371,7 +1462,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
                 if (index > 0) AccountDivider(pal)
                 val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
                 val selected = english == currentEnglish
-                OptionRow(pal, if (bn) LANGS_BN.getOrNull(index) ?: lang else english, selected) { vm.setSetting("appLang", english) }
+                OptionRow(pal, if (bn) LANGS_BN.getOrNull(index) ?: lang else english, selected, ZaynGlyph.GLOBE, TILE_LANGUAGE) { vm.setSetting("appLang", english) }
             }
             Spacer(Modifier.height(8.dp))
             Text(
@@ -1381,7 +1472,7 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
                     "Some languages currently show the English interface."
                 },
                 color = pal.muted, fontSize = 12.sp, lineHeight = 16.sp,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
     }
@@ -1415,13 +1506,13 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
                 Text(
                     (if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile,
                     color = pal.text, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             if (!backup.error.isNullOrBlank()) {
                 Text(
                     backup.error!!, color = pal.danger, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             if (profile.lastBackup.isNotBlank()) {
@@ -1430,14 +1521,14 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
                         AccountStrings.lastSyncDisplay(profile.lastBackup),
                     color = pal.muted, fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             if (!backup.lastSyncError.isNullOrBlank()) {
                 Text(
                     (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + backup.lastSyncError,
                     color = pal.danger, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             AccountDivider(pal)
@@ -1452,7 +1543,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             if (!backup.restoreResult.isNullOrBlank()) {
                 Text(
                     backup.restoreResult!!, color = pal.green, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             AccountDivider(pal)
@@ -1567,7 +1658,7 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
                     "Movies / series / anime priority — tap to turn on/off, use \u2191 \u2193 to change priority order"
                 },
                 color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             )
             // (v2.1.37 owner: no intermediate page) Every media
             // type option is right here, reorderable.
@@ -1623,7 +1714,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
             // gradient into the page background at the bottom).
             Box(
                 Modifier.fillMaxWidth().height(380.dp)
-                    .clip(RoundedCornerShape(28.dp)),
+                    .clip(RoundedCornerShape(26.dp)),
             ) {
                 Image(
                     painter = painterResource(
@@ -1655,12 +1746,20 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                         fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 3.sp,
                     )
-                    Text(
-                        "Samim Mandal",
-                        color = Color.White, fontSize = 34.sp,
-                        fontWeight = FontWeight.ExtraBold, lineHeight = 37.sp,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 7.dp),
-                    )
+                    ) {
+                        Text(
+                            "Samim Mandal",
+                            color = Color.White, fontSize = 34.sp,
+                            fontWeight = FontWeight.ExtraBold, lineHeight = 37.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        ZaynVerifiedBadge(24.dp)
+                    }
                     Text(
                         "Developer & Creator of Zayn Play",
                         color = Color.White.copy(alpha = 0.85f),
@@ -1669,7 +1768,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                     )
                 }
             }
-            Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 10.dp)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
                 Text(
                     "Creator and developer of Zayn Play — building fast, " +
                         "beautiful streaming experiences where clean design, " +
@@ -1678,12 +1777,12 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                     modifier = Modifier.padding(bottom = 20.dp),
                 )
                 // Social tiles (preview .sgrid/.stile: 2 columns).
-                socials.chunked(2).forEach { rowItems ->
+                socials.chunked(2).forEachIndexed { chunkIndex, rowItems ->
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        rowItems.forEach { (info, iconRes) ->
+                        rowItems.forEachIndexed { itemIndex, (info, iconRes) ->
                             Column(
                                 Modifier.weight(1f)
                                     .clip(RoundedCornerShape(20.dp))
@@ -1692,16 +1791,17 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                                     .clickable { open(info.third) }
                                     .padding(horizontal = 14.dp, vertical = 15.dp),
                             ) {
-                                Box(
-                                    Modifier.size(40.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(pal.card2),
-                                    contentAlignment = Alignment.Center,
+                                // (v2.1.52) Same colourful gradient
+                                // tile material as the hub rows.
+                                app.netlify.zaynplay.ui.home.ZaynLetterTile(
+                                    info.first,
+                                    ZaynTiles.forIndex(chunkIndex * 2 + itemIndex),
+                                    size = 40.dp,
                                 ) {
                                     Image(
                                         painter = painterResource(iconRes),
                                         contentDescription = info.first,
-                                        colorFilter = ColorFilter.tint(pal.text),
+                                        colorFilter = ColorFilter.tint(Color.White),
                                         modifier = Modifier.size(21.dp),
                                     )
                                 }
@@ -1719,18 +1819,19 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                         if (rowItems.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
-                AccountDivider(pal)
-                var disclaimerExpanded by remember { mutableStateOf(false) }
-                AccountRow(
-                    pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
-                    onClick = { disclaimerExpanded = !disclaimerExpanded },
-                ) {
-                    Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
-                }
-                if (disclaimerExpanded) DisclaimerContent(pal, vm)
             }
+            // Flat grouped rows, full card width like every sub-page.
+            AccountDivider(pal, inset = 16.dp)
+            AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
+            AccountDivider(pal)
+            var disclaimerExpanded by remember { mutableStateOf(false) }
+            AccountRow(
+                pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
+                onClick = { disclaimerExpanded = !disclaimerExpanded },
+            ) {
+                Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+            }
+            if (disclaimerExpanded) DisclaimerContent(pal, vm)
         }
     }
 }
@@ -1752,7 +1853,7 @@ private fun DisclaimerContent(pal: AccountPalette, vm: AccountViewModel) {
                     "Zayn Play does not host any media. Use is at your own discretion."
             },
             color = pal.text, fontSize = 15.sp,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
 
@@ -1768,7 +1869,7 @@ private fun LogcatContent(pal: AccountPalette, vm: AccountViewModel) {
     LaunchedEffect(Unit) { vm.loadLogcat(200) }
     val context = LocalContext.current
     Column {
-            Row {
+            Row(modifier = Modifier.padding(start = 8.dp)) {
                 TextButton(onClick = { vm.loadLogcat(200) }) {
                     Text(if (bn) "লগ রিফ্রেশ" else "Refresh log", color = pal.accentText, fontSize = 14.sp)
                 }
@@ -1788,7 +1889,7 @@ private fun LogcatContent(pal: AccountPalette, vm: AccountViewModel) {
             Text(
                 text.ifBlank { if (bn) "এখনো লগ নেই — রিফ্রেশ ট্যাপ করুন।" else "No log lines yet — tap Refresh." },
                 color = pal.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
     }
 }
@@ -1810,24 +1911,32 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     Text(
                         if (bn) "সাইন ইন করা নেই" else "Not signed in",
                         color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(fpal, if (bn) "সাইন ইন" else "Sign in") { vm.navigateTo(AccountDestination.Login) }
+                    AccountPrimaryButton(fpal, if (bn) "সাইন ইন" else "Sign in", modifier = Modifier.padding(horizontal = 16.dp)) { vm.navigateTo(AccountDestination.Login) }
                 } else {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         SmokyProfilePhoto(profile.photo, displayName.firstOrNull()?.toString() ?: "Z")
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            displayName,
-                            style = fpal.gradientHeadingStyle(20.sp, FontWeight.ExtraBold),
-                            textAlign = TextAlign.Center,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                        )
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                displayName,
+                                style = fpal.gradientHeadingStyle(20.sp, FontWeight.ExtraBold),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            ZaynVerifiedBadge(20.dp)
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     fun disp(v: String) = v.ifBlank { "—" }
@@ -1853,7 +1962,8 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         OutlinedTextField(
                             value = editName, onValueChange = { editName = it },
                             label = { Text(if (bn) "দেখানো নাম" else "Display name") }, singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(26.dp),
+                            leadingIcon = { ZaynIconTile(ZaynGlyph.USERS, TILE_PROFILES, size = 24.dp) },
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = fpal.accent,
                                 unfocusedBorderColor = fpal.border,
@@ -1870,10 +1980,10 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 unfocusedContainerColor = fpal.card,
                                 disabledContainerColor = fpal.card,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         )
                         Spacer(Modifier.height(12.dp))
-                        AccountPrimaryButton(fpal, if (bn) "রাখুন" else "Save") {
+                        AccountPrimaryButton(fpal, if (bn) "রাখুন" else "Save", modifier = Modifier.padding(horizontal = 16.dp)) {
                             if (editName.isBlank()) {
                                 vm.toast(if (bn) "নাম খালি রাখা যাবে না" else "Name cannot be blank")
                             } else {
@@ -1882,13 +1992,13 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, if (bn) "ছবি বদলান" else "Change photo") { vm.onNavigate(AccountNav.PickProfilePhoto) }
+                        AccountSecondaryButton(fpal, if (bn) "ছবি বদলান" else "Change photo", modifier = Modifier.padding(horizontal = 16.dp)) { vm.onNavigate(AccountNav.PickProfilePhoto) }
                         Spacer(Modifier.height(8.dp))
-                        AccountDangerButton(fpal, if (bn) "ছবি সরান" else "Remove photo") { vm.removeProfilePhoto() }
+                        AccountDangerButton(fpal, if (bn) "ছবি সরান" else "Remove photo", modifier = Modifier.padding(horizontal = 16.dp)) { vm.removeProfilePhoto() }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, if (bn) "বাতিল" else "Cancel") { editing = false }
+                        AccountSecondaryButton(fpal, if (bn) "বাতিল" else "Cancel", modifier = Modifier.padding(horizontal = 16.dp)) { editing = false }
                     } else {
-                        AccountSecondaryButton(fpal, if (bn) "নাম / ছবি বদলান" else "Edit name / photo") { editing = true }
+                        AccountSecondaryButton(fpal, if (bn) "নাম / ছবি বদলান" else "Edit name / photo", modifier = Modifier.padding(horizontal = 16.dp)) { editing = true }
                     }
                     Spacer(Modifier.height(16.dp))
                     AccountPrimaryButton(
@@ -1900,18 +2010,21 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             else -> "Sync now"
                         },
                         enabled = !state.backup.syncing && !state.signingOut,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     ) { vm.syncNow() }
                     if (profile.lastBackup.isNotBlank()) {
                         StatusText(
                             fpal,
                             (if (bn) "শেষ সিঙ্ক: " else "Last sync: ") +
                                 AccountStrings.lastSyncDisplay(profile.lastBackup),
+                            modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
                     if (!state.backup.lastSyncError.isNullOrBlank()) {
                         ErrorText(
                             fpal,
                             (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + state.backup.lastSyncError,
+                            modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -1924,7 +2037,9 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             else -> "Sign out"
                         },
                         enabled = !state.signingOut && !state.backup.syncing,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     ) { vm.signOut() }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
