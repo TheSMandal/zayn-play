@@ -63,6 +63,7 @@ import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.ui.home.ZaynGlyph
 import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
 import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
 import kotlinx.coroutines.delay
@@ -876,15 +877,8 @@ fun DetailsScreen(
                         .clickable { viewModel.openProviderList() }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    ZaynLetterTile(
-                        item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
-                        ZaynTiles.forName(item.providerName),
-                    ) {
-                        Text(
-                            text = item.providerName.firstOrNull()?.toString()?.uppercase() ?: "?",
-                            color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
-                        )
-                    }
+                    // (v2.1.67) Real provider icon (online search) + name.
+                    ProviderIcon(name = item.providerName, size = 32.dp)
                     Spacer(modifier = Modifier.width(9.dp))
                     Column {
                         Text(
