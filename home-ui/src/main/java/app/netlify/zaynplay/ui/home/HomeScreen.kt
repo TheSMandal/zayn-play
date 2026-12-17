@@ -692,6 +692,12 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
             contentAlignment = Alignment.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassIcon(
+                    GlassIconKind.SLIDERS,
+                    if (state.appliedFilter.isActive) GlassThemes.current.onInk else pal.ink,
+                    size = 17.dp,
+                )
+                Spacer(modifier = Modifier.width(7.dp))
                 Text(
                     text = "Filter",
                     color = if (state.appliedFilter.isActive) GlassThemes.current.onInk else pal.ink,
@@ -733,7 +739,7 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
             ) {
                 Text(text = label, color = GlassThemes.current.onInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = GlassThemes.current.onInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                GlassIcon(GlassIconKind.X, GlassThemes.current.onInk, size = 12.dp)
             }
         }
         Text(
@@ -976,7 +982,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     )
                     if (provider.healthBad) {
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(text = "⚠", color = if (selected) GlassThemes.current.onInk else pal.ink2, fontSize = 12.sp)
+                        GlassIcon(GlassIconKind.WARNING, if (selected) GlassThemes.current.onInk else pal.ink2, size = 13.dp)
                     }
                 }
             }
@@ -991,8 +997,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
-            // (v2.1.22) Preview grid glyph is '☷' (U+2637), not '▦'.
-            Text(text = "☷", color = pal.ink, fontSize = 16.sp)
+            GlassIcon(GlassIconKind.GRID, pal.ink, size = 19.dp)
         }
     }
 }
@@ -1132,12 +1137,16 @@ private fun Hero(
                             .clickable { viewModel.playHero(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
-                            color = Color.White,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            GlassIcon(GlassIconKind.PLAY, Color.White, size = 17.dp, filled = true)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (resumeSecH > 0) "Resume • ${mmss(resumeSecH)}" else "Watch Now",
+                                color = Color.White,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     val added = viewModel.isPlanToWatch(h)
@@ -1157,7 +1166,7 @@ private fun Hero(
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = if (added) GlassThemes.current.onAccent else Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        GlassIcon(if (added) GlassIconKind.CHECK else GlassIconKind.PLUS, if (added) GlassThemes.current.onAccent else Color.White, size = 22.dp)
                     }
                 }
             }
@@ -1205,13 +1214,21 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
             modifier = Modifier.weight(1f),
         )
         if (onSeeAll != null) {
-            Text(
-                text = "See All",
-                color = pal.seeAll,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable { onSeeAll() },
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onSeeAll() }
+                    .padding(start = 8.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            ) {
+                Text(
+                    text = "See All",
+                    color = pal.seeAll,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                GlassIcon(GlassIconKind.CHEVRON_RIGHT, pal.seeAll, size = 14.dp)
+            }
         }
     }
 }
@@ -1488,7 +1505,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
                 .glassSurface(RoundedCornerShape(20.dp), elevation = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "!", color = pal.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            GlassIcon(GlassIconKind.WARNING, pal.ink, size = 30.dp)
         }
         Spacer(modifier = Modifier.height(16.dp))
         Text(text = "No provider selected", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
@@ -1654,7 +1671,7 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                         .clickable { viewModel.setPickerVisible(false) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "✕", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    GlassIcon(GlassIconKind.X, pal.ink, size = 16.dp)
                 }
             }
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
@@ -1727,12 +1744,12 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .accentSurface(RoundedCornerShape(13.dp), elevation = 8.dp),
+                                .tileSurface(RoundedCornerShape(13.dp), provider.name, elevation = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = provider.name.firstOrNull()?.uppercase() ?: "?",
-                                color = GlassThemes.current.onAccent,
+                                color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -1743,10 +1760,10 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             Text(text = provider.parent, color = pal.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (provider.healthBad) {
-                            Text(text = "⚠ ", color = pal.ink2, fontSize = 14.sp)
+                            GlassIcon(GlassIconKind.WARNING, pal.ink2, size = 16.dp)
                         }
                         if (selected) {
-                            Text(text = "✓", color = pal.seeAll, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            GlassIcon(GlassIconKind.CHECK, pal.seeAll, size = 20.dp)
                         }
                         // Drag handle affordance (long-press anywhere
                         // on the row starts the drag).
@@ -1876,20 +1893,21 @@ private fun HomeLongPressPopup(
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                HomeLpRow(pal, "Go to details") { viewModel.lpDetails(item) }
-                HomeLpRow(pal, "Play") { viewModel.lpPlay(item, cw) }
+                HomeLpRow(pal, "Go to details", GlassIconKind.INFO) { viewModel.lpDetails(item) }
+                HomeLpRow(pal, "Play", GlassIconKind.PLAY) { viewModel.lpPlay(item, cw) }
                 if (cw != null) {
-                    HomeLpRow(pal, "Start from beginning") {
+                    HomeLpRow(pal, "Start from beginning", GlassIconKind.RESTART) {
                         viewModel.lpPlayFromBeginning(item, cw)
                     }
                 }
                 HomeLpRow(
                     pal,
                     if (viewModel.lpInLibrary(item)) "Remove from library" else "Add to library",
+                    if (viewModel.lpInLibrary(item)) GlassIconKind.MINUS else GlassIconKind.PLUS,
                 ) { viewModel.lpLibraryToggle(item) }
-                HomeLpRow(pal, "Mark as watched") { viewModel.lpMarkWatched(item) }
+                HomeLpRow(pal, "Mark as watched", GlassIconKind.CHECK) { viewModel.lpMarkWatched(item) }
                 if (cw != null) {
-                    HomeLpRow(pal, "Remove from Continue Watching") {
+                    HomeLpRow(pal, "Remove from Continue Watching", GlassIconKind.TRASH, danger = true) {
                         viewModel.lpRemoveCw(cw)
                     }
                 }
@@ -1899,26 +1917,48 @@ private fun HomeLongPressPopup(
 }
 
 @Composable
-private fun HomeLpRow(pal: HomePalette, label: String, onClick: () -> Unit) {
+private fun HomeLpRow(
+    pal: HomePalette,
+    label: String,
+    icon: GlassIconKind,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    // (TEST Liquid Glass v6 fidelity) Grouped sheet row: colourful
+    // gradient icon tile + label + faint chevron, hairline divider
+    // inset past the tile (iOS grouped-list idiom).
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
+            .padding(start = 64.dp, end = 20.dp)
             .height(1.dp)
-            .background(pal.ink2.copy(alpha = 0.18f)),
+            .background(pal.ink.copy(alpha = 0.10f)),
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (danger) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .tileSurface(RoundedCornerShape(10.dp), "danger-red"),
+                contentAlignment = Alignment.Center,
+            ) { GlassIcon(icon, Color.White, size = 18.dp) }
+        } else {
+            GlassIconTile(icon, seed = label, size = 32.dp, radius = 10.dp)
+        }
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
-            color = pal.ink,
-            fontSize = 15.sp,
+            color = if (danger) Color(0xFFFF453A) else pal.ink,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
         )
+        GlassIcon(GlassIconKind.CHEVRON_RIGHT, pal.ink2.copy(alpha = 0.55f), size = 15.dp)
     }
 }
