@@ -1,12 +1,12 @@
 package app.netlify.zaynplay.ui.browse
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -41,7 +41,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +77,12 @@ import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.limitTitleChars
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassRimBrush
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
+import app.netlify.zaynplay.ui.home.inkSurface
 
 /**
  * (Phase 2 native Browse) Browse-local shared UI ONLY (audit §13.1).
@@ -108,6 +113,10 @@ data class BrowsePalette(
     val gradient2: Color = Color(0xFFA9A9B3),
     // (v2.1.30 B&W) Text/icon colour ON the gradient.
     val onGradient: Color = Color(0xFF0A0A0B),
+    // (TEST Liquid Glass v6) Text/icon on an ink-filled surface
+    // (preview --onink) + faint tertiary text.
+    val onInk: Color = Color(0xFF101014),
+    val faint: Color = Color(0xFF8E8EA8),
 )
 
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
@@ -122,13 +131,15 @@ fun glassBrowsePalette(): BrowsePalette {
         lineStrong = t.line,
         gradient1 = t.accent1, gradient2 = t.accent2,
         onGradient = t.onAccent,
+        onInk = t.onInk,
+        faint = t.faint,
     )
 }
 val BrowseDarkPalette: BrowsePalette get() = glassBrowsePalette()
 val BrowseLightPalette: BrowsePalette get() = glassBrowsePalette()
 
 val BrowseAccent = Color(0xFFFFFFFF) // (v2.1.30 B&W) legacy accent; call sites use pal.ink
-val BrowseGold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101. Currently unused (no call sites).
+val BrowseGold = Color(0xFFFFC94D) // (TEST Liquid Glass v6) preview gold star.
 
 data class BrowseSizes(val sidePad: Dp, val cardW: Dp, val posterH: Dp, val columns: Int)
 
@@ -146,7 +157,7 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * deterministic colour from the same palette (hash of its name). */
 private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color = Color(0xFF26262C) // (v2.1.30 B&W) dark grey tile, white initial, both modes
+fun providerTileColor(name: String): Color = GlassThemes.current.accent1 // (TEST Liquid Glass v6) accent tile
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -160,23 +171,23 @@ fun ProviderRow(name: String, muted: Color, modifier: Modifier = Modifier) {
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(gradTileBrushForDark(muted.red > 0.5f)),
+                .size(26.dp)
+                .accentSurface(RoundedCornerShape(9.dp), elevation = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.first().uppercaseChar().toString(),
-                color = Color.White,
-                fontSize = 13.sp,
+                color = GlassThemes.current.onAccent,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.ExtraBold,
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(7.dp))
         Text(
             text = name,
             color = muted,
-            fontSize = 13.sp,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -211,8 +222,8 @@ fun BrowseContentCard(
             .then(
                 if (isTv) Modifier.border(
                     if (focused) 3.dp else 0.dp,
-                    if (focused) Color.White else Color.Transparent,
-                    RoundedCornerShape(13.dp),
+                    if (focused) pal.gradient1 else Color.Transparent,
+                    RoundedCornerShape(14.dp),
                 ) else Modifier,
             )
             .onFocusChanged { focused = it.isFocused }
@@ -228,26 +239,38 @@ fun BrowseContentCard(
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
-                .clip(RoundedCornerShape(13.dp))
-                .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+                .shadow(12.dp, RoundedCornerShape(14.dp), clip = false)
+                .clip(RoundedCornerShape(14.dp))
+                .border(1.dp, glassRimBrush(), RoundedCornerShape(14.dp)),
         )
         if (showTitle) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
                 color = pal.ink,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 15.sp,
             )
-            val small = buildList {
-                if (showYear && item.year.isNotBlank()) add(item.year)
-                if (showRating && item.rating != null) add("★ %.1f".format(item.rating))
-            }.joinToString("  •  ")
-            if (small.isNotBlank()) {
-                Text(text = small, color = pal.ink2, fontSize = 11.5.sp, maxLines = 1)
+            val hasYear = showYear && item.year.isNotBlank()
+            val hasRating = showRating && item.rating != null
+            if (hasYear || hasRating) {
+                Text(
+                    text = buildAnnotatedString {
+                        if (hasYear) append(item.year)
+                        if (hasYear && hasRating) append("  •  ")
+                        if (hasRating) {
+                            withStyle(SpanStyle(color = BrowseGold, fontWeight = FontWeight.Bold)) {
+                                append("★")
+                            }
+                            append(" %.1f".format(item.rating))
+                        }
+                    },
+                    color = pal.ink2, fontSize = 11.5.sp, maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
         if (showProvider && item.providerName.isNotBlank()) {
@@ -282,8 +305,8 @@ fun BrowseGrid(
             start = sizes.sidePad, end = sizes.sidePad,
             top = 8.dp, bottom = 112.dp, // (v2.1.30) clear the floating pill nav
         ),
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (header != null) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
@@ -308,36 +331,54 @@ fun BrowseGrid(
  * the bare 10px vertical padding put the chevron/title inside the
  * status-bar area. The 14/10px padding itself is unchanged. */
 @Composable
-fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
+fun BrowseHeader(
+    pal: BrowsePalette,
+    title: String,
+    onBack: () -> Unit,
+    subtitle: String? = null,
+) {
+    // (TEST Liquid Glass v6) Large title 30sp bold tight +
+    // subtitle 13.5 muted, glass circle back button.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "‹",
-            color = pal.ink,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
+        Box(
             modifier = Modifier
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(gradChipBrush(pal))
-                .border(1.dp, pal.line, androidx.compose.foundation.shape.CircleShape)
+                .size(40.dp)
+                .glassSurface(CircleShape, elevation = 10.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { onBack() }
-                .padding(horizontal = 13.dp, vertical = 3.dp),
-        )
+                ) { onBack() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = "‹", color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        }
         Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = title,
-            style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = pal.ink,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                lineHeight = 34.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = pal.ink2, fontSize = 13.5.sp, lineHeight = 18.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
     }
 }
 
@@ -378,26 +419,20 @@ fun BrowseDock(
  * SemiBold, muted text. */
 @Composable
 fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClick: (() -> Unit)? = null) {
-    // (v2.1.22) Preview `.dchip`: padding 8/15px, radius 999px,
-    // border rgba(255,255,255,.2), bg rgba(255,255,255,.05),
-    // 13.5px weight 600 — in dark mode. Light mode keeps the
-    // v2.1.21 chip (panel2 bg, line border, 12px).
-    val dark = isSystemInDarkTheme()
+    // (TEST Liquid Glass v6) Glass pill chip, 34dp, 13.5 semibold;
+    // quality/audio chips keep the glass pill with accent text.
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            // (v2.1.40 Design 1) Preview `.chip`: bg #1d1d22 /
-            // border #2c2c33; quality chips `.chip.q` sit one
-            // step lighter (#26262e / #3f3f48) — the card brush
-            // is that step in the B&W gradient system.
-            .background(if (quality) gradCardBrush(pal) else gradChipBrush(pal))
-            .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+            .heightIn(min = 34.dp)
+            .glassSurface(RoundedCornerShape(999.dp), elevation = if (quality) 10.dp else 8.dp)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text, color = pal.ink,
-            fontSize = 12.5.sp,
+            text = text,
+            color = if (quality) pal.gradient1 else pal.ink,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -405,12 +440,11 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
     }
 }
 
-/** (v2.1.40 Episode Style A "Thumbnail List", preview
- * zayn-play-details-page-preview `.va .ep`) Episode row: 116x66
- * thumbnail (radius 11, play overlay, E-badge bottom-left) + title
- * "1. Name" 14 Bold + meta "S1 · E1 · 59m" 11.5 + 2-line synopsis
- * 12.5 + watched/progress + 38dp download circle. Real values only:
- * absent meta/synopsis parts hide, never invented. */
+/** (TEST Liquid Glass v6) Episode row inside the grouped glass
+ * container (radius26, padding6 — DetailsScreen): row min52,
+ * radius20, 32dp accent-gradient icon tile (radius10); the
+ * selected (Play-target) row is ink-filled with onInk text.
+ * Real values only: absent meta/synopsis parts hide. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeRowView(
@@ -418,79 +452,59 @@ fun EpisodeRowView(
     ep: EpisodeRow,
     titlePoster: String,
     onClick: () -> Unit,
-    // (v2.1.43) Title's provider poster headers for the episode
-    // thumbnail (EpisodeRow itself carries none).
     posterHeaders: Map<String, String> = emptyMap(),
-    // (v2.1.38) Per-episode download: live state + tap handler.
-    // Null state = not downloaded; the button still shows.
     downloadState: EpisodeDownloadState? = null,
     bn: Boolean = false,
     onDownloadClick: (() -> Unit)? = null,
-    // (v2.1.40 Style A) Selected = the episode Play targets;
-    // watchFraction/watched come from real progress rows.
     selected: Boolean = false,
     watchFraction: Float? = null,
     watched: Boolean = false,
-    // (v2.1.44) Long-press opens the Details options menu
-    // (external player / download / library / watched).
     onLongClick: (() -> Unit)? = null,
+    showDivider: Boolean = true,
 ) {
+    val titleColor = if (selected) pal.onInk else pal.ink
+    val subColor = if (selected) pal.onInk.copy(alpha = 0.72f) else pal.ink2
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .heightIn(min = 52.dp)
                 .then(
-                    if (selected) Modifier.background(gradCardBrush(pal))
-                        .border(1.dp, pal.line, RoundedCornerShape(14.dp))
-                    else Modifier,
+                    if (selected) Modifier.inkSurface(RoundedCornerShape(20.dp), elevation = 10.dp)
+                    else Modifier.clip(RoundedCornerShape(20.dp)),
                 )
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick,
                 )
-                .padding(horizontal = 8.dp, vertical = 13.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            // Thumbnail (preview `.va .thumb`): 116x66, radius 11.
+            // Accent icon tile 32dp radius10 (episode number when
+            // real, else the play glyph).
             Box(
                 modifier = Modifier
-                    .size(width = 116.dp, height = 66.dp)
-                    .clip(RoundedCornerShape(11.dp)),
+                    .size(32.dp)
+                    .then(
+                        if (selected) Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(pal.onInk.copy(alpha = 0.14f))
+                            .border(1.dp, pal.onInk.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                        else Modifier.accentSurface(RoundedCornerShape(10.dp), elevation = 8.dp),
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                PosterImage(
-                    url = ep.posterUrl.ifBlank { titlePoster },
-                    headers = posterHeaders,
-                    contentDescription = ep.name.ifBlank { "Episode" },
-                    modifier = Modifier.fillMaxSize(),
+                Text(
+                    text = ep.episode?.toString() ?: "▶",
+                    color = if (selected) pal.onInk else pal.onGradient,
+                    fontSize = if (ep.episode != null) 13.sp else 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(text = "▶", color = Color.White, fontSize = 17.sp)
-                }
-                if (ep.episode != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 6.dp, bottom = 6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.72f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "E${ep.episode}", color = Color.White,
-                            fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
-                        )
-                    }
-                }
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.Top) {
-                    // Title (preview `.ep-title`): "1. Name", 14 Bold.
                     val cleanName = ep.name.trim()
                         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     Text(
@@ -499,14 +513,10 @@ fun EpisodeRowView(
                             cleanName != null -> cleanName
                             else -> episodeLabel(ep)
                         },
-                        color = pal.ink, fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold, lineHeight = 19.sp,
-                        modifier = Modifier.weight(1f),
+                        color = titleColor, fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold, lineHeight = 19.sp,
+                        modifier = Modifier.weight(1f).padding(top = 5.dp),
                     )
-                    // (v2.1.38) Per-episode download button (preview
-                    // `.dlbtn` 38dp circle): ⬇ download, % downloading
-                    // (tap = pause), ⏳ waiting (tap = cancel),
-                    // ▶ paused (tap = resume), ✓ done, ! failed.
                     if (onDownloadClick != null) {
                         Spacer(modifier = Modifier.width(8.dp))
                         val glyph = when (downloadState?.status) {
@@ -519,29 +529,35 @@ fun EpisodeRowView(
                         }
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (downloadState?.status == "done") gradSelectedBrush(pal)
-                                    else gradChipBrush(pal),
+                                .size(34.dp)
+                                .then(
+                                    when {
+                                        downloadState?.status == "done" ->
+                                            Modifier.accentSurface(CircleShape, elevation = 8.dp)
+                                        selected -> Modifier
+                                            .clip(CircleShape)
+                                            .background(pal.onInk.copy(alpha = 0.14f))
+                                            .border(1.dp, pal.onInk.copy(alpha = 0.30f), CircleShape)
+                                        else -> Modifier.glassSurface(CircleShape, elevation = 6.dp)
+                                    },
                                 )
-                                .border(1.dp, pal.line, CircleShape)
                                 .clickable { onDownloadClick() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = glyph,
-                                color = if (downloadState?.status == "done") pal.onGradient else pal.ink,
-                                fontSize = if (glyph.length > 2) 11.sp else 15.sp,
+                                color = when {
+                                    downloadState?.status == "done" -> pal.onGradient
+                                    selected -> pal.onInk
+                                    else -> pal.ink
+                                },
+                                fontSize = if (glyph.length > 2) 11.sp else 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                             )
                         }
                     }
                 }
-                // Meta (preview `.ep-meta`): S1 · E1 · 59m, plus the
-                // real air date / score / Dubbed-Subbed when given,
-                // and ✓ Watched when finished. Absent parts hide.
                 val metaParts = buildList {
                     if (ep.season != null) add("S${ep.season}")
                     if (ep.episode != null) add("E${ep.episode}")
@@ -559,52 +575,51 @@ fun EpisodeRowView(
                                 if (metaParts.isNotEmpty()) append("  ·  ")
                                 withStyle(
                                     SpanStyle(
-                                        color = Color(0xFF4ADE80),
+                                        color = Color(0xFF1F9D55),
                                         fontWeight = FontWeight.Bold,
                                     ),
                                 ) { append("✓ Watched") }
                             }
                         },
-                        color = pal.ink2, fontSize = 11.5.sp,
+                        color = subColor, fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp),
                     )
                 }
-                // Synopsis (preview `.ep-syn`): 12.5, 2 lines max.
-                // A literal "null" description is absent, never shown.
                 val desc = ep.description.trim()
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                 if (desc != null) {
                     Text(
-                        text = desc, color = pal.ink2, fontSize = 12.5.sp,
-                        lineHeight = 19.sp, maxLines = 2,
+                        text = desc, color = subColor, fontSize = 12.5.sp,
+                        lineHeight = 17.sp, maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 7.dp),
+                        modifier = Modifier.padding(top = 5.dp),
                     )
                 }
-                // (v2.1.40 Style A) Watch progress (preview
-                // `.ep-prog`): 3dp bar, real fraction only.
                 if (watchFraction != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 9.dp)
-                            .height(3.dp)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(gradTrackBrush(pal)),
+                            .background(
+                                if (selected) pal.onInk.copy(alpha = 0.20f)
+                                else pal.ink.copy(alpha = 0.12f),
+                            ),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(watchFraction.coerceIn(0.02f, 1f))
-                                .height(3.dp)
+                                .height(4.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(gradSelectedBrush(pal)),
+                                .background(
+                                    Brush.linearGradient(listOf(pal.gradient1, pal.gradient2)),
+                                ),
                         )
                     }
                 }
-                // (v2.1.38) Download state line + thin gradient
-                // progress bar — waiting/downloading/done per episode.
                 if (downloadState != null) {
                     val dlText = when (downloadState.status) {
                         "queued" -> BrowseStrings.dlWaiting(bn) + " • " + BrowseStrings.dlTapCancel(bn)
@@ -616,7 +631,7 @@ fun EpisodeRowView(
                         else -> downloadState.status
                     }
                     Text(
-                        text = dlText, color = pal.ink, fontSize = 12.sp,
+                        text = dlText, color = titleColor, fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 7.dp),
@@ -631,7 +646,10 @@ fun EpisodeRowView(
                                 .padding(top = 4.dp)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(gradTrackBrush(pal)),
+                                .background(
+                                    if (selected) pal.onInk.copy(alpha = 0.20f)
+                                    else pal.ink.copy(alpha = 0.12f),
+                                ),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -641,21 +659,24 @@ fun EpisodeRowView(
                                     )
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(99.dp))
-                                    .background(gradSelectedBrush(pal)),
+                                    .background(
+                                        Brush.linearGradient(listOf(pal.gradient1, pal.gradient2)),
+                                    ),
                             )
                         }
                     }
                 }
             }
         }
-        // Row divider (preview `.va .ep` border-bottom #1b1b21).
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-                .height(1.dp)
-                .background(pal.line.copy(alpha = 0.55f)),
-        )
+        if (showDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 56.dp, end = 12.dp)
+                    .height(1.dp)
+                    .background(pal.ink.copy(alpha = 0.10f)),
+            )
+        }
     }
 }
 
@@ -671,15 +692,16 @@ fun episodeLabel(ep: EpisodeRow): String {
 
 /** Cast figure: photo or initials tile + name + role. (v2.1.34)
  * Tappable when [onClick] is given — opens that actor's content
- * from the same provider. */
+ * from the same provider. (TEST Liquid Glass v6) 60dp circle with
+ * specular rim + shadow; initials on the accent gradient. */
 @Composable
 fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = null) {
     Column(
         modifier = Modifier
-            .width(72.dp)
+            .width(76.dp)
             .then(
                 if (onClick != null) {
-                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+                    Modifier.clip(RoundedCornerShape(20.dp)).clickable { onClick() }
                 } else {
                     Modifier
                 },
@@ -690,59 +712,57 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
         val initials = cast.name.trim().split(Regex("\\s+")).take(2)
             .mapNotNull { it.firstOrNull()?.uppercaseChar()?.toString() }.joinToString("")
             .ifBlank { "?" }
-        // (v2.1.23 Fix 8) Defense in depth: a literal "null" string
-        // (JSON null stringified upstream, or the framework
-        // org.json optString behaviour) is blank for both fields —
-        // never feed "null" to PosterImage, never display it.
         val imageUrl = cast.image.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         val role = cast.role.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        // (v2.1.23 Fix 8) A real photo URL that fails to load falls
-        // back to the initials tile (PosterImage reports the final
-        // failure via onError; without it the circle stays a grey box).
         var imgFailed by remember(cast.image) { mutableStateOf(false) }
         if (imageUrl != null && !imgFailed) {
             PosterImage(
                 url = imageUrl,
                 contentDescription = cast.name,
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(28.dp)),
+                    .size(60.dp)
+                    .shadow(10.dp, CircleShape, clip = false)
+                    .clip(CircleShape)
+                    .border(1.dp, glassRimBrush(), CircleShape),
                 onError = { imgFailed = true },
             )
         } else {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(gradCardBrush(pal)),
+                    .size(60.dp)
+                    .accentSurface(CircleShape, elevation = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // (v2.1.22) Preview `.ca`: 56px circle, 17px/800 initials
-                // (the preview's per-person mock gradient colours carry
-                // no rule for which person gets which colour — the
-                // native glass tile stands, listed in REPORT.md).
-                Text(text = initials, color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    text = initials, color = pal.onGradient,
+                    fontSize = 17.sp, fontWeight = FontWeight.ExtraBold,
+                )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
         Text(
-            text = cast.name, color = pal.ink, fontSize = 11.5.sp,
+            text = cast.name, color = pal.ink, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, lineHeight = 15.sp,
+            textAlign = TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         if (role != null) {
-            Text(text = role, color = pal.ink2, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = role, color = pal.ink2, fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp),
+            )
         }
     }
 }
 
 /**
- * (v2.1.40 preview `.seasons`/`.season`) Season selector pills:
- * gap 8, padding 9x16, radius 999, min-height 40, 13 Bold; the
- * selected pill is white with black text, others are dark chips.
- * One pill per real season (+ Other for null-season episodes);
- * hidden entirely when there is only one season and no null-season
- * rows — no fake "Season 1" label. Horizontally scrollable so many
- * seasons stay reachable.
+ * Season selector pills (TEST Liquid Glass v6): glass pill 36dp,
+ * selected ink-filled with onInk text, 13.5 semibold. One pill
+ * per real season (+ Other for null-season episodes); hidden
+ * entirely when there is only one season and no null-season
+ * rows — no fake "Season 1" label.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -750,8 +770,6 @@ fun SeasonPills(
     pal: BrowsePalette,
     details: DetailsData,
     viewModel: BrowseViewModel,
-    // (v2.1.44) Long-press a season pill: options menu for that
-    // season (play / external / download season / watched).
     onSeasonLongClick: ((String) -> Unit)? = null,
 ) {
     val seasons = details.episodes.mapNotNull { it.season }.distinct().sorted()
@@ -761,7 +779,7 @@ fun SeasonPills(
         if (hasNullSeason) listOf("other") else emptyList()
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 18.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
         modifier = Modifier.padding(top = 12.dp),
     ) {
         itemsIndexed(options, key = { _, opt -> opt }, contentType = { _, _ -> "chip" }) { _, opt ->
@@ -774,26 +792,26 @@ fun SeasonPills(
                     if (!display.isNullOrBlank()) display else BrowseStrings.seasonLabel(n)
                 }
             }
+            val fg by animateColorAsState(
+                if (selected) pal.onInk else pal.ink, tween(300), label = "seasonPillFg",
+            )
             Box(
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .heightIn(min = 36.dp)
                     .then(
-                        if (selected) Modifier.background(gradSelectedBrush(pal))
-                        else Modifier.background(gradChipBrush(pal))
-                            .border(1.dp, pal.line, RoundedCornerShape(999.dp)),
+                        if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                        else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp),
                     )
                     .combinedClickable(
                         onClick = { viewModel.setDetailsSeason(opt) },
                         onLongClick = onSeasonLongClick?.let { cb -> { cb(opt) } },
                     )
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = label,
-                    color = if (selected) pal.onGradient else pal.ink,
-                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    text = label, color = fg,
+                    fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
             }
@@ -801,7 +819,9 @@ fun SeasonPills(
     }
 }
 
-/** List footer: Load More / honest end state / error + retry (HTML :3767-3798). */
+/** List footer (TEST Liquid Glass v6): glass card radius26,
+ * primary ink pill button 52dp. Load More / honest end state /
+ * error + retry — same states and actions as before. */
 @Composable
 fun ListFooter(
     pal: BrowsePalette,
@@ -811,14 +831,26 @@ fun ListFooter(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(top = 4.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (state.error != null) {
-            Text(text = state.error, color = pal.ink2, fontSize = 13.sp)
-            Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onLoadMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
-                Text(text = "Retry", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = state.error, color = pal.ink2, fontSize = 13.5.sp,
+                lineHeight = 19.sp, textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .height(52.dp)
+                    .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                    .clickable { onLoadMore() }
+                    .padding(horizontal = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "Retry", color = pal.onInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             return
         }
@@ -827,27 +859,67 @@ fun ListFooter(
                 "cap-items", "cap-pages" -> BrowseStrings.stoppedAtLimit(state.items.size)
                 else -> BrowseStrings.endOfList(state.items.size)
             }
-            Text(text = text, color = pal.ink2, fontSize = 13.sp)
+            Text(
+                text = text, color = pal.ink2, fontSize = 13.5.sp,
+                lineHeight = 19.sp, textAlign = TextAlign.Center,
+            )
             return
         }
-        TextButton(onClick = onLoadMore, enabled = !state.loadingMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
+        Box(
+            modifier = Modifier
+                .height(52.dp)
+                .inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                .clickable(enabled = !state.loadingMore) { onLoadMore() }
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 text = if (state.loadingMore) BrowseStrings.LOADING else BrowseStrings.LOAD_MORE,
-                color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                color = pal.onInk, fontSize = 15.sp, fontWeight = FontWeight.Bold,
             )
         }
     }
 }
 
-/** Status / note text (search status, empty lines). */
+/** Status / scope note text (TEST Liquid Glass v6): 12.5 muted. */
 @Composable
 fun StatusLine(pal: BrowsePalette, text: String) {
     Text(
         text = text,
         color = pal.ink2,
-        fontSize = 13.sp,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+        modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),
     )
+}
+
+/** (TEST Liquid Glass v6) Sheet grabber: 38x5 pill. */
+@Composable
+fun GlassGrabber(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .width(38.dp)
+            .height(5.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(GlassThemes.current.ink.copy(alpha = 0.28f)),
+    )
+}
+
+/** (TEST Liquid Glass v6) Empty / honest-state glass card, radius26. */
+@Composable
+fun GlassEmptyState(pal: BrowsePalette, text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+            .padding(horizontal = 20.dp, vertical = 22.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text, color = pal.ink2, fontSize = 13.5.sp,
+            lineHeight = 19.sp, textAlign = TextAlign.Center,
+        )
+    }
 }
 
 /**
@@ -911,7 +983,7 @@ fun LongPressMenu(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0x8C000000))
+                .background(Color(0x73000000))
                 // (v2.1.29 Bug 10) Scrim tap dismisses — with
                 // usePlatformDefaultWidth=false there is no "outside"
                 // for the Dialog to catch, so the scrim itself must.
@@ -945,7 +1017,7 @@ fun LongPressMenu(
                         CwMenuCard(item, cw)
                         Text(
                             text = item.title,
-                            style = gradHeadingStyle(pal, 19.sp, FontWeight.ExtraBold, forceDark = true),
+                            color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -954,7 +1026,7 @@ fun LongPressMenu(
                         if (cw.ep.isNotBlank()) {
                             Text(
                                 text = cw.ep,
-                                color = Color(0xFFA3A3A3),
+                                color = Color.White.copy(alpha = 0.66f),
                                 fontSize = 13.5.sp,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -974,12 +1046,13 @@ fun LongPressMenu(
                                 modifier = Modifier
                                     .width(120.dp)
                                     .aspectRatio(2f / 3f)
-                                    .shadow(18.dp, RoundedCornerShape(24.dp))
-                                    .clip(RoundedCornerShape(24.dp)),
+                                    .shadow(18.dp, RoundedCornerShape(24.dp), clip = false)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .border(1.dp, glassRimBrush(forceDark = true), RoundedCornerShape(24.dp)),
                             )
                             Text(
                                 text = item.title,
-                                style = gradHeadingStyle(pal, 20.sp, FontWeight.ExtraBold, forceDark = true),
+                                color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp,
                                 textAlign = TextAlign.Center,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -988,7 +1061,7 @@ fun LongPressMenu(
                             if (!subtitle.isNullOrBlank()) {
                                 Text(
                                     text = subtitle,
-                                    color = Color(0xFFA3A3A3),
+                                    color = Color.White.copy(alpha = 0.66f),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(top = 4.dp),
@@ -996,7 +1069,7 @@ fun LongPressMenu(
                             } else if (item.year.isNotBlank()) {
                                 Text(
                                     text = item.year,
-                                    color = Color(0xFFA3A3A3),
+                                    color = Color.White.copy(alpha = 0.66f),
                                     fontSize = 14.sp,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
@@ -1007,7 +1080,8 @@ fun LongPressMenu(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 16.dp)
-                            .clip(RoundedCornerShape(28.dp))
+                            .shadow(24.dp, RoundedCornerShape(38.dp), clip = false)
+                            .clip(RoundedCornerShape(38.dp))
                             // (v2.1.30) Near-opaque glass sheet:
                             // pal.panel is 6%-white glass, so posters
                             // showed through the menu rows (same
@@ -1018,9 +1092,15 @@ fun LongPressMenu(
                             // text is fixed light, so the surface is
                             // fixed dark too (light pal.panel was
                             // white under light text).
-                            .background(gradSheetBrush(pal, forceDark = true))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)),
+                            .background(glassSheetBrush(), RoundedCornerShape(38.dp))
+                            .border(1.dp, glassRimBrush(), RoundedCornerShape(38.dp))
+                            .padding(top = 10.dp, bottom = 6.dp),
                     ) {
+                        GlassGrabber(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 8.dp),
+                        )
                         if (cw != null) {
                             MenuSheetRow("Go to details", MenuSheetIconKind.INFO, false, onDetails)
                             MenuSheetDivider()
@@ -1099,7 +1179,9 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(20.dp)),
+            .shadow(16.dp, RoundedCornerShape(24.dp), clip = false)
+            .clip(RoundedCornerShape(24.dp))
+            .border(1.dp, glassRimBrush(forceDark = true), RoundedCornerShape(24.dp)),
     ) {
         PosterImage(
             url = item.poster,
@@ -1116,7 +1198,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 10.dp, end = 10.dp)
-                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A41), Color(0xCC000000))), RoundedCornerShape(999.dp))
+                    .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp, forceDark = true)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
@@ -1154,7 +1236,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Brush.linearGradient(listOf(Color(0x663A3A41), Color(0x661D1D21)))),
+                    .background(Color.White.copy(alpha = 0.28f)),
             ) {
                 Box(
                     modifier = Modifier
@@ -1166,7 +1248,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                         // the GREEN #22C55E fill was a non-Smoky accent.
                         // Track stays White .28 — it sits over poster
                         // art and needs the contrast.
-                        .background(gradSelectedBrushForDark(true)),
+                        .background(Brush.linearGradient(listOf(GlassThemes.current.accent1, GlassThemes.current.accent2))),
                 )
             }
         }
@@ -1176,19 +1258,20 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
 @Composable
 private fun MenuSheetDivider() {
     // (v2.1.25 full-app audit) Smoky line (White .14), was 7% white.
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(GlassThemes.current.ink.copy(alpha = 0.12f)))
 }
 
 @Composable
 private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean, onClick: () -> Unit) {
     // (v2.1.25 full-app audit) Danger is the Smoky danger red
     // #EF5350, was #F87171.
-    val color = Color(0xFFFFFFFF) // (v2.1.30 B&W) menu sheet is dark in both modes
+    val color = if (danger) Color(0xFFFF453A) else GlassThemes.current.ink // (TEST Liquid Glass v6) sheet follows the theme; danger is red
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1260,29 +1343,28 @@ private fun MenuSheetIcon(kind: MenuSheetIconKind, color: Color, size: Dp = 22.d
     }
 }
 
-/** Filter chip (Library status chips + any single-select chip row). */
+/** Filter chip (TEST Liquid Glass v6): glass pill 34dp, 13.5
+ * semibold; selected is ink-filled with onInk text. */
 @Composable
 fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: () -> Unit) {
-    // (v2.1.25 full-app audit) Selected chip is the Smoky active
-    // gradient #ff2d20 -> #ff7a18 via the palette (was the near-miss
-    // #E8261C -> #FF7A1A pair).
-    val bg = if (selected) gradSelectedBrush(pal) else gradChipBrush(pal)
-    // (v2.1.29 C5) One chip spec app-wide: radius 999, pad 15/9,
-    // 13.5sp SemiBold, inactive muted (was radius 18, pad 14/7, 13sp).
+    val fg by animateColorAsState(
+        if (selected) pal.onInk else pal.ink2, tween(300), label = "filterChipFg",
+    )
     Box(
         modifier = Modifier
             .widthIn(max = 240.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(bg)
+            .heightIn(min = 34.dp)
             .then(
-                if (selected) Modifier else Modifier.border(BorderStroke(1.dp, pal.line), RoundedCornerShape(999.dp)),
+                if (selected) Modifier.inkSurface(RoundedCornerShape(999.dp), elevation = 10.dp)
+                else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp),
             )
             .clickable { onClick() }
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (selected) pal.onGradient else pal.ink2,
+            color = fg,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
