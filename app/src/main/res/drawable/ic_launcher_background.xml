@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher background: icon preview design 4 "Teal Glass TV"
-     (owner pick 2026-12-17) gradient #00B386 -> #00C2A8 ->
-     #12D6C3, full bleed. The foreground carries the same design-4
-     tile at ~72% of the 108dp canvas, inside the safe zone so no
-     launcher mask crops the TV glyph. -->
+<!-- Launcher background: icon preview design 9 "Dark Gradient Z"
+     (owner pick 2026-12-17) dark radial tile #23232F -> #121218,
+     full bleed. The foreground carries the same design-9 tile at
+     ~72% of the 108dp canvas, inside the safe zone so no launcher
+     mask crops the Z glyph. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <gradient
-        android:startColor="#00B386"
-        android:centerColor="#00C2A8"
-        android:endColor="#12D6C3"
-        android:angle="315" />
+        android:type="radial"
+        android:centerX="0.5"
+        android:centerY="0.3"
+        android:gradientRadius="97dp"
+        android:startColor="#23232F"
+        android:endColor="#121218" />
 </shape>
