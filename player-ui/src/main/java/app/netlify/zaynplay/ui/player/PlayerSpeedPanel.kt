@@ -1,5 +1,8 @@
 package app.netlify.zaynplay.ui.player
 
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynTiles
+
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +32,7 @@ internal fun PlayerSpeedPanel(
     )
     PlayerSidePanel(
         onDismiss = onDismiss,
+        headerGlyph = ZaynGlyph.CLOCK, headerColors = ZaynTiles.playback,
         header = { PanelHeaderText(PlayerStrings.SPEED) },
     ) {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -36,6 +40,7 @@ internal fun PlayerSpeedPanel(
                 PlayerPanelRow(
                     title = label,
                     selected = abs(speed - currentSpeed) < 0.01f,
+                    glyph = ZaynGlyph.CLOCK, tileColors = ZaynTiles.playback,
                     onClick = { onSelect(speed) },
                 )
             }
