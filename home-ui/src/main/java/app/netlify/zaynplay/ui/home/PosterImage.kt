@@ -72,6 +72,21 @@ import java.util.concurrent.TimeUnit
  * deduplicated (D14). Failures render the grey placeholder, never a
  * broken glyph — same contract as the WebView poster fallback.
  */
+/** (v2.1.75) Poster headers with a real Referer fallback:
+ * hotlink-protected poster CDNs 403 a bare request, and many
+ * providers supply no posterHeaders at all — the provider's own
+ * site (mainUrl, the page that linked the poster) is the real
+ * referer those CDNs expect. A provider-supplied Referer always
+ * wins; nothing is invented when mainUrl is unknown. */
+fun HomeItem.effectivePosterHeaders(): Map<String, String> =
+    if (posterHeaders.keys.any { it.equals("Referer", ignoreCase = true) } ||
+        !mainUrl.startsWith("http")
+    ) {
+        posterHeaders
+    } else {
+        posterHeaders + ("Referer" to mainUrl)
+    }
+
 object PosterLoader {
 
     // (v2.1.42 perf) 64 MB: at 32 MB only ~40 card posters stayed
@@ -631,7 +646,11 @@ object PosterLoader {
      * ran on a non-success RESPONSE). https-only — no cleartext
      * fallback exists to attempt. */
     private fun normalizeUrl(url: String): String? {
-        val u = url.trim()
+        // (v2.1.75) Stored/provider poster URLs also arrive
+        // HTML-escaped, quoted or space-bearing (library/download
+        // rows bypass the engine normaliser).
+        val u = url.trim().trim('"', '\'')
+            .replace("&amp;", "&").replace(" ", "%20")
         if (u.isBlank() || u == "null") return null
         if (u.startsWith("//")) return "https:$u"
         if (u.startsWith("http://")) return "https://" + u.removePrefix("http://")
