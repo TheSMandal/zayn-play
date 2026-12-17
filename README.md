@@ -28,7 +28,7 @@
 
 ## What's new in v2.1.61
 
-- Icon preview design 8 "iOS Vibrant" is now the icon style everywhere: Settings menus and inner pages, category chips, the navbar (Home orange-red, Search magenta, Downloads teal, Library blue, Settings yellow) and every other gradient icon/letter tile in the app use the preview's two-tone vibrant gradient with the top-left glow, coloured shadow and bolder white glyph. Backgrounds, layout and the player are unchanged.
+- Icon preview design 1 "iOS Classic" is now the icon style everywhere: Settings menus and inner pages, category chips, the navbar (Home orange-red, Search magenta, Downloads teal, Library blue, Settings yellow) and every other gradient icon/letter tile in the app use the preview's vertical two-tone gradient with the top highlight, coloured shadow and white glyph. Backgrounds, layout and the player are unchanged.
 
 ## What's new in v2.1.60
 
