@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +19,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,9 +35,7 @@ import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.NextEpisodeInfo
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
-import app.netlify.zaynplay.ui.player.glassBrush
 import app.netlify.zaynplay.ui.player.localizedEpisodeTitle
-import app.netlify.zaynplay.ui.player.panelBrush
 
 /**
  * (Phase 5B native Player) Next-episode card, ported from Nuvio's
@@ -69,10 +67,10 @@ internal fun NextEpisodeCard(
         Box(
             modifier = Modifier
                 .width(300.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(ZaynPlayerTokens.panelBrush(alpha = 0.92f))
+                .background(Color.Black.copy(alpha = 0.22f), RoundedCornerShape(32.dp))
+                .glassSurface(RoundedCornerShape(32.dp), elevation = 16.dp, forceDark = true)
                 .clickable(enabled = nextEpisode != null, onClick = onPlayNext)
-                .padding(12.dp),
+                .padding(16.dp),
         ) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -123,10 +121,8 @@ internal fun NextEpisodeCard(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(ZaynPlayerTokens.glassBrush())
-                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp)),
+                                .size(44.dp)
+                                .glassSurface(CircleShape, elevation = 10.dp, forceDark = true),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
