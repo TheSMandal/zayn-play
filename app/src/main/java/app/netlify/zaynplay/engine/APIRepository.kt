@@ -20,9 +20,14 @@ import com.lagradost.cloudstream3.utils.Coroutines.atomicListOf
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.ConcurrentHashMap
 
 class APIRepository(val api: MainAPI) {
     companion object {
@@ -66,6 +71,22 @@ class APIRepository(val api: MainAPI) {
         private var cacheIndex: Int = 0
         const val CACHE_SIZE = 20
 
+        // (v2.1.64 details speed) Single-flight provider load():
+        // the same title was routinely loaded TWICE at once — a
+        // blank-title enrichment probe for the card and the user's
+        // own Details tap a moment later (or a double open / a
+        // play-path fresh load) each ran a full provider load()
+        // against the same host, competing for the same per-host
+        // budget, so title/description/cast/genre all landed late.
+        // Concurrent loads of the same (plugin, url) now JOIN one
+        // shared fetch and every caller gets that one reply.
+        // The shared fetch runs in its own supervisor scope: one
+        // caller timing out / being cancelled never kills the load
+        // the other callers are still waiting on.
+        private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val inFlightLoads =
+            ConcurrentHashMap<Pair<String, String>, Deferred<Resource<LoadResponse>>>()
+
         fun getTimeout(desired: Long?): Long {
             return (desired ?: DEFAULT_TIMEOUT).coerceIn(MIN_TIMEOUT, MAX_TIMEOUT)
         }
@@ -80,6 +101,10 @@ class APIRepository(val api: MainAPI) {
     val vpnStatus = api.vpnStatus
 
     suspend fun load(url: String, forceReload: Boolean = false): Resource<LoadResponse> {
+        // (v2.1.64) Caller-side bound stays exactly as before; the
+        // shared fetch inside has its own identical bound, so a
+        // caller that times out leaves the fetch running for the
+        // callers still waiting on it.
         return safeApiCall {
             withTimeout(getTimeout(api.loadTimeoutMs)) {
                 if (isInvalidData(url)) throw ErrorLoadingException()
@@ -108,23 +133,64 @@ class APIRepository(val api: MainAPI) {
                 }
 
                 if (cached != null) return@withTimeout cached
-                api.load(fixedUrl)?.also { response ->
-                    // Remove all blank tags as early as possible
-                    response.tags = response.tags?.filter { it.isNotBlank() }
-                    val add = SavedLoadResponse(unixTime, response, lookingForHash)
+                // (v2.1.64) Join an identical in-flight load instead
+                // of starting a second competing provider fetch.
+                // A forceReload joins too: an in-flight fetch is a
+                // LIVE regeneration, not the stale cached reply the
+                // Castle fix bypasses. The first caller creates the
+                // shared fetch; it writes the cache exactly once.
+                val shared = inFlightLoads.computeIfAbsent(lookingForHash) {
+                    loadScope.async {
+                        safeApiCall {
+                            withTimeout(getTimeout(api.loadTimeoutMs)) {
+                                api.load(fixedUrl)?.also { response ->
+                                    // Remove all blank tags as early as possible
+                                    response.tags = response.tags?.filter { it.isNotBlank() }
+                                    val add = SavedLoadResponse(unixTime, response, lookingForHash)
 
-                    cache.withLock {
-                        // (v2.1.29 E-37) Replace-on-write + drop expired:
-                        // duplicates no longer eat the 20 slots.
-                        cache.removeAll { it.hash == lookingForHash || (unixTime - it.unixTime) >= 60 * 10 }
-                        if (cache.size >= CACHE_SIZE) {
-                            cache[cacheIndex % cache.size] = add // rolling cache
-                            cacheIndex = (cacheIndex + 1) % CACHE_SIZE
-                        } else {
-                            cache.add(add)
+                                    cache.withLock {
+                                        // (v2.1.29 E-37) Replace-on-write + drop expired:
+                                        // duplicates no longer eat the 20 slots.
+                                        cache.removeAll { it.hash == lookingForHash || (unixTime - it.unixTime) >= 60 * 10 }
+                                        if (cache.size >= CACHE_SIZE) {
+                                            cache[cacheIndex % cache.size] = add // rolling cache
+                                            cacheIndex = (cacheIndex + 1) % CACHE_SIZE
+                                        } else {
+                                            cache.add(add)
+                                        }
+                                    }
+                                } ?: throw ErrorLoadingException()
+                            }
+                        }
+                    }.also { deferred ->
+                        // Removal is launched, never inline: an
+                        // instantly-failing load can complete inside
+                        // computeIfAbsent, and removing from the map
+                        // during its own compute is a recursive update.
+                        deferred.invokeOnCompletion {
+                            loadScope.launch {
+                                inFlightLoads.remove(lookingForHash, deferred)
+                            }
                         }
                     }
-                } ?: throw ErrorLoadingException()
+                }
+                // Belt and braces for that same race: a completed
+                // shared fetch must never stay joinable (a later
+                // load would be served the stale reply past the
+                // cache expiry / a forceReload).
+                val result = try {
+                    shared.await()
+                } finally {
+                    if (shared.isCompleted) {
+                        inFlightLoads.remove(lookingForHash, shared)
+                    }
+                }
+                when (result) {
+                    is Resource.Success -> result.value
+                    // Keep the shared fetch's real failure message.
+                    is Resource.Failure -> throw ErrorLoadingException(result.errorString)
+                    is Resource.Loading -> throw ErrorLoadingException()
+                }
             }
         }
     }
