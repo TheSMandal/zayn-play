@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.GlassThemes
 import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassBrush
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
 
@@ -118,8 +120,9 @@ private fun RepoTextField(
     OutlinedTextField(
         value = value, onValueChange = onChange,
         placeholder = { Text(placeholder, fontSize = 13.sp) },
+        leadingIcon = { Text("⌕", color = pal.muted, fontSize = 19.sp, fontWeight = FontWeight.Bold) },
         singleLine = true, shape = RoundedCornerShape(999.dp),
-        modifier = modifier.height(48.dp).glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp),
+        modifier = modifier.height(52.dp).glassSurface(RoundedCornerShape(999.dp), elevation = 10.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = pal.text, unfocusedTextColor = pal.text,
             focusedPlaceholderColor = pal.muted, unfocusedPlaceholderColor = pal.muted,
@@ -155,13 +158,21 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 allRows.size to ProvidersStrings.providersLabel(bn),
                 totalOn to ProvidersStrings.onLabel(bn),
             )
-            for ((n, label) in stats) {
+            val statTiles = listOf(
+                "▦" to (Color(0xFF64D2FF) to Color(0xFF0A84FF)),
+                "▶" to (Color(0xFFBF5AF2) to Color(0xFF5E5CE6)),
+                "●" to (Color(0xFF30D158) to Color(0xFF248A3D)),
+            )
+            for ((i, stat) in stats.withIndex()) {
+                val (n, label) = stat
                 Column(
                     modifier = Modifier.weight(1f)
                         .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
                         .padding(vertical = 14.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    ProviderIconTile(statTiles[i].first, statTiles[i].second)
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         if (bn) ProvidersStrings.bnNum(n) else n.toString(),
                         color = pal.text, fontSize = 21.sp, fontWeight = FontWeight.Bold,
@@ -222,22 +233,31 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 Text(ProvidersStrings.noRepos(bn), color = pal.muted, fontSize = 14.sp)
             }
         }
-        for (repo in state.repos) {
+        if (state.repos.isNotEmpty()) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+                .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
+                .padding(vertical = 6.dp),
+          ) {
+           for ((repoIndex, repo) in state.repos.withIndex()) {
             val rows = state.providersByRepo[repo.id] ?: emptyList()
             val onTotal = rows.count { it.on && !it.autoOff }
             val armed = state.confirmDeleteRepoId == repo.id
             val editing = state.editRepoId == repo.id
-            ProvidersCard(pal, onClick = if (editing) null else ({ vm.openRepo(repo.id) })) {
-                Column {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (editing) Modifier else Modifier.clickable { vm.openRepo(repo.id) })
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val icon = iconUrl96(repo.iconUrl)
                         if (icon != null) {
                             PosterImage(
                                 url = icon, contentDescription = repo.name,
-                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
+                                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)),
                             )
                         } else {
-                            ProviderLogoTile(repo.name, sizeDp = 54)
+                            ProviderLogoTile(repo.name, sizeDp = 40)
                         }
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text(
@@ -256,17 +276,17 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             }
                         }
                         // Per-repo Edit / Delete (owner ask).
-                        Box(
-                            modifier = Modifier.size(34.dp).glassSurface(CircleShape, elevation = 6.dp)
-                                .clickable { vm.startEditRepo(repo) },
-                            contentAlignment = Alignment.Center,
-                        ) { Text("✎", color = pal.text, fontSize = 15.sp) }
+                        Box(modifier = Modifier.clickable { vm.startEditRepo(repo) }) {
+                            ProviderIconTile("✎", Color(0xFF64D2FF) to Color(0xFF0A84FF))
+                        }
                         Spacer(Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier.size(34.dp).glassSurface(CircleShape, elevation = 6.dp)
-                                .clickable { vm.deleteRepo(repo.id) },
-                            contentAlignment = Alignment.Center,
-                        ) { Text(if (armed) "✓" else "🗑", color = if (armed) pal.danger else pal.text, fontSize = 14.sp) }
+                        Box(modifier = Modifier.clickable { vm.deleteRepo(repo.id) }) {
+                            if (armed) {
+                                ProviderIconTile("✓", Color(0xFF30D158) to Color(0xFF248A3D))
+                            } else {
+                                ProviderIconTile("✕", Color(0xFFFF6482) to Color(0xFFFF375F))
+                            }
+                        }
                         Spacer(Modifier.width(4.dp))
                         Text("›", color = pal.muted, fontSize = 22.sp)
                     }
@@ -296,8 +316,15 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             ) { vm.cancelEditRepo() }
                         }
                     }
-                }
             }
+            if (repoIndex < state.repos.lastIndex) {
+                Box(
+                    Modifier.fillMaxWidth().padding(start = 66.dp, end = 14.dp).height(1.dp)
+                        .background(pal.muted.copy(alpha = 0.22f)),
+                )
+            }
+           }
+          }
         }
         // Add new repo: "+" above and this dashed button both open it.
         if (showAdd) {
@@ -316,17 +343,22 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 }
             }
         }
-        Box(
+        Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                .heightIn(min = 56.dp)
                 .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
                 .clickable { showAdd = true }
-                .padding(16.dp),
-            contentAlignment = Alignment.Center,
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            ProviderIconTile("+", Color(0xFF30D158) to Color(0xFF248A3D))
+            Spacer(Modifier.width(12.dp))
             Text(
                 ProvidersStrings.addRepository(bn), color = pal.text,
-                fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
             )
+            Text("›", color = pal.muted, fontSize = 22.sp)
         }
     }
 }
@@ -508,18 +540,35 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     )
                 }
             }
-            itemsIndexed(shown, key = { _, row -> row.key }, contentType = { _, _ -> "provider" }) { _, row ->
+            itemsIndexed(shown, key = { _, row -> row.key }, contentType = { _, _ -> "provider" }) { index, row ->
                 val isOn = row.on && !row.autoOff
                 val toggling = row.key in state.togglingKeys ||
                     repoId in state.bulkToggleByRepo
-                ProvidersCard(pal) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                // (Liquid Glass v6) One grouped list: segments share
+                // the radius-26 glass, rows are flat with an inset
+                // hairline — no per-provider nested card.
+                val segShape = RoundedCornerShape(
+                    topStart = if (index == 0) 26.dp else 0.dp,
+                    topEnd = if (index == 0) 26.dp else 0.dp,
+                    bottomStart = if (index == shown.lastIndex) 26.dp else 0.dp,
+                    bottomEnd = if (index == shown.lastIndex) 26.dp else 0.dp,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        .background(glassBrush(), segShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), segShape),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         val icon = iconUrl96(row.iconUrl)
                         Box(Modifier.alpha(if (isOn) 1f else 0.35f)) {
                             if (icon != null) {
                                 PosterImage(
                                     url = icon, contentDescription = row.name,
-                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+                                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)),
                                 )
                             } else {
                                 ProviderLogoTile(row.name)
@@ -551,6 +600,12 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         ProvidersGradientToggle(pal, isOn, enabled = !toggling) {
                             vm.toggleProvider(repoId, row.name, it)
                         }
+                    }
+                    if (index < shown.lastIndex) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(start = 58.dp, end = 14.dp).height(1.dp)
+                                .background(pal.muted.copy(alpha = 0.22f)),
+                        )
                     }
                 }
             }
