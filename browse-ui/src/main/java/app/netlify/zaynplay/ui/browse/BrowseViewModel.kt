@@ -427,6 +427,10 @@ class BrowseViewModel(
                                     delay(400L)
                                     parkedMs += 400L
                                 }
+                                if (TitleEnricher.foregroundBusyUntilMs >
+                                    System.currentTimeMillis() ||
+                                    TitleEnricher.playbackActive
+                                ) return@withPermit // (v2.1.92) never fall through into foreground
                                 val data = fetchDetailsShared(item)
                                 var parsed = parseDetails(
                                     applyHealed(item), data, enrichRecs = false,
@@ -2861,7 +2865,8 @@ class BrowseViewModel(
             }
             val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
             if (age < 10 * 60_000L || item.url.isBlank()) {
-                TitleEnricher.clearForegroundActivity(fgToken)
+                // (v2.1.92) Keep gate while on details: clearing here
+                // resumed titleProbe flood against link prefetch.
                 return
             }
             // Stale: refresh behind the instant paint.
@@ -2885,7 +2890,7 @@ class BrowseViewModel(
                 } catch (e: Exception) {
                     // Keep the cached details on screen.
                 } finally {
-                    TitleEnricher.clearForegroundActivity(fgToken)
+                    // (v2.1.92) gate expires / play re-notes; see above.
                 }
             }
             return
@@ -2949,7 +2954,8 @@ class BrowseViewModel(
                     }
                 }
             } finally {
-                TitleEnricher.clearForegroundActivity(fgToken)
+                // (v2.1.92) Keep gate through details reading +
+                // link prefetch; 45 s expiry or play note owns it.
             }
         }
         viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
