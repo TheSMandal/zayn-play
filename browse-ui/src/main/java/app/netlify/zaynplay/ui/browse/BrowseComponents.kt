@@ -9,7 +9,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -405,7 +404,7 @@ fun BrowseDock(
     onDownloads: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = GlassThemes.current.dark
     SmokyBrowseDock(
         pal = pal,
         tokens = if (dark) smokyBrowseTokens() else null,
