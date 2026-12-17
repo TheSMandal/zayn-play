@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import app.netlify.zaynplay.ui.home.GlassWallpaper
 
 /**
  * (Phase 4 native Providers) Plain (NOT @Composable) entry point for
@@ -56,7 +57,7 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
 
     val dest = state.backStack.lastOrNull()
     if (dest == null) {
-        Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush()))
+        Box(modifier = Modifier.fillMaxSize()) { GlassWallpaper() }
         return
     }
 
@@ -74,8 +75,8 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
     // Transparent in the palette so the mesh shows through, exactly
     // like BrowseUiHost.
     Box(modifier = Modifier.fillMaxSize()) {
-        // (Gradient look) Bg gradient in both modes (preview .scr).
-        Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
+        GlassWallpaper()
+        Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f)) {
                 // (v2.1.29 P1) Fade 180 ms + slide 12dp by stack depth.
                 val depth = state.backStack.size
