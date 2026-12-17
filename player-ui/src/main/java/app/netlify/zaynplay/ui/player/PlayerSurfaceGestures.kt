@@ -215,7 +215,7 @@ internal fun Modifier.playerSurfaceDragGestures(
                         // cancels the pending long press in playerSurfaceTapGestures, so a
                         // slow system back swipe from the edge does not trigger 2x speed.
                         val touchSlop = viewConfiguration.touchSlop
-                        if (!holdToSpeedActive &&
+                        if (singleFingerEnabled && !holdToSpeedActive &&
                             totalDx * totalDx + totalDy * totalDy > touchSlop * touchSlop
                         ) {
                             change.consume()
