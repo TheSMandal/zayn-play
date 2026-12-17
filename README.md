@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.55-E8261C.svg" alt="Version 2.1.55" />
+  <img src="https://img.shields.io/badge/version-2.1.56-E8261C.svg" alt="Version 2.1.56" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,10 @@
 </p>
 
 ---
+
+## What's new in v2.1.56
+
+- Navbar icons are now colourful like Settings: every tab (Home, Search, Downloads, Library, Settings) carries the same gradient icon tile as the Settings menus, in the colour that page already uses elsewhere, on the same floating pill bar in Dark and Light.
 
 ## What's new in v2.1.55
 
