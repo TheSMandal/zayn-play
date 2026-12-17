@@ -481,17 +481,21 @@ private fun BoxScope.PtrIndicator(pullPx: State<Float>, refreshing: Boolean, pal
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 10.dp)
-                .clip(RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(gradChipBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(28.dp))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .border(1.dp, pal.line, RoundedCornerShape(26.dp))
+                .padding(horizontal = 14.dp, vertical = 9.dp),
         ) {
-            Text(
-                text = if (refreshing) "Refreshing…" else "Pull to refresh",
-                color = pal.ink,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZaynIconTile(ZaynGlyph.UPDATE, ZaynTiles.update, size = 26.dp)
+                Spacer(modifier = Modifier.width(9.dp))
+                Text(
+                    text = if (refreshing) "Refreshing…" else "Pull to refresh",
+                    color = pal.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -503,12 +507,14 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 10.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(gradSelectedBrush(pal))
             .clickable { viewModel.openUpdater() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ZaynIconTile(ZaynGlyph.UPDATE, ZaynTiles.update)
+        Spacer(modifier = Modifier.width(11.dp))
         Text(
             text = if (version.isBlank()) "New update available" else "New update available — v$version",
             color = pal.onGradient,
@@ -596,7 +602,12 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(gradTileBrush(pal)),
+                .background(
+                    Brush.linearGradient(
+                        listOf(ZaynTiles.profiles.first, ZaynTiles.profiles.second),
+                        start = Offset.Zero, end = Offset.Infinite,
+                    ),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             val bmp = avatarBitmap
@@ -637,11 +648,8 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
-            Text(
-                text = label,
-                color = if (on) pal.onGradient else pal.ink2,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
                     .clip(RoundedCornerShape(999.dp))
@@ -649,7 +657,25 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
                     .focusable()
                     .clickable { if (route != "home") viewModel.openDock(route) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            ) {
+                ZaynGlyphIcon(
+                    when (route) {
+                        "search" -> ZaynGlyph.SEARCH
+                        "library" -> ZaynGlyph.LIBRARY
+                        "settings" -> ZaynGlyph.SETTINGS
+                        else -> ZaynGlyph.HOME
+                    },
+                    if (on) pal.onGradient else pal.ink2,
+                    size = 16.dp,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    color = if (on) pal.onGradient else pal.ink2,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -676,10 +702,10 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .background(gradCardBrush(pal))
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
                 .clickable { viewModel.openSearch() }
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SmokyHomeIcon(SmokyHomeIconKind.SEARCH, pal.ink2, size = 18.dp)
+                ZaynIconTile(ZaynGlyph.SEARCH, ZaynTiles.language, size = 28.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = label, color = pal.ink2, fontSize = 14.sp,
@@ -698,9 +724,11 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     RoundedCornerShape(999.dp),
                 )
                 .clickable { viewModel.setFilterVisible(true) }
-                .padding(horizontal = 16.dp, vertical = 11.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media, size = 24.dp)
+                Spacer(modifier = Modifier.width(7.dp))
                 Text(
                     text = "Filter",
                     color = if (state.appliedFilter.isActive) pal.onGradient else pal.ink,
@@ -742,7 +770,7 @@ private fun ActiveFilterChips(pal: HomePalette, state: HomeUiState, viewModel: H
             ) {
                 Text(text = label, color = pal.onGradient, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = pal.onGradient, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                ZaynGlyphIcon(ZaynGlyph.X, pal.onGradient, size = 12.dp)
             }
         }
         Text(
@@ -774,9 +802,9 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(22.dp)),
+                .border(1.dp, pal.line, RoundedCornerShape(26.dp)),
         ) {
             Column(
                 modifier = Modifier
@@ -785,13 +813,18 @@ private fun HomeFilterPanel(pal: HomePalette, state: HomeUiState, viewModel: Hom
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 18.dp),
             ) {
-                Text(text = "Filter", style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
-                if (providerName.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Search inside $providerName only",
-                        color = pal.ink2, fontSize = 13.sp,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media)
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Column {
+                        Text(text = "Filter", style = gradHeadingStyle(pal, 20.sp, FontWeight.Bold))
+                        if (providerName.isNotBlank()) {
+                            Text(
+                                text = "Search inside $providerName only",
+                                color = pal.ink2, fontSize = 13.sp,
+                            )
+                        }
+                    }
                 }
                 FilterGroup(pal, "Type", listOf("All", "Movie", "Web Series", "Video", "Anime", "Live TV", "18+"),
                     selected = draft.type.ifBlank { "All" }) {
@@ -869,7 +902,20 @@ private fun FilterGroup(
     onPick: (String) -> Unit,
 ) {
     Spacer(modifier = Modifier.height(16.dp))
-    Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val (glyph, tile) = when (title) {
+            "Type" -> ZaynGlyph.FILM to ZaynTiles.playback
+            "Genre" -> ZaynGlyph.GRID to ZaynTiles.profiles
+            "Year" -> ZaynGlyph.CALENDAR to ZaynTiles.media
+            "Language" -> ZaynGlyph.GLOBE to ZaynTiles.language
+            "Quality" -> ZaynGlyph.EYE to ZaynTiles.providers
+            "Rating" -> ZaynGlyph.STAR to ZaynTiles.media
+            else -> ZaynGlyph.LIST to ZaynTiles.general
+        }
+        ZaynIconTile(glyph, tile, size = 26.dp)
+        Spacer(modifier = Modifier.width(9.dp))
+        Text(text = title, style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold))
+    }
     Spacer(modifier = Modifier.height(9.dp))
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -877,18 +923,26 @@ private fun FilterGroup(
     ) {
         for (option in options) {
             val on = option == selected
-            Text(
-                text = option,
-                color = if (on) pal.onGradient else pal.ink2,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(if (on) gradSelectedBrush(pal) else gradChipBrush(pal))
                     .border(1.dp, if (on) Color.Transparent else pal.line, RoundedCornerShape(999.dp))
                     .clickable { onPick(option) }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            ) {
+                if (on) {
+                    ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 13.dp)
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = option,
+                    color = if (on) pal.onGradient else pal.ink2,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -943,11 +997,6 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
                     label = "tabText",
                 )
-                val tabDotColor by animateColorAsState(
-                    targetValue = if (selected) pal.onGradient else pal.ink2,
-                    animationSpec = tween(140, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
-                    label = "tabDot",
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -964,15 +1013,20 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                         .onFocusChanged { focused = it.isFocused }
                         .focusable(enabled = isTv)
                         .clickable { viewModel.selectProvider(provider.key) }
-                        .padding(horizontal = 15.dp, vertical = 9.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(tabDotColor),
-                    )
-                    Spacer(modifier = Modifier.width(7.dp))
+                    ZaynLetterTile(
+                        provider.name.firstOrNull()?.uppercase() ?: "?",
+                        ZaynTiles.forName(provider.name),
+                        size = 24.dp,
+                    ) {
+                        Text(
+                            text = provider.name.firstOrNull()?.uppercase() ?: "?",
+                            color = Color.White, fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = provider.name,
                         color = tabTextColor,
@@ -984,7 +1038,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     )
                     if (provider.healthBad) {
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(text = "⚠", color = if (selected) pal.onGradient else pal.ink2, fontSize = 12.sp)
+                        ZaynGlyphIcon(ZaynGlyph.INFO, if (selected) pal.onGradient else pal.ink2, size = 14.dp)
                     }
                 }
             }
@@ -1001,8 +1055,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
-            // (v2.1.22) Preview grid glyph is '☷' (U+2637), not '▦'.
-            Text(text = "☷", color = pal.ink2, fontSize = 16.sp)
+            ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 32.dp)
         }
     }
 }
@@ -1069,17 +1122,28 @@ private fun Hero(
             ) {
                 val tagH = if (heroIndex == 0) tag else h.type.uppercase()
                 if (tagH.isNotBlank()) {
-                    Text(
-                        text = tagH,
-                        color = pal.onGradient,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(gradSelectedBrush(pal))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(ZaynTiles.playback.first, ZaynTiles.playback.second),
+                                    start = Offset.Zero, end = Offset.Infinite,
+                                ),
+                            )
                             .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
+                    ) {
+                        ZaynGlyphIcon(ZaynGlyph.FILM, Color.White, size = 13.dp)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = tagH,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
                 // (v2.1.22) Preview h-compact title: 21px, line-height 1.15.
@@ -1131,13 +1195,21 @@ private fun Hero(
                             .clickable { viewModel.playHero(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (resumeSecH > 0) "▶ Resume • ${mmss(resumeSecH)}" else "▶ Watch Now",
-                            color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.2.sp,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ZaynGlyphIcon(
+                                ZaynGlyph.PLAY,
+                                if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
+                                size = 20.dp,
+                            )
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = if (resumeSecH > 0) "Resume • ${mmss(resumeSecH)}" else "Watch Now",
+                                color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.2.sp,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     val added = viewModel.isPlanToWatch(h)
@@ -1156,7 +1228,7 @@ private fun Hero(
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(text = if (added) "✓" else "+", color = if (added) pal.onGradient else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        ZaynGlyphIcon(if (added) ZaynGlyph.CHECK else ZaynGlyph.PLUS, if (added) pal.onGradient else Color.White, size = 22.dp)
                     }
                 }
             }
@@ -1192,6 +1264,16 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val (glyph, tile) = when {
+            title.contains("Continue", ignoreCase = true) -> ZaynGlyph.CLOCK to ZaynTiles.playback
+            title.contains("Series", ignoreCase = true) -> ZaynGlyph.LIST to ZaynTiles.providers
+            title.contains("Movie", ignoreCase = true) -> ZaynGlyph.FILM to ZaynTiles.media
+            title.contains("Because", ignoreCase = true) -> ZaynGlyph.HEART to ZaynTiles.profiles
+            title.contains("Trend", ignoreCase = true) -> ZaynGlyph.STAR to ZaynTiles.media
+            else -> ZaynGlyph.GRID to ZaynTiles.forName(title)
+        }
+        ZaynIconTile(glyph, tile)
+        Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = title,
             style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
@@ -1205,7 +1287,12 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
                 color = pal.seeAll,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { onSeeAll() },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(gradChipBrush(pal))
+                    .border(1.dp, pal.line, RoundedCornerShape(999.dp))
+                    .clickable { onSeeAll() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
     }
@@ -1368,7 +1455,11 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                             modifier = Modifier
                                 .fillMaxWidth(frac)
                                 .height(4.dp)
-                                .background(gradSelectedBrush(pal)),
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(ZaynTiles.playback.first, ZaynTiles.playback.second),
+                                    ),
+                                ),
                         )
                     }
                 }
@@ -1469,15 +1560,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
             .padding(top = 64.dp, start = 32.dp, end = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(gradChipBrush(pal)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "!", color = pal.ink, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        }
+        ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 48.dp)
         Spacer(modifier = Modifier.height(16.dp))
         Text(text = "No provider selected", style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
         Spacer(modifier = Modifier.height(8.dp))
@@ -1524,13 +1607,15 @@ private fun FeedErrorBanner(pal: HomePalette, sizes: FormSizes, message: String,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = sizes.sidePad, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(26.dp))
+            .border(1.dp, pal.line, RoundedCornerShape(26.dp))
             .background(gradCardBrush(pal))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.playback)
+        Spacer(modifier = Modifier.width(11.dp))
         Text(
             text = message,
             color = pal.ink,
@@ -1557,6 +1642,8 @@ private fun ErrorState(pal: HomePalette, message: String, viewModel: HomeViewMod
             .padding(top = 48.dp, start = 32.dp, end = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.playback, size = 48.dp)
+        Spacer(modifier = Modifier.height(16.dp))
         Text(text = message, color = pal.ink, fontSize = 14.sp, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(20.dp))
         Box(
@@ -1600,13 +1687,13 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 // (v2.1.30) Near-opaque glass sheet (was pal.panel,
                 // 6%-white glass — posters and text showed straight
                 // through the provider names, unreadable). sheetBg
                 // keeps a hint of glass at ~94% opacity.
                 .background(gradSheetBrush(pal))
-                .border(1.dp, pal.line, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                 // Consume taps on the sheet so they do not dismiss via the scrim.
                 .clickable { }
                 .padding(bottom = 24.dp),
@@ -1627,23 +1714,29 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers)
+                    Spacer(modifier = Modifier.width(11.dp))
+                    Column {
                     Text(text = "Select Provider", style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold))
                     Text(
                         text = "Long-press and drag to arrange your order",
                         color = pal.ink2,
                         fontSize = 12.sp,
                     )
+                    }
                 }
-                Text(
-                    text = "✕",
-                    color = pal.ink2,
-                    fontSize = 18.sp,
+                Box(
                     modifier = Modifier
                         .clip(CircleShape)
+                        .background(gradChipBrush(pal))
+                        .border(1.dp, pal.line, CircleShape)
                         .clickable { viewModel.setPickerVisible(false) }
-                        .padding(6.dp),
-                )
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ZaynGlyphIcon(ZaynGlyph.X, pal.ink2, size = 16.dp)
+                }
             }
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(rows, key = { it.key }, contentType = { "provider" }) { provider ->
@@ -1710,12 +1803,10 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(gradTileBrush(pal)),
-                            contentAlignment = Alignment.Center,
+                        ZaynLetterTile(
+                            provider.name.firstOrNull()?.uppercase() ?: "?",
+                            ZaynTiles.forName(provider.name),
+                            size = 34.dp,
                         ) {
                             Text(
                                 text = provider.name.firstOrNull()?.uppercase() ?: "?",
@@ -1730,10 +1821,10 @@ private fun ProviderPickerSheet(pal: HomePalette, state: HomeUiState, viewModel:
                             Text(text = provider.parent, color = pal.ink2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (provider.healthBad) {
-                            Text(text = "⚠ ", color = pal.ink2, fontSize = 14.sp)
+                            ZaynGlyphIcon(ZaynGlyph.INFO, pal.ink2, size = 16.dp)
                         }
                         if (selected) {
-                            Text(text = "✓", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            ZaynIconTile(ZaynGlyph.CHECK, ZaynTiles.update, size = 26.dp)
                         }
                         // Drag handle affordance (long-press anywhere
                         // on the row starts the drag).
@@ -1802,9 +1893,9 @@ private fun HomeLongPressPopup(
                     .padding(horizontal = 28.dp)
                     .widthIn(max = 320.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .background(gradSheetBrush(pal))
-                    .border(1.dp, pal.line, RoundedCornerShape(20.dp))
+                    .border(1.dp, pal.line, RoundedCornerShape(26.dp))
                     .clickable { }
                     .padding(vertical = 14.dp),
             ) {
@@ -1876,16 +1967,27 @@ private fun HomeLpRow(pal: HomePalette, label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(start = 59.dp)
             .height(1.dp)
-            .background(pal.line),
+            .background(pal.line.copy(alpha = 0.55f)),
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val (glyph, tile) = when {
+            label.contains("details", ignoreCase = true) -> ZaynGlyph.INFO to ZaynTiles.language
+            label.contains("beginning", ignoreCase = true) -> ZaynGlyph.CLOCK to ZaynTiles.media
+            label.contains("library", ignoreCase = true) -> ZaynGlyph.LIBRARY to ZaynTiles.profiles
+            label.contains("watched", ignoreCase = true) -> ZaynGlyph.CHECK to ZaynTiles.update
+            label.contains("Remove", ignoreCase = true) -> ZaynGlyph.TRASH to ZaynTiles.playback
+            else -> ZaynGlyph.PLAY to ZaynTiles.playback
+        }
+        ZaynIconTile(glyph, tile)
+        Spacer(modifier = Modifier.width(11.dp))
         Text(
             text = label,
             color = pal.ink,
