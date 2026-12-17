@@ -1416,7 +1416,7 @@ class ZaynEngine(
                 "subtitlesSearch" -> withTimeout(30_000) { subtitlesSearch(params) }
                 "subtitlesLoad" -> withTimeout(30_000) { subtitlesLoad(params.str("id", "")) }
                 // ---- Phase C: library / progress (E19–E21) ----
-                "library" -> ok(library.library())
+                "library" -> ok(enrichProviderIcons(library.library()))
                 "librarySet" -> librarySet(params)
                 "progressGet" -> ok(
                     library.progressGet(
@@ -1481,7 +1481,7 @@ class ZaynEngine(
                 // cancellation. orphanSweep's own work is now
                 // finite (depth/file-count caps, no symlinks), so
                 // its 30 s bound is real.
-                "downloads" -> withTimeout(30_000) { ok(downloads.downloads()) }
+                "downloads" -> withTimeout(30_000) { ok(enrichProviderIcons(downloads.downloads())) }
                 "storageInfo" -> withTimeout(30_000) { ok(downloads.storageInfo()) }
                 "downloadStart" -> withTimeout(90_000) { downloadStart(params) }
                 "downloadControl" -> ok(
@@ -2491,6 +2491,66 @@ class ZaynEngine(
                 .any { it.isNotBlank() && normaliseName(it) == want }
         }
         return if (matches.size == 1) matches[0] else null
+    }
+
+    /** (v2.1.75) Stamp each item's real provider icon identity
+     * (repo JSON iconUrl + pluginName) from the provider
+     * snapshots, matching by provider/api/plugin name across
+     * this profile's repos (ON or OFF). Search/Library/Downloads
+     * cards previously received only the provider NAME, so the
+     * UI could only online-search or show the letter tile
+     * (Castle TV "C" in Search, real icon on Home). Additive
+     * fields; unknown provider = fields absent, never invented.
+     * An ON provider's repo wins a same-name tie. */
+    private fun enrichProviderIcons(data: JSONObject): JSONObject {
+        try {
+            val arr = data.optJSONArray("items") ?: data.optJSONArray("results")
+                ?: return data
+            if (arr.length() == 0) return data
+            val hidden = store.hiddenRepoIds()
+            val onKeys = try {
+                store.providerRowsByKey().values
+                    .filter { it.on }.map { it.key }.toSet()
+            } catch (e: Exception) {
+                emptySet()
+            }
+            // name (exact + normalised) -> (iconUrl, pluginName, on)
+            val byName = HashMap<String, Triple<String, String, Boolean>>()
+            for (repo in RepositoryManager.getRepositories()) {
+                val rid = repoId(repo.url)
+                if (rid in hidden) continue
+                for (row in snapshotRowsFor(repo)) {
+                    val icon = row.str("iconUrl", "")
+                    if (icon.isBlank()) continue
+                    val plugin = row.str("pluginName", "")
+                    for (n in listOf(
+                        row.str("name", ""), plugin, row.str("internalName", ""),
+                    )) {
+                        if (n.isBlank()) continue
+                        val on = "$rid|${row.str("name", "")}" in onKeys
+                        for (k in listOf(n, normaliseName(n))) {
+                            val cur = byName[k]
+                            if (cur == null || (on && !cur.third)) {
+                                byName[k] = Triple(icon, plugin, on)
+                            }
+                        }
+                    }
+                }
+            }
+            if (byName.isEmpty()) return data
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.str("providerIconUrl", "").isNotBlank()) continue
+                val name = o.str("providerName", "").ifBlank { o.str("apiName", "") }
+                if (name.isBlank()) continue
+                val hit = byName[name] ?: byName[normaliseName(name)] ?: continue
+                o.put("providerIconUrl", hit.first)
+                if (hit.second.isNotBlank()) o.put("providerPluginName", hit.second)
+            }
+        } catch (e: Exception) {
+            // Icon stamping must never break the underlying read.
+        }
+        return data
     }
 
     /** One local-arm row: snapshot metadata + live Room state
@@ -4491,13 +4551,13 @@ class ZaynEngine(
             }
             // (v2.1.29 E-44) No search query in logs.
             EngineLogger.logPerf("perf", "search ok ms=${searchMs()} providers=1/1 timedOut=0 items=${arr.length()} titled=$titledItems firstTitleLen=$firstTitleLen")
-            return ok(
+            return ok(enrichProviderIcons(
                 JSONObject()
                     .put("results", arr)
                     .put("hasNext", list.hasNext)
                     .put("partial", false)
                     .put("searchMs", searchMs())
-            )
+            ))
         }
         // All-provider fan-out over ON providers only, capped concurrency 8,
         // 120 s overall (v0.2.11 C-10: the 15 s cap killed every provider on
@@ -4548,7 +4608,7 @@ class ZaynEngine(
             name: String,
             sem: Semaphore,
             started: MutableSet<String>,
-        ): Triple<String, SearchResponseList?, String?> {
+        ): Triple<String, Pair<SearchResponseList, String>?, String?> {
             val key = "$repoId|$name"
             return sem.withPermit {
                 started.add(key)
@@ -4588,13 +4648,17 @@ class ZaynEngine(
                         return@withPermit Triple(key, null, "error")
                     }
                 EngineLogger.logPerf("perf", "search provider=$name ms=${provMs()} items=${list.items.size}")
-                Triple(key, list, null)
+                // (v2.1.75) Carry mainUrl: the fan-out collect
+                // used to call searchItemJson(item) with NO base,
+                // so every relative poster URL was dropped to
+                // null and bottom-Search cards painted grey.
+                Triple(key, list to api.mainUrl, null)
             }
         }
         val started = Collections.synchronizedSet(mutableSetOf<String>())
         // Outcomes by "repoId|name" (see searchOne: never bare name).
-        val byKey = mutableMapOf<String, Triple<String, SearchResponseList?, String?>>()
-        fun collectOutcomes(deferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>>) {
+        val byKey = mutableMapOf<String, Triple<String, Pair<SearchResponseList, String>?, String?>>()
+        fun collectOutcomes(deferreds: List<Deferred<Triple<String, Pair<SearchResponseList, String>?, String?>>>) {
             for (d in deferreds) {
                 if (!d.isCompleted) continue
                 try {
@@ -4603,13 +4667,13 @@ class ZaynEngine(
                 } catch (e: Exception) { /* cancelled job: handled below via started */ }
             }
         }
-        var deferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
+        var deferreds: List<Deferred<Triple<String, Pair<SearchResponseList, String>?, String?>>> = emptyList()
         try {
             withTimeout(120_000) {
                 coroutineScope {
                     val sem = Semaphore(8)
                     val jobs = ordered.map { (repoId, name) ->
-                        async<Triple<String, SearchResponseList?, String?>> { searchOne(repoId, name, sem, started) }
+                        async<Triple<String, Pair<SearchResponseList, String>?, String?>> { searchOne(repoId, name, sem, started) }
                     }
                     deferreds = jobs
                     jobs.awaitAll()
@@ -4644,13 +4708,13 @@ class ZaynEngine(
         val retryBudgetMs = (145_000L - searchMs()).coerceIn(0L, 60_000L)
         if (retryKeys.isNotEmpty() && retryBudgetMs > 5_000) {
             EngineLogger.log("bridge", "search fan-out retrying ${retryKeys.size} providers")
-            var retryDeferreds: List<Deferred<Triple<String, SearchResponseList?, String?>>> = emptyList()
+            var retryDeferreds: List<Deferred<Triple<String, Pair<SearchResponseList, String>?, String?>>> = emptyList()
             try {
                 withTimeout(retryBudgetMs) {
                     coroutineScope {
                         val sem = Semaphore(8)
                         val jobs = retryKeys.map { (repoId, name) ->
-                            async<Triple<String, SearchResponseList?, String?>> { searchOne(repoId, name, sem, started) }
+                            async<Triple<String, Pair<SearchResponseList, String>?, String?>> { searchOne(repoId, name, sem, started) }
                         }
                         retryDeferreds = jobs
                         jobs.awaitAll()
@@ -4674,14 +4738,15 @@ class ZaynEngine(
         for ((repoId, name) in ordered) {
             val done = byKey["$repoId|$name"]
             if (done != null) {
-                val (_, list, reason) = done
+                val (_, listAndMain, reason) = done
+                val list = listAndMain?.first
                 if (list == null) {
                     partial = true
                     failures.put(JSONObject().put("provider", name).put("reason", reason ?: "error"))
                 } else {
                     hasNext = hasNext || list.hasNext
                     perProvider.put(JSONObject().put("provider", name).put("count", list.items.size))
-                    for (item in list.items.filter { mediaAllowed(it) }.take(500)) results.put(searchItemJson(item))
+                    for (item in list.items.filter { mediaAllowed(it) }.take(500)) results.put(searchItemJson(item, listAndMain?.second))
                 }
             } else if (started.contains("$repoId|$name")) {
                 partial = true
@@ -4711,7 +4776,7 @@ class ZaynEngine(
             "perf",
             "search ok ms=${searchMs()} providers=${perProvider.length()}/${ordered.size} timedOut=$timedOut items=${results.length()} titled=$titledSearch firstTitleLen=$firstSearchTitleLen",
         )
-        return ok(
+        return ok(enrichProviderIcons(
             JSONObject()
                 .put("results", results)
                 .put("hasNext", hasNext)
@@ -4719,7 +4784,7 @@ class ZaynEngine(
                 .put("failures", failures)
                 .put("partial", partial)
                 .put("searchMs", searchMs())
-        )
+        ))
     }
 
     private suspend fun details(url: String, providerName: String, repoId: String? = null): JSONObject {
@@ -8928,12 +8993,83 @@ class ZaynEngine(
      * the provider mainUrl; blank/"null" stays absent.
      */
     private fun normalizePosterUrl(url: String?, mainUrl: String?): String? {
-        val u = realStrOrNull(url)?.trim() ?: return null
+        // (v2.1.75) Providers also hand back HTML-escaped
+        // (&amp;), quoted and space-bearing poster URLs; OkHttp
+        // rejects/404s those as-is and the card stayed grey.
+        val u = realStrOrNull(url)?.trim()
+            ?.trim('"', '\'')
+            ?.replace("&amp;", "&")
+            ?.replace(" ", "%20")
+            ?: return null
         if (u.startsWith("data:")) return u
         if (u.startsWith("//")) return "https:$u"
         if (u.startsWith("http://") || u.startsWith("https://")) return u
         val base = realStrOrNull(mainUrl)?.trimEnd('/') ?: return null
         return if (u.startsWith("/")) base + u else "$base/$u"
+    }
+
+    /** (v2.1.75) Real poster from a JSON url/data payload (the
+     * same LoadData-style string titleFromDataString reads):
+     * providers that return a blank posterUrl often carry the
+     * poster inside that payload. Provider-supplied fields only
+     * — never a guessed CDN path. */
+    private fun posterFromDataString(s: String?): String? {
+        var t = s?.trim() ?: return null
+        if (t.length > 512 * 1024) return null
+        if (t.startsWith("%7B", ignoreCase = true) || t.startsWith("%5B", ignoreCase = true)) {
+            t = try {
+                java.net.URLDecoder.decode(t, "UTF-8").trim()
+            } catch (e: Exception) {
+                return null
+            }
+        }
+        if (!t.startsWith("{") && !t.startsWith("[")) return null
+        return try {
+            if (t.startsWith("{")) posterFromJsonObject(JSONObject(t), 0)
+            else posterFromJsonValue(JSONArray(t), 0)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun posterFromJsonValue(v: Any?, depth: Int): String? = when (v) {
+        is JSONObject -> posterFromJsonObject(v, depth)
+        is JSONArray -> {
+            var found: String? = null
+            var i = 0
+            while (found == null && i < minOf(v.length(), 3)) {
+                found = posterFromJsonValue(v.opt(i), depth)
+                i++
+            }
+            found
+        }
+        is String -> if (depth < 4) posterFromDataString(v) else null
+        else -> null
+    }
+
+    private fun posterFromJsonObject(o: JSONObject, depth: Int): String? {
+        for (key in listOf(
+            "poster", "posterUrl", "poster_url", "image", "img",
+            "thumbnail", "thumb", "cover", "backdrop", "backgroundPosterUrl",
+        )) {
+            val v = realStrOrNull(o.opt(key) as? String)
+            // A poster field must look like an image reference,
+            // not a title that wandered into the wrong key.
+            if (v != null && (v.startsWith("http") || v.startsWith("/") ||
+                    v.startsWith("data:") ||
+                    listOf(".jpg", ".jpeg", ".png", ".webp", ".gif")
+                        .any { v.lowercase().contains(it) })
+            ) return v
+        }
+        if (depth >= 4) return null
+        for (key in listOf(
+            "data", "item", "result", "movie", "show", "series",
+            "anime", "media", "info", "details", "content", "entry",
+            "post", "video", "loadData",
+        )) {
+            posterFromJsonValue(o.opt(key), depth + 1)?.let { return it }
+        }
+        return null
     }
 
     private fun posterHeadersJson(headers: Map<String, String>?): JSONObject {
@@ -8966,7 +9102,14 @@ class ZaynEngine(
             .put("id", "${r.apiName}|${r.url}")
             .put("title", title)
             .put("type", r.type?.name ?: JSONObject.NULL)
-            .put("poster", normalizePosterUrl(r.posterUrl, mainUrl) ?: JSONObject.NULL)
+            .put(
+                "poster",
+                normalizePosterUrl(
+                    r.posterUrl?.takeIf { realStrOrNull(it) != null }
+                        ?: posterFromDataString(r.url),
+                    mainUrl,
+                ) ?: JSONObject.NULL,
+            )
             // (v2.1.34) Provider poster headers (Referer etc.) were
             // dropped, so hotlink-protected posters 403'd.
             .put("posterHeaders", posterHeadersJson(r.posterHeaders))
@@ -9068,7 +9211,15 @@ class ZaynEngine(
         return JSONObject()
             .put("title", title)
             .put("type", resp.type.name)
-            .put("poster", normalizePosterUrl(resp.posterUrl, mainUrl) ?: JSONObject.NULL)
+            .put(
+                "poster",
+                normalizePosterUrl(
+                    resp.posterUrl?.takeIf { realStrOrNull(it) != null }
+                        ?: posterFromDataString(resp.url)
+                        ?: posterFromDataString(data as? String),
+                    mainUrl,
+                ) ?: JSONObject.NULL,
+            )
             .put("posterHeaders", posterHeadersJson(resp.posterHeaders))
             .put("year", resp.year ?: JSONObject.NULL)
             .put("rating", resp.score?.toDouble(10) ?: JSONObject.NULL)
