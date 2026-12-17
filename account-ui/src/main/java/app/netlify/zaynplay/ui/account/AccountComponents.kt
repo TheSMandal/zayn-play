@@ -12,7 +12,6 @@ import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -310,7 +309,7 @@ fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, 
 
 @Composable
 fun accountPalette(): AccountPalette =
-    if (isSystemInDarkTheme()) AccountDarkPalette else AccountLightPalette
+    if (GlassThemes.current.dark) AccountDarkPalette else AccountLightPalette
 
 /** Content width: full on phone, centred 720dp on tablet/TV. */
 fun contentWidthModifier(formFactor: String): Modifier =
