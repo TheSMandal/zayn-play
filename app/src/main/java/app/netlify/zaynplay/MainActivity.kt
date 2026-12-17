@@ -317,6 +317,17 @@ class MainActivity : AppCompatActivity() {
         ThemePrefs.applyStoredNightMode(this)
         GlassThemes.currentId =
             GlassThemes.idForPref(ThemePrefs.storedPref(this))
+        // (TEST instant themes) A theme pick re-themes Compose via
+        // snapshot state with no recreate; keep the system bar
+        // icon contrast in step with the picked theme.
+        engineScope.launch {
+            androidx.compose.runtime.snapshotFlow { GlassThemes.currentId }
+                .collect {
+                    withContext(Dispatchers.Main) {
+                        if (!isPlayerFullscreen) applySystemBarAppearance()
+                    }
+                }
+        }
         super.onCreate(savedInstanceState)
         createdNight = (resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -2441,8 +2452,9 @@ class MainActivity : AppCompatActivity() {
      * (Dark / Light) is applied as the night mode, so uiMode carries it.
      */
     private fun applySystemBarAppearance() {
-        val night = resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        // (TEST instant themes) Icon contrast follows the picked
+        // glass theme, not the (stale until cold start) night mode.
+        val night = GlassThemes.current.dark
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !night
         controller.isAppearanceLightNavigationBars = !night
