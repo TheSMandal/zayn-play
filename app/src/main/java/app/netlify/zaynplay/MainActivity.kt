@@ -73,6 +73,7 @@ import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeNav
 import app.netlify.zaynplay.ui.home.HomeUiHost
 import app.netlify.zaynplay.ui.home.HomeViewModel
+import app.netlify.zaynplay.ui.home.TitleEnricher
 import app.netlify.zaynplay.ui.browse.BrowseDestination
 import app.netlify.zaynplay.ui.browse.BrowseNav
 import app.netlify.zaynplay.ui.browse.EpisodeRow
@@ -109,6 +110,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
@@ -640,7 +642,8 @@ class MainActivity : AppCompatActivity() {
             // can reach the UI/log surfaces.
             try {
                 val online = PluginManager.getPluginsOnline().toList()
-                val failed = online.amap { data ->
+                val bootSem = kotlinx.coroutines.sync.Semaphore(4) // (v2.1.92) unbounded amap saturated cold start
+                val failed = online.amap { data -> bootSem.withPermit {
                     try {
                         if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data)) {
                             0
@@ -657,7 +660,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         1
                     }
-                }.sum()
+                } }.sum()
                 if (failed > 0) {
                     pluginLoadError = "$failed plugin(s) failed to load"
                 }
@@ -1534,6 +1537,8 @@ class MainActivity : AppCompatActivity() {
      * first frame. enter/exit are main-thread-only.
      */
     private fun enterNativePlayer(play: CurrentPlay) {
+        // (v2.1.92) Enrichment parks for the whole play, not 45 s.
+        TitleEnricher.setPlaybackActive(true)
         // (v2.1.29) An episode switch re-enters while the player is
         // already visible: keep the original return screen instead
         // of overwriting it with null (exit would go Home, not back
@@ -1602,6 +1607,7 @@ class MainActivity : AppCompatActivity() {
         // restore the system brightness + the form orientation, hide the
         // surface + controls, and return to the screen the player came
         // from (Home when there is none).
+        if (playerViewModel?.isInPip != true) TitleEnricher.setPlaybackActive(false)
         val wasFullscreen = isPlayerFullscreen
         // (v2.1.29) saveProgress=false on a failed/external episode
         // switch: currentPlay already names the NEW episode while
