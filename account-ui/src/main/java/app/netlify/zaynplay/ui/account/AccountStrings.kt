@@ -103,6 +103,32 @@ object AccountStrings {
         }
     }
 
+    /** (v2.1.74 DOB cursor fix) Formatted text + mapped cursor.
+     * Proven cause of the misplaced-year bug: the field was a
+     * String-valued BasicTextField, so when formatDobInput
+     * inserted "/" the text grew by one but Compose kept the
+     * selection at the same NUMERIC offset — the cursor landed
+     * BEFORE the digit just typed (type 1,2,3 -> "12/3" with the
+     * cursor between "/" and "3"), and every following digit
+     * inserted mid-field, scrambling the year. Mapping by digit
+     * count keeps the cursor after the same digit, stepping over
+     * an auto-inserted slash. */
+    fun formatDobInputWithCursor(raw: String, cursor: Int): Pair<String, Int> {
+        val safeCursor = cursor.coerceIn(0, raw.length)
+        val digitsBefore = raw.substring(0, safeCursor).count { it.isDigit() }
+            .coerceAtMost(8)
+        val formatted = formatDobInput(raw)
+        var seen = 0
+        var offset = 0
+        while (offset < formatted.length && seen < digitsBefore) {
+            if (formatted[offset].isDigit()) seen++
+            offset++
+        }
+        // Step over the auto slash right after DD / MM.
+        if (offset < formatted.length && formatted[offset] == '/') offset++
+        return formatted to offset
+    }
+
     fun dobToIso(ddmmyyyy: String): String {
         // (v2.1.48) Also accept 8 bare digits (DDMMYYYY) so a value
         // that somehow bypassed the input formatter still validates.
