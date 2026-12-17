@@ -246,13 +246,28 @@ fun AccountGradientDialog(
     }
 }
 
-/** (Liquid Glass v6) Grouped list container: glass radius 26,
- *  padding 6; rows inside are radius-20 glass (AccountRow). */
+/**
+ * (Liquid Glass v6) True while composing inside a grouped glass
+ * list: AccountRow then renders as a FLAT iOS row (no nested glass
+ * card, no border, no shadow) and AccountDivider draws the
+ * hairline between rows. Outside a group, AccountRow keeps its
+ * standalone glass-card form, so non-Settings call sites (the
+ * Profiles toggles) are unchanged.
+ */
+val LocalGroupedAccountRows =
+    androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** (Liquid Glass v6) Grouped list container: ONE glass list,
+ *  radius 26. With [flatRows] the content sits edge to edge and
+ *  rows are flat with hairline dividers (iOS Settings); without
+ *  it the legacy 6dp inset is kept for the Downloads / Backup /
+ *  Updater groups, whose content pads itself. */
 @Composable
 fun AccountGlassGroup(
     pal: AccountPalette,
     modifier: Modifier = Modifier,
     sideMargin: androidx.compose.ui.unit.Dp = 16.dp,
+    flatRows: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -260,8 +275,19 @@ fun AccountGlassGroup(
             .padding(horizontal = sideMargin, vertical = 6.dp)
             .fillMaxWidth()
             .glassSurface(RoundedCornerShape(26.dp), elevation = 16.dp)
-            .padding(6.dp),
-    ) { content() }
+            .then(
+                if (flatRows) Modifier.padding(vertical = 4.dp)
+                else Modifier.padding(6.dp),
+            ),
+    ) {
+        if (flatRows) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalGroupedAccountRows provides true,
+            ) { content() }
+        } else {
+            content()
+        }
+    }
 }
 
 /** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
@@ -339,13 +365,25 @@ fun AccountHeader(
     }
 }
 
-/** (v2.1.29 S1) 1dp divider between rows inside a settings card,
- * inset to the row title start (card padding 16 + row padding 8). */
+/** (Liquid Glass v6) Hairline separator between flat rows in a
+ * grouped list, inset from the left to the row title start
+ * (16dp; the hub passes 60dp so it starts after the icon tile)
+ * and running to the right edge, iOS-style. */
 @Composable
-fun AccountDivider(pal: AccountPalette) {
-    // (Settings tabs preview) Rows are individual cards now; the
-    // divider is just the gap between cards.
-    Spacer(Modifier.height(0.dp))
+fun AccountDivider(
+    pal: AccountPalette,
+    inset: androidx.compose.ui.unit.Dp = 16.dp,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = inset)
+            .height(1.dp)
+            .background(
+                if (pal.dark) Color.White.copy(alpha = 0.14f)
+                else Color.Black.copy(alpha = 0.12f),
+            ),
+    )
 }
 
 /** (v2.1.29 item 4) Live installed version from PackageManager —
@@ -423,24 +461,52 @@ fun AccountRow(
     subtitleMaxLines: Int = 1,
     trailing: @Composable (() -> Unit)? = null,
 ) {
+    // (Liquid Glass v6) Inside a grouped list the row is flat:
+    // ~56dp, 16dp side padding, no nested glass card/border/shadow;
+    // a selected row is a soft accent tint across the full width.
+    // Outside a group it keeps the standalone glass card.
+    val grouped = LocalGroupedAccountRows.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
-            .defaultMinSize(minHeight = 52.dp)
-            .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
             .then(
-                if (highlight) Modifier.border(2.dp, GlassThemes.current.accent2, RoundedCornerShape(20.dp))
-                else Modifier,
+                if (grouped) {
+                    Modifier
+                        .defaultMinSize(minHeight = 56.dp)
+                        .then(
+                            if (highlight) {
+                                Modifier.background(
+                                    GlassThemes.current.accent2.copy(
+                                        alpha = if (pal.dark) 0.18f else 0.12f,
+                                    ),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                } else {
+                    Modifier
+                        .padding(bottom = 6.dp)
+                        .defaultMinSize(minHeight = 52.dp)
+                        .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
+                        .then(
+                            if (highlight) Modifier.border(2.dp, GlassThemes.current.accent2, RoundedCornerShape(20.dp))
+                            else Modifier,
+                        )
+                },
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 10.dp, horizontal = 12.dp),
+            .padding(
+                vertical = if (grouped) 8.dp else 10.dp,
+                horizontal = if (grouped) 16.dp else 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                color = pal.text, fontSize = 15.5.sp, fontWeight = FontWeight.Medium,
+                color = pal.text, fontSize = 16.sp,
+                fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = if (opticalCenterTitle) Modifier.offset(y = OPTICAL_TITLE_NUDGE) else Modifier,
             )
@@ -456,7 +522,11 @@ fun AccountRow(
             Spacer(Modifier.width(12.dp))
             trailing()
         } else if (onClick != null) {
-            Text("\u203a", color = pal.faint, fontSize = 20.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "\u203a", color = pal.faint, fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -467,31 +537,23 @@ fun AccountToggleRow(pal: AccountPalette, title: String, subtitle: String?, chec
     // the switch — tapping the label used to do nothing. The
     // switch's own clickable consumes its tap, so no double toggle.
     AccountRow(pal, title, subtitle, onClick = { onChange(!checked) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (checked) "ON" else "OFF",
-                style = pal.gradientMutedStyle(10.5.sp, FontWeight.ExtraBold, letterSpacing = 0.8.sp),
-                modifier = Modifier.width(30.dp),
-                textAlign = TextAlign.End,
-            )
-            Spacer(Modifier.width(8.dp))
-        // (v2.1.25 full-app audit) Explicit Smoky colours: the bare
-        // Switch rendered the M3 default theme primary (purple — no
-        // custom MaterialTheme/colorScheme exists in the app), on every
-        // Settings toggle. Checked track is the palette accent (amber
-        // #fb923c in dark Smoky); unchecked stays M3 default, as on
-        // the Providers switches.
+        // (Liquid Glass v6) iOS toggle only — no ON/OFF label; the
+        // switch's own clickable consumes its tap, so no double
+        // toggle with the row's.
         AccountGradientToggle(pal, checked, onChange = onChange)
-        }
     }
 }
 
 @Composable
 fun AccountSectionTitle(pal: AccountPalette, title: String) {
+    // (Liquid Glass v6) Small-caps muted section header, aligned
+    // with the grouped rows' title start.
     Text(
         title.uppercase(),
-        color = pal.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 18.dp, bottom = 8.dp),
+        color = pal.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
     )
 }
 
