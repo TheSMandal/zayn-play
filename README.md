@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.83-FF3B30.svg" alt="Version 2.1.83" />
+  <img src="https://img.shields.io/badge/version-2.1.84-FF3B30.svg" alt="Version 2.1.84" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,12 @@
 </p>
 
 ---
+
+## What's new in v2.1.84
+
+- Movies4u-style direct-file titles play again: when several mirror servers are probed before play, a mirror already proven working now wins over a slower first mirror that turns out to be dead, and a dead mirror (404) moves straight to the next server instead of re-resolving the same dead link.
+- Codec support widened: the FFmpeg audio extension now also decodes TrueHD, FLAC, ALAC, AMR and mu-law/A-law PCM, so those audio tracks are selectable instead of silent. AC-3, E-AC-3 (including Atmos) and DTS were already covered.
+- Playback no longer sits frozen when a decoder cannot advance an encode: a frozen position with data buffered ahead is now detected and recovered to another server, and HEVC/AV1/10-bit encodes are ranked below the same title's H.264 encode when both exist (they still play when there is no alternative).
 
 ## What's new in v2.1.83
 
