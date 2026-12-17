@@ -159,23 +159,6 @@ class ZaynEngine(
     // transport + token storage live in ZaynCloud; the token never
     // leaves native code (see ZaynCloud.kt).
     private val cloud = ZaynCloud(store)
-    // (v2.1.36) Sub-profiles (swap model — see ZaynProfiles).
-    private val profiles = ZaynProfiles(activity, store)
-
-    /** (v2.1.36) Boot profile entry for MainActivity: "home" |
-     * "who" | "pin" (+ id). A default-profile auto-switch makes the
-     * provider plugins match the new active profile. */
-    fun profileBootEntry(): JSONObject {
-        val entry = profiles.bootEntry()
-        val changed = entry.optJSONArray("changedProviders")
-        if (changed != null && changed.length() > 0) {
-            restoreProviderPlugins(
-                (0 until changed.length()).map { changed.str(it) },
-            )
-        }
-        return entry
-    }
-
     /** (Phase 5A) Synchronous signed-in truth for the native boot login:
      * ZaynCloud.status() reads the encrypted-store token — no HTTP —
      * so MainActivity can decide the boot entry point as soon as the
@@ -1561,84 +1544,6 @@ class ZaynEngine(
                 }
                 "cloudStatus" -> ok(cloud.status())
                 "cloudSignOut" -> ok(cloud.signOut())
-                // ---- (v2.1.36) Sub-profiles ----
-                // Replies carry {ok, state} (public state only — PIN
-                // hashes and bundles never cross into Compose). A
-                // switch/delete that changes provider ON/OFF makes
-                // the loaded plugins match the new active profile.
-                "profilesState" -> ok(JSONObject().put("state", profiles.publicState()))
-                "profileCreate" -> ok(
-                    profiles.create(
-                        params.str("name", ""),
-                        params.str("avatar", ""),
-                        params.str("photo", ""),
-                        params.str("pin", ""),
-                    ),
-                )
-                "profileUpdate" -> ok(
-                    profiles.update(
-                        params.str("id", ""),
-                        params.str("name", ""),
-                        params.str("avatar", ""),
-                        if (params.has("photo") && !params.isNull("photo")) {
-                            params.str("photo", "")
-                        } else {
-                            null
-                        },
-                        params.str("pin", ""),
-                    ),
-                )
-                "profileSetPin" -> ok(
-                    profiles.setPin(
-                        params.str("id", ""),
-                        params.str("currentPin", ""),
-                        params.str("newPin", ""),
-                    ),
-                )
-                "profileClearPinAfterOtp" -> ok(
-                    profiles.clearPinAfterOtp(params.str("id", "")),
-                )
-                "profileVerifyPin" -> ok(
-                    JSONObject().put(
-                        "valid",
-                        profiles.verifyPin(params.str("id", ""), params.str("pin", "")),
-                    ),
-                )
-                "profileSwitch" -> {
-                    val result = profiles.switchTo(
-                        params.str("id", ""),
-                        params.str("pin", ""),
-                    )
-                    val changed = result.optJSONArray("changedProviders")
-                    if (result.optBoolean("ok", false) && changed != null) {
-                        restoreProviderPlugins(
-                            (0 until changed.length()).map { changed.str(it) },
-                        )
-                    }
-                    ok(result)
-                }
-                "profileDelete" -> {
-                    val result = profiles.delete(
-                        params.str("id", ""),
-                        params.str("pin", ""),
-                    )
-                    val changed = result.optJSONArray("changedProviders")
-                    if (result.optBoolean("ok", false) && changed != null) {
-                        restoreProviderPlugins(
-                            (0 until changed.length()).map { changed.str(it) },
-                        )
-                    }
-                    ok(result)
-                }
-                "profileSetDefault" -> ok(
-                    profiles.setDefault(
-                        params.str("id", ""),
-                        params.str("pin", ""),
-                    ),
-                )
-                "profileSetAskOnOpen" -> ok(
-                    profiles.setAskOnOpen(params.optBoolean("ask", false)),
-                )
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
                 "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
@@ -1781,13 +1686,8 @@ class ZaynEngine(
         // live-provider source list is read once, not per repo.
         val onCounts = store.providerOnCountsByRepo()
         val liveSources = APIHolder.allProviders.mapNotNull { it.sourcePlugin }
-        // (v2.1.38 profile provider delete) Repos deleted in the
-        // active profile stay installed for the other profiles but
-        // are not listed here.
-        val hiddenRepos = store.getSettingStringList("hiddenRepos", emptyList()).toSet()
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
-            if (id in hiddenRepos) continue
             // (v0.2.1-h) providerCount is LIVE providers (registered
             // MainAPIs from this repo), not downloaded .cs3 files.
             val folder = PluginManager.getPluginSanitizedFileName(repo.url)
@@ -1818,10 +1718,10 @@ class ZaynEngine(
     // (v2.1.29 E-41) repoAdd check+add single-flight.
     private val repoAddMutex = Mutex()
 
-    private suspend fun repoAdd(input: String, isolate: Boolean = true): JSONObject =
-        repoAddMutex.withLock { repoAddLocked(input, isolate) }
+    private suspend fun repoAdd(input: String): JSONObject =
+        repoAddMutex.withLock { repoAddLocked(input) }
 
-    private suspend fun repoAddLocked(input: String, isolate: Boolean = true): JSONObject {
+    private suspend fun repoAddLocked(input: String): JSONObject {
         if (input.isBlank()) return err("invalid_input", "Enter a repository link or code")
         val url = try {
             RepositoryManager.parseRepoUrl(input.trim())
@@ -1844,9 +1744,6 @@ class ZaynEngine(
             // instead of duplicating. Log both spellings + the hash so
             // a future "chinte pare na" report can be checked, not guessed.
             EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedUrl=$url storedUrl=${existing.url} id=${repoId(existing.url)}")
-            // (v2.1.38 profile provider delete) Re-adding a repo this
-            // profile deleted brings it back in this profile.
-            unhideRepo(repoId(existing.url))
             return ok(repoJsonFast(existing))
         }
         // (v2.1.39 instant repo add) Store the repo and reply
@@ -1870,11 +1767,6 @@ class ZaynEngine(
             return err("unknown", "Could not save that repository")
         }
         EngineLogger.log("bridge", "repoAdd installed ${repo.name} url=$url id=${repoId(url)}")
-        // (v2.1.38 profile provider leak) New repo belongs to the
-        // profile that added it: hide it in every other profile.
-        // Snapshot restore passes isolate=false — bundle hiddenRepos
-        // already say which profiles have which repos.
-        if (isolate) profiles.hideRepoInOtherProfiles(repoId(url))
         bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val parsed = RepositoryManager.parseRepository(url)
@@ -1926,42 +1818,11 @@ class ZaynEngine(
         .put("description", repo.description ?: JSONObject.NULL)
         .put("installed", true)
 
-    /** (v2.1.38 profile provider delete) Remove [canonicalId] from
-     * the active profile's hidden list (re-add brings it back). */
-    private fun unhideRepo(canonicalId: String) {
-        val hidden = store.getSettingStringList("hiddenRepos", emptyList())
-        if (canonicalId in hidden) {
-            store.setSetting("hiddenRepos", JSONArray(hidden - canonicalId))
-        }
-    }
-
     private suspend fun repoRemove(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         // State keys use the canonical hash id, not whichever id form the
         // caller passed (catalogue id / hex suffix would miss otherwise).
         val canonicalId = repoId(repo.url)
-        // (v2.1.38 profile provider delete) Another profile still
-        // has this repo: delete = hide + providers OFF in THIS
-        // profile only. The repo/plugins stay installed, the other
-        // profile is untouched, and re-adding the repo here brings
-        // it back. A real uninstall happens only when no other
-        // profile has it (single profile, or all others hid it).
-        if (profiles.repoDeleteIsPerProfile(canonicalId)) {
-            val hidden = store.getSettingStringList("hiddenRepos", emptyList())
-            if (canonicalId !in hidden) {
-                store.setSetting("hiddenRepos", JSONArray(hidden + canonicalId))
-            }
-            val changed = store.turnOffRepoProviders(canonicalId)
-            val order = store.getSettingStringList("providerOrder", emptyList())
-            val keptOrder = order.filter { !it.startsWith("$canonicalId|") }
-            if (keptOrder != order) store.setSetting("providerOrder", JSONArray(keptOrder))
-            if (store.getSettingString("savedProvider", "").startsWith("$canonicalId|")) {
-                store.setSetting("savedProvider", "")
-            }
-            if (changed.isNotEmpty()) restoreProviderPlugins(changed)
-            EngineLogger.log("bridge", "repoRemove hidden in active profile ${repo.name}")
-            return ok(JSONObject().put("repoId", canonicalId).put("perProfile", true))
-        }
         // (repo-fix-2 §5) clearRepoState runs ONLY when the repo was
         // actually removed. The old finally ran it unconditionally, so
         // a timeout in the pre-delete sweep wiped every ON row while
@@ -2271,13 +2132,8 @@ class ZaynEngine(
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
         val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
         val seen = mutableSetOf<String>()
-        // (v2.1.44 profile isolation) repos() already hid these;
-        // providersLocal did not, so another profile's repo
-        // providers tabbed (and filter-scanned) in this profile.
-        val hiddenRepos = store.hiddenRepoIds()
         for (repo in RepositoryManager.getRepositories()) {
             val rid = repoId(repo.url)
-            if (rid in hiddenRepos) continue
             // Last-good snapshot for this repo (or none on first launch).
             val snapshotRows: List<JSONObject> = snapshotRowsFor(repo)
             for (row in snapshotRows) {
@@ -2521,7 +2377,7 @@ class ZaynEngine(
     /** (v2.1.75) Stamp each item's real provider icon identity
      * (repo JSON iconUrl + pluginName) from the provider
      * snapshots, matching by provider/api/plugin name across
-     * this profile's repos (ON or OFF). Search/Library/Downloads
+     * the installed repos (ON or OFF). Search/Library/Downloads
      * cards previously received only the provider NAME, so the
      * UI could only online-search or show the letter tile
      * (Castle TV "C" in Search, real icon on Home). Additive
@@ -2532,8 +2388,7 @@ class ZaynEngine(
             val arr = data.optJSONArray("items") ?: data.optJSONArray("results")
                 ?: return data
             if (arr.length() == 0) return data
-            val hidden = store.hiddenRepoIds()
-            val onKeys = try {
+                val onKeys = try {
                 store.providerRowsByKey().values
                     .filter { it.on }.map { it.key }.toSet()
             } catch (e: Exception) {
@@ -2543,7 +2398,6 @@ class ZaynEngine(
             val byName = HashMap<String, Triple<String, String, Boolean>>()
             for (repo in RepositoryManager.getRepositories()) {
                 val rid = repoId(repo.url)
-                if (rid in hidden) continue
                 for (row in snapshotRowsFor(repo)) {
                     val icon = row.str("iconUrl", "")
                     if (icon.isBlank()) continue
@@ -4543,12 +4397,6 @@ class ZaynEngine(
             // fallback as the feed legs (resolveApiWithLoad): the old
             // bare resolveApi had no rescue at all, so a provider whose
             // plugin failed at boot could never be single-searched.
-            // (v2.1.44 profile isolation) A repo hidden in the
-            // active profile is not searchable here, even from a
-            // stale tab/selection.
-            if (repoId != null && repoId in store.hiddenRepoIds()) {
-                return err("provider_not_found", "Provider not found")
-            }
             val api = resolveApiWithLoad(repoId, providerName)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
@@ -4901,42 +4749,6 @@ class ZaynEngine(
                                 "This device's WebView does not support a proxy, so WebView Proxy could not be turned on"
                             },
                         )
-                    }
-                }
-                // (v2.1.81) WARP: real WireGuard tunnel. Permission
-                // first (system dialog, result handled in
-                // MainActivity.onActivityResult which starts the
-                // tunnel and flips the setting on); registration +
-                // tunnel-up run off-main, failure reverts honestly.
-                if (key == "warpMode") {
-                    val wantOn = value == true
-                    if (wantOn && ZaynWarp.needsPermission(activity)) {
-                        try {
-                            activity.startActivityForResult(
-                                ZaynWarp.permissionIntent(activity), ZaynWarp.VPN_REQUEST_CODE,
-                            )
-                        } catch (t: Throwable) { }
-                        store.setSetting("warpMode", false)
-                        val bn = store.getSettingString("appLang", "English") in
-                            setOf("Bengali", "বাংলা")
-                        return err(
-                            "vpn_permission",
-                            if (bn) {
-                                "VPN অনুমতি দিন, তারপর WARP আবার চালু করুন"
-                            } else {
-                                "Allow the VPN permission, then turn WARP on again"
-                            },
-                        )
-                    }
-                    if (wantOn) {
-                        Thread {
-                            if (!ZaynWarp.start(activity)) {
-                                store.setSetting("warpMode", false)
-                                EngineLogger.log("warp", "start failed, setting reverted")
-                            }
-                        }.start()
-                    } else {
-                        Thread { ZaynWarp.stop(activity) }.start()
                     }
                 }
                 ok(JSONObject().put("key", key).put("value", value))
@@ -8373,9 +8185,7 @@ class ZaynEngine(
                 // repo, and every later clear+login had no repo to
                 // restore (owner: providers missing, re-add by
                 // hand). The manifest is fetched lazily by the
-                // normal provider paths. isolate=false semantics
-                // stand: bundle hiddenRepos say which profiles see
-                // this repo, so nothing is hidden here.
+                // normal provider paths.
                 try {
                     RepositoryManager.addRepository(
                         RepositoryData(
@@ -8410,15 +8220,6 @@ class ZaynEngine(
             }
             return ok(JSONObject().put("restored", true).put("reposInstalled", restoredRepos))
         }
-        // (profile isolation fix) A snapshot carrying a profiles
-        // document must never merge its top-level profile-scoped
-        // data (provider ON/OFF, library, progress, profile
-        // settings) into whichever profile is active here — that
-        // leaked the exporting profile's providers/library into a
-        // new empty profile. Per-profile bundles merge in
-        // mergeImported below; account-level data still merges.
-        val hasProfilesDoc =
-            (json.optJSONObject("profiles")?.optJSONArray("profiles")?.length() ?: 0) > 0
         var settingsApplied = 0
         var settingsSkippedInvalid = 0
         if (settingsObj != null) {
@@ -8446,7 +8247,6 @@ class ZaynEngine(
                 val k = keys.next()
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
-                if (hasProfilesDoc && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
@@ -8457,45 +8257,30 @@ class ZaynEngine(
         // user decision — an imported autoOff=true must never hide a
         // provider that is ON after the decision merge (both Home
         // paths skip autoOff rows, so a stale snapshot blanked Home).
-        val appliedDecisions = if (hasProfilesDoc) {
-            emptyList()
-        } else {
-            store.mergeProviderDecisionsApplied(
-                json.optJSONObject("provOn"),
-                json.optJSONObject("provOnAt"),
-            )
-        }
+        val appliedDecisions = store.mergeProviderDecisionsApplied(
+            json.optJSONObject("provOn"),
+            json.optJSONObject("provOnAt"),
+        )
         val provOnMerged = appliedDecisions.size
-        val provAutoOffMerged = if (hasProfilesDoc) {
-            0
-        } else {
-            mergeProviderMap(
-                "zayn/provAutoOff",
-                filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
-            )
-        }
+        val provAutoOffMerged = mergeProviderMap(
+            "zayn/provAutoOff",
+            filterAutoOffForOnProviders(json.optJSONObject("provAutoOff")),
+        )
         val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
         val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
-        val libraryMerged = if (hasProfilesDoc) 0 else
+        val libraryMerged =
             mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
-        val progressMerged = if (hasProfilesDoc) 0 else
+        val progressMerged =
             mergeRowMap(EngineStore.KEY_PROGRESS, json.optJSONObject("progress"))
         val downloadsMerged = mergeRowMap(EngineStore.KEY_DOWNLOADS, json.optJSONObject("downloads"))
         // (v2.1.29 E-06) Custom sites union-merge (never delete local)
         // + remembered API names.
         val customSitesMerged = mergeCustomSites(json.optJSONObject("customSites"))
         val apiNamesMerged = store.mergeProviderApiNames(json.optJSONObject("providerApiNames"))
-        // (v2.1.36 sub-profiles) Merge the profiles document (old
-        // snapshots have none — existing data stays the first
-        // profile). On a fresh device this adopts the account's
-        // profiles and applies the default profile's bundle, which
-        // supersedes the top-level merge above (same data, profile
-        // form). Changed provider keys join the restore below.
-        val profileChanged = profiles.mergeImported(json.optJSONObject("profiles"))
         // (v2.1.30 restore consistency) Make the restored ON/OFF
         // REAL on this device (install/load ON, unload applied OFF)
         // — after apiNames merge, which the load resolution needs.
-        restoreProviderPlugins(appliedDecisions + profileChanged)
+        restoreProviderPlugins(appliedDecisions)
         // (v2.1.77 Network) A restored WebView Proxy choice takes
         // effect at once; on a device without proxy support it is
         // put back OFF rather than restored as a fake ON.
@@ -9865,10 +9650,8 @@ class ZaynEngine(
      * with inner APIs grouped. The default order everywhere. */
     private fun manifestKeyOrder(): List<String> {
         val out = mutableListOf<String>()
-        val hidden = store.hiddenRepoIds()
         for (repo in RepositoryManager.getRepositories()) {
             val rid = repoId(repo.url)
-            if (rid in hidden) continue
             for (row in snapshotRowsFor(repo)) {
                 val name = row.str("name", "")
                 if (name.isNotBlank()) out.add("$rid|$name")
