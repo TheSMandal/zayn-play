@@ -185,7 +185,7 @@ private fun searchTile(page: String): Pair<ZaynGlyph, Pair<Color, Color>> = when
     page == "g-upd" -> ZaynGlyph.BACKUP to TILE_BACKUP
     page == "updater" -> ZaynGlyph.UPDATE to TILE_UPDATE
     page == "g-about" -> ZaynGlyph.INFO to TILE_ABOUT
-    page == "profile" || page == "profiles" -> ZaynGlyph.USERS to TILE_PROFILES
+    page == "profile" -> ZaynGlyph.USERS to TILE_PROFILES
     page == "providers" -> ZaynGlyph.GRID to TILE_PROVIDERS
     page == "logcat" -> ZaynGlyph.LIST to TILE_BACKUP
     else -> ZaynGlyph.SETTINGS to TILE_GENERAL
@@ -620,7 +620,6 @@ private fun SettingsPreviewChip(
             .clickable {
                 if (preview || !selected) {
                     when (tab.page) {
-                        "profiles" -> vm.navigateTo(AccountDestination.Profiles)
                         "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
                         "updater" -> vm.navigateTo(AccountDestination.Updater)
                         else -> vm.navigateTo(AccountDestination.SettingsPage(tab.page))
@@ -645,7 +644,6 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     val bn = vm.uiState.value.isBengali
     val dark = isSmokyDark()
     val allTabs = listOf(
-        SettingsTabItem("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS, TILE_PROFILES),
         SettingsTabItem("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS, TILE_GENERAL),
         SettingsTabItem("g-net", "Network", "নেটওয়ার্ক", SmokyIconKind.WIFI, TILE_NETWORK),
         SettingsTabItem("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID, TILE_PROVIDERS),
@@ -793,18 +791,12 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         17
     }
     data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val tile: Pair<Color, Color>, val badge: String? = null, val onClick: (() -> Unit)? = null)
-    // (v2.1.39 owner preview; v2.1.77 adds Network) Exactly these
-    // 10 menus, in this
+    // (v2.1.39 owner preview; v2.1.77 adds Network, v2.1.86
+    // removes Profiles) Exactly these 9 menus, in this
     // order, as single-column cards. Account is the card above;
     // Downloads/Cache live in General, Subtitles/Gestures in
     // Playback, and there is no Look menu (top-right toggle).
     val rows = listOf(
-        HubMenu(
-            if (bn) "প্রোফাইলসমূহ" else "Profiles",
-            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
-            "profiles", SmokyIconKind.USERS, TILE_PROFILES,
-            onClick = { vm.navigateTo(AccountDestination.Profiles) },
-        ),
         HubMenu(
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history",
@@ -875,10 +867,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
         entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
         entry("DNS over HTTPS", "DNS over HTTPS", "Network", "নেটওয়ার্ক", "dns secure doh cloudflare google isp bypass", "opt:dns"),
-        entry("Network", "নেটওয়ার্ক", "Network", "নেটওয়ার্ক", "network dns proxy warp antidpi নেটওয়ার্ক প্রক্সি", "g-net"),
+        entry("Network", "নেটওয়ার্ক", "Network", "নেটওয়ার্ক", "network dns proxy antidpi নেটওয়ার্ক প্রক্সি", "g-net"),
         entry("External Player Proxy", "External Player Proxy", "Network", "নেটওয়ার্ক", "external player proxy relay vlc mx প্রক্সি", "g-net"),
         entry("WebView Proxy", "WebView Proxy", "Network", "নেটওয়ার্ক", "webview proxy extractor প্রক্সি", "g-net"),
-        entry("WARP Mode", "WARP Mode", "Network", "নেটওয়ার্ক", "warp wireguard vpn cloudflare", "g-net"),
         entry("AntiDPI Mode", "AntiDPI Mode", "Network", "নেটওয়ার্ক", "antidpi dpi bypass", "g-net"),
         entry("Clear watch history", "দেখার ইতিহাস মুছুন", "General", "সাধারণ", "history clear continue watching resume ইতিহাস", "g-gen"),
         entry("Reset settings", "সেটিংস রিসেট", "General", "সাধারণ", "reset defaults রিসেট", "g-gen"),
@@ -904,7 +895,6 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
         entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
         entry("Account", "অ্যাকাউন্ট", "Account", "অ্যাকাউন্ট", "account profile name photo email sign in অ্যাকাউন্ট প্রোফাইল", "profile"),
-        entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
     )
     val q = query.trim()
@@ -1050,7 +1040,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                         },
                     )
                 }
-                SettingsTabStrip(spal, vm, "profiles", sidePadding = 0.dp, preview = true)
+                SettingsTabStrip(spal, vm, "", sidePadding = 0.dp, preview = true)
                 if (q.isNotBlank()) {
                     if (searchResults.isEmpty()) {
                         Text(
@@ -1083,8 +1073,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                                                     if (state.signedIn) AccountDestination.Profile else AccountDestination.Login,
                                                 )
                                                 "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
-                                                "profiles" -> vm.navigateTo(AccountDestination.Profiles)
-                                                else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
+                                                                        else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
                                             }
                                         }
                                         .padding(horizontal = 2.dp, vertical = 12.dp),
@@ -1633,8 +1622,8 @@ private fun UnavailableNetworkRow(
  *  - WebView Proxy: extractor WebView traffic routes through the
  *    same local proxy; the engine refuses honestly (toggle stays
  *    off) when the device WebView has no proxy override.
- * WARP / AntiDPI need native engines this build does not contain,
- * so they are shown disabled with the reason — no fake toggles.
+ * AntiDPI fragments the app's own traffic (ZaynAntiDpi) so ISP
+ * hostname matching fails, without a VPN.
  */
 @Composable
 private fun NetworkPage(pal: AccountPalette, vm: AccountViewModel) {
@@ -1680,19 +1669,6 @@ private fun NetworkPage(pal: AccountPalette, vm: AccountViewModel) {
             ) { vm.setSetting("webViewProxy", it) }
             AccountDivider(pal)
             SettingsSectionTitle(pal, if (bn) "উন্নত" else "Advanced")
-            AccountToggleRow(
-                pal,
-                "WARP Mode",
-                if (bn) {
-                    "Cloudflare WARP VPN দিয়ে সব ট্র্যাফিক যাবে — ISP ব্লক এড়াতে (VPN অনুমতি লাগবে)"
-                } else {
-                    "Route all traffic through Cloudflare WARP VPN — bypass ISP restrictions (needs VPN permission)"
-                },
-                vm.settingBool("warpMode", false),
-                glyph = ZaynGlyph.LOCK, tile = TILE_NETWORK,
-                subtitleMaxLines = 3,
-            ) { vm.setSetting("warpMode", it) }
-            AccountDivider(pal)
             AccountToggleRow(
                 pal,
                 "AntiDPI Mode",
