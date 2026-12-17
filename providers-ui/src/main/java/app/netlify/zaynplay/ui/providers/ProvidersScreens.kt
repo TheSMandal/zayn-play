@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,6 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.ZaynGlyph
+import app.netlify.zaynplay.ui.home.ZaynIconTile
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (v2.1.39) Repo section exactly as the approved preview
@@ -60,14 +64,13 @@ import app.netlify.zaynplay.ui.home.PosterImage
 
 @Composable
 private fun CircleChipButton(pal: ProvidersPalette, label: String, onClick: () -> Unit) {
+    // (v2.1.52) Add action = Settings providers tile + bold plus.
     Box(
-        modifier = Modifier.size(42.dp).clip(CircleShape)
-            .background(pal.gradientChipBrush(), CircleShape)
-            .border(1.dp, pal.border, CircleShape)
+        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers, size = 42.dp)
     }
 }
 
@@ -75,12 +78,23 @@ private fun CircleChipButton(pal: ProvidersPalette, label: String, onClick: () -
 private fun RepoAppBar(
     pal: ProvidersPalette, title: String, subtitle: String,
     onAdd: (() -> Unit)? = null,
+    // (v2.1.52) Leading Settings tile: glyph for the repo list,
+    // the repo's own letter tile on its detail page.
+    glyph: ZaynGlyph? = ZaynGlyph.SERVER,
+    letterName: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
             .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (letterName != null) {
+            ProviderLogoTile(letterName, sizeDp = 44)
+            Spacer(Modifier.width(12.dp))
+        } else if (glyph != null) {
+            ZaynIconTile(glyph, ZaynTiles.providers, size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 title, style = pal.gradientHeadingStyle(23.sp, FontWeight.ExtraBold),
@@ -96,17 +110,29 @@ private fun RepoAppBar(
 }
 
 @Composable
-private fun Pill(pal: ProvidersPalette, text: String, inverted: Boolean) {
+private fun Pill(
+    pal: ProvidersPalette, text: String, inverted: Boolean,
+    tileColors: Pair<Color, Color>? = null,
+) {
+    // (v2.1.52) Badges wear their exact Settings tile gradient.
     Text(
         text,
-        color = if (inverted) pal.onAccent else pal.text,
+        color = if (tileColors != null || inverted) Color.White else pal.text,
         fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1,
         modifier = Modifier.clip(RoundedCornerShape(999.dp))
             .background(
-                if (inverted) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
+                when {
+                    tileColors != null -> providersTileBrush(tileColors)
+                    inverted -> providersTileBrush(ZaynTiles.update)
+                    else -> pal.gradientChipBrush()
+                },
                 RoundedCornerShape(999.dp),
             )
-            .border(1.dp, if (inverted) Color.Transparent else pal.border, RoundedCornerShape(999.dp))
+            .border(
+                1.dp,
+                if (tileColors != null || inverted) Color.White.copy(alpha = 0.38f) else pal.border,
+                RoundedCornerShape(999.dp),
+            )
             .padding(horizontal = 9.dp, vertical = 4.dp),
     )
 }
@@ -114,11 +140,17 @@ private fun Pill(pal: ProvidersPalette, text: String, inverted: Boolean) {
 @Composable
 private fun RepoTextField(
     pal: ProvidersPalette, value: String, placeholder: String,
-    modifier: Modifier = Modifier, onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    glyph: ZaynGlyph? = null,
+    tileColors: Pair<Color, Color> = ZaynTiles.providers,
+    onChange: (String) -> Unit,
 ) {
     OutlinedTextField(
         value = value, onValueChange = onChange,
         placeholder = { Text(placeholder, fontSize = 13.sp) },
+        leadingIcon = if (glyph != null) {
+            { ZaynIconTile(glyph, tileColors, size = 28.dp) }
+        } else null,
         singleLine = true, shape = RoundedCornerShape(999.dp),
         modifier = modifier,
         colors = OutlinedTextFieldDefaults.colors(
@@ -152,18 +184,20 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val stats = listOf(
-                state.repos.size to ProvidersStrings.reposLabel(bn),
-                allRows.size to ProvidersStrings.providersLabel(bn),
-                totalOn to ProvidersStrings.onLabel(bn),
+                Triple(state.repos.size, ProvidersStrings.reposLabel(bn), ZaynGlyph.SERVER to ZaynTiles.providers),
+                Triple(allRows.size, ProvidersStrings.providersLabel(bn), ZaynGlyph.GRID to ZaynTiles.backup),
+                Triple(totalOn, ProvidersStrings.onLabel(bn), ZaynGlyph.CHECK to ZaynTiles.update),
             )
-            for ((n, label) in stats) {
+            for ((n, label, tile) in stats) {
                 Column(
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(18.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(18.dp))
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(26.dp))
+                        .background(pal.gradientCardBrush(), RoundedCornerShape(26.dp))
+                        .border(1.dp, pal.border, RoundedCornerShape(26.dp))
                         .padding(vertical = 13.dp, horizontal = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    ZaynIconTile(tile.first, tile.second)
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         if (bn) ProvidersStrings.bnNum(n) else n.toString(),
                         style = pal.gradientHeadingStyle(21.sp, FontWeight.ExtraBold),
@@ -188,13 +222,15 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 else ProvidersStrings.update(bn),
                 enabled = !state.updateChecking && state.repos.isNotEmpty(),
                 modifier = Modifier.weight(1f),
+                tileColors = ZaynTiles.update,
             ) { vm.runPluginUpdateCheck() }
-            ProvidersSecondaryButton(
+            ProvidersPrimaryButton(
                 pal,
                 if (state.testAll.running) ProvidersStrings.testing(bn)
                 else ProvidersStrings.testAllRepos(bn),
                 enabled = !state.testAll.running && allRows.isNotEmpty(),
                 modifier = Modifier.weight(1f),
+                tileColors = ZaynTiles.playback,
             ) {
                 vm.navigateTo(ProvidersDestination.TestAll)
                 vm.runTestAll()
@@ -202,15 +238,21 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         }
         if (state.catalogLoading && state.repos.isEmpty()) {
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = pal.accent)
+                CircularProgressIndicator(color = ZaynTiles.providers.second)
             }
         }
         if (state.catalogError != null && state.repos.isEmpty()) {
             ProvidersCard(pal) {
                 Column {
-                    Text(ProvidersStrings.loadFailed(bn), color = pal.danger, fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    ProvidersPrimaryButton(pal, ProvidersStrings.retry(bn)) { vm.loadCatalog() }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.playback)
+                        Spacer(Modifier.width(12.dp))
+                        Text(ProvidersStrings.loadFailed(bn), color = pal.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ProvidersPrimaryButton(
+                        pal, ProvidersStrings.retry(bn), tileColors = ZaynTiles.update,
+                    ) { vm.loadCatalog() }
                 }
             }
         }
@@ -221,15 +263,28 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         )
         if (!state.catalogLoading && state.repos.isEmpty() && state.catalogError == null) {
             ProvidersCard(pal) {
-                Text(ProvidersStrings.noRepos(bn), color = pal.muted, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ZaynIconTile(ZaynGlyph.SERVER, ZaynTiles.providers)
+                    Spacer(Modifier.width(12.dp))
+                    Text(ProvidersStrings.noRepos(bn), color = pal.muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                }
             }
         }
-        for (repo in state.repos) {
+        // (v2.1.52) Repos = ONE grouped radius-26 list (Settings
+        // hub), flat rows + hairlines inset past the 54dp tile.
+        if (state.repos.isNotEmpty()) {
+        ProvidersGroupedList(pal) {
+        state.repos.forEachIndexed { repoIndex, repo ->
+            if (repoIndex > 0) ProvidersDivider(pal, inset = 82.dp)
             val rows = state.providersByRepo[repo.id] ?: emptyList()
             val onTotal = rows.count { it.on && !it.autoOff }
             val armed = state.confirmDeleteRepoId == repo.id
             val editing = state.editRepoId == repo.id
-            ProvidersCard(pal, onClick = if (editing) null else ({ vm.openRepo(repo.id) })) {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (editing) Modifier else Modifier.clickable { vm.openRepo(repo.id) })
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val icon = iconUrl96(repo.iconUrl)
@@ -237,7 +292,9 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             PosterImage(
                                 url = icon, contentDescription = repo.name,
                                 modifier = Modifier.size(54.dp)
-                                    .background(pal.gradientChipBrush(), RoundedCornerShape(16.dp)),
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(pal.gradientChipBrush(), RoundedCornerShape(14.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(14.dp)),
                             )
                         } else {
                             ProviderLogoTile(repo.name, sizeDp = 54)
@@ -254,23 +311,28 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             )
                             Spacer(Modifier.height(9.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Pill(pal, ProvidersStrings.providersCount(bn, rows.size), false)
-                                Pill(pal, ProvidersStrings.onPill(bn, onTotal), true)
+                                Pill(pal, ProvidersStrings.providersCount(bn, rows.size), false, ZaynTiles.providers)
+                                Pill(pal, ProvidersStrings.onPill(bn, onTotal), true, ZaynTiles.update)
                             }
                         }
-                        // Per-repo Edit / Delete (owner ask).
-                        Text(
-                            "✎", color = pal.text, fontSize = 17.sp,
-                            modifier = Modifier.clip(CircleShape)
-                                .clickable { vm.startEditRepo(repo) }
-                                .padding(8.dp),
-                        )
-                        Text(
-                            if (armed) "✓" else "🗑", color = pal.text, fontSize = 15.sp,
-                            modifier = Modifier.clip(CircleShape)
-                                .clickable { vm.deleteRepo(repo.id) }
-                                .padding(8.dp),
-                        )
+                        // Per-repo Edit / Delete (owner ask) as
+                        // Settings tiles: edit slate, delete pink,
+                        // armed-confirm green check.
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                .clickable { vm.startEditRepo(repo) },
+                        ) { ZaynIconTile(ZaynGlyph.EDIT, ZaynTiles.general) }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                .clickable { vm.deleteRepo(repo.id) },
+                        ) {
+                            ZaynIconTile(
+                                if (armed) ZaynGlyph.CHECK else ZaynGlyph.TRASH,
+                                if (armed) ZaynTiles.update else ZaynTiles.playback,
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
                         Text("›", color = pal.muted, fontSize = 22.sp)
                     }
                     if (armed) {
@@ -285,6 +347,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             pal, state.editRepoInput,
                             ProvidersStrings.addRepoPlaceholder(bn),
                             Modifier.fillMaxWidth(),
+                            glyph = ZaynGlyph.SERVER,
                         ) { vm.setEditRepoInput(it) }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -292,6 +355,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                                 pal, ProvidersStrings.save(bn),
                                 enabled = !state.editRepoBusy && state.editRepoInput.isNotBlank(),
                                 modifier = Modifier.weight(1f),
+                                tileColors = ZaynTiles.update,
                             ) { vm.saveEditRepo() }
                             ProvidersSecondaryButton(
                                 pal, ProvidersStrings.cancel(bn),
@@ -302,6 +366,8 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 }
             }
         }
+        }
+        }
         // Add new repo: "+" above and this dashed button both open it.
         if (showAdd) {
             ProvidersCard(pal) {
@@ -310,6 +376,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         pal, state.addRepoInput,
                         ProvidersStrings.addRepoPlaceholder(bn),
                         Modifier.weight(1f),
+                        glyph = ZaynGlyph.SERVER,
                     ) { vm.setAddRepoInput(it) }
                     Spacer(Modifier.width(8.dp))
                     ProvidersPrimaryButton(
@@ -321,16 +388,20 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
         }
         Box(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .border(1.5.dp, pal.border, RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(26.dp))
+                .border(1.5.dp, pal.border, RoundedCornerShape(26.dp))
                 .clickable { showAdd = true }
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                ProvidersStrings.addRepository(bn), color = pal.text,
-                fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    ProvidersStrings.addRepository(bn), color = pal.text,
+                    fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
+                )
+            }
         }
     }
 }
@@ -390,12 +461,17 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
             RepoAppBar(
                 pal, repo?.name ?: ProvidersStrings.repositories(bn),
                 repo?.url ?: "",
+                letterName = repo?.name,
             )
         }
         if (repo == null) {
             item(key = "notfound") {
                 ProvidersCard(pal) {
-                    Text(ProvidersStrings.repoNotFound(bn), color = pal.muted, fontSize = 14.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ZaynIconTile(ZaynGlyph.INFO, ZaynTiles.about)
+                        Spacer(Modifier.width(12.dp))
+                        Text(ProvidersStrings.repoNotFound(bn), color = pal.muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         } else if (repoId in state.loadingRepoIds && detailRows.isEmpty()) {
@@ -426,13 +502,15 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         else ProvidersStrings.allProvidersOn(bn),
                         enabled = !bulkBusy && detailRows.any { !(it.on && !it.autoOff) },
                         modifier = Modifier.weight(1f),
+                        tileColors = ZaynTiles.update,
                     ) { vm.setAllProviders(repoId, true) }
-                    ProvidersSecondaryButton(
+                    ProvidersPrimaryButton(
                         pal,
                         if (bulkOn == false) ProvidersStrings.turningAllOff(bn)
                         else ProvidersStrings.allProvidersOff(bn),
                         enabled = !bulkBusy && detailRows.any { it.on },
                         modifier = Modifier.weight(1f),
+                        tileColors = ZaynTiles.about,
                     ) { vm.setAllProviders(repoId, false) }
                 }
             }
@@ -441,6 +519,7 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                 RepoTextField(
                     pal, state.repoSearch, ProvidersStrings.searchProviders(bn),
                     Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    glyph = ZaynGlyph.SEARCH, tileColors = ZaynTiles.language,
                 ) { vm.setRepoSearch(it) }
             }
             // Category strip with counts; zero-count hidden, NSFW last.
@@ -464,13 +543,15 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (on) pal.gradientSelectedBrush()
-                                    else pal.gradientChipBrush(),
+                                    if (on) providersTileBrush(
+                                        if (type == "all") ZaynTiles.providers
+                                        else ZaynTiles.forName(type),
+                                    ) else pal.gradientChipBrush(),
                                     RoundedCornerShape(999.dp),
                                 )
                                 .border(
                                     1.dp,
-                                    if (on) Color.Transparent else pal.border,
+                                    if (on) Color.White.copy(alpha = 0.38f) else pal.border,
                                     RoundedCornerShape(999.dp),
                                 )
                                 .clickable { vm.setRepoTypeFilter(type) }
@@ -479,12 +560,12 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             Text(
                                 label, fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (on) pal.onAccent else pal.text, maxLines = 1,
+                                color = if (on) Color.White else pal.text, maxLines = 1,
                             )
                             Text(
                                 " ${if (bn) ProvidersStrings.bnNum(n) else n}",
                                 fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                color = (if (on) pal.onAccent else pal.muted)
+                                color = (if (on) Color.White else pal.muted)
                                     .copy(alpha = 0.65f),
                                 maxLines = 1,
                             )
@@ -521,11 +602,40 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                     )
                 }
             }
-            itemsIndexed(shown, key = { _, row -> row.key }, contentType = { _, _ -> "provider" }) { _, row ->
+            itemsIndexed(shown, key = { _, row -> row.key }, contentType = { _, _ -> "provider" }) { index, row ->
                 val isOn = row.on && !row.autoOff
                 val toggling = row.key in state.togglingKeys ||
                     repoId in state.bulkToggleByRepo
-                ProvidersCard(pal) {
+                // (v2.1.52) One grouped radius-26 list, rendered as
+                // LazyColumn segments (top radius on the first row,
+                // bottom radius on the last, hairlines between) so
+                // long provider lists stay lazy.
+                val segShape = RoundedCornerShape(
+                    topStart = if (index == 0) 26.dp else 0.dp,
+                    topEnd = if (index == 0) 26.dp else 0.dp,
+                    bottomStart = if (index == shown.lastIndex) 26.dp else 0.dp,
+                    bottomEnd = if (index == shown.lastIndex) 26.dp else 0.dp,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(
+                            start = 16.dp, end = 16.dp,
+                            top = if (index == 0) 6.dp else 0.dp,
+                            bottom = if (index == shown.lastIndex) 6.dp else 0.dp,
+                        )
+                        .clip(segShape)
+                        .background(pal.gradientCardBrush(), segShape)
+                        .drawBehind {
+                            val line = pal.border
+                            drawLine(line, Offset(0.5f, 0f), Offset(0.5f, size.height), 1f)
+                            drawLine(line, Offset(size.width - 0.5f, 0f), Offset(size.width - 0.5f, size.height), 1f)
+                            if (index == 0) drawLine(line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1f)
+                            if (index == shown.lastIndex) {
+                                drawLine(line, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1f)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val icon = iconUrl96(row.iconUrl)
                         Box(Modifier.alpha(if (isOn) 1f else 0.35f)) {
@@ -533,10 +643,12 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                 PosterImage(
                                     url = icon, contentDescription = row.name,
                                     modifier = Modifier.size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             pal.gradientChipBrush(),
-                                            RoundedCornerShape(14.dp),
-                                        ),
+                                            RoundedCornerShape(12.dp),
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(12.dp)),
                                 )
                             } else {
                                 ProviderLogoTile(row.name)
@@ -560,7 +672,8 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                             }
                         }
                         Text(
-                            if (isOn) "ON" else "OFF", color = pal.muted,
+                            if (isOn) "ON" else "OFF",
+                            color = if (isOn) ZaynTiles.update.second else pal.muted,
                             fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.End,
                             modifier = Modifier.width(30.dp).padding(end = 4.dp),
@@ -568,6 +681,13 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                         ProvidersGradientToggle(pal, isOn, enabled = !toggling) {
                             vm.toggleProvider(repoId, row.name, it)
                         }
+                    }
+                    if (index != shown.lastIndex) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            Modifier.fillMaxWidth().padding(start = 56.dp)
+                                .height(1.dp).background(pal.border),
+                        )
                     }
                 }
             }
