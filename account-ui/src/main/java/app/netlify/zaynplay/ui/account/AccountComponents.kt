@@ -281,11 +281,11 @@ fun AccountGradientDialog(
     }
 }
 
-/** Logo Design 40 "TV Orbit Clean" (owner pick 2026-12-16,
- * with text), transparent: ic_logo_mark resolves by mode —
- * WHITE artwork in Dark (drawable-night), BLACK artwork in
- * Light — same rule as Home and splash. No tile, circle,
- * clip or border; it blends into the screen background. */
+/** App icon preview design 4 "Teal Glass TV" (owner pick
+ * 2026-12-17): teal glass gradient tile (#00B386 -> #00C2A8 ->
+ * #12D6C3), white filled TV glyph with V antenna and dark
+ * translucent play triangle, 30% corner radius. Same artwork in
+ * Dark and Light, on login/signup/OTP, profiles and update. */
 @Composable
 fun AccountGradientLogo(pal: AccountPalette, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Image(
