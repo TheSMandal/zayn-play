@@ -50,6 +50,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.zaynplay.ui.home.PosterImage
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.accentSurface
+import app.netlify.zaynplay.ui.home.glassSurface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 
 /**
  * (Phase 3) Downloads, Backup, Restore, Updater screens.
@@ -82,18 +89,12 @@ private fun DownloadProviderRow(name: String, muted: Color) {
     ) {
         val tilePal = if (isSmokyDark()) AccountDarkPalette else AccountLightPalette
         Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(tilePal.gradientChipBrush(), RoundedCornerShape(7.dp))
-                .border(1.dp, tilePal.border, RoundedCornerShape(7.dp)),
+            modifier = Modifier.size(24.dp).accentSurface(RoundedCornerShape(8.dp), elevation = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = name.first().uppercaseChar().toString(),
-                style = tilePal.gradientHeadingStyle(13.sp, FontWeight.ExtraBold),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
+                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
             )
         }
         Spacer(modifier = Modifier.width(6.dp))
@@ -105,6 +106,19 @@ private fun DownloadProviderRow(name: String, muted: Color) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+private fun DownloadActionPill(label: String, color: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.height(34.dp)
+            .glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -138,7 +152,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
         vm.startDownloadsPolling()
         onDispose { vm.stopDownloadsPolling() }
     }
-    Box(modifier = Modifier.fillMaxSize().background(spal.gradientBgBrush())) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
@@ -155,7 +169,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
             ) {
                 Text(
                     if (bn) "ডাউনলোড" else "Downloads",
-                    style = spal.gradientHeadingStyle(22.sp, FontWeight.ExtraBold),
+                    color = spal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 2.dp, top = 6.dp),
                 )
@@ -167,7 +181,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 )
                 // (S11) SmokySettingsCard everywhere; sideMargin 0 because
                 // this column already pads 16dp (no double inset).
-                SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                     Column {
                         Text(
                             if (bn) "স্টোরেজ" else "Storage",
@@ -188,13 +202,48 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         val usedFrac = if (dl.totalBytes > 0) {
                             (dl.usedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0f
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.size(64.dp), contentAlignment = Alignment.Center) {
+                                Canvas(modifier = Modifier.size(64.dp)) {
+                                    drawArc(
+                                        color = Color(0xFF787880).copy(alpha = 0.35f),
+                                        startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                                    )
+                                    drawArc(
+                                        color = GlassThemes.current.accent2,
+                                        startAngle = -90f, sweepAngle = 360f * usedFrac, useCenter = false,
+                                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                                    )
+                                }
+                                Text(
+                                    "${(usedFrac * 100).toInt()}%",
+                                    color = spal.text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    AccountStrings.formatBytes(dl.usedBytes) + " / " + AccountStrings.formatBytes(dl.totalBytes),
+                                    color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    (if (bn) "খালি: " else "Free: ") + AccountStrings.formatBytes(dl.freeBytes),
+                                    color = spal.muted, fontSize = 12.5.sp, maxLines = 1,
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 10.dp)
-                                .height(12.dp)
+                                .height(8.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(spal.gradientTrackBrush(), RoundedCornerShape(99.dp)),
+                                .background(Color(0xFF787880).copy(alpha = 0.35f), RoundedCornerShape(99.dp)),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -231,7 +280,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     }
                 }
                 if (dl.orphans.isNotEmpty()) {
-                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                    AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                         Column {
                             Text(
                                 if (bn) {
@@ -269,7 +318,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     Spacer(Modifier.height(6.dp))
                 }
                 if (dl.items.isEmpty() && !dl.loading) {
-                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                    AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                         Text(
                             if (bn) "এখনো কোনো ডাউনলোড নেই।" else "No downloads yet.",
                             color = spal.muted, fontSize = 13.sp,
@@ -302,7 +351,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     val waitN = dl.items.count { it.status == "queued" }
                     val doneN = dl.items.count { it.status == "done" }
                     val failN = dl.items.count { it.status == "failed" }
-                    SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
+                    AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                             Text(
                                 when {
@@ -333,9 +382,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .padding(vertical = 5.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                            .border(1.dp, spal.border, RoundedCornerShape(24.dp))
+                            .glassSurface(RoundedCornerShape(26.dp), elevation = 12.dp)
                             .padding(12.dp),
                     ) {
                         Column {
@@ -350,7 +397,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         row.title.ifBlank { if (bn) "শিরোনাম নেই" else "Untitled" },
-                                        color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -374,7 +421,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                 append(AccountStrings.formatBytes(row.totalBytes))
                                             }
                                         },
-                                        color = spal.muted, fontSize = 12.5.sp,
+                                        color = spal.muted, fontSize = 12.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
@@ -417,15 +464,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     }
                                 }
                                 if (row.status == "done" && !row.fileMissing) {
-                                    val green = if (dark) tokens!!.green else spal.green
+                                    val green = Color(0xFF30D158)
                                     Text(
                                         if (bn) "✓ ডাউনলোড হয়েছে" else "✓ Downloaded",
                                         color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(99.dp))
-                                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                                            .border(1.dp, spal.border, RoundedCornerShape(99.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        modifier = Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 4.dp)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
                                     )
                                 }
                             }
@@ -440,9 +484,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 8.dp)
-                                        .height(6.dp)
+                                        .height(4.dp)
                                         .clip(RoundedCornerShape(99.dp))
-                                        .background(spal.gradientTrackBrush(), RoundedCornerShape(99.dp)),
+                                        .background(Color(0xFF787880).copy(alpha = 0.35f), RoundedCornerShape(99.dp)),
                                 ) {
                                     if (row.status == "downloading" && row.totalBytes <= 0L &&
                                         row.downloadedBytes > 0L
@@ -455,7 +499,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                 .fillMaxWidth()
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(99.dp)),
-                                            color = spal.accentText,
+                                            color = GlassThemes.current.accent2,
                                             trackColor = Color.Transparent,
                                         )
                                     } else {
@@ -472,87 +516,69 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     }
                                 }
                             }
-                            Row {
+                            Row(
+                                modifier = Modifier.padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 fun armKey(action: String) = row.id + ":" + action
                                 when {
-                                    row.fileMissing -> {
-                                        TextButton(onClick = { vm.redownload(row) }) {
-                                            Text(if (bn) "আবার ডাউনলোড" else "Re-download", color = spal.accentText, fontSize = 14.sp)
-                                        }
-                                    }
-                                    row.status == "done" -> {
-                                        TextButton(onClick = { vm.openDownload(row.id) }) {
-                                            Text(if (bn) "খুলুন" else "Open", color = spal.accentText, fontSize = 14.sp)
-                                        }
-                                    }
+                                    row.fileMissing -> DownloadActionPill(
+                                        if (bn) "আবার ডাউনলোড" else "Re-download", spal.text,
+                                    ) { vm.redownload(row) }
+                                    row.status == "done" -> DownloadActionPill(
+                                        if (bn) "খুলুন" else "Open", spal.text,
+                                    ) { vm.openDownload(row.id) }
                                     row.status == "downloading" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "pause") }) {
-                                            Text(if (bn) "থামান" else "Pause", color = spal.accentText, fontSize = 14.sp)
+                                        DownloadActionPill(if (bn) "থামান" else "Pause", spal.text) {
+                                            vm.downloadControl(row.id, "pause")
                                         }
-                                        TextButton(onClick = {
+                                        DownloadActionPill(
+                                            if (armedAction == armKey("cancel")) {
+                                                if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                            } else if (bn) "বাতিল" else "Cancel",
+                                            spal.danger,
+                                        ) {
                                             if (armedAction == armKey("cancel")) {
                                                 armedAction = null
                                                 vm.downloadControl(row.id, "cancel")
-                                            } else {
-                                                armedAction = armKey("cancel")
-                                            }
-                                        }) {
-                                            Text(
-                                                if (armedAction == armKey("cancel")) {
-                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
-                                                } else {
-                                                    if (bn) "বাতিল" else "Cancel"
-                                                },
-                                                color = spal.danger, fontSize = 14.sp,
-                                            )
+                                            } else armedAction = armKey("cancel")
                                         }
                                     }
                                     row.status == "queued" || row.status == "paused" || row.status == "failed" -> {
                                         if (row.status == "paused") {
-                                            TextButton(onClick = { vm.downloadControl(row.id, "resume") }) {
-                                                Text(if (bn) "চালু করুন" else "Resume", color = spal.accentText, fontSize = 14.sp)
+                                            DownloadActionPill(if (bn) "চালু করুন" else "Resume", spal.text) {
+                                                vm.downloadControl(row.id, "resume")
                                             }
                                         }
                                         if (row.status == "failed") {
-                                            TextButton(onClick = { vm.downloadControl(row.id, "retry") }) {
-                                                Text(if (bn) "আবার চেষ্টা" else "Retry", color = spal.accentText, fontSize = 14.sp)
+                                            DownloadActionPill(if (bn) "আবার চেষ্টা" else "Retry", spal.text) {
+                                                vm.downloadControl(row.id, "retry")
                                             }
                                         }
-                                        TextButton(onClick = {
+                                        DownloadActionPill(
+                                            if (armedAction == armKey("cancel")) {
+                                                if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
+                                            } else if (bn) "বাতিল" else "Cancel",
+                                            spal.danger,
+                                        ) {
                                             if (armedAction == armKey("cancel")) {
                                                 armedAction = null
                                                 vm.downloadControl(row.id, "cancel")
-                                            } else {
-                                                armedAction = armKey("cancel")
-                                            }
-                                        }) {
-                                            Text(
-                                                if (armedAction == armKey("cancel")) {
-                                                    if (bn) "আবার ট্যাপ — বাতিল হবে" else "Tap again to cancel"
-                                                } else {
-                                                    if (bn) "বাতিল" else "Cancel"
-                                                },
-                                                color = spal.danger, fontSize = 14.sp,
-                                            )
+                                            } else armedAction = armKey("cancel")
                                         }
                                     }
                                 }
-                                TextButton(onClick = {
+                                DownloadActionPill(
+                                    if (armedAction == armKey("delete")) {
+                                        if (bn) "আবার ট্যাপ — মুছে যাবে" else "Tap again to delete"
+                                    } else if (bn) "মুছুন" else "Delete",
+                                    spal.danger,
+                                ) {
                                     if (armedAction == armKey("delete")) {
                                         armedAction = null
                                         vm.downloadControl(row.id, "delete")
-                                    } else {
-                                        armedAction = armKey("delete")
-                                    }
-                                }) {
-                                    Text(
-                                        if (armedAction == armKey("delete")) {
-                                            if (bn) "আবার ট্যাপ — মুছে যাবে" else "Tap again to delete"
-                                        } else {
-                                            if (bn) "মুছুন" else "Delete"
-                                        },
-                                        color = spal.danger, fontSize = 14.sp,
-                                    )
+                                    } else armedAction = armKey("delete")
                                 }
                             }
                         }
@@ -593,7 +619,7 @@ fun BackupScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) 
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     SettingsScaffold(spal, vm, if (bn) "ব্যাকআপ" else "Backup", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
-        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
+        AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
                     if (bn) {
@@ -655,7 +681,7 @@ fun RestoreScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val tokens = remember(dark) { if (dark) smokyDarkTokens() else null }
     val spal = remember(dark, pal) { if (dark) smokyAccountPalette(tokens!!) else pal }
     SettingsScaffold(spal, vm, if (bn) "রিস্টোর" else "Restore", onBack, smoky = true, subtitle = if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync", currentTab = "g-upd") {
-        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
+        AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 Text(
                     if (bn) {
@@ -752,7 +778,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     // lands here (see FIX5-REPORT.md for the one-line hub change in
     // SettingsScreens.kt) with the "Check for updates" option on it.
     SettingsScaffold(spal, vm, if (bn) "আপডেট" else "Update", onBack, smoky = true, subtitle = if (bn) "আপডেট দেখুন" else "Check for updates", currentTab = "updater") {
-        SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 6.dp)) {
+        AccountGlassGroup(spal, modifier = Modifier.padding(vertical = 6.dp)) {
             Column {
                 // (v2.1.36 owner: update popup/screen must match the
                 // app UI and look stylish) Same header as the update
@@ -808,7 +834,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                                 } else {
                                     "v${record.version}"
                                 },
-                                color = spal.onAccent, fontSize = 13.sp,
+                                color = Color.White, fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
@@ -828,9 +854,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                         // card, matching the update popup.
                         Column(
                             modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(spal.gradientChipBrush(), RoundedCornerShape(16.dp))
-                                .border(1.dp, spal.border, RoundedCornerShape(16.dp))
+                                .glassSurface(RoundedCornerShape(20.dp), elevation = 8.dp)
                                 .padding(16.dp),
                         ) {
                             Text(
@@ -881,14 +905,14 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             LinearProgressIndicator(
                                 progress = { update.downloadPct / 100f },
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = spal.accent,
-                                trackColor = spal.muted.copy(alpha = 0.35f),
+                                color = GlassThemes.current.accent2,
+                                trackColor = Color(0xFF787880).copy(alpha = 0.35f),
                             )
                         } else {
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = spal.accent,
-                                trackColor = spal.muted.copy(alpha = 0.35f),
+                                color = GlassThemes.current.accent2,
+                                trackColor = Color(0xFF787880).copy(alpha = 0.35f),
                             )
                         }
                         Spacer(Modifier.height(6.dp))
