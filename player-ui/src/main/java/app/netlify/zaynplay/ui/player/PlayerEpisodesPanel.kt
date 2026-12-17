@@ -1,8 +1,5 @@
 package app.netlify.zaynplay.ui.player
 
-import app.netlify.zaynplay.ui.home.ZaynGlyph
-import app.netlify.zaynplay.ui.home.ZaynTiles
-
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,7 +30,6 @@ internal fun PlayerEpisodesPanel(
 ) {
     PlayerSidePanel(
         onDismiss = onDismiss,
-        headerGlyph = ZaynGlyph.FILM, headerColors = ZaynTiles.providers,
         header = { PanelHeaderText(PlayerStrings.EPISODES) },
     ) {
         if (episodes.isEmpty()) {
@@ -57,7 +53,6 @@ internal fun PlayerEpisodesPanel(
                         ),
                         subtitle = episode.released,
                         selected = isCurrent,
-                        glyph = ZaynGlyph.FILM, tileColors = ZaynTiles.providers,
                         onClick = { onSelect(episode) },
                     )
                     PlayerPanelDivider()
