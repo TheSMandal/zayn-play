@@ -151,6 +151,67 @@ fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush")
     with(app.netlify.zaynplay.ui.home.GlassThemes.current) { listOf(accent1, accent2, card2, accent1, accent2) },
 ) }
 
+fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
+    listOf(
+        app.netlify.zaynplay.ui.home.GlassThemes.current.ink,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
+    ),
+) }
+
+fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
+    listOf(
+        app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
+        app.netlify.zaynplay.ui.home.GlassThemes.current.faint,
+    ),
+) }
+
+fun AccountPalette.gradientHeadingStyle(
+    fontSize: TextUnit, fontWeight: FontWeight,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = gradientHeadingBrush(), fontSize = fontSize,
+    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
+fun AccountPalette.gradientMutedStyle(
+    fontSize: TextUnit, fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+): TextStyle = TextStyle(
+    brush = gradientMutedBrush(), fontSize = fontSize,
+    fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = lineHeight,
+)
+
+@Composable
+fun AccountGradientToggle(
+    pal: AccountPalette, checked: Boolean, enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Box(
+        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (checked && enabled) pal.gradientSelectedBrush() else pal.gradientTrackBrush(),
+                RoundedCornerShape(999.dp),
+            )
+            .border(1.dp, pal.border, RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    if (checked) app.netlify.zaynplay.ui.home.GlassThemes.current.onAccent
+                    else app.netlify.zaynplay.ui.home.GlassThemes.current.muted,
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+        )
+    }
+}
+
 /** Gradient dialog surface (preview .dlg): card-gradient box in a
  * plain Dialog, same slots/dismiss contract as the AlertDialogs. */
 @Composable
