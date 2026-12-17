@@ -29,22 +29,19 @@ import androidx.compose.ui.unit.sp
  * provider looks the same everywhere its name is shown (icon +
  * name together).
  *
- * Icon source, in order — the icon is NEVER taken from inside the
- * provider (no repo-manifest iconUrl, no provider mainUrl favicon):
- *  1. Online search by provider name (DuckDuckGo first, Google
- *     last — its HTML page returns no results to this client;
- *     see PosterLoader.searchProviderIconUrl): the provider's
- *     official site is found from the search and that site's
- *     real original icon is fetched. Automatic at runtime for
- *     any provider added later; result cached on disk.
- *  2. Known brand (Hotstar, Netflix, Prime Video, Disney+, Marvel,
- *     MX Player, …): the brand's own official site icon, fetched
- *     online. It paints IMMEDIATELY while the search runs (a
- *     known brand must never sit on a letter tile waiting for a
- *     search that may be rate-limited) and stays if search finds
- *     nothing trustworthy.
- *  3. Coloured letter tile — only when no real icon exists or
+ * Icon source, in order (v2.1.70 owner-approved preview icons):
+ *  1. Inner providers (Netflix, Prime Video, Hotstar, Disney+,
+ *     Marvel, Star Wars, Pixar, Rogmovies): the exact approved
+ *     original icon, hosted in the owner's repo
+ *     (TheSMandal/zayn-play-repo icons/provider-*.png), paints
+ *     IMMEDIATELY — no search wait, no letter tile.
+ *  2. Outer providers: the JSON/repo-manifest iconUrl first.
+ *  3. Online search by provider name (see
+ *     PosterLoader.searchProviderIconUrl), with a known brand's
+ *     official site icon painting immediately while it runs.
+ *  4. Coloured letter tile — only when no real icon exists or
  *     every fetch fails. Never a wrong/fake icon.
+ * Every step falls through to the next on a fetch failure.
  *
  * Fitting: the whole icon is always visible inside the square —
  * ContentScale.Fit with a small even padding on a dark tile, never
@@ -82,6 +79,33 @@ private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
     "pixar" to "pixar.com",
 )
 
+// (v2.1.70) Owner-approved inner-provider icons (preview pick),
+// hosted at stable raw URLs matching the approved asset filenames.
+private val APPROVED_INNER_ICONS: Map<String, String> = listOf(
+    "netflix", "prime", "hotstar", "disney",
+    "marvel", "starwars", "pixar", "rogmovies",
+).associateWith {
+    "https://raw.githubusercontent.com/TheSMandal/zayn-play-repo/main/icons/provider-$it.png"
+}
+
+private fun approvedInnerIconUrl(name: String): String? {
+    val norm = name.lowercase().filter { it.isLetterOrDigit() }
+        .removeSuffix("mirror")
+    return when {
+        norm == "netflix" -> APPROVED_INNER_ICONS["netflix"]
+        norm in setOf("prime", "primevideo", "amazonprime", "amazonprimevideo") ->
+            APPROVED_INNER_ICONS["prime"]
+        norm in setOf("hotstar", "jiohotstar", "disneyplushotstar") ->
+            APPROVED_INNER_ICONS["hotstar"]
+        norm in setOf("disney", "disneyplus") -> APPROVED_INNER_ICONS["disney"]
+        norm == "marvel" -> APPROVED_INNER_ICONS["marvel"]
+        norm == "starwars" -> APPROVED_INNER_ICONS["starwars"]
+        norm == "pixar" -> APPROVED_INNER_ICONS["pixar"]
+        norm == "rogmovies" -> APPROVED_INNER_ICONS["rogmovies"]
+        else -> null
+    }
+}
+
 private fun brandIconUrl(name: String, pluginName: String): String? {
     val norm = (name + pluginName).lowercase().filter { it.isLetterOrDigit() }
     val domain = PROVIDER_BRAND_DOMAINS.firstOrNull { norm.contains(it.first) }?.second
@@ -90,26 +114,26 @@ private fun brandIconUrl(name: String, pluginName: String): String? {
 }
 
 @Composable
-fun ProviderIcon(name: String, size: Dp, pluginName: String = "") {
+fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: String = "") {
     val context = LocalContext.current
+    val approvedUrl = remember(name) { approvedInnerIconUrl(name) }
+    val jsonUrl = remember(iconUrl) {
+        iconUrl.takeIf { it.isNotBlank() }?.replace("%size%", "256")
+    }
     val brandUrl = remember(name, pluginName) { brandIconUrl(name, pluginName) }
-    // Search still runs for every provider (owner order), but a
-    // known brand's real icon paints at once while it runs.
+    // Search runs as the fallback for outer providers (and if an
+    // approved/JSON fetch ever fails), but the approved inner icon
+    // / JSON icon / brand icon paint at once while it runs.
     var searchedUrl by remember(name, pluginName) { mutableStateOf<String?>(null) }
-    var searchedFailed by remember(name, pluginName) { mutableStateOf(false) }
-    var brandFailed by remember(name, pluginName) { mutableStateOf(false) }
+    var failedUrls by remember(name, pluginName, iconUrl) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     LaunchedEffect(name, pluginName) {
         searchedUrl = PosterLoader.searchProviderIconUrl(context, name, pluginName)
     }
-    // A known brand's official icon is the surest match there
-    // is (search can land on a brand subdomain whose favicon
-    // is the parent company's), so it stays once painted; the
-    // searched icon is the fallback if the brand fetch fails.
-    val url = when {
-        brandUrl != null && !brandFailed -> brandUrl
-        searchedUrl != null && !searchedFailed -> searchedUrl
-        else -> null
-    }
+    val url = listOfNotNull(approvedUrl, jsonUrl, brandUrl, searchedUrl)
+        .distinct()
+        .firstOrNull { it !in failedUrls }
     val letter = name.firstOrNull()?.uppercase() ?: "?"
     Box(
         modifier = Modifier
@@ -135,9 +159,7 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "") {
                 modifier = Modifier.fillMaxSize().padding(size * 0.06f),
                 contentScale = ContentScale.Fit,
                 targetMaxPx = 256,
-                onError = {
-                    if (url == searchedUrl) searchedFailed = true else brandFailed = true
-                },
+                onError = { failedUrls = failedUrls + url },
                 showPlaceholder = false,
                 centerIconContent = true,
             )
