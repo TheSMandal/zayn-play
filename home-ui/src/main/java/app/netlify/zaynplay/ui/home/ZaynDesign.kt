@@ -364,6 +364,15 @@ fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
 }
 
 /**
+ * (v2.1.63 owner correction) The one PLAY gradient, shared by
+ * the Home wordmark and the player watermark so the two can
+ * never drift: pink -> red -> orange.
+ */
+val ZaynPlayGradientColors = listOf(
+    Color(0xFFFF4D8D), Color(0xFFFF2D55), Color(0xFFFF7A00),
+)
+
+/**
  * (v2.1.58 owner pick from preview) Home wordmark with NO
  * background tile: ZAYN in white (near-black on the Light
  * background so it stays readable), PLAY in the selected
@@ -378,9 +387,7 @@ fun ZaynWordmark(
     val playText = buildAnnotatedString {
         withStyle(
             SpanStyle(
-                brush = Brush.linearGradient(
-                    listOf(Color(0xFFFF4D8D), Color(0xFFFF2D55), Color(0xFFFF7A00)),
-                ),
+                brush = Brush.linearGradient(ZaynPlayGradientColors),
             ),
         ) { append("PLAY") }
     }
@@ -469,14 +476,13 @@ fun ZaynVerifiedBadge(size: Dp = 18.dp, modifier: Modifier = Modifier) {
 }
 
 /**
- * (v2.1.53 owner pick) Logo preview design 14 "White + Red-Gold",
- * exactly as previewed, shared by the Home header and the player
- * watermark so the two can never drift: rounded play badge
- * (1.18em, radius .34em, diagonal #DC2626 -> #D97706, white
- * triangle), "ZAYN" solid white #FFFFFF (near-black #14141C on a
- * light home background, the preview's readability exception),
- * "PLAY" left-to-right gradient #F87171 -> #F59E0B, both CAPITAL,
- * weight 900, letter-spacing .015em, .34em gap between the words.
+ * Player watermark wordmark. (v2.1.63 owner correction) Same
+ * colours as the Home header wordmark: "ZAYN" solid white
+ * #FFFFFF, "PLAY" in the shared pink -> red -> orange gradient
+ * [ZaynPlayGradientColors] (#FF4D8D -> #FF2D55 -> #FF7A00),
+ * both CAPITAL, weight 900, letter-spacing .015em, .34em gap
+ * between the words. The optional badge (unused by the
+ * watermark since v2.1.55) keeps its design-14 colours.
  */
 @Composable
 fun ZaynLogo14(
@@ -501,10 +507,7 @@ fun ZaynLogo14(
         withStyle(
             SpanStyle(
                 brush = Brush.linearGradient(
-                    listOf(
-                        Color(0xFFF87171).copy(alpha = alpha),
-                        Color(0xFFF59E0B).copy(alpha = alpha),
-                    ),
+                    ZaynPlayGradientColors.map { it.copy(alpha = alpha) },
                 ),
             ),
         ) { append("PLAY") }
