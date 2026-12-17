@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import app.netlify.zaynplay.ui.home.ZaynTiles
 import kotlin.math.roundToInt
 
 /**
@@ -74,7 +75,7 @@ import kotlin.math.roundToInt
  * tiles are gone (same reasons as PlayerControls.kt); badges are Zayn
  * PlayerBadge chips; NuvioTokens values are local constants.
  */
-private val TileShape = RoundedCornerShape(PlayerRadiusXl)
+private val TileShape = RoundedCornerShape(22.dp) // (v2.1.52) grouped-tile radius
 private val TileBorder = Color.White.copy(alpha = 0.24f) // (v2.1.42 Smoked Black)
 private val TileGap = 10.dp
 private val RowHeight = 60.dp
@@ -179,6 +180,7 @@ internal fun FoldControls(
                 icon = PlayerIcons.back,
                 description = PlayerStrings.CLOSE_PLAYER,
                 onClick = onBack,
+                tileColors = ZaynTiles.about,
             )
             NowPlayingTile(
                 title = title,
@@ -192,6 +194,7 @@ internal fun FoldControls(
                 icon = PlayerIcons.lock,
                 description = PlayerStrings.LOCK_CONTROLS,
                 onClick = onLockToggle,
+                tileColors = ZaynTiles.general,
             )
         }
 
@@ -202,13 +205,14 @@ internal fun FoldControls(
             if (gestureController != null) {
                 LevelTile(
                     icon = { PlayerIcons.sun },
+                    tileColors = ZaynTiles.media,
                     description = PlayerStrings.BRIGHTNESS,
                     read = gestureController::currentBrightness,
                     write = gestureController::setBrightness,
                     modifier = Modifier.width(SideTileWidth),
                 )
             }
-            Tile(onClick = interact(onSeekBack), modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Tile(onClick = interact(onSeekBack), modifier = Modifier.weight(1f).fillMaxHeight(), background = playerTileBrush(ZaynTiles.general)) {
                 Icon(
                     imageVector = PlayerIcons.rew10,
                     contentDescription = PlayerStrings.SEEK_BACK_10,
@@ -219,9 +223,8 @@ internal fun FoldControls(
             Tile(
                 onClick = interact(onTogglePlayback),
                 modifier = Modifier.weight(1.4f).fillMaxHeight(),
-                // (v2.1.43 owner order) Glass like the seek tiles
-                // beside it — never a white fill.
-                background = ZaynPlayerTokens.glassBrush(),
+                // (v2.1.52) Play/pause = Settings playback tile.
+                background = playerTileBrush(ZaynTiles.playback),
             ) {
                 if (playbackSnapshot.isLoading) {
                     PlayerLoadingIndicator(modifier = Modifier.size(PlayerIconXxl))
@@ -234,7 +237,7 @@ internal fun FoldControls(
                     )
                 }
             }
-            Tile(onClick = interact(onSeekForward), modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Tile(onClick = interact(onSeekForward), modifier = Modifier.weight(1f).fillMaxHeight(), background = playerTileBrush(ZaynTiles.general)) {
                 Icon(
                     imageVector = PlayerIcons.fwd10,
                     contentDescription = PlayerStrings.SEEK_FORWARD_10,
@@ -245,6 +248,7 @@ internal fun FoldControls(
             if (gestureController != null) {
                 LevelTile(
                     icon = { level -> if (level <= 0.001f) PlayerIcons.volumeMuted else PlayerIcons.volume },
+                    tileColors = ZaynTiles.language,
                     description = PlayerStrings.VOLUME,
                     read = { gestureController.currentVolume()?.fraction },
                     write = { gestureController.setVolume(it)?.fraction },
@@ -309,8 +313,12 @@ private fun IconTile(
     description: String,
     onClick: () -> Unit,
     tint: Color = Color.White,
+    tileColors: Pair<Color, Color> = ZaynTiles.general,
 ) {
-    Tile(onClick = onClick, modifier = Modifier.size(RowHeight)) {
+    Tile(
+        onClick = onClick, modifier = Modifier.size(RowHeight),
+        background = playerTileBrush(tileColors),
+    ) {
         Icon(icon, description, tint = tint, modifier = Modifier.size(PlayerIconLg))
     }
 }
@@ -351,7 +359,9 @@ private fun NowPlayingTile(
             }
             if (onNextEpisodeClick != null) {
                 Box(
-                    modifier = Modifier.size(48.dp).clip(TileShape).clickable(onClick = onNextEpisodeClick),
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp))
+                        .playerTile(ZaynTiles.playback, RoundedCornerShape(15.dp))
+                        .clickable(onClick = onNextEpisodeClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -373,10 +383,17 @@ private fun ActionTile(action: PlayerControlAction, active: Boolean = false, onC
     // is kept for call-site compatibility and no longer recolours.
     Tile(onClick = onClick, modifier = Modifier.width(92.dp).height(76.dp), background = ZaynPlayerTokens.glassBrush()) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (action.painter != null) {
-                Icon(action.painter, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
-            } else if (action.icon != null) {
-                Icon(action.icon, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+            // (v2.1.52) Action icon sits on its Settings tile.
+            Box(
+                modifier = Modifier.size(32.dp)
+                    .playerTile(playerActionTileColors(action.id), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (action.painter != null) {
+                    Icon(action.painter, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+                } else if (action.icon != null) {
+                    Icon(action.icon, null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -413,7 +430,7 @@ internal fun FoldLockedControls(
         modifier = modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        Tile(onClick = onUnlock, modifier = Modifier.height(RowHeight)) {
+        Tile(onClick = onUnlock, modifier = Modifier.height(RowHeight), background = playerTileBrush(ZaynTiles.update)) {
             Row(
                 modifier = Modifier.padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -467,6 +484,7 @@ private fun TimelineRow(
 @Composable
 private fun LevelTile(
     icon: (Float) -> ImageVector,
+    tileColors: Pair<Color, Color>,
     description: String,
     read: () -> Float?,
     write: (Float) -> Float?,
@@ -483,7 +501,7 @@ private fun LevelTile(
     val fraction = level?.coerceIn(0f, 1f) ?: 0f
     val update: (Float) -> Unit = { level = write(it.coerceIn(0f, 1f)) ?: level }
     val currentUpdate by rememberUpdatedState(update)
-    val accent = ZaynPlayerTokens.accentBrush()
+    val accent = playerTileBrush(tileColors)
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -519,7 +537,13 @@ private fun LevelTile(
         ) {
             TimeLabel("${(fraction * 100).roundToInt()}")
             Spacer(Modifier.weight(1f))
-            Icon(icon(fraction), null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+            Box(
+                modifier = Modifier.size(32.dp)
+                    .playerTile(tileColors, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon(fraction), null, tint = Color.White, modifier = Modifier.size(PlayerIconMd))
+            }
         }
     }
 }
