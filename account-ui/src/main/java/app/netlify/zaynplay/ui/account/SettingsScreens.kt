@@ -135,6 +135,20 @@ private data class OptionSpec(
 private fun capitalise(v: String): String =
     if (v.isEmpty()) v else v.replaceFirstChar { it.uppercaseChar() }
 
+// (v2.1.51) Settings menu icon tiles — each menu keeps its own
+// iOS-style gradient in Dark and Light alike (owner pick from the
+// Liquid Glass test screenshot; the app background stays the
+// black-and-white Dark/Light theme, no glass themes).
+private val TILE_PROFILES = Color(0xFFA259FF) to Color(0xFF5856D6)
+private val TILE_GENERAL = Color(0xFF7A8699) to Color(0xFF46536A)
+private val TILE_PROVIDERS = Color(0xFF40C8E0) to Color(0xFF0E8C7F)
+private val TILE_PLAYBACK = Color(0xFFFF6482) to Color(0xFFFF2D55)
+private val TILE_MEDIA = Color(0xFFFFB340) to Color(0xFFFF7A00)
+private val TILE_LANGUAGE = Color(0xFF32ADE6) to Color(0xFF0A6CFF)
+private val TILE_UPDATE = Color(0xFF30D158) to Color(0xFF1F9D4D)
+private val TILE_BACKUP = Color(0xFF7D7AFF) to Color(0xFF3634A3)
+private val TILE_ABOUT = Color(0xFFAEAEB2) to Color(0xFF636366)
+
 // Playback page (rPlay).
 private val OPT_MODE = OptionSpec(
     "mode", "Server selection", "সার্ভার বাছাই", listOf("auto", "manual"),
@@ -537,17 +551,17 @@ private fun OptionListPage(pal: AccountPalette, vm: AccountViewModel, spec: Opti
 @Composable
 private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current: String, sidePadding: androidx.compose.ui.unit.Dp = 16.dp) {
     val bn = vm.uiState.value.isBengali
-    data class Tab(val page: String, val en: String, val bnLabel: String, val icon: SmokyIconKind)
+    data class Tab(val page: String, val en: String, val bnLabel: String, val icon: SmokyIconKind, val tile: Pair<Color, Color>)
     val tabs = listOf(
-        Tab("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS),
-        Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS),
-        Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID),
-        Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE),
-        Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM),
-        Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE),
-        Tab("updater", "Update", "আপডেট", SmokyIconKind.DOWNLOADS),
-        Tab("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.DOWNLOADS),
-        Tab("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO),
+        Tab("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS, TILE_PROFILES),
+        Tab("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS, TILE_GENERAL),
+        Tab("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID, TILE_PROVIDERS),
+        Tab("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE, TILE_PLAYBACK),
+        Tab("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM, TILE_MEDIA),
+        Tab("g-lang", "Language", "ভাষা", SmokyIconKind.GLOBE, TILE_LANGUAGE),
+        Tab("updater", "Update", "আপডেট", SmokyIconKind.UPDATE, TILE_UPDATE),
+        Tab("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.BACKUP, TILE_BACKUP),
+        Tab("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO, TILE_ABOUT),
     )
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -573,10 +587,10 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
                             }
                         }
                     }
-                    .padding(horizontal = 15.dp, vertical = 10.dp),
+                    .padding(start = 7.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SmokyIcon(tab.icon, if (selected) pal.onAccent else pal.text, size = 17.dp)
+                SettingsIconTile(tab.icon, tab.tile, size = 24.dp)
                 Spacer(Modifier.width(7.dp))
                 Text(
                     if (bn) tab.bnLabel else tab.en,
@@ -729,7 +743,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     } catch (e: Exception) {
         17
     }
-    data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val badge: String? = null, val onClick: (() -> Unit)? = null)
+    data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val tile: Pair<Color, Color>, val badge: String? = null, val onClick: (() -> Unit)? = null)
     // (v2.1.39 owner preview) Exactly these 9 menus, in this
     // order, as single-column cards. Account is the card above;
     // Downloads/Cache live in General, Subtitles/Gestures in
@@ -738,51 +752,51 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         HubMenu(
             if (bn) "প্রোফাইলসমূহ" else "Profiles",
             if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
-            "profiles", SmokyIconKind.USERS,
+            "profiles", SmokyIconKind.USERS, TILE_PROFILES,
             onClick = { vm.navigateTo(AccountDestination.Profiles) },
         ),
         HubMenu(
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, DNS, ইতিহাস" else "Downloads, cache, DNS, history",
-            "g-gen", SmokyIconKind.SLIDERS,
+            "g-gen", SmokyIconKind.SLIDERS, TILE_GENERAL,
         ),
         HubMenu(
             if (bn) "প্রোভাইডার" else "Providers",
             if (bn) "রেপো যোগ করুন, প্রোভাইডার চালু/বন্ধ করুন" else "Add repos, turn providers on or off",
-            "g-provider", SmokyIconKind.GRID,
+            "g-provider", SmokyIconKind.GRID, TILE_PROVIDERS,
             onClick = { vm.onNavigate(AccountNav.Go("providers-webview")) },
         ),
         HubMenu(
             if (bn) "প্লেব্যাক" else "Playback",
             if (bn) "প্লেব্যাক, সাবটাইটেল, জেসচার" else "Playback, subtitles, gestures",
-            "g-play", SmokyIconKind.PLAY_CIRCLE,
+            "g-play", SmokyIconKind.PLAY_CIRCLE, TILE_PLAYBACK,
         ),
         HubMenu(
             if (bn) "পছন্দের মিডিয়া" else "Preferred Media",
             if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
-            "g-media", SmokyIconKind.FILM,
+            "g-media", SmokyIconKind.FILM, TILE_MEDIA,
             if (bn) "${mediaCount}টি নির্বাচিত" else "$mediaCount selected",
         ),
         HubMenu(
             if (bn) "ভাষা" else "Language",
             if (bn) "অ্যাপের ভাষা" else "App Language",
-            "g-lang", SmokyIconKind.GLOBE,
+            "g-lang", SmokyIconKind.GLOBE, TILE_LANGUAGE,
         ),
         HubMenu(
             if (bn) "আপডেট" else "Update",
             if (bn) "আপডেট দেখুন, নতুন কী আছে দেখুন" else "Check for updates, see what's new",
-            "g-upd", SmokyIconKind.DOWNLOADS,
+            "g-upd", SmokyIconKind.UPDATE, TILE_UPDATE,
             onClick = { vm.navigateTo(AccountDestination.Updater) },
         ),
         HubMenu(
             if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore",
             if (bn) "আপনার তথ্য ব্যাকআপ ও রিস্টোর করুন" else "Back up & restore your data",
-            "g-upd", SmokyIconKind.DOWNLOADS,
+            "g-upd", SmokyIconKind.BACKUP, TILE_BACKUP,
         ),
         HubMenu(
             if (bn) "সম্পর্কে" else "About",
             if (bn) "অ্যাপ সম্পর্কে" else "About",
-            "g-about", SmokyIconKind.INFO,
+            "g-about", SmokyIconKind.INFO, TILE_ABOUT,
         ),
     )
     // (v2.1.29 item 1) Keyword index over inner settings: title +
@@ -856,57 +870,78 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                     // behind it, bottom padding clears the pill.
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
             ) {
-                // (v2.1.39 owner) Theme toggle, top-right.
+                // (v2.1.51) Large title + subtitle, Dark/Light
+                // toggle kept at the top-right corner as before.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) { ThemeToggle(spal, vm) }
-                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (bn) "সেটিংস" else "Settings",
+                            color = spal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp, top = 6.dp),
+                        )
+                        Text(
+                            if (bn) "সব সেটিংস এক জায়গায়" else "All your settings in one place",
+                            color = spal.muted, fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp, top = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    ThemeToggle(spal, vm)
+                }
+                // (v2.1.51) Profile card, horizontal like the test
+                // screenshot; card surface stays the app's own
+                // black-and-white gradient.
+                Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(spal.gradientCardBrush(), RoundedCornerShape(24.dp))
-                        .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(spal.gradientCardBrush(), RoundedCornerShape(26.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(26.dp))
                         .clickable {
-                        if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
-                        else vm.navigateTo(AccountDestination.Login)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                            if (state.signedIn) vm.navigateTo(AccountDestination.Profile)
+                            else vm.navigateTo(AccountDestination.Login)
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val name = state.profile.profileName.ifBlank { "Zayn" }
-                    Spacer(Modifier.height(16.dp))
-                    SmokyProfilePhoto(state.profile.photo, name.firstOrNull()?.toString() ?: "Z")
-                    Spacer(Modifier.height(10.dp))
+                    ProfileAvatar(spal, name, "", state.profile.photo, 56.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            name, color = spal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        // (E4) One email source: profile.email, signedInEmail fallback.
+                        val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
+                        Text(
+                            if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
+                            color = spal.muted, fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (state.signedIn) {
+                                if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
+                            } else {
+                                if (bn) "অ্যাকাউন্ট" else "Account"
+                            },
+                            color = spal.onAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .background(spal.gradientSelectedBrush(), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        name,
-                        style = spal.gradientHeadingStyle(23.sp, FontWeight.ExtraBold),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        "\u203a", color = spal.faint, fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    // (E4) One email source: profile.email, signedInEmail fallback.
-                    val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
-                    Text(
-                        if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
-                        // (E2) desc token over the ember blob.
-                        color = spal.muted, fontSize = 13.5.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp, start = 24.dp, end = 24.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        if (state.signedIn) {
-                            if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
-                        } else {
-                            if (bn) "অ্যাকাউন্ট" else "Account"
-                        },
-                        color = spal.text, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                    Spacer(Modifier.height(16.dp))
                 }
                 // (S14) Search pill = SearchScreen geometry: BasicTextField,
                 // pad h14/v11, 14sp input, 13.5sp muted placeholder.
@@ -918,7 +953,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         .padding(horizontal = 18.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SmokyIcon(SmokyIconKind.SEARCH, spal.muted, size = 18.dp)
+                    SettingsGlyph(SmokyIconKind.SEARCH, spal.muted, size = 18.dp)
                     Spacer(Modifier.width(10.dp))
                     BasicTextField(
                         value = query,
@@ -994,57 +1029,55 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         }
                     }
                 } else {
-                    // (Settings redesign preview) Menu rows grouped in
-                    // ONE rounded card with dividers + icon tiles.
+                    // (v2.1.51) Menu rows in ONE grouped list
+                    // (radius 26): flat rows, hairline dividers
+                    // inset past the icon tile, each row its own
+                    // iOS gradient tile + bold white glyph.
                     Column(
-                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(top = 14.dp).fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(spal.gradientCardBrush(), RoundedCornerShape(26.dp))
+                            .border(1.dp, cardBorder, RoundedCornerShape(26.dp))
+                            .padding(vertical = 4.dp),
                     ) {
                         rows.forEachIndexed { idx, menu ->
+                            if (idx > 0) AccountDivider(spal, inset = 60.dp)
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .padding(bottom = 10.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(spal.gradientCardBrush(), RoundedCornerShape(20.dp))
-                                    .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
+                                    .defaultMinSize(minHeight = 56.dp)
                                     .clickable { menu.onClick?.invoke() ?: vm.navigateTo(AccountDestination.SettingsPage(menu.page)) }
-                                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier.size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(spal.gradientChipBrush(), RoundedCornerShape(13.dp))
-                                        .border(1.dp, cardBorder, RoundedCornerShape(13.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) { SmokyIcon(menu.icon, spal.text, size = 22.dp) }
-                                Spacer(Modifier.width(13.dp))
+                                SettingsIconTile(menu.icon, menu.tile)
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         menu.title,
-                                        style = spal.gradientHeadingStyle(15.sp, FontWeight.SemiBold),
+                                        color = spal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         menu.subtitle, color = spal.muted, fontSize = 13.sp,
-                                        lineHeight = 18.sp,
+                                        lineHeight = 17.sp,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                                 if (menu.badge != null) {
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
                                         menu.badge,
-                                        color = spal.text,
-                                        fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                                        color = spal.muted,
+                                        fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .background(spal.gradientChipBrush(), RoundedCornerShape(99.dp))
-                                            .border(1.dp, cardBorder, RoundedCornerShape(99.dp))
-                                            .padding(horizontal = 9.dp, vertical = 5.dp),
                                     )
-                                    Spacer(Modifier.width(8.dp))
                                 }
-                                Text("\u203a", color = spal.faint, fontSize = 19.sp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "\u203a", color = spal.faint, fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
