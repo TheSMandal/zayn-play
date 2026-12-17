@@ -1,7 +1,6 @@
 package app.netlify.zaynplay.ui.browse
 
 import android.widget.Toast
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -9,8 +8,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -27,6 +24,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import app.netlify.zaynplay.ui.home.HomeItem
+import app.netlify.zaynplay.ui.home.GlassSpring
+import app.netlify.zaynplay.ui.home.GlassWallpaper
 
 /**
  * (Phase 2 native Browse) Plain (NOT @Composable) entry point for the
@@ -42,12 +41,10 @@ object BrowseUiHost {
 @Composable
 fun BrowseScreen(viewModel: BrowseViewModel) {
     val state by viewModel.uiState.collectAsState()
-    val dark = isSystemInDarkTheme()
-    // (v2.1.22) Smoky Noir in dark mode: the glass palette (bg
-    // Transparent) over the ember mesh drawn behind; light mode
-    // keeps BrowseLightPalette.
-    val tokens = if (dark) smokyBrowseTokens() else null
-    val pal = if (dark) smokyBrowsePalette(tokens!!) else BrowseLightPalette
+    // (TEST Liquid Glass v6) Palette always follows the chosen
+    // glass theme (GlassThemes.current), dark or dim alike —
+    // never the system dark setting.
+    val pal = glassBrowsePalette()
     val isTv = viewModel.formFactor == "tv"
     val sizes = browseSizesFor(viewModel.formFactor)
     val context = LocalContext.current
@@ -63,7 +60,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
 
     val dest = state.backStack.lastOrNull()
     if (dest == null) {
-        Box(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)))
+        Box(modifier = Modifier.fillMaxSize()) { GlassWallpaper() }
         return
     }
 
@@ -77,12 +74,14 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SmokyBrowseMeshBackground(dark)
+        // (TEST Liquid Glass v6) Preview wallpaper behind every
+        // Browse screen; glass surfaces float over it.
+        GlassWallpaper()
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16):
         // content fills the WHOLE screen behind/under the floating
         // glass pill — no black band; each screen's scroll bottom
         // padding clears the pill.
-        Box(modifier = Modifier.fillMaxSize().background(gradBgBrush(pal))) {
+        Box(modifier = Modifier.fillMaxSize()) {
             // (v2.1.29 P1) Screen transition: fade 180 ms + slide
             // 12dp, direction by back-stack depth (push forward,
             // pop/root-switch back). Dock stays outside, unanimated.
@@ -94,10 +93,10 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             AnimatedContent(
                 targetState = dest,
                 transitionSpec = {
-                    (fadeIn(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideInHorizontally(tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) {
+                    (fadeIn(tween(240, easing = GlassSpring)) + slideInHorizontally(tween(240, easing = GlassSpring)) {
                         if (forward) slidePx else -slidePx
                     }) togetherWith
-                        (fadeOut(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) + slideOutHorizontally(tween(160, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f))) {
+                        (fadeOut(tween(160, easing = GlassSpring)) + slideOutHorizontally(tween(160, easing = GlassSpring)) {
                             if (forward) -slidePx else slidePx
                         })
                 },
