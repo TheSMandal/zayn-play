@@ -391,16 +391,18 @@ internal class ZaynPlayerRuntime(
         controlsVisible = true
     }
 
-    /** (v2.1.43 audit) Error marker arriving on a CONTROL reply or a
-     *  state snapshot (seek/resume refused), as opposed to the real
-     *  playerError event. Show the overlay only when a dead session
-     *  is actually latched for this play, or media had already
-     *  started (first frame seen — a refused control then really is
-     *  the dead-session latch, e.g. the event raced this reply).
-     *  While still resolving / with no media, the refusal is a
-     *  harmless no-op and must never paint the error overlay. */
+    /** (v2.1.43 audit, tightened v2.1.50 click/seek error) Error
+     *  marker arriving on a CONTROL reply or a state snapshot
+     *  (seek/resume/toggle/rate refused), as opposed to the real
+     *  playerError event. Show the overlay ONLY when the final-
+     *  failure event has actually latched this play dead. The old
+     *  `|| initialLoadCompleted` clause painted "Playback error"
+     *  over playing/recovering video on any such click whenever a
+     *  first frame had ever been seen — the manufactured error on
+     *  click. A real final failure always fires playerError,
+     *  which latches and shows the overlay itself. */
     private fun showControlPlaybackError(errorClass: String?) {
-        if (deadSessionLatched || initialLoadCompleted) {
+        if (deadSessionLatched) {
             showPlaybackError(errorClass)
         }
     }
