@@ -303,44 +303,118 @@ object PosterLoader {
         return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
     }
 
-    /** (v2.1.66) Online icon lookup for a provider whose icon was
-     * not found any direct way (owner ask: search Google and add
-     * it automatically). Searches the provider name (Google first,
-     * then a plain web search as fallback), takes the first result
-     * that looks like the provider's own official site, and
-     * returns that site's real icon URL (Google favicon service).
-     * Automatic at runtime for newly added providers; returns null
-     * when nothing trustworthy is found — the letter tile then
-     * shows, never a fake/wrong icon. Result cached per name for
-     * the process so tiles do not re-search on every recompose. */
-    private val iconSearchCache = ConcurrentHashMap<String, String>()
+    /** (v2.1.67 owner order) Provider icon by ONLINE SEARCH for
+     * every provider: search "<provider name> icon" (Google first,
+     * plain web search as fallback), find the provider's official
+     * site in the results and return that site's real original
+     * icon URL (Google favicon service). The icon is never taken
+     * from inside the provider (no manifest iconUrl, no provider
+     * mainUrl favicon). Automatic at runtime for any provider
+     * added later. A host is trusted only when it is not a
+     * search/social/store/icon-aggregator host AND shares a real
+     * name token with the provider — so a provider gets ITS icon,
+     * never a wrong/fake one; nothing trustworthy = null and the
+     * caller shows the letter tile. Results (positive 30 days,
+     * negative 3 days) are cached on disk so tiles do not
+     * re-search on every app open; concurrent lookups for the
+     * same provider share one search, at most 3 searches at once. */
+    private val iconSearchCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val iconSearchInFlight = ConcurrentHashMap<String, Deferred<String?>>()
+    private val iconSearchSemaphore = Semaphore(3)
+    @Volatile private var iconCacheLoaded = false
 
-    suspend fun searchProviderIconUrl(context: Context, providerName: String): String? {
+    private fun iconCacheFile(appContext: Context) =
+        File(appContext.cacheDir, "provider-icon-search.tsv")
+
+    private fun loadIconCache(appContext: Context) {
+        if (iconCacheLoaded) return
+        synchronized(iconSearchCache) {
+            if (iconCacheLoaded) return
+            iconCacheLoaded = true
+            try {
+                val f = iconCacheFile(appContext)
+                if (f.isFile) {
+                    for (line in f.readLines()) {
+                        val parts = line.split("\t")
+                        if (parts.size == 3) {
+                            val ts = parts[2].toLongOrNull() ?: continue
+                            iconSearchCache[parts[0]] = parts[1] to ts
+                        }
+                    }
+                }
+            } catch (t: Throwable) { }
+        }
+    }
+
+    private fun saveIconCache(appContext: Context) {
+        try {
+            val text = iconSearchCache.entries.joinToString("\n") {
+                "${it.key}\t${it.value.first}\t${it.value.second}"
+            }
+            iconCacheFile(appContext).writeText(text)
+        } catch (t: Throwable) { }
+    }
+
+    suspend fun searchProviderIconUrl(
+        context: Context,
+        providerName: String,
+        pluginName: String = "",
+    ): String? {
         val name = providerName.trim()
         if (name.length < 2) return null
-        iconSearchCache[name.lowercase()]?.let { return it.ifBlank { null } }
-        val found = try {
-            withContext(Dispatchers.IO) {
-                val query = java.net.URLEncoder.encode("$name official website", "UTF-8")
-                val hosts = mutableListOf<String>()
-                // Google first (owner ask), plain web search second.
-                for (searchUrl in listOf(
-                    "https://www.google.com/search?q=$query&hl=en",
-                    "https://html.duckduckgo.com/html/?q=$query",
-                )) {
-                    hosts += searchResultHosts(context.applicationContext, searchUrl)
-                    if (hosts.isNotEmpty()) break
-                }
-                hosts.firstOrNull { isPlausibleOfficialHost(it, name) }
-                    ?.let { "https://www.google.com/s2/favicons?domain=$it&sz=256" }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            null
+        val appContext = context.applicationContext
+        val key = name.lowercase()
+        loadIconCache(appContext)
+        iconSearchCache[key]?.let { (url, ts) ->
+            val maxAge = if (url.isBlank()) 3L * 24 * 3600_000 else 30L * 24 * 3600_000
+            if (System.currentTimeMillis() - ts < maxAge) return url.ifBlank { null }
         }
-        iconSearchCache[name.lowercase()] = found ?: ""
-        return found
+        val deferred = synchronized(iconSearchInFlight) {
+            iconSearchInFlight[key] ?: fetchScope.async {
+                iconSearchSemaphore.withPermit {
+                    val found = try {
+                        searchIconOnline(appContext, name)
+                            ?: pluginName.trim().takeIf {
+                                it.length >= 2 && !it.equals(name, ignoreCase = true)
+                            }?.let { searchIconOnline(appContext, it) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        null
+                    }
+                    iconSearchCache[key] = (found ?: "") to System.currentTimeMillis()
+                    saveIconCache(appContext)
+                    found
+                }
+            }.also { iconSearchInFlight[key] = it }
+        }
+        return try {
+            deferred.await()
+        } finally {
+            synchronized(iconSearchInFlight) {
+                if (iconSearchInFlight[key] === deferred) iconSearchInFlight.remove(key)
+            }
+        }
+    }
+
+    /** One provider name: "<name> icon" search first (owner
+     * order), "<name> official website" only if that found no
+     * trustworthy official host. Google first, web fallback. */
+    private fun searchIconOnline(appContext: Context, name: String): String? {
+        for (queryText in listOf("$name icon", "$name official website")) {
+            val query = java.net.URLEncoder.encode(queryText, "UTF-8")
+            for (searchUrl in listOf(
+                "https://www.google.com/search?q=$query&hl=en",
+                "https://html.duckduckgo.com/html/?q=$query",
+            )) {
+                val host = searchResultHosts(appContext, searchUrl)
+                    .firstOrNull { isPlausibleOfficialHost(it, name) }
+                if (host != null) {
+                    return "https://www.google.com/s2/favicons?domain=$host&sz=256"
+                }
+            }
+        }
+        return null
     }
 
     /** Hosts of result links on a search page, in result order. */
@@ -364,7 +438,7 @@ object PosterLoader {
         val patterns = listOf(
             Regex("""[?&]q=(https?%3A%2F%2F[^&"']+)"""),
             Regex("""uddg=([^&"']+)"""),
-            Regex("""href="(https?://[^"']+)"""),
+            Regex("href=\"(https?://[^\"]+)\""),
         )
         for (pattern in patterns) {
             for (match in pattern.findAll(html)) {
@@ -386,20 +460,29 @@ object PosterLoader {
     }
 
     /** A result host is trusted as the provider's own site only
-     * when it is not a search/social/store/wiki host and its name
-     * shares a real token with the provider name — so an unknown
-     * provider gets ITS icon, never some other site's. */
+     * when it is not a search/social/store/wiki/icon-aggregator
+     * host and its name shares a real token with the provider
+     * name — so an unknown provider gets ITS icon, never some
+     * other site's. CamelCase provider names (MovieBox, 4KHub)
+     * are split into tokens first. */
     private fun isPlausibleOfficialHost(host: String, providerName: String): Boolean {
         val blocked = listOf(
             "google.", "duckduckgo.", "bing.", "yahoo.", "wikipedia.",
             "youtube.", "facebook.", "instagram.", "twitter.", "x.com",
             "play.google.", "apps.apple.", "github.", "reddit.",
             "t.me", "telegram.", "amazon.", "imdb.", "justwatch.",
+            "flaticon.", "icons8.", "iconfinder.", "freepik.",
+            "pngwing.", "seeklogo.", "apkpure.", "apkcombo.",
+            "uptodown.", "softonic.", "fandom.", "themoviedb.",
+            "thetvdb.", "letterboxd.", "rottentomatoes.", "metacritic.",
         )
         if (blocked.any { host.contains(it) }) return false
         val hostToken = host.substringBefore('.').filter { it.isLetterOrDigit() }
         if (hostToken.length < 3) return false
-        val nameTokens = providerName.lowercase()
+        val spaced = providerName.replace(
+            Regex("(?<=[a-z0-9])(?=[A-Z])"), " ",
+        )
+        val nameTokens = spaced.lowercase()
             .split(Regex("[^a-z0-9]+"))
             .filter { it.length >= 3 }
         val joined = nameTokens.joinToString("")
