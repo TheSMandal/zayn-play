@@ -1151,7 +1151,7 @@ class ZaynEngine(
         // mirror list (long grace): the first burst already failed,
         // so cancelling the extractor early again would only return
         // the same dead servers. Bounded by the resolve deadline.
-        var (resolved, _) = resolveLinks(ap.params, graceMs = 60_000L)
+        var (resolved, _) = resolveLinks(ap.params, graceMs = 8_000L)
         if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
             // (v2.1.38 playback-error audit) An empty resolve is often
@@ -5346,10 +5346,12 @@ class ZaynEngine(
                         // mirrors, or 6+ with a quiet 1.5 s (the
                         // burst is over), or 6 s at most. A manual
                         // long grace (graceMs > 700) still wins.
-                        playableCount >= 12 ||
-                            elapsed >= maxOf(graceMs, 6_000L) ||
-                            (playableCount >= 6 && elapsed >= 2_500L &&
-                                now - lastNewLinkAtMs >= 1_500L)
+                        playableCount >= 8 ||
+                            elapsed >= maxOf(graceMs, 4_000L) ||
+                            (playableCount >= 3 && elapsed >= 1_800L &&
+                                now - lastNewLinkAtMs >= 900L) ||
+                            (elapsed >= 2_800L &&
+                                now - lastNewLinkAtMs >= 1_800L)
                     }
                     if (graceDone) {
                         closeGate()
@@ -6497,14 +6499,14 @@ class ZaynEngine(
                             // without spending the body. A server
                             // that refuses HEAD ranks unmeasured —
                             // the probe race still proves it.
-                            withTimeout(500) {
+                            withTimeout(200) {
                                 val probeHeaders = ZaynHeaderManager.headersFor(link)
                                 val req = Request.Builder().url(link.url)
                                     .head()
                                     .apply { probeHeaders.forEach { (k, v) -> header(k, v) } }
                                     .withDefaultUserAgent(probeHeaders)
                                     .build()
-                                probeClient(500).newCall(req).await().use {
+                                probeClient(200).newCall(req).await().use {
                                     it.body?.close()
                                     // A fast 429/403 is not a fast server.
                                     if (it.code >= 400) return@use null
@@ -7507,7 +7509,7 @@ class ZaynEngine(
                             val higherPending = headIdx
                                 .filter { it < proven }
                                 .any { verdictOf(it) == null }
-                            if (!higherPending || elapsedMs >= 800L) {
+                            if (!higherPending || elapsedMs >= 250L) {
                                 pick = proven
                                 break
                             }
@@ -7519,7 +7521,7 @@ class ZaynEngine(
                             } ?: -1
                             break
                         }
-                        if (elapsedMs >= 2_500L) {
+                        if (elapsedMs >= 900L) {
                             pick = proven ?: headIdx.firstOrNull {
                                 verdictOf(it) == ProbeVerdict.UNPROVEN
                             } ?: headIdx.firstOrNull {
