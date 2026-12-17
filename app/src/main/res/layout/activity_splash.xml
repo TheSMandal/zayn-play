@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Splash design No.4 "Halo Ring" (owner pick 2026-12-16, preview
      zayn-play-splash-b-w-professional): plain solid black (Dark) /
-     white (Light) background, centred icon preview design 9
-     "Dark Gradient Z" logo (owner pick 2026-12-17, same in both
-     modes) with a static faint halo
+     white (Light) background, centred transparent gradient Z
+     logo (owner pick 2026-12-17, no tile, same in both modes,
+     same artwork as the Home corner) with a static faint halo
      ring + animated expanding ring, tagline,
      5 wave dots, DESIGN BY SAMIM pinned near the bottom.
      Shown as overlay in MainActivity while providers load (~3 s). -->
@@ -22,8 +22,8 @@
         android:gravity="center"
         android:orientation="vertical">
 
-        <!-- Logo 200dp (~56% of phone width) inside a 252dp halo
-             frame (ring inset -13% = diameter x1.26). -->
+        <!-- Transparent logo 208dp (bigger, owner 2026-12-17)
+             inside the 252dp halo frame. -->
         <FrameLayout
             android:layout_width="252dp"
             android:layout_height="252dp">
@@ -41,8 +41,8 @@
                 android:background="@drawable/splash_halo_pulse" />
 
             <ImageView
-                android:layout_width="176dp"
-                android:layout_height="176dp"
+                android:layout_width="208dp"
+                android:layout_height="208dp"
                 android:layout_gravity="center"
                 android:contentDescription="@string/app_name"
                 android:src="@drawable/ic_logo_splash" />
