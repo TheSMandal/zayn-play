@@ -58,7 +58,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.netlify.zaynplay.engine.EngineApp
 import app.netlify.zaynplay.engine.EngineLogger
-import app.netlify.zaynplay.engine.ZaynWarp
 import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynCrashHandler
 import app.netlify.zaynplay.engine.ZaynLogRedactor
@@ -397,7 +396,6 @@ class MainActivity : AppCompatActivity() {
             // misrouted into the signup staging slot.
             if (uri == null) {
                 accountViewModel?.awaitingSignupPhoto = false
-                accountViewModel?.awaitingSubProfilePhoto = false
                 return@registerForActivityResult
             }
             // (v2.1.24 P2-20) Decode off the Main thread: a multi-MB photo
@@ -409,14 +407,7 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main) {
                     if (dataUrl == null) {
                         accountViewModel?.awaitingSignupPhoto = false
-                        accountViewModel?.awaitingSubProfilePhoto = false
-                        accountViewModel?.toast("Could not read that photo")
-                        return@withContext
-                    }
-                    // (v2.1.36) Sub-profile edit photo: stage it for
-                    // the edit screen; Save persists it on the profile.
-                    if (accountViewModel?.awaitingSubProfilePhoto == true) {
-                        accountViewModel?.stageProfilePhoto(dataUrl)
+                                accountViewModel?.toast("Could not read that photo")
                         return@withContext
                     }
                     // (Phase 5A) Signup photo: stage it in the login state — do
@@ -537,13 +528,6 @@ class MainActivity : AppCompatActivity() {
         try {
             if (engineStore.getSettingBoolean("webViewProxy", false)) {
                 ZaynLocalProxy.applyWebViewProxy(true)
-            }
-            if (engineStore.getSettingBoolean("warpMode", false) &&
-                !ZaynWarp.needsPermission(this)
-            ) {
-                Thread {
-                    if (!ZaynWarp.start(this)) engineStore.setSetting("warpMode", false)
-                }.start()
             }
         } catch (t: Throwable) {
             EngineLogger.log("proxy", "WebView proxy restore failed: ${t.javaClass.simpleName}")
@@ -861,19 +845,6 @@ class MainActivity : AppCompatActivity() {
                 providersViewModel?.loadCatalog()
             }
         }
-        avm.onProfileSwitched = {
-            runOnUiThread {
-                homeViewModel?.onProfileSwitched()
-                // (v2.1.44 profile isolation) Browse too: its
-                // title pool / search / filter caches carried the
-                // previous profile's providers into search.
-                browseViewModel?.onProfileSwitched()
-                providersViewModel?.loadCatalog()
-                // New profile's saved provider, remembered/restored.
-                savedProviderMemory = null
-                readSavedProvider(allowOverride = false)
-            }
-        }
         avm.pullCloudStateOnStart()
         composeAccountView = findViewById(R.id.compose_account)
         val restoredAccountStack = savedInstanceState?.getString("composeAccountStack")
@@ -884,11 +855,6 @@ class MainActivity : AppCompatActivity() {
             composeBrowseView.visibility = View.GONE
             composeAccountView.visibility = View.VISIBLE
             avm.restoreStack(restoredAccountStack)
-            // (v2.1.36) Restored Who's watching / PIN gate keeps its
-            // Back behaviour (double-back exit, never Home).
-            if (savedInstanceState?.getBoolean("profileGateMode", false) == true) {
-                avm.profileGateMode = true
-            }
         }
         // (Phase 5A) Rotation / process death mid-OTP: the boot-login
         // state survives recreation like the other Compose state, so the
@@ -1000,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // and wins over them: a signed-out user with a restored
         // Browse/Providers/Account stack lands on Login, never past
         // the gate.
-        decideBootLogin(coldStart = savedInstanceState == null)
+        decideBootLogin()
 
         // (v2.1.29) Notification permission: once, only when Home
         // is actually showing (signed-in entry — never before
@@ -1087,7 +1053,7 @@ class MainActivity : AppCompatActivity() {
                     // EXCEPT in boot-login mode (Phase-5A): a signed-out
                     // user at boot login double-backs to exit, never
                     // Home (same toast + second-press-exits as before).
-                    if (avm != null && !avm.bootLoginMode && !avm.profileGateMode) {
+                    if (avm != null && !avm.bootLoginMode) {
                         if (inBackCooldown()) { noteNavigation(); return }
                         noteNavigation()
                         showHome()
@@ -1261,11 +1227,6 @@ class MainActivity : AppCompatActivity() {
         val visibleModule = visibleModuleName()
         outState.putString("composeVisibleModule", visibleModule)
         outState.putBoolean("bootLoginActive", bootLoginActive)
-        // (v2.1.36) Profile boot gate survives recreation too.
-        outState.putBoolean(
-            "profileGateMode",
-            accountViewModel?.profileGateMode == true,
-        )
         when (visibleModule) {
             "browse" -> browseViewModel?.uiState?.value?.backStack?.let { stack ->
                 if (stack.isNotEmpty()) {
@@ -1361,20 +1322,6 @@ class MainActivity : AppCompatActivity() {
     // G17 proves that menu dead, delete ONLY this override.
     override fun onActionModeStarted(mode: ActionMode?) {
         mode?.finish()
-    }
-
-    // (v2.1.81) WARP VPN permission result: granted -> start tunnel
-    // and flip the setting on; denied -> stays off honestly.
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == ZaynWarp.VPN_REQUEST_CODE && resultCode == Activity.RESULT_OK) {
-            Thread {
-                if (ZaynWarp.start(this)) {
-                    engineStore.setSetting("warpMode", true)
-                }
-            }.start()
-        }
     }
 
     override fun onPause() {
@@ -1762,7 +1709,6 @@ class MainActivity : AppCompatActivity() {
     private fun showHome() {
         bootLoginActive = false
         accountViewModel?.bootLoginMode = false
-        accountViewModel?.profileGateMode = false
         if (!::composeHomeView.isInitialized) return
         showOnly(composeHomeView)
         // (v2.1.74) Never override the user's explicit choice with
@@ -2781,7 +2727,6 @@ class MainActivity : AppCompatActivity() {
      * the next boot decision or a sign-out/expiry seam handles it. */
     private fun decideBootLogin(
         fromAsyncValidation: Boolean = false,
-        coldStart: Boolean = false,
     ) {
         if (!::zaynEngine.isInitialized || !::composeAccountView.isInitialized) return
         if (accountViewModel == null) return
@@ -2799,41 +2744,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (fromAsyncValidation) return
-        // (v2.1.36 sub-profiles) Boot profile gate, COLD START only
-        // (a rotation/recreate must never re-ask or switch back to
-        // the default): ask-on-open shows Who's watching, a
-        // PIN-locked default shows its PIN pad, otherwise the
-        // default profile auto-opens (switching to it here when
-        // another profile was last active). Runs on IO behind the
-        // splash; single-profile users see no change.
-        if (coldStart) engineScope.launch {
-            val entry = try {
-                zaynEngine.profileBootEntry()
-            } catch (e: Exception) {
-                null
-            } ?: return@launch
-            when (entry.str("entry", "home")) {
-                "who", "pin" -> withContext(Dispatchers.Main) {
-                    if (bootLoginActive) return@withContext
-                    accountViewModel?.profileGateMode = true
-                    showOnly(composeAccountView)
-                    accountViewModel?.navigateAsRoot(
-                        if (entry.str("entry", "") == "pin") {
-                            AccountDestination.ProfilePin(entry.str("id", ""), "switch")
-                        } else {
-                            AccountDestination.WhoIsWatching
-                        },
-                    )
-                }
-                else -> {
-                    if (entry.optJSONArray("changedProviders")?.length()?.let { it > 0 } == true) {
-                        withContext(Dispatchers.Main) {
-                            homeViewModel?.onReturnedToHome()
-                        }
-                    }
-                }
-            }
-        }
         engineScope.launch {
             val valid = try { zaynEngine.validateCloudSession() } catch (e: Exception) { true }
             if (!valid) runOnUiThread { decideBootLogin(fromAsyncValidation = true) }
