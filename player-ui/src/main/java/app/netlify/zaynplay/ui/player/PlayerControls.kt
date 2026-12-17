@@ -1,6 +1,7 @@
 package app.netlify.zaynplay.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,8 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import app.netlify.zaynplay.ui.home.ZaynTiles
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -333,15 +333,14 @@ private fun SideControlButton(
     metrics: PlayerLayoutMetrics,
     onClick: () -> Unit,
 ) {
-    val buttonSize = maxOf(58.dp, metrics.playIconSize + 24.dp)
-    val tileShape = RoundedCornerShape(buttonSize * 0.31f)
     Box(
         modifier = Modifier
-            // (v2.1.52) Centre seek = Settings general tile, same
-            // size/position as the smoked circle it replaces.
-            .clip(tileShape)
-            .playerTile(ZaynTiles.general, tileShape)
-            .size(buttonSize)
+            // (v2.1.42 Smoked Black) centre seek buttons sit in the
+            // same smoked glass circle as every other player button.
+            .clip(CircleShape)
+            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .size(maxOf(58.dp, metrics.playIconSize + 24.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -349,7 +348,7 @@ private fun SideControlButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(buttonSize * 0.55f),
+            modifier = Modifier.size(maxOf(58.dp, metrics.playIconSize + 24.dp) * 0.55f),
         )
     }
 }
@@ -361,20 +360,18 @@ internal fun PlayPauseControlButton(
     metrics: PlayerLayoutMetrics,
     onClick: () -> Unit,
 ) {
-    val buttonSize = maxOf(72.dp, metrics.playIconSize + 30.dp)
-    val tileShape = RoundedCornerShape(buttonSize * 0.31f)
     Box(
         modifier = Modifier
-            // (v2.1.52) Play/pause = Settings playback tile.
-            .clip(tileShape)
-            .playerTile(ZaynTiles.playback, tileShape)
-            .size(buttonSize)
+            .clip(CircleShape)
+            .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .size(maxOf(72.dp, metrics.playIconSize + 30.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (isBuffering) {
             PlayerLoadingIndicator(
-                modifier = Modifier.size(buttonSize * 0.46f),
+                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
             )
         } else {
             Icon(
@@ -385,7 +382,7 @@ internal fun PlayPauseControlButton(
                     PlayerStrings.PLAY
                 },
                 tint = Color.White,
-                modifier = Modifier.size(buttonSize * 0.46f),
+                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
             )
         }
     }
@@ -427,9 +424,11 @@ internal fun LockedPlayerOverlay(
             Box(
                 modifier = Modifier
                     .size(78.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    // (v2.1.52) Unlock = Settings update tile.
-                    .playerTile(ZaynTiles.update, RoundedCornerShape(24.dp))
+                    .clip(CircleShape)
+                    // (v2.1.43 owner order) Glass like every other
+                    // player button — never a white fill.
+                    .background(ZaynPlayerTokens.glassBrush(), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
