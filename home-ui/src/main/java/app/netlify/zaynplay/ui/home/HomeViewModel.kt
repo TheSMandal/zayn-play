@@ -911,6 +911,38 @@ class HomeViewModel(
         return norm(a) == norm(b)
     }
 
+
+    /**
+     * (v2.1.73 owner order rule) SonyLIV is an outer provider while
+     * Hotstar/JioHotstar is an inner provider of another plugin, so
+     * repository JSON order alone cannot place SonyLIV right after
+     * Hotstar. This name-only ordering rule (the provider itself is
+     * NOT bundled in the app — it only exists if the owner adds a
+     * repository that contains it) moves every SonyLIV tab to
+     * immediately after the Hotstar/JioHotstar tab. Every other
+     * provider keeps its existing relative order, so the owner's
+     * drag arrangement and the Default (repository) order are both
+     * respected for all other providers. If either provider is
+     * absent/OFF, the list is returned unchanged.
+     */
+    private fun applySonyLivAfterHotstar(providers: List<HomeProvider>): List<HomeProvider> {
+        fun norm(x: String): String {
+            var t = x.lowercase().replace(Regex("[\\s+\\-.]"), "")
+            if (t.endsWith("provider")) t = t.dropLast("provider".length)
+            return t
+        }
+        fun isSony(p: HomeProvider): Boolean =
+            norm(p.name) == "sonyliv" || norm(p.pluginName) == "sonyliv"
+        fun isHotstar(p: HomeProvider): Boolean =
+            norm(p.name) == "hotstar" || norm(p.name) == "jiohotstar"
+        val sony = providers.filter { isSony(it) }
+        if (sony.isEmpty() || providers.none { isHotstar(it) }) return providers
+        val rest = providers.filterNot { isSony(it) }.toMutableList()
+        val hotstarIndex = rest.indexOfFirst { isHotstar(it) }
+        rest.addAll(hotstarIndex + 1, sony)
+        return rest
+    }
+
     private fun applyProviders(providersIn: List<HomeProvider>, seq: Long) {
         synchronized(providerApplyLock) {
         // (v2.1.29 Home flicker) A load that started before the last
@@ -919,7 +951,7 @@ class HomeViewModel(
         // the local+network pair lands out of order.
         if (seq < providerAppliedSeq.get()) return
         // (v2.1.29 Bug 1) De-dupe by key at the apply choke point.
-        val providers = providersIn.distinctBy { it.key }
+        val providers = applySonyLivAfterHotstar(providersIn.distinctBy { it.key })
         val current = _uiState.value
         // (v2.1.29 Home flicker) An empty result must not delete known
         // tabs on first sight: the local and network reads can
@@ -2186,13 +2218,19 @@ class HomeViewModel(
      * providerOrderAt), and the account push is scheduled like a
      * toggle. Selected provider and feed are untouched.
      */
-    fun reorderProviders(visibleKeys: List<String>) {
+    fun reorderProviders(visibleKeysIn: List<String>) {
         val current = _uiState.value.providers
+        val byKey = current.associateBy { it.key }
+        // (v2.1.73) Drag order is respected for every provider; the
+        // SonyLIV-after-Hotstar rule is re-applied to the dragged
+        // sequence so the pair can be moved together but never split.
+        val visibleKeys = applySonyLivAfterHotstar(
+            visibleKeysIn.mapNotNull { k -> byKey[k] }
+        ).map { it.key }
         if (visibleKeys.size != current.size ||
             visibleKeys.toSet() != current.map { it.key }.toSet() ||
             visibleKeys == current.map { it.key }
         ) return
-        val byKey = current.associateBy { it.key }
         _uiState.update { it.copy(providers = visibleKeys.mapNotNull { k -> byKey[k] }) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
