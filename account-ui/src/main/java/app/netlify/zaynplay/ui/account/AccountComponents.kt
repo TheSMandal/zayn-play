@@ -287,15 +287,10 @@ fun AccountGradientLogo(
     pal: AccountPalette,
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
-    transparent: Boolean = false,
 ) {
     androidx.compose.foundation.Image(
         painter = androidx.compose.ui.res.painterResource(
-            // (v2.1.62 owner pick) Update screen uses the same
-            // transparent gradient Z as Home/splash (no tile);
-            // login/signup/OTP/profiles keep design 9 unchanged.
-            if (transparent) app.netlify.zaynplay.accountui.R.drawable.ic_logo_transparent
-            else app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
+            app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
         ),
         contentDescription = "Zayn Play logo",
         contentScale = androidx.compose.ui.layout.ContentScale.Fit,
