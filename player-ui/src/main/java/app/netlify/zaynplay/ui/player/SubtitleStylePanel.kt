@@ -8,7 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SliderDefaults
+import app.netlify.zaynplay.ui.home.glassSurface
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +40,7 @@ import kotlin.math.roundToInt
  * held in the runtime and persisted to the Settings subtitle keys
  * (subColor/subSize/subBg/subBold/subDelayMs) by the runtime.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SubtitleStylePanel(
     style: SubtitleStyleState,
@@ -56,30 +61,55 @@ internal fun SubtitleStylePanel(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = PlayerIcons.remove,
-                    contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
-                )
+                Box(
+                    modifier = Modifier.size(44.dp)
+                        .glassSurface(CircleShape, elevation = 8.dp, forceDark = true)
+                        .clickable { onDelayChange(delayMs - 500) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = PlayerIcons.remove,
+                        contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 Slider(
                     value = delayMs.toFloat(),
                     onValueChange = { onDelayChange(it.roundToInt()) },
                     valueRange = SUBTITLE_DELAY_MIN_MS.toFloat()..SUBTITLE_DELAY_MAX_MS.toFloat(),
                     steps = 239,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.White,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.32f),
+                    ),
+                    thumb = {
+                        Box(
+                            Modifier.size(17.dp).clip(CircleShape)
+                                .background(Color.White, CircleShape),
+                        )
+                    },
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 )
-                Icon(
-                    imageVector = PlayerIcons.add,
-                    contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
-                    tint = Color.White,
-                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
-                )
+                Box(
+                    modifier = Modifier.size(44.dp)
+                        .glassSurface(CircleShape, elevation = 8.dp, forceDark = true)
+                        .clickable { onDelayChange(delayMs + 500) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = PlayerIcons.add,
+                        contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             Text(
                 text = if (delayMs == 0) PlayerStrings.SUBTITLE_DELAY_NONE else formatSubtitleDelay(delayMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.72f),
+                color = PlayerGold,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
@@ -141,18 +171,21 @@ internal fun SubtitleStylePanel(
                         val isSelected = style.fontSizeSp == sizeSp
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    // (v2.1.43 owner order) Selected = grey wash
-                                    // like popup rows, never white fill.
-                                    if (isSelected) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
+                                .weight(1f).height(38.dp)
+                                .then(
+                                    if (isSelected) Modifier.clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                    else Modifier.glassSurface(RoundedCornerShape(999.dp), elevation = 6.dp, forceDark = true),
                                 )
-                                .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
-                                .padding(vertical = 10.dp),
+                                .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(text = label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = label,
+                                color = if (isSelected) PlayerGold else Color.White,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
                         }
                     }
             }
@@ -166,30 +199,39 @@ internal fun SubtitleStylePanel(
                     color = Color.White,
                     modifier = Modifier.weight(1f),
                 )
+                // (Liquid Glass v6) iOS toggle 51x31, green on.
                 Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.size(width = 51.dp, height = 31.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(
-                            if (style.bold) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
+                            if (style.bold) Color(0xFF30D158)
+                            else Color(0xFF787880).copy(alpha = 0.35f),
+                            RoundedCornerShape(999.dp),
                         )
-                        .clickable { onStyleChange(style.copy(bold = !style.bold)) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                        .clickable { onStyleChange(style.copy(bold = !style.bold)) },
                 ) {
-                    Text(
-                        text = if (style.bold) PlayerStrings.ON else PlayerStrings.OFF,
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
+                    Box(
+                        modifier = Modifier
+                            .offset(x = if (style.bold) 22.dp else 2.dp, y = 2.dp)
+                            .size(27.dp).clip(CircleShape)
+                            .background(Color.White, CircleShape),
                     )
                 }
             }
-            Text(
-                text = PlayerStrings.RESET_APPEARANCE,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = ZaynPlayerTokens.accent,
-                modifier = Modifier
-                    .padding(top = 20.dp)
-                    .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) },
-            )
+            Box(
+                modifier = Modifier.padding(top = 20.dp).height(38.dp)
+                    .glassSurface(RoundedCornerShape(999.dp), elevation = 8.dp, forceDark = true)
+                    .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = PlayerStrings.RESET_APPEARANCE,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = PlayerGold,
+                )
+            }
         }
     }
 }
