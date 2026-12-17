@@ -479,6 +479,13 @@ class ZaynEngine(
      * decoding, not display (v1.0.9) — the ms is request-to-decode time.
      */
     fun noteFirstFrame() {
+        // (v2.1.50 click/seek error) A rendered frame proves the
+        // session is alive: clear the dead-session latch BEFORE the
+        // once-per-session log guard, so a recovery/rebuild that
+        // starts playing again can never leave seek/toggle/rate
+        // clicks refused with a false "Playback error".
+        playbackFailed = false
+        lastPlaybackErrorClass = null
         val session = lastPlaySession
         if (session.isEmpty() || session == firstFrameLoggedForSession) return
         firstFrameLoggedForSession = session
@@ -521,6 +528,14 @@ class ZaynEngine(
         // remain, re-resolve links for a NEW ranked list instead — a retry
         // of the same URL after a transient transport drop is worth it too.
         player.onPlaybackError = errorHook@{ error ->
+            // (v2.1.50 click/seek error) A new error being handled
+            // means the session was alive (or a rebuild/recovery
+            // re-prepared it): the dead-session latch from an
+            // earlier final failure must not refuse the user's
+            // next seek/toggle/rate click with a manufactured
+            // "Playback error" over recovering/playing video.
+            // Every final-failure branch below re-latches it.
+            playbackFailed = false
             val ap = activePlay
             // (v1.0.13 P4-B, P6-B) Classify the failure once; the class drives
             // both the log line below and the recovery route after it.
