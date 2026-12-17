@@ -57,14 +57,12 @@ import androidx.media3.extractor.DolbyVisionConfig
 import androidx.media3.extractor.AacUtil
 import androidx.media3.extractor.AvcConfig
 import androidx.media3.extractor.ChunkIndex
-import androidx.media3.extractor.DtsUtil
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.HevcConfig
 import androidx.media3.extractor.MpegAudioUtil
-import androidx.media3.extractor.NalUnitUtil
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekMap.SeekPoints
@@ -242,7 +240,7 @@ class UpdatedMatroskaExtractor private constructor(
         scratch = ParsableByteArray(4)
         vorbisNumPageSamples = ParsableByteArray(ByteBuffer.allocate(4).putInt(-1).array())
         seekEntryIdBytes = ParsableByteArray(4)
-        nalStartCode = ParsableByteArray(NalUnitUtil.NAL_START_CODE)
+        nalStartCode = ParsableByteArray(byteArrayOf(0, 0, 0, 1))
         nalLength = ParsableByteArray(4)
         sampleStrippedBytes = ParsableByteArray()
         subtitleSample = ParsableByteArray()
@@ -1324,6 +1322,35 @@ class UpdatedMatroskaExtractor private constructor(
      * @return The final size of the written sample.
      * @throws IOException If an error occurs reading from the input.
      */
+    /**
+     * Media3 1.4.1 has no DtsUtil.isSampleDtsHd. Peek the sample
+     * (without consuming it) for the DTS-HD extension substream
+     * sync word 0x64582025, which follows the DTS core frame in
+     * DTS-HD samples.
+     */
+    @Throws(IOException::class)
+    private fun isSampleDtsHd(input: ExtractorInput, size: Int): Boolean {
+        val peekSize = minOf(size, 16384)
+        if (peekSize < 4) return false
+        val bytes = ByteArray(peekSize)
+        val peeked = try {
+            input.peekFully(bytes, 0, peekSize, true)
+        } catch (e: IOException) {
+            input.resetPeekPosition()
+            return false
+        }
+        input.resetPeekPosition()
+        if (!peeked) return false
+        for (i in 0..peekSize - 4) {
+            if (bytes[i] == 0x64.toByte() && bytes[i + 1] == 0x58.toByte() &&
+                bytes[i + 2] == 0x20.toByte() && bytes[i + 3] == 0x25.toByte()
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     @Throws(IOException::class)
     private fun writeSampleData(
         input: ExtractorInput,
@@ -1345,7 +1372,7 @@ class UpdatedMatroskaExtractor private constructor(
 
         if (track.waitingForDtsAnalysis) {
             checkNotNull(track.format)
-            if (DtsUtil.isSampleDtsHd(input, size)) {
+            if (isSampleDtsHd(input, size)) {
                 track.format = track.format!!
                     .buildUpon()
                     .setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
