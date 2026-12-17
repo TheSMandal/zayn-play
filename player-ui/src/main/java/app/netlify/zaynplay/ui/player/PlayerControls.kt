@@ -336,7 +336,7 @@ private fun SideControlButton(
 ) {
     Box(
         modifier = Modifier
-            .size(52.dp)
+            .size(44.dp)
             .background(Color.Black.copy(alpha = 0.22f), CircleShape)
             .glassSurface(CircleShape, elevation = 14.dp, forceDark = true)
             .clickable(onClick = onClick),
@@ -346,7 +346,7 @@ private fun SideControlButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(24.dp),
         )
     }
 }
