@@ -50,9 +50,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
-import app.netlify.zaynplay.ui.home.ZaynGlyph
-import app.netlify.zaynplay.ui.home.ZaynIconTile
-import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Gesture feedback, ported VERBATIM from Nuvio's
@@ -157,27 +154,17 @@ private fun PlayerGestureFeedback(
                             .padding(horizontal = 14.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // (v2.1.52) HUD icon on its Settings tile:
-                        // brightness = media, volume = language.
-                        // Gesture handling/position untouched.
-                        if (isBrightness) {
-                            ZaynIconTile(ZaynGlyph.SUN, ZaynTiles.media, size = 36.dp)
-                        } else {
-                            Box(
-                                modifier = Modifier.size(36.dp)
-                                    .playerTile(ZaynTiles.language, RoundedCornerShape(11.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (
-                                        feedback.icon == GestureFeedbackIcon.VolumeMuted
-                                    ) PlayerIcons.volumeMuted else PlayerIcons.volume,
-                                    contentDescription = description,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = when {
+                                isBrightness -> PlayerIcons.sun
+                                feedback.icon == GestureFeedbackIcon.VolumeMuted ->
+                                    PlayerIcons.volumeMuted
+                                else -> PlayerIcons.volume
+                            },
+                            contentDescription = description,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
                         Spacer(Modifier.height(8.dp))
                         Box(
                             modifier = Modifier
@@ -199,7 +186,7 @@ private fun PlayerGestureFeedback(
                                         scaleY = animatedLevel.value
                                         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
                                     }
-                                    .background(playerTileBrush(if (isBrightness) ZaynTiles.media else ZaynTiles.language)),
+                                    .background(ZaynPlayerTokens.accentBrush()),
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -229,18 +216,10 @@ private fun PlayerGestureFeedback(
                             .clip(RoundedCornerShape(999.dp))
                             .background(ZaynPlayerTokens.glassBrush())
                             .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ZaynIconTile(
-                            if (feedback.icon == GestureFeedbackIcon.Speed) {
-                                ZaynGlyph.CLOCK
-                            } else {
-                                ZaynGlyph.PLAY
-                            },
-                            ZaynTiles.playback, size = 28.dp,
-                        )
                         Text(
                             text = message,
                             color = Color.White,
