@@ -62,7 +62,9 @@ data class SearchUiState(
     val loading: Boolean = false,
     val status: String? = null,
     val noResult: Boolean = false,
-    /** First 4 provider names — Popular Searches is NOT history (audit §3.2). */
+    /** (v2.1.75) Popular Searches = real popular TITLES from
+     * provider feeds (trending sections first), never provider
+     * names. Chip tap searches that title. */
     val popular: List<String> = emptyList(),
     /** (v2.1.37) Search-tab Filter — GLOBAL scope only (all ON
      * providers, exhaustive). Provider scope never uses it: Home
@@ -189,6 +191,30 @@ class BrowseViewModel(
     // the real work was a sibling job. Separate fields, no self-cancel.
     private var searchDebounceJob: Job? = null
     private var psearchDebounceJob: Job? = null
+    // (v2.1.75 search speed) Per-provider search cache +
+    // single-flight + one shared concurrency bound. Proven old
+    // causes: bottom Search made ONE engine call whose fan-out
+    // awaited EVERY provider (120 s) plus a retry pass (to
+    // ~145 s) before returning anything, so the fastest
+    // provider's results painted only after the slowest; there
+    // was no result cache at all (the engine read-dedup key
+    // contains a unique requestId, so it can never hit), so
+    // retyping/backspacing re-ran the whole fan-out; and the
+    // provider-scope call omitted repoId. Now each provider is
+    // searched independently and streams in as it answers,
+    // successes cache for 5 minutes (paint up to 10, refreshed
+    // behind), identical in-flight searches join one call, and
+    // at most 8 provider searches run at once across Search /
+    // filter sources / topic prefetch (the old fan-out bound).
+    private data class ProviderSearchResult(
+        val items: List<HomeItem>, val hasNext: Boolean, val ok: Boolean,
+    )
+    private val searchCache =
+        ConcurrentHashMap<String, Pair<Long, ProviderSearchResult>>()
+    private val searchInFlight =
+        ConcurrentHashMap<String, Deferred<ProviderSearchResult>>()
+    private val searchSemaphore = Semaphore(8)
+    private var topicPrefetchJob: Job? = null
     private var detailsJob: Job? = null
     // (v2.1.29 Bug 30) Per-item in-flight guards (Home's twin pattern):
     // a rapid second Plan-to-Watch / Download tap is ignored until the
@@ -570,6 +596,13 @@ class BrowseViewModel(
                             mainUrl = r.str("mainUrl", ""),
                             lang = r.str("lang", ""),
                             healthBad = r.str("health", "") == "bad",
+                            // (v2.1.75) Keep the real icon identity:
+                            // Browse dropped iconUrl/pluginName here
+                            // (Home kept them), so every Search /
+                            // Library / Details card fell back to
+                            // the letter tile (e.g. Castle TV "C").
+                            pluginName = r.str("pluginName", ""),
+                            iconUrl = r.str("iconUrl", ""),
                         ),
                     )
                 }
@@ -668,6 +701,9 @@ class BrowseViewModel(
                                         mainUrl = r.str("mainUrl", ""),
                                         lang = r.str("lang", ""),
                                         healthBad = r.str("health", "") == "bad",
+                                        // (v2.1.75) See loadProvidersLocal.
+                                        pluginName = r.str("pluginName", ""),
+                                        iconUrl = r.str("iconUrl", ""),
                                     ),
                                 )
                             }
@@ -713,9 +749,92 @@ class BrowseViewModel(
                 providers = providers,
                 providersLoading = false,
                 selectedKey = selected,
-                search = it.search.copy(popular = providers.take(4).map { p -> p.name }),
-                psearch = it.psearch.copy(popular = providers.take(4).map { p -> p.name }),
             )
+        }
+        refreshPopularTitles()
+    }
+
+    /** (v2.1.75) Popular Searches from real feed titles: the
+     * selected provider's trending/popular section first, then
+     * its other sections, then other providers' cached feeds and
+     * the title store. Provider names are explicitly excluded —
+     * the old chips were literally the first 4 provider names.
+     * No titles known yet = chips stay empty until a feed lands
+     * (ensureLocalTitles re-runs this), never invented titles. */
+    private fun refreshPopularTitles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val state = _uiState.value
+                val providerNames = state.providers
+                    .flatMap { listOf(it.name, it.pluginName) }
+                    .filter { it.isNotBlank() }
+                    .map { it.lowercase() }.toSet()
+                fun realTitle(t: String): Boolean {
+                    val v = t.trim()
+                    return v.length >= 2 &&
+                        !v.equals("null", ignoreCase = true) &&
+                        !v.equals("Untitled", ignoreCase = true) &&
+                        v.lowercase() !in providerNames
+                }
+                fun titlesFrom(sections: List<HomeSection>): List<String> {
+                    val trending = sections.filter {
+                        it.name.trim().lowercase() in TRENDING_NAMES
+                    }
+                    val ordered = trending + sections.filter { it !in trending }
+                    val seen = mutableSetOf<String>()
+                    val out = mutableListOf<String>()
+                    for (sec in ordered) {
+                        for (item in sec.items) {
+                            val t = item.title.trim()
+                            if (realTitle(t) && seen.add(t.lowercase())) out.add(t)
+                        }
+                    }
+                    return out
+                }
+                val selected = selectedProvider()
+                val selectedSections = selected?.let { prov ->
+                    feedMem[prov.key]?.sections
+                        ?: FeedCacheCodec.decode(
+                            try { store.readFeedCache(prov.key) }
+                            catch (e: Exception) { null },
+                            prov.key,
+                        )?.first
+                }.orEmpty()
+                val selectedTitles = titlesFrom(selectedSections)
+                val seenGlobal = mutableSetOf<String>()
+                val globalTitles = mutableListOf<String>()
+                fun addTitles(list: List<String>) {
+                    for (t in list) {
+                        if (seenGlobal.add(t.lowercase())) globalTitles.add(t)
+                    }
+                }
+                addTitles(selectedTitles)
+                for ((key, feed) in feedMem) {
+                    if (key == selected?.key) continue
+                    addTitles(titlesFrom(feed.sections))
+                    if (globalTitles.size >= 24) break
+                }
+                if (globalTitles.size < 12) {
+                    val stored = synchronized(titles) { titles.values.toList() }
+                    addTitles(stored.map { it.title.trim() }.filter { realTitle(it) })
+                }
+                val global = globalTitles.take(12)
+                val scoped = selectedTitles.take(12).ifEmpty { global }
+                if (global.isEmpty() && scoped.isEmpty()) return@launch
+                _uiState.update {
+                    it.copy(
+                        search = if (global.isEmpty()) it.search
+                            else it.search.copy(popular = global),
+                        psearch = if (scoped.isEmpty()) it.psearch
+                            else it.psearch.copy(popular = scoped),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Chips are decoration over real data; a failed
+                // derivation keeps whatever was already shown.
+            }
         }
     }
 
@@ -1008,6 +1127,17 @@ class BrowseViewModel(
         return out
     }
 
+    /** (v2.1.75) Icon identity from the live ON-provider registry
+     * by provider/api/plugin name ("" pair when unknown). */
+    private fun registryIcon(providerName: String, apiName: String): Pair<String, String> {
+        val p = _uiState.value.providers.firstOrNull {
+            it.name == providerName || it.name == apiName ||
+                (it.pluginName.isNotBlank() &&
+                    (it.pluginName == providerName || it.pluginName == apiName))
+        } ?: return "" to ""
+        return p.iconUrl to p.pluginName
+    }
+
     fun parseItem(o: JSONObject?, provider: HomeProvider): HomeItem? {
         if (o == null) return null
         val url = o.str("url", "")
@@ -1036,6 +1166,16 @@ class BrowseViewModel(
             rawType = cleanNull(rawType),
             quality = if (o.isNull("quality")) "" else cleanNull(o.str("quality", "")),
             repoId = provider.repoId,
+            // (v2.1.75) Real icon identity on every parsed item:
+            // engine stamp (search/library/downloads) first, then
+            // the provider row, then the live registry by name —
+            // a synthetic provider (search fallback) has no icon.
+            providerIconUrl = cleanNull(o.str("providerIconUrl", ""))
+                .ifBlank { provider.iconUrl }
+                .ifBlank { registryIcon(provider.name, apiName).first },
+            providerPluginName = cleanNull(o.str("providerPluginName", ""))
+                .ifBlank { provider.pluginName }
+                .ifBlank { registryIcon(provider.name, apiName).second },
         )
         return applyHealed(item)
     }
@@ -1149,8 +1289,28 @@ class BrowseViewModel(
         )
     }
 
-    /** Fills a blank title/synopsis from the healed store; applies a persisted type correction. */
+    /** Fills a blank title/synopsis from the healed store; applies a persisted type correction.
+     * (v2.1.75) Also cross-heals from a real title already known
+     * for the same url+provider (title store / details cache):
+     * one surface often knows the title another surface's copy
+     * lacks, and that copy sat on "Untitled" until a full
+     * details enrichment round-trip. Real known values only. */
     fun applyHealed(item: HomeItem): HomeItem {
+        if (item.title.isBlank() && item.url.isNotBlank()) {
+            val known = synchronized(titles) {
+                titles.values.firstOrNull {
+                    it.title.isNotBlank() && it.url == item.url &&
+                        (it.providerName == item.providerName ||
+                            it.apiName == item.providerName ||
+                            it.providerName == item.apiName)
+                }?.title
+            } ?: detailsCache.values.firstOrNull {
+                it.item.title.isNotBlank() && it.item.url == item.url &&
+                    (it.item.providerName == item.providerName ||
+                        it.item.apiName == item.providerName)
+            }?.item?.title
+            if (!known.isNullOrBlank()) return applyHealed(item.copy(title = known))
+        }
         loadHealedIfNeeded()
         // (v2.1.30) Check the apiName key too: the same item can be
         // healed under either name depending on the surface.
@@ -1509,6 +1669,13 @@ class BrowseViewModel(
         filterMetaCache.clear()
         filterListCache.clear()
         globalFilterCache.clear()
+        // (v2.1.75) Search/section caches + topic prefetch are
+        // profile-scoped like everything above.
+        searchCache.clear()
+        searchInFlight.values.forEach { it.cancel() }
+        searchInFlight.clear()
+        sectionMetaCache.clear()
+        topicPrefetchJob?.cancel()
         progressRows = emptyList()
         progressLoaded = false
         savedProviderKey = null
@@ -1545,6 +1712,40 @@ class BrowseViewModel(
             _uiState.update { it.copy(psearch = it.psearch.copy(query = query)) }
         } else {
             _uiState.update { it.copy(search = it.search.copy(query = query)) }
+        }
+        // (v2.1.75) Instant paint on the keystroke itself: known
+        // local titles + cached provider results used to wait out
+        // the debounce AND the whole engine fan-out. The debounced
+        // search still runs and merges fresh results behind this.
+        // An active Search filter owns the global grid — never
+        // paint over its streaming scan.
+        val filterOwnsGrid = !providerScope && _uiState.value.search.filter.isActive
+        if (!filterOwnsGrid) {
+            if (query.isBlank()) {
+                // Clearing restores instantly; no debounce wait.
+                if (providerScope) {
+                    psearchDebounceJob?.cancel(); psearchJob?.cancel()
+                    psearchToken.incrementAndGet()
+                } else {
+                    searchDebounceJob?.cancel(); searchJob?.cancel()
+                    searchFilterJob?.cancel(); searchToken.incrementAndGet()
+                }
+                val local = applyLocalSearch("", providerScope)
+                _uiState.update {
+                    if (providerScope) it.copy(psearch = it.psearch.copy(results = local, status = null, noResult = false, loading = false))
+                    else it.copy(search = it.search.copy(results = local, status = null, noResult = false, loading = false))
+                }
+                return
+            }
+            val local = applyLocalSearch(query, providerScope)
+            val cached = cachedSearchItems(query, providerScope)
+            if (local.isNotEmpty() || cached.isNotEmpty()) {
+                val merged = mergeSearchResults(local, cached, query, providerScope)
+                _uiState.update {
+                    if (providerScope) it.copy(psearch = it.psearch.copy(results = merged, noResult = false, loading = true))
+                    else it.copy(search = it.search.copy(results = merged, noResult = false, loading = true))
+                }
+            }
         }
         val job = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
@@ -1584,6 +1785,9 @@ class BrowseViewModel(
     }
 
     private fun ensureLocalTitles() {
+        // (v2.1.75) Popular titles derive from feeds/title store
+        // on every Search entry, even when titles already exist.
+        refreshPopularTitles()
         val provider = selectedProvider() ?: return
         if (titles.isNotEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -1591,6 +1795,7 @@ class BrowseViewModel(
                 ensureFeed(provider)
                 val state = _uiState.value
                 refreshSearchGrids(state.search.query, state.psearch.query)
+                refreshPopularTitles()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1640,6 +1845,103 @@ class BrowseViewModel(
         }
     }
 
+    /** (v2.1.75) Cached results for instant paint (up to 10 min
+     * old; the debounced search refreshes behind the paint). */
+    private fun cachedSearchItems(query: String, providerScope: Boolean): List<HomeItem> {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return emptyList()
+        val providers = if (providerScope) {
+            listOfNotNull(selectedProvider())
+        } else {
+            _uiState.value.providers
+        }
+        val now = System.currentTimeMillis()
+        val out = mutableListOf<HomeItem>()
+        for (provider in providers) {
+            val hit = searchCache[searchCacheKey(provider, query, 1)] ?: continue
+            if (now - hit.first < 600_000L) out.addAll(hit.second.items)
+        }
+        return out.distinctBy { it.id }
+    }
+
+    private fun searchCacheKey(provider: HomeProvider, query: String, page: Int): String =
+        provider.key + "|" + page + "|" + query.trim().lowercase()
+
+    /** (v2.1.75) One provider's search: cache-first (5 min),
+     * single-flight, shared 8-way bound, repo-scoped. Successes
+     * (including a real empty) cache; failures never do. The
+     * shared fetch runs in viewModelScope so a keystroke cancel
+     * does not waste a provider answer already on its way — it
+     * lands in the cache for the next keystroke/backspace. */
+    private suspend fun fetchProviderSearch(
+        provider: HomeProvider,
+        query: String,
+        page: Int = 1,
+        forceFresh: Boolean = false,
+        deadlineMs: Long = 35_000L,
+    ): ProviderSearchResult {
+        val key = searchCacheKey(provider, query, page)
+        if (!forceFresh) {
+            searchCache[key]?.let { (at, result) ->
+                if (System.currentTimeMillis() - at < 300_000L) return result
+            }
+        }
+        val deferred = synchronized(searchInFlight) {
+            val existing = searchInFlight[key]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = viewModelScope.async(Dispatchers.IO) {
+                    searchSemaphore.withPermit {
+                        try {
+                            val params = JSONObject().put("query", query)
+                                .put("page", page)
+                                .put("providerName", provider.name)
+                            if (provider.repoId.isNotBlank()) {
+                                params.put("repoId", provider.repoId)
+                            }
+                            val data = withTimeoutOrNull(deadlineMs) {
+                                callData("search", params)
+                            } ?: return@withPermit ProviderSearchResult(
+                                emptyList(), false, ok = false,
+                            )
+                            val items = mutableListOf<HomeItem>()
+                            val arr = data.optJSONArray("results")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    val prov = selectedProviderFor(o, provider)
+                                        ?: provider
+                                    parseItem(o, prov)?.let { items.add(it) }
+                                }
+                            }
+                            val result = ProviderSearchResult(
+                                items.distinctBy { it.id },
+                                data.optBoolean("hasNext", false),
+                                ok = true,
+                            )
+                            if (searchCache.size > 240) {
+                                searchCache.entries.minByOrNull { it.value.first }
+                                    ?.let { searchCache.remove(it.key) }
+                            }
+                            searchCache[key] = System.currentTimeMillis() to result
+                            registerItems(result.items)
+                            result
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ProviderSearchResult(emptyList(), false, ok = false)
+                        }
+                    }
+                }
+                searchInFlight[key] = created
+                created.invokeOnCompletion { searchInFlight.remove(key, created) }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
     private suspend fun runSearchInner(query: String, providerScope: Boolean) {
         // (v2.1.24 B4) Atomic increment: two overlapping searches must never
         // share a token.
@@ -1671,16 +1973,168 @@ class BrowseViewModel(
             }
             return
         }
-        _uiState.update {
-            if (providerScope) it.copy(psearch = it.psearch.copy(loading = true))
-            else it.copy(search = it.search.copy(loading = true))
+        fun stillCurrent(): Boolean {
+            val curTok = if (providerScope) psearchToken.get() else searchToken.get()
+            if (tok != curTok) return false
+            val curState = _uiState.value
+            val curQuery = if (providerScope) curState.psearch.query else curState.search.query
+            if (curQuery != query) return false
+            if (providerScope && _uiState.value.selectedKey != providerKeyAtStart) return false
+            return true
         }
         val local = applyLocalSearch(query, providerScope)
-        // Paint the local grid while the engine fan-out runs (no spinner over the grid).
+        // Paint local + cached while providers answer (no spinner
+        // over the grid); each provider then streams in.
+        val cachedPaint = cachedSearchItems(query, providerScope)
         _uiState.update {
-            if (providerScope) it.copy(psearch = it.psearch.copy(results = local, noResult = local.isEmpty()))
-            else it.copy(search = it.search.copy(results = local, noResult = local.isEmpty()))
+            val merged = mergeSearchResults(local, cachedPaint, query, providerScope)
+            if (providerScope) it.copy(psearch = it.psearch.copy(results = merged, loading = true, noResult = merged.isEmpty()))
+            else it.copy(search = it.search.copy(results = merged, loading = true, noResult = merged.isEmpty()))
         }
+        if (providerScope) {
+            // Home provider search: selected provider ONLY, now
+            // repo-scoped + cached (was: no repoId, no cache, one
+            // up-to-150 s wait with only local titles painted).
+            val result = try {
+                fetchProviderSearch(provider!!, query, deadlineMs = 60_000L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProviderSearchResult(emptyList(), false, ok = false)
+            }
+            if (!stillCurrent()) return
+            if (!result.ok) {
+                _uiState.update {
+                    it.copy(psearch = it.psearch.copy(
+                        loading = false,
+                        status = BrowseStrings.searchTimeout(isBengali()),
+                        noResult = false,
+                    ))
+                }
+                return
+            }
+            val merged = mergeSearchResults(local, result.items, query, true)
+            _uiState.update {
+                it.copy(psearch = it.psearch.copy(
+                    results = merged, loading = false, status = null,
+                    noResult = merged.isEmpty(),
+                ))
+            }
+            scheduleTitleEnrichment(merged)
+            return
+        }
+        // Bottom Search: ALL ON providers, streaming. The UI
+        // provider list is the ON registry (same source the
+        // Search filter scans); if it has not loaded yet, fall
+        // back to the engine's own fan-out rather than searching
+        // nobody.
+        val providers = _uiState.value.providers
+        if (providers.isEmpty()) {
+            runSearchLegacy(query, providerScope, tok, provider, providerKeyAtStart, local)
+            return
+        }
+        // Results keep provider order (stable blocks, no jumping
+        // as faster providers land first).
+        val byProvider = ConcurrentHashMap<String, List<HomeItem>>()
+        val failures = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+        fun publish(finished: Boolean) {
+            if (!stillCurrent()) return
+            val engineItems = providers.flatMap { byProvider[it.key] ?: emptyList() }
+                .distinctBy { it.id }
+            val merged = mergeSearchResults(local, engineItems, query, false)
+            val status = when {
+                !finished -> BrowseStrings.scanningProviders(
+                    doneCount.get(), providers.size, isBengali(),
+                )
+                failures.isEmpty() -> null
+                failures.size >= providers.size && engineItems.isEmpty() ->
+                    BrowseStrings.searchTimeout(isBengali())
+                engineItems.isNotEmpty() ->
+                    BrowseStrings.partialPrefix(isBengali()) +
+                        BrowseStrings.failuresText(failures.toList())
+                else -> BrowseStrings.failuresText(failures.toList())
+            }
+            _uiState.update {
+                if (!stillCurrent()) it else it.copy(
+                    search = it.search.copy(
+                        results = merged,
+                        loading = !finished,
+                        status = status,
+                        noResult = finished && merged.isEmpty() && status == null,
+                    ),
+                )
+            }
+            if (engineItems.isNotEmpty()) scheduleTitleEnrichment(engineItems)
+        }
+        suspend fun pass(
+            targets: List<HomeProvider>,
+            forceFresh: Boolean,
+            deadlineMs: Long,
+        ): List<HomeProvider> {
+            val failed = Collections.synchronizedList(mutableListOf<HomeProvider>())
+            coroutineScope {
+                targets.map { prov ->
+                    async {
+                        val result = try {
+                            fetchProviderSearch(
+                                prov, query,
+                                forceFresh = forceFresh, deadlineMs = deadlineMs,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ProviderSearchResult(emptyList(), false, ok = false)
+                        }
+                        if (result.ok) {
+                            byProvider[prov.key] = result.items
+                            // A retry success clears its failure row.
+                            synchronized(failures) {
+                                failures.removeAll { it.first == prov.name }
+                            }
+                        } else {
+                            failed.add(prov)
+                            synchronized(failures) {
+                                if (failures.none { it.first == prov.name }) {
+                                    failures.add(prov.name to "failed")
+                                }
+                            }
+                        }
+                        if (!forceFresh) doneCount.incrementAndGet()
+                        publish(finished = false)
+                    }
+                }.forEach { it.await() }
+            }
+            return failed.toList()
+        }
+        try {
+            // First pass 35 s per provider; ONE retry for the
+            // failures at 60 s (the old engine retry, but results
+            // already painted — it no longer gates first paint).
+            val failed = pass(providers, forceFresh = false, deadlineMs = 35_000L)
+            if (failed.isNotEmpty() && stillCurrent()) {
+                delay(2_000L)
+                if (stillCurrent()) pass(failed, forceFresh = true, deadlineMs = 60_000L)
+            }
+            publish(finished = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (stillCurrent()) publish(finished = true)
+        }
+    }
+
+    /** Legacy single-call search, kept only for the cold-start
+     * window where the UI ON-provider registry has not loaded
+     * yet (the engine fan-out knows ON state from Room). */
+    private suspend fun runSearchLegacy(
+        query: String,
+        providerScope: Boolean,
+        tok: Long,
+        provider: HomeProvider?,
+        providerKeyAtStart: String?,
+        local: List<HomeItem>,
+    ) {
         try {
             val params = JSONObject().put("query", query).put("page", 1)
             if (providerScope && provider != null) params.put("providerName", provider.name)
@@ -1997,6 +2451,25 @@ class BrowseViewModel(
             registerItems(cachedGlobal.map { it.item })
             publishMutex.withLock { publish(finished = false) }
         }
+        // (v2.1.75) Instant local paint: known titles that
+        // provably match, before any provider scan answers.
+        val localGlobal = localGlobalFilterMatches(filter, query)
+        if (localGlobal.isNotEmpty()) {
+            val freshLocal = mutableListOf<HomeItem>()
+            for ((item, score) in localGlobal) {
+                val dk = item.providerName + "|" + item.id.ifBlank { item.url }
+                if (!seenKeys.add(dk)) continue
+                val unique = if (usedIds.add(item.id)) item
+                    else item.copy(id = dk).also { usedIds.add(it.id) }
+                scores[unique.id] = score
+                freshLocal.add(unique)
+            }
+            if (freshLocal.isNotEmpty()) {
+                synchronized(all) { all.addAll(freshLocal) }
+                registerItems(freshLocal)
+                publishMutex.withLock { publish(finished = false) }
+            }
+        }
 
         try {
             coroutineScope {
@@ -2016,6 +2489,11 @@ class BrowseViewModel(
                                     pullFilterMatches(
                                         filter, provider, scan,
                                         query = query, target = 30, maxSourcePages = 12,
+                                        // 8 providers x 2 sources: the
+                                        // all-provider scan stays bounded
+                                        // while no provider crawls
+                                        // section-by-section.
+                                        sourceParallelism = 2,
                                         // (v2.1.38 perf) Publish each
                                         // source page at once; the
                                         // returned batch dedupes below.
@@ -2348,6 +2826,7 @@ class BrowseViewModel(
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
             warmLinkPrefetch(cached)
+            prefetchTopicSearches(cached)
             if (cached.recommendations.isEmpty()) {
                 // Similar fallback for a cache entry parsed before
                 // it existed / without feed access: fill behind the
@@ -2389,6 +2868,7 @@ class BrowseViewModel(
                     cacheDetails(item.id, shown)
                     _uiState.update { it.copy(details = shown, detailsLoading = false) }
                     warmLinkPrefetch(shown)
+                    prefetchTopicSearches(shown)
                     fillSimilarAfterReveal(shown)
                 } catch (e: CancellationException) {
                     throw e
@@ -2439,6 +2919,7 @@ class BrowseViewModel(
                 cacheDetails(healedItem.id, parsed)
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 warmLinkPrefetch(parsed)
+                prefetchTopicSearches(parsed)
                 // Suggestions after the main reveal, below the fold.
                 fillSimilarAfterReveal(parsed)
             } catch (e: CancellationException) {
@@ -3829,6 +4310,27 @@ class BrowseViewModel(
 
     private fun filterMetaOf(item: HomeItem): FilterMeta? =
         filterMetaCache[filterMetaKey(item)]
+            // (v2.1.75) A title whose Details were already opened
+            // (or prefetched) has proven genre/cast/year/rating —
+            // seed from there instead of re-fetching details
+            // during a cast/genre/filter scan.
+            ?: detailsCache[item.id]?.let { d ->
+                FilterMeta(
+                    year = d.item.year, rating = d.item.rating,
+                    tags = d.genres, cast = d.cast.map { it.name },
+                    synonyms = d.synonyms,
+                ).also { filterMetaCache[filterMetaKey(item)] = it }
+            }
+
+    // (v2.1.75) Section-list cache: buildFilterSources blocked
+    // first paint on a homeFeedSections round-trip (up to its
+    // 8 s bound, incl. on-demand plugin load) on EVERY
+    // filter/genre/cast open, even seconds after the last one.
+    private data class SectionMeta(
+        val atMs: Long, val sequential: Boolean, val delayMs: Long,
+        val sections: List<Pair<Int, String>>,
+    )
+    private val sectionMetaCache = ConcurrentHashMap<String, SectionMeta>()
 
     // (v2.1.42 filter-speed) Instant repaint caches (10 min):
     // re-opening the same genre/filter/search-filter used to
@@ -3852,31 +4354,43 @@ class BrowseViewModel(
     ): MutableList<FilterSource> {
         val sources = mutableListOf<FilterSource>()
         try {
-            val params = JSONObject().put("providerName", provider.name)
-            if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-            val data = withTimeoutOrNull(8_000) { callData("homeFeedSections", params) }
-                ?: throw EngineError("timeout", "Section list timed out")
-            scan.sequential = data.optBoolean("sequential", false)
-            scan.delayMs = data.optLong("sequentialDelayMs", 0L)
-            val arr = data.optJSONArray("sections")
+            val cachedMeta = sectionMetaCache[provider.key]
+                ?.takeIf { System.currentTimeMillis() - it.atMs < 600_000L }
+            val meta = cachedMeta ?: run {
+                val params = JSONObject().put("providerName", provider.name)
+                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
+                val data = withTimeoutOrNull(8_000) { callData("homeFeedSections", params) }
+                    ?: throw EngineError("timeout", "Section list timed out")
+                val secs = mutableListOf<Pair<Int, String>>()
+                val arr = data.optJSONArray("sections")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val sec = arr.optJSONObject(i) ?: continue
+                        secs.add(sec.optInt("index", i) to sec.str("name", "").trim())
+                    }
+                }
+                SectionMeta(
+                    System.currentTimeMillis(),
+                    data.optBoolean("sequential", false),
+                    data.optLong("sequentialDelayMs", 0L),
+                    secs,
+                ).also { sectionMetaCache[provider.key] = it }
+            }
+            scan.sequential = meta.sequential
+            scan.delayMs = meta.delayMs
             val matching = mutableListOf<FilterSource>()
             val rest = mutableListOf<FilterSource>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val sec = arr.optJSONObject(i) ?: continue
-                    val name = sec.str("name", "").trim()
-                    val idx = sec.optInt("index", i)
-                    val isGenre = filter.genre.isNotBlank() && name.isNotBlank() &&
-                        (name.equals(filter.genre, true) || name.contains(filter.genre, true))
-                    // A section NAMED for the selected year/language/
-                    // type is also proven-order first (still scanned
-                    // fully either way — order only).
-                    val namedFacet = listOf(filter.year, filter.language, filter.type)
-                        .any { it.isNotBlank() && name.contains(it, true) }
-                    if (isGenre) matching.add(FilterSource(idx, true))
-                    else if (namedFacet) matching.add(FilterSource(idx, false))
-                    else rest.add(FilterSource(idx, false))
-                }
+            for ((idx, name) in meta.sections) {
+                val isGenre = filter.genre.isNotBlank() && name.isNotBlank() &&
+                    (name.equals(filter.genre, true) || name.contains(filter.genre, true))
+                // A section NAMED for the selected year/language/
+                // type is also proven-order first (still scanned
+                // fully either way — order only).
+                val namedFacet = listOf(filter.year, filter.language, filter.type)
+                    .any { it.isNotBlank() && name.contains(it, true) }
+                if (isGenre) matching.add(FilterSource(idx, true))
+                else if (namedFacet) matching.add(FilterSource(idx, false))
+                else rest.add(FilterSource(idx, false))
             }
             // (v2.1.38 filter-speed) Genre/named sections first,
             // then provider search (inserted below at the front of
@@ -3948,20 +4462,15 @@ class BrowseViewModel(
                 items to data.optBoolean("hasNext", false)
             }
             else -> {
-                val params = JSONObject().put("query", scan.searchTerms)
-                    .put("page", source.page).put("providerName", provider.name)
-                if (provider.repoId.isNotBlank()) params.put("repoId", provider.repoId)
-                val data = callData("search", params)
-                val items = mutableListOf<HomeItem>()
-                val arr = data.optJSONArray("results")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val prov = selectedProviderFor(o, provider) ?: provider
-                        parseItem(o, prov)?.let { items.add(it) }
-                    }
-                }
-                items.distinctBy { it.id } to data.optBoolean("hasNext", false)
+                // (v2.1.75) Cached/single-flight provider search:
+                // a cast/genre prefetched from Details (or a
+                // repeat filter) paints its search hits instantly
+                // instead of re-searching the provider.
+                val result = fetchProviderSearch(
+                    provider, scan.searchTerms, page = source.page,
+                )
+                if (!result.ok) throw EngineError("search_failed", "Search failed")
+                result.items to result.hasNext
             }
         }
     }
@@ -3979,16 +4488,19 @@ class BrowseViewModel(
         // include-unknown (genre/year) exactly as before.
         withTimeoutOrNull(deadlineMs) {
         coroutineScope {
-            val sem = Semaphore(8)
+            val sem = Semaphore(12) // (v2.1.75) wider details fan-out
             val jobs = todo.map { item ->
                 async {
                     sem.withPermit {
                         try {
-                            val d = callData(
-                                "details",
-                                JSONObject().put("url", item.url)
-                                    .put("providerName", item.providerName),
-                            )
+                            val dParams = JSONObject().put("url", item.url)
+                                .put("providerName", item.providerName)
+                            // (v2.1.75) Repo-scope like every other
+                            // details call (was missing here).
+                            if (item.repoId.isNotBlank()) {
+                                dParams.put("repoId", item.repoId)
+                            }
+                            val d = callData("details", dParams)
                             val tags = mutableListOf<String>()
                             val tagArr = d.optJSONArray("tags")
                             if (tagArr != null) {
@@ -4026,8 +4538,14 @@ class BrowseViewModel(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            // Unknown stays unknown (included, honest).
-                            filterMetaCache[filterMetaKey(item)] = FilterMeta(item.year, item.rating, emptyList())
+                            // (v2.1.75) Failures are NOT cached:
+                            // the old shape stored empty meta, so
+                            // one failed details call permanently
+                            // excluded the item from year/cast
+                            // proof for the whole session (the
+                            // cache comment always said successes
+                            // only). Unknown stays unknown here;
+                            // the next scan may retry.
                         }
                     }
                 }
@@ -4071,11 +4589,174 @@ class BrowseViewModel(
         return score
     }
 
+    /** (v2.1.75) Instant local matches for a filter/topic open:
+     * titles already known (memory/disk feed + title store) that
+     * PROVABLY match, painted before the exhaustive scan's first
+     * network page. Same inclusion rules as the scan (known
+     * mismatch out, year exact, cast only when proven) — the scan
+     * still runs behind and merges fresh finds, deduped by id. */
+    private fun localFilterMatches(
+        filter: HomeFilter,
+        provider: HomeProvider,
+        query: String = "",
+        topicKind: String = "",
+        topicQuery: String = "",
+    ): List<HomeItem> {
+        val sections = feedMem[provider.key]?.sections
+            ?: FeedCacheCodec.decode(
+                try { store.readFeedCache(provider.key) } catch (e: Exception) { null },
+                provider.key,
+            )?.first.orEmpty()
+        val provenById = HashMap<String, Boolean>()
+        val pool = LinkedHashMap<String, HomeItem>()
+        for (sec in sections) {
+            val genreProven = filter.genre.isNotBlank() && sec.name.isNotBlank() &&
+                (sec.name.equals(filter.genre, true) ||
+                    sec.name.contains(filter.genre, true))
+            for (item in sec.items) {
+                if (pool.putIfAbsent(item.id, item) == null || genreProven) {
+                    provenById[item.id] = genreProven || provenById[item.id] == true
+                }
+            }
+        }
+        for (item in localTitlesFor(provider.key)) pool.putIfAbsent(item.id, item)
+        val out = pool.values.filter { item ->
+            val genreProven = provenById[item.id] == true
+            val meta = filterMetaOf(item)
+            when {
+                filterKnownMismatch(filter, item, genreProven, meta) -> false
+                filter.year.isNotBlank() &&
+                    yearVerdict(filter, item, meta) != true -> false
+                topicKind == "cast" -> meta?.cast?.any {
+                    it.contains(topicQuery, true) || topicQuery.contains(it, true)
+                } == true
+                topicKind == "title" -> searchMatch(topicQuery, item.title) ||
+                    meta?.synonyms?.any { searchMatch(topicQuery, it) } == true
+                query.isNotBlank() -> searchMatch(query, item.title)
+                // Genre/rating unknowns are included by the scan;
+                // locally only paint what is already proven or
+                // needs no proof, so the first paint never shows
+                // a title the scan would later drop as disproven.
+                filter.genre.isNotBlank() && !genreProven &&
+                    meta?.tags?.none {
+                        it.contains(filter.genre, true) ||
+                            filter.genre.contains(it, true)
+                    } != false -> false
+                else -> true
+            }
+        }
+        return sortFiltered(filter, out)
+    }
+
+    /** (v2.1.75) Instant local matches for the Search-tab filter
+     * (all providers' known titles), same rules as above. */
+    private fun localGlobalFilterMatches(
+        filter: HomeFilter,
+        query: String,
+    ): List<Pair<HomeItem, Int>> {
+        val pool = LinkedHashMap<String, HomeItem>()
+        for (feed in feedMem.values) {
+            for (sec in feed.sections) {
+                for (item in sec.items) pool.putIfAbsent(item.id, item)
+            }
+        }
+        for (item in localTitlesFor(null)) pool.putIfAbsent(item.id, item)
+        return pool.values.mapNotNull { item ->
+            val meta = filterMetaOf(item)
+            when {
+                filterKnownMismatch(filter, item, false, meta) -> null
+                filter.year.isNotBlank() &&
+                    yearVerdict(filter, item, meta) != true -> null
+                query.isNotBlank() && !searchMatch(query, item.title) -> null
+                filter.genre.isNotBlank() && meta?.tags?.none {
+                    it.contains(filter.genre, true) ||
+                        filter.genre.contains(it, true)
+                } != false -> null
+                else -> item to filterMatchScore(filter, item, false, meta, query, false)
+            }
+        }
+    }
+
+    /** (v2.1.75) Details-page topic prefetch: while the user
+     * reads Details, warm the provider search behind the first
+     * genre chip and the first two cast names (the exact search
+     * source a genre/cast tap scans first), so the tap paints
+     * proven hits instantly from the search cache while the
+     * exhaustive catalogue scan merges behind. Bounded (max 3
+     * searches, sequential, delayed past the link prefetch,
+     * parked while foreground work is noted, superseded by the
+     * next Details open) so it never competes with Play. Also
+     * seeds this title's proven meta for cast/genre scans. */
+    private fun prefetchTopicSearches(parsed: DetailsData) {
+        filterMetaCache[filterMetaKey(parsed.item)] = FilterMeta(
+            year = parsed.item.year, rating = parsed.item.rating,
+            tags = parsed.genres, cast = parsed.cast.map { it.name },
+            synonyms = parsed.synonyms,
+        )
+        val item = parsed.item
+        val provider = _uiState.value.providers.firstOrNull {
+            (item.repoId.isBlank() || it.repoId == item.repoId) &&
+                (it.name == item.apiName || it.name == item.providerName ||
+                    it.pluginName == item.providerName)
+        } ?: run {
+            val name = item.apiName.ifBlank { item.providerName }
+            if (name.isBlank()) return
+            HomeProvider(
+                if (item.repoId.isNotBlank()) "${item.repoId}|$name" else name,
+                item.repoId, name, "", item.mainUrl, "", false,
+                pluginName = item.providerPluginName,
+                iconUrl = item.providerIconUrl,
+            )
+        }
+        val terms = buildList {
+            parsed.genres.firstOrNull { it.isNotBlank() }?.let { add(it.trim()) }
+            parsed.cast.take(2).forEach {
+                if (it.name.isNotBlank()) add(it.name.trim())
+            }
+        }.distinctBy { it.lowercase() }
+        if (terms.isEmpty()) return
+        topicPrefetchJob?.cancel()
+        topicPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                delay(3_000L)
+                for (term in terms) {
+                    val hit = searchCache[searchCacheKey(provider, term, 1)]
+                    if (hit != null &&
+                        System.currentTimeMillis() - hit.first < 300_000L
+                    ) continue
+                    var parkedMs = 0L
+                    while (parkedMs < 60_000L &&
+                        TitleEnricher.foregroundBusyUntilMs >
+                            System.currentTimeMillis()
+                    ) {
+                        delay(400L)
+                        parkedMs += 400L
+                    }
+                    fetchProviderSearch(provider, term)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Prefetch only; the tap scans for real.
+            }
+        }
+    }
+
     /** Pull matches from one provider's exhaustive scan until
      * [target] matches, the work budget, or the whole catalogue is
      * exhausted. Returns items with match scores. Shared by the
-     * Home Filter (selected provider) and the Search-tab Filter
-     * (every ON provider). */
+     * Home Filter (selected provider), the Search-tab Filter
+     * (every ON provider) and Details genre/cast/year topics.
+     *
+     * (v2.1.75) Proven old slowness: sources were fetched ONE
+     * page at a time (`firstOrNull { !done }`), each up to its
+     * 10/20 s deadline, and details enrichment (up to 3 s, cast
+     * 12 s) blocked the next fetch — a 20-section provider
+     * crawled section-by-section. Now up to [sourceParallelism]
+     * source pages fetch at once (a sequential provider keeps
+     * its exact sequential+delay contract, parallelism 1), and
+     * enrichment runs as a pipeline behind the fetching instead
+     * of gating it. Inclusion rules are unchanged. */
     private suspend fun pullFilterMatches(
         filter: HomeFilter,
         provider: HomeProvider,
@@ -4085,6 +4766,7 @@ class BrowseViewModel(
         maxSourcePages: Int = 16,
         topicKind: String = "",
         topicQuery: String = "",
+        sourceParallelism: Int = 4,
         // (v2.1.38 perf) Streaming: each source page's new matches
         // publish immediately instead of waiting for the whole
         // pull (40 matches / 16 pages / 80 details calls) — owner
@@ -4095,7 +4777,7 @@ class BrowseViewModel(
             scan.sources = buildFilterSources(filter, provider, scan, query)
         }
         val sources = scan.sources!!
-        val collected = mutableListOf<Pair<HomeItem, Int>>()
+        val collected = Collections.synchronizedList(mutableListOf<Pair<HomeItem, Int>>())
         var sourcePages = 0
         // (v2.1.40) A year filter is exact-only (below), so
         // unknown-year items need details proof to appear at
@@ -4107,103 +4789,14 @@ class BrowseViewModel(
         } else {
             80
         }
-        while (!scan.done && collected.size < target &&
-            (sourcePages < maxSourcePages ||
-                (collected.isEmpty() && sourcePages < maxSourcePages * 3))
+        // Enrichment pipeline: at most 3 batches proving in the
+        // background while fetching continues (backpressure).
+        val enrichJobs = mutableListOf<Deferred<Unit>>()
+        suspend fun emitBatch(
+            source: FilterSource,
+            list: List<HomeItem>,
         ) {
-            val source = sources.firstOrNull { !it.done } ?: break
-            // (v2.1.38 filter-speed) Per-page deadline: engine
-            // caps are 150s, so one hung section froze the whole
-            // scan on "Loading..." for minutes. A slow source is
-            // rotated to the END and retried after faster sources
-            // paint; after 2 timeouts it is given up (its page
-            // only — completeness for the rest is preserved).
-            val fetched = try {
-withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
-                    fetchFilterSourcePage(scan, source, provider)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // One failing source must not kill the catalogue scan.
-                source.done = true
-                continue
-            }
-            if (fetched == null) {
-                source.timeouts++
-                scan.scans++; sourcePages++
-                if (source.timeouts >= 2 || sources.count { !it.done } <= 1) {
-                    source.done = true
-                } else if (sources is MutableList) {
-                    sources.remove(source); sources.add(source)
-                }
-                continue
-            }
-            val (raw, hasNext) = fetched
-            scan.scans++
-            sourcePages++
-            // Advance / finish this source. An empty page with
-            // hasNext (provider filtering) no longer ends the scan.
-            if (!hasNext) source.done = true else source.page++
-            if (raw.isEmpty()) {
-                source.emptyStreak++
-                if (source.emptyStreak >= 3) source.done = true
-                continue
-            }
-            source.emptyStreak = 0
-            val fresh = raw.filter { item ->
-                val k = item.id.ifBlank { item.url }
-                k.isNotBlank() && scan.seen.add(k)
-            }
-            // Text + facets combine: catalogue items must match the
-            // text (smart match); engine search hits are proven.
-            val textOk = when {
-                // Cast: title text proves nothing — every catalogue
-                // item goes to cast enrichment below; only proven
-                // cast matches (or engine search hits) are included.
-                topicKind == "cast" -> fresh
-                query.isBlank() || source.textProven -> fresh
-                // Alternate title: synonyms enrich below, so keep
-                // title matches now and synonym matches after meta.
-                topicKind == "title" -> fresh
-                else -> fresh.filter { searchMatch(query, it.title) }
-            }
-            // Cheap known-mismatch pass first, then enrich the
-            // survivors that still need proof (bounded per page;
-            // un-enriched unknowns are included, not dropped).
-            val candidates = textOk.filter {
-                !filterKnownMismatch(filter, it, source.genreProven, filterMetaOf(it))
-            }
-            // (v2.1.38 perf) Cap details enrichment per source page
-            // (cast/title excepted: proof is required there). The
-            // rest stay include-unknown as before, but the first
-            // batch no longer waits on a whole page of details calls.
-            val pageMetaCap = if (topicKind == "cast" || topicKind == "title") {
-                metaBudget
-            } else if (filter.year.isNotBlank()) {
-                minOf(metaBudget, 24)
-            } else {
-                minOf(metaBudget, 16)
-            }
-            // (v2.1.42 filter-speed) Cast/title search hits are
-            // already proven by the engine search — they never
-            // needed cast/synonym enrichment, yet waited for it.
-            val needMeta = candidates.filter {
-                (((topicKind == "cast" || topicKind == "title") &&
-                    !source.textProven) ||
-                    filterNeedsMeta(filter, it, source.genreProven)) &&
-                    filterMetaOf(it) == null
-            }.take(pageMetaCap)
-            val needMetaIds = needMeta.map { it.id }.toSet()
-            // (v2.1.42 filter-speed) Publish the already-proven /
-            // no-meta-needed candidates BEFORE enrichment: the
-            // whole page used to wait out the enrichment deadline
-            // (up to 3 s, 12 s cast/title) even when most of it
-            // needed no proof at all. Inclusion rules are
-            // identical; only the paint order changes, and the
-            // whole-list re-sort keeps exact matches on top.
-            suspend fun emitBatch(list: List<HomeItem>) {
-            val batchStart = collected.size
+            val fresh = mutableListOf<Pair<HomeItem, Int>>()
             for (item in list) {
                 val meta = filterMetaOf(item)
                 if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
@@ -4243,27 +4836,171 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                 } else if (item.year.isBlank() && proven != null) {
                     item.copy(year = proven.toString())
                 } else item
-                collected.add(
+                fresh.add(
                     filled to filterMatchScore(
                         filter, filled, source.genreProven, meta, query, source.textProven,
                     ),
                 )
             }
-            if (onBatch != null && collected.size > batchStart) {
-                onBatch(collected.subList(batchStart, collected.size).toList())
-            }
-            }
-            emitBatch(candidates.filter { it.id !in needMetaIds })
-            if (needMeta.isNotEmpty()) {
-                metaBudget -= needMeta.size
-                enrichFilterMeta(
-                    needMeta,
-                    deadlineMs = if (topicKind == "cast" || topicKind == "title") 12_000 else 3_000,
-                )
-                emitBatch(candidates.filter { it.id in needMetaIds })
+            if (fresh.isNotEmpty()) {
+                synchronized(collected) { collected.addAll(fresh) }
+                onBatch?.invoke(fresh)
             }
         }
-        return collected
+        try {
+            coroutineScope {
+                while (!scan.done && collected.size < target &&
+                    (sourcePages < maxSourcePages ||
+                        (collected.isEmpty() && sourcePages < maxSourcePages * 3))
+                ) {
+                    val parallelism = if (scan.sequential) 1
+                        else sourceParallelism.coerceIn(1, 6)
+                    val batchSources = sources.filter { !it.done }.take(parallelism)
+                    if (batchSources.isEmpty()) break
+                    // Fetch the batch's pages at once. A slow source
+                    // is rotated to the END and retried after faster
+                    // sources paint; after 2 timeouts it is given up
+                    // (its page only — completeness for the rest is
+                    // preserved). (v2.1.38 per-page deadline kept.)
+                    val fetchedList = batchSources.map { source ->
+                        async {
+                            try {
+                                Triple(
+                                    source,
+                                    withTimeoutOrNull(
+                                        if (collected.isEmpty()) 10_000 else 20_000,
+                                    ) { fetchFilterSourcePage(scan, source, provider) },
+                                    false,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Triple(source, null, true)
+                            }
+                        }
+                    }.map { it.await() }
+                    // Process serially: scan.seen / page advance /
+                    // rotation stay single-threaded and exact.
+                    val pageWork = mutableListOf<
+                        Triple<FilterSource, List<HomeItem>, List<HomeItem>>>()
+                    for ((source, fetched, failed) in fetchedList) {
+                        scan.scans++
+                        sourcePages++
+                        if (failed) {
+                            // One failing source must not kill the scan.
+                            source.done = true
+                            continue
+                        }
+                        if (fetched == null) {
+                            source.timeouts++
+                            if (source.timeouts >= 2 ||
+                                sources.count { !it.done } <= 1
+                            ) {
+                                source.done = true
+                            } else {
+                                sources.remove(source); sources.add(source)
+                            }
+                            continue
+                        }
+                        val (raw, hasNext) = fetched
+                        // Advance / finish this source. An empty page
+                        // with hasNext (provider filtering) no longer
+                        // ends the scan.
+                        if (!hasNext) source.done = true else source.page++
+                        if (raw.isEmpty()) {
+                            source.emptyStreak++
+                            if (source.emptyStreak >= 3) source.done = true
+                            continue
+                        }
+                        source.emptyStreak = 0
+                        val freshItems = raw.filter { item ->
+                            val k = item.id.ifBlank { item.url }
+                            k.isNotBlank() && scan.seen.add(k)
+                        }
+                        // Text + facets combine: catalogue items must
+                        // match the text (smart match); engine search
+                        // hits are proven.
+                        val textOk = when {
+                            // Cast: title text proves nothing — every
+                            // catalogue item goes to cast enrichment;
+                            // only proven cast matches (or engine
+                            // search hits) are included.
+                            topicKind == "cast" -> freshItems
+                            query.isBlank() || source.textProven -> freshItems
+                            // Alternate title: synonyms enrich below,
+                            // so keep title matches now and synonym
+                            // matches after meta.
+                            topicKind == "title" -> freshItems
+                            else -> freshItems.filter { searchMatch(query, it.title) }
+                        }
+                        // Cheap known-mismatch pass first, then enrich
+                        // the survivors that still need proof (bounded
+                        // per page; un-enriched unknowns are included,
+                        // not dropped).
+                        val candidates = textOk.filter {
+                            !filterKnownMismatch(
+                                filter, it, source.genreProven, filterMetaOf(it),
+                            )
+                        }
+                        val pageMetaCap = if (topicKind == "cast" || topicKind == "title") {
+                            metaBudget
+                        } else if (filter.year.isNotBlank()) {
+                            minOf(metaBudget, 24)
+                        } else {
+                            minOf(metaBudget, 16)
+                        }
+                        // Cast/title search hits are already proven by
+                        // the engine search — they never needed
+                        // cast/synonym enrichment.
+                        val needMeta = candidates.filter {
+                            (((topicKind == "cast" || topicKind == "title") &&
+                                !source.textProven) ||
+                                filterNeedsMeta(filter, it, source.genreProven)) &&
+                                filterMetaOf(it) == null
+                        }.take(pageMetaCap)
+                        if (needMeta.isNotEmpty()) metaBudget -= needMeta.size
+                        pageWork.add(Triple(source, candidates, needMeta))
+                    }
+                    // Publish already-proven / no-meta-needed items
+                    // BEFORE enrichment (v2.1.42), then prove the
+                    // rest in the pipeline while the next batch
+                    // fetches. Inclusion rules identical.
+                    for ((source, candidates, needMeta) in pageWork) {
+                        val needIds = needMeta.map { it.id }.toSet()
+                        emitBatch(source, candidates.filter { it.id !in needIds })
+                    }
+                    val toEnrich = pageWork.flatMap { it.third }
+                    if (toEnrich.isNotEmpty()) {
+                        val work = pageWork.filter { it.third.isNotEmpty() }
+                        enrichJobs.add(async {
+                            enrichFilterMeta(
+                                toEnrich,
+                                deadlineMs = if (topicKind == "cast" || topicKind == "title") {
+                                    12_000
+                                } else {
+                                    3_000
+                                },
+                            )
+                            for ((source, _, needMeta) in work) {
+                                emitBatch(source, needMeta)
+                            }
+                        })
+                        // Backpressure: never let proof lag unboundedly
+                        // behind fetching.
+                        while (enrichJobs.count { it.isActive } >= 3) {
+                            enrichJobs.firstOrNull { it.isActive }?.await()
+                        }
+                    }
+                }
+                // The pull returns only when every pipelined proof
+                // has emitted — callers' hasNext/done stays honest.
+                enrichJobs.forEach { it.await() }
+            }
+        } catch (e: CancellationException) {
+            enrichJobs.forEach { it.cancel() }
+            throw e
+        }
+        return synchronized(collected) { collected.toList() }
     }
 
     /** One UI page of the exhaustive Home Filter scan. hasNext
@@ -4404,6 +5141,33 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                             filterListCache[listCacheKey] =
                                 System.currentTimeMillis() to merged.take(2000)
                         }
+                    }
+                    // (v2.1.75) Instant local paint before the
+                    // scan's first network page (see
+                    // localFilterMatches); the exhaustive scan
+                    // merges behind, deduped by publishBatch.
+                    run {
+                        val localFilter = when (dest.kind) {
+                            "filter" -> HomeFilter.decode(dest.sectionName)
+                            "genre" -> HomeFilter(genre = dest.sectionName.trim())
+                            "year" -> HomeFilter(
+                                year = provenYear(dest.sectionName, "")?.toString()
+                                    ?: dest.sectionName.trim(),
+                            )
+                            else -> HomeFilter()
+                        }
+                        val localQuery = if (dest.kind == "cast" || dest.kind == "title") {
+                            dest.sectionName.trim()
+                        } else {
+                            ""
+                        }
+                        val localMatches = localFilterMatches(
+                            localFilter, provider,
+                            query = localQuery,
+                            topicKind = if (isTopicKind(dest.kind)) dest.kind else "",
+                            topicQuery = dest.sectionName.trim(),
+                        )
+                        if (localMatches.isNotEmpty()) publishBatch(localMatches)
                     }
                     var page = 1
                     var hasNext = true
@@ -4928,6 +5692,8 @@ withTimeoutOrNull(if (collected.isEmpty()) 10_000 else 20_000) {
                     progressSec = o.optInt("progressSec", 0),
                     durationSec = o.optInt("durationSec", 0),
                     progressEp = o.str("progressEp", ""),
+                    providerIconUrl = cleanNull(o.str("providerIconUrl", "")),
+                    providerPluginName = cleanNull(o.str("providerPluginName", "")),
                 ),
             )
         }
