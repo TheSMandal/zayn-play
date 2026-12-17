@@ -90,6 +90,11 @@ data class HomeProvider(
     /** Plugin display name when this row is a plugin (collapsed
      * multi-API row: name == pluginName until its APIs are known). */
     val pluginName: String = "",
+    /** (v2.1.65) Provider's original icon from its repo manifest
+     * (SitePlugin.iconUrl), "" when the manifest carries none —
+     * Home icon tiles fall back to an auto-fetched brand/site
+     * icon, then to the letter tile. */
+    val iconUrl: String = "",
 )
 
 @Immutable
@@ -728,6 +733,7 @@ class HomeViewModel(
                     lang = r.str("lang", ""),
                     healthBad = r.str("health", "") == "bad",
                     pluginName = r.str("pluginName", ""),
+                    iconUrl = r.str("iconUrl", ""),
                 ),
             )
         }
@@ -848,6 +854,7 @@ class HomeViewModel(
                                         lang = r.str("lang", ""),
                                         healthBad = r.str("health", "") == "bad",
                                         pluginName = r.str("pluginName", ""),
+                                        iconUrl = r.str("iconUrl", ""),
                                     ),
                                 )
                             }
