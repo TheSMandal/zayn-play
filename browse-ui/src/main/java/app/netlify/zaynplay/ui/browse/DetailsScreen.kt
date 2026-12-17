@@ -1,5 +1,10 @@
 package app.netlify.zaynplay.ui.browse
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -125,6 +130,16 @@ fun DetailsScreen(
 
     val state by viewModel.uiState.collectAsState()
     val details = state.details ?: return
+    // (v2.1.64 matched loading) ONE shimmer phase for every
+    // not-yet-loaded section (title/meta/genre/description/cast/
+    // episodes): they pulse together and swap to the real content
+    // in the same frame when the single details reply lands,
+    // instead of blank gaps and "Loading..." text popping in at
+    // different moments. Real data already known (feed title,
+    // poster, healed synopsis) still paints instantly — only the
+    // missing sections skeleton.
+    val skeletonAlpha = rememberDetailsSkeletonAlpha(details.loading)
+    val skeletonColor = pal.ink2.copy(alpha = 0.16f + 0.22f * skeletonAlpha)
     val item = details.item
     val provider = viewModel.selectedProvider()
     val isPtw = viewModel.isPlanToWatch(item)
@@ -153,7 +168,19 @@ fun DetailsScreen(
     // network first. Cache-only: no UI state, nothing fake.
     val appContext = LocalContext.current.applicationContext
     val recPosterKey = details.recommendations.take(8).joinToString("|") { it.poster }
-    LaunchedEffect(details.item.id, recPosterKey) {
+    // (v2.1.64) Cast photos warm with the same pass, so the cast
+    // row paints with faces instead of blank circles filling in
+    // one by one after the names land.
+    val castPosterKey = details.cast.take(10).joinToString("|") { it.image }
+    LaunchedEffect(details.item.id, recPosterKey, castPosterKey) {
+        if (castPosterKey.isNotBlank()) {
+            PosterLoader.prefetch(
+                appContext,
+                details.cast.take(10)
+                    .map { it.image to emptyMap<String, String>() }
+                    .filter { it.first.isNotBlank() && !it.first.equals("null", ignoreCase = true) },
+            )
+        }
         if (recPosterKey.isBlank()) return@LaunchedEffect
         delay(400)
         // (v2.1.42 perf) Parallel prefetch with headers — the old
@@ -290,8 +317,14 @@ fun DetailsScreen(
                             )
                         }
                     }
-                    Text(
-                        text = item.title.ifBlank { if (details.loading) BrowseStrings.LOADING else "Untitled" },
+                    if (item.title.isBlank() && details.loading) {
+                        DetailsSkeletonBox(
+                            skeletonColor,
+                            Modifier.padding(top = 10.dp).width(230.dp).height(30.dp),
+                            RoundedCornerShape(8.dp),
+                        )
+                    } else Text(
+                        text = item.title.ifBlank { "Untitled" },
                         style = gradHeadingStyle(pal, 30.sp, FontWeight.ExtraBold),
                         lineHeight = 34.sp,
                         letterSpacing = (-0.5).sp,
@@ -366,7 +399,25 @@ fun DetailsScreen(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            // (v2.1.64) Genre/runtime still loading:
+                            // matched skeleton pill in the same meta
+                            // line, so the line does not grow/shift
+                            // when they land together.
+                            if (details.loading && metaGenres.isEmpty()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                DetailsSkeletonBox(
+                                    skeletonColor,
+                                    Modifier.width(72.dp).height(14.dp),
+                                    RoundedCornerShape(99.dp),
+                                )
+                            }
                         }
+                    } else if (details.loading) {
+                        DetailsSkeletonBox(
+                            skeletonColor,
+                            Modifier.padding(top = 8.dp).width(190.dp).height(14.dp),
+                            RoundedCornerShape(99.dp),
+                        )
                     }
                 }
                 // Back button (`.dback`): 38px circle, rgba(0,0,0,.45),
@@ -735,7 +786,31 @@ fun DetailsScreen(
                     }
                 }
             }
-            if (details.episodes.isEmpty() && !details.loading && details.error == null) {
+            if (details.episodes.isEmpty() && details.loading) {
+                // (v2.1.64) Episode skeleton rows in the real row
+                // shape (116x66 thumb + lines), same shimmer as
+                // every other section — content and text load
+                // visually together, then swap in one frame.
+                items(3) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                    ) {
+                        DetailsSkeletonBox(
+                            skeletonColor,
+                            Modifier.width(116.dp).height(66.dp),
+                            RoundedCornerShape(11.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.7f).height(14.dp), RoundedCornerShape(99.dp))
+                            DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.45f).height(11.dp), RoundedCornerShape(99.dp))
+                        }
+                    }
+                }
+            } else if (details.episodes.isEmpty() && !details.loading && details.error == null) {
                 item {
                     Text(
                         text = BrowseStrings.NO_EPISODES,
@@ -876,7 +951,11 @@ fun DetailsScreen(
                         modifier = Modifier.padding(top = 20.dp),
                     ) {
                         repeat(3) {
-                            Box(modifier = Modifier.width(72.dp).height(32.dp).clip(RoundedCornerShape(99.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(99.dp)))
+                            DetailsSkeletonBox(
+                                skeletonColor,
+                                Modifier.width(72.dp).height(32.dp),
+                                RoundedCornerShape(99.dp),
+                            )
                         }
                     }
                 }
@@ -969,9 +1048,23 @@ fun DetailsScreen(
                 }
                 // Synopsis (`.ddesc`): margin-top 16, #d6d6e2 (dark) /
                 // ink (light), 14px, line-height 1.6 (22.4px).
+                // (v2.1.64) Blank synopsis while loading = matched
+                // skeleton lines (same shimmer as title/genre/cast),
+                // not a "Loading description" line that then jumps
+                // to a full paragraph.
+                if (details.syn.isBlank() && details.loading) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier.padding(top = 20.dp),
+                    ) {
+                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
+                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
+                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.55f).height(14.dp), RoundedCornerShape(99.dp))
+                    }
+                }
                 val syn = details.syn.ifBlank {
                     when {
-                        details.loading -> BrowseStrings.LOADING_DESC
+                        details.loading -> ""
                         details.error != null -> ""
                         else -> BrowseStrings.NO_DESC
                     }
@@ -1024,7 +1117,36 @@ fun DetailsScreen(
                     }
                 }
             }
-        } else if (!details.loading && details.error == null) {
+        } else if (details.loading) {
+            // (v2.1.64) Cast skeleton in the exact cast-row shape
+            // (56dp figure + name bar), same shimmer — the row no
+            // longer appears from nowhere after everything else.
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 24.dp),
+                ) {
+                    repeat(5) {
+                        Column(
+                            modifier = Modifier.width(72.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            DetailsSkeletonBox(
+                                skeletonColor,
+                                Modifier.size(56.dp),
+                                RoundedCornerShape(26.dp),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            DetailsSkeletonBox(
+                                skeletonColor,
+                                Modifier.width(48.dp).height(10.dp),
+                                RoundedCornerShape(99.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (details.error == null) {
             item {
                 Text(
                     text = BrowseStrings.NO_CAST,
@@ -1494,4 +1616,35 @@ internal fun detailsTagGroup(tag: String): Int {
     val words = t.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
     if (quality.any { it in words || t == it }) return 0
     return 1
+}
+
+/**
+ * (v2.1.64 matched loading) One shared shimmer phase for every
+ * Details skeleton section. Only runs while [active] (details
+ * fetch in flight) so a settled screen never recomposes for it.
+ */
+@Composable
+private fun rememberDetailsSkeletonAlpha(active: Boolean): Float {
+    if (!active) return 0.5f
+    val transition = rememberInfiniteTransition(label = "detailsSkeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "detailsSkeletonAlpha",
+    )
+    return alpha
+}
+
+/** (v2.1.64) One skeleton block in the shared shimmer colour. */
+@Composable
+private fun DetailsSkeletonBox(
+    color: Color,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(8.dp),
+) {
+    Box(modifier = modifier.clip(shape).background(color))
 }
