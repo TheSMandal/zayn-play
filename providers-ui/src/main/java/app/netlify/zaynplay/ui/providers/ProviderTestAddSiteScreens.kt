@@ -32,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.GlassThemes
+import app.netlify.zaynplay.ui.home.glassSheetBrush
+import app.netlify.zaynplay.ui.home.glassSurface
 
 /**
  * (Phase 4) Test All results page (`testall`, rTestAll HTML:13421-13448)
@@ -53,7 +56,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
     val state by vm.uiState.collectAsState()
     val bn = state.isBengali
     val scroll = rememberScrollState()
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 112.dp)) {
         ProvidersHeader(pal, ProvidersStrings.testAll(bn))
         val ta = state.testAll
         ProvidersCard(pal) {
@@ -75,8 +78,8 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 if (ta.total > 0) {
                     Spacer(Modifier.height(10.dp))
                     val pct = if (ta.total > 0) ta.done * 100 / ta.total else 0
-                    Box(Modifier.fillMaxWidth().height(6.dp).background(pal.gradientTrackBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
-                        Box(Modifier.fillMaxWidth(pct / 100f).height(6.dp).background(pal.gradientSelectedBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
+                    Box(Modifier.fillMaxWidth().height(4.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(99.dp)).background(Color(0xFF787880).copy(alpha = 0.35f), androidx.compose.foundation.shape.RoundedCornerShape(99.dp))) {
+                        Box(Modifier.fillMaxWidth(pct / 100f).height(4.dp).background(pal.gradientSelectedBrush(), androidx.compose.foundation.shape.RoundedCornerShape(99.dp)))
                     }
                     Spacer(Modifier.height(8.dp))
                     for ((_, row) in testAllJobs(state)) {
@@ -109,7 +112,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
     val providers = vm.allProvidersForPicker()
     // Duplicate-name counts, as the JS picker shows them (siteFormHTML, HTML:13335-13420).
     val nameCounts = providers.groupingBy { it.second }.eachCount()
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll).padding(bottom = 112.dp)) {
         ProvidersHeader(pal, ProvidersStrings.addSite(bn))
         ProvidersCard(pal) {
             // (v2.1.26 Fix 3 audit) ProvidersCard is a Box — multiple
@@ -123,8 +126,8 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                         readOnly = true,
                         label = { Text(ProvidersStrings.titleProviders(bn)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(26.dp),
+                        modifier = Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp),
                         // (v2.1.26 Fix 2) Explicit Smoky colours — the M3
                         // defaults were unreadable on the dark card.
                         colors = OutlinedTextFieldDefaults.colors(
@@ -132,16 +135,16 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                             unfocusedTextColor = pal.text,
                             focusedLabelColor = pal.muted,
                             unfocusedLabelColor = pal.muted,
-                            focusedBorderColor = pal.accent,
-                            unfocusedBorderColor = pal.border,
-                            cursorColor = pal.accent,
+                            focusedBorderColor = GlassThemes.current.accent2,
+                            unfocusedBorderColor = Color.Transparent,
+                            cursorColor = GlassThemes.current.accent2,
                             disabledTextColor = pal.muted,
                             disabledPlaceholderColor = pal.muted,
                             disabledBorderColor = pal.muted.copy(alpha = 0.55f),
                             disabledLabelColor = pal.muted,
-                            focusedContainerColor = pal.card,
-                            unfocusedContainerColor = pal.card,
-                            disabledContainerColor = pal.card,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
                         ),
                     )
                 TextButton(
@@ -154,9 +157,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onDismissRequest = { provMenuOpen = false },
                     containerColor = Color.Transparent,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(16.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(glassSheetBrush(), RoundedCornerShape(28.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
                 ) {
                     for ((provRepoId, name) in providers) {
                         val count = nameCounts[name] ?: 1
@@ -192,8 +195,8 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 label = { Text(ProvidersStrings.siteName(bn)) },
                 placeholder = { Text("MovieBox P…", fontSize = 13.sp) },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp),
                 // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = pal.text,
@@ -202,9 +205,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     unfocusedPlaceholderColor = pal.muted,
                     focusedLabelColor = pal.muted,
                     unfocusedLabelColor = pal.muted,
-                    focusedBorderColor = pal.accent,
-                    unfocusedBorderColor = pal.border,
-                    cursorColor = pal.accent,
+                    focusedBorderColor = GlassThemes.current.accent2,
+                    unfocusedBorderColor = Color.Transparent,
+                    cursorColor = GlassThemes.current.accent2,
                     disabledTextColor = pal.muted,
                     disabledPlaceholderColor = pal.muted,
                     disabledBorderColor = pal.muted.copy(alpha = 0.55f),
@@ -218,8 +221,8 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                 label = { Text(ProvidersStrings.siteUrl(bn)) },
                 placeholder = { Text("https://example.com", fontSize = 13.sp) },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(26.dp), elevation = 8.dp),
                 // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = pal.text,
@@ -228,9 +231,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     unfocusedPlaceholderColor = pal.muted,
                     focusedLabelColor = pal.muted,
                     unfocusedLabelColor = pal.muted,
-                    focusedBorderColor = pal.accent,
-                    unfocusedBorderColor = pal.border,
-                    cursorColor = pal.accent,
+                    focusedBorderColor = GlassThemes.current.accent2,
+                    unfocusedBorderColor = Color.Transparent,
+                    cursorColor = GlassThemes.current.accent2,
                     disabledTextColor = pal.muted,
                     disabledPlaceholderColor = pal.muted,
                     disabledBorderColor = pal.muted.copy(alpha = 0.55f),
@@ -246,7 +249,7 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     readOnly = true,
                     label = { Text(ProvidersStrings.language(bn)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(26.dp),
                     modifier = Modifier.fillMaxWidth(),
                     // (v2.1.26 Fix 2) Explicit Smoky colours — see above.
                     colors = OutlinedTextFieldDefaults.colors(
@@ -254,16 +257,16 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                         unfocusedTextColor = pal.text,
                         focusedLabelColor = pal.muted,
                         unfocusedLabelColor = pal.muted,
-                        focusedBorderColor = pal.accent,
-                        unfocusedBorderColor = pal.border,
-                        cursorColor = pal.accent,
+                        focusedBorderColor = GlassThemes.current.accent2,
+                        unfocusedBorderColor = Color.Transparent,
+                        cursorColor = GlassThemes.current.accent2,
                             disabledTextColor = pal.muted,
                             disabledPlaceholderColor = pal.muted,
                             disabledBorderColor = pal.muted.copy(alpha = 0.55f),
                             disabledLabelColor = pal.muted,
-                            focusedContainerColor = pal.card,
-                            unfocusedContainerColor = pal.card,
-                            disabledContainerColor = pal.card,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
                     ),
                 )
                 TextButton(
@@ -275,9 +278,9 @@ fun AddSiteScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: String)
                     onDismissRequest = { langMenuOpen = false },
                     containerColor = Color.Transparent,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(pal.gradientCardBrush(), RoundedCornerShape(16.dp))
-                        .border(1.dp, pal.border, RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(glassSheetBrush(), RoundedCornerShape(28.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp)),
                 ) {
                     for (lang in SITE_LANGS) {
                         DropdownMenuItem(
