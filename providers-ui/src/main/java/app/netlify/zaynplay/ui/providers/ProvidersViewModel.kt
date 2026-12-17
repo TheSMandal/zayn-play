@@ -355,7 +355,9 @@ class ProvidersViewModel(
         val known = allKeys.toSet()
         val ordered = state.providerOrder.filter { it in known }
         val orderedSet = ordered.toSet()
-        val rest = allKeys.filter { it !in orderedSet }.sorted()
+        // (v2.1.68) Unordered keep manifest order (rows arrive
+        // in plugins.json order), not A-Z.
+        val rest = allKeys.filter { it !in orderedSet }
         return ordered + rest
     }
 
@@ -375,7 +377,8 @@ class ProvidersViewModel(
         return out
     }
 
-    /** orderedProvNames (HTML:13166-13174): providerOrder keys first, unordered A–Z after. */
+    /** orderedProvNames: providerOrder keys first; (v2.1.68)
+     * unordered keep manifest order (stable sort over row order). */
     fun orderedNames(repoId: String): List<String> {
         val rows = _uiState.value.providersByRepo[repoId] ?: return emptyList()
         val names = rows.map { it.name }.distinct()
@@ -390,7 +393,7 @@ class ProvidersViewModel(
         return names.sortedWith { a, b ->
             val ia = orderIndex["$repoId|$a"] ?: 1_000_000_000
             val ib = orderIndex["$repoId|$b"] ?: 1_000_000_000
-            if (ia != ib) ia - ib else a.compareTo(b)
+            ia - ib
         }
     }
 
@@ -1074,7 +1077,7 @@ class ProvidersViewModel(
         }
     }
 
-    /** v31RunTestAll (HTML:13449-13470): sequential, providerOrder then name; single-flight. */
+    /** v31RunTestAll: sequential, providerOrder then manifest order; single-flight. */
     fun runTestAll() {
         if (_uiState.value.testAll.running) return
         // (v2.1.29 Bug 25) No shared-state clash with a single test.
@@ -1096,7 +1099,7 @@ class ProvidersViewModel(
             val sorted = jobs.sortedWith { a, b ->
                 val ia = order.indexOf("${a.first}|${a.second}").let { if (it == -1) 1_000_000_000 else it }
                 val ib = order.indexOf("${b.first}|${b.second}").let { if (it == -1) 1_000_000_000 else it }
-                if (ia != ib) ia - ib else a.second.compareTo(b.second)
+                ia - ib
             }
             // (v2.1.29 Bug 25) Clear previous results at run start —
             // a re-run must never display the last run's rows as if
