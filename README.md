@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.85-FF3B30.svg" alt="Version 2.1.85" />
+  <img src="https://img.shields.io/badge/version-2.1.86-FF3B30.svg" alt="Version 2.1.86" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -25,6 +25,11 @@
 </p>
 
 ---
+
+## What's new in v2.1.86
+
+- WARP Mode is removed, along with its VPN engine and native libraries, so the app is smaller. Settings → Network keeps DNS over HTTPS, External Player Proxy, WebView Proxy and AntiDPI Mode.
+- Profiles are removed. There is now one library, one provider selection and one set of settings for the account — the data that was active stays exactly as it was, including your library, watch progress, providers and account sign-in. Repositories that were hidden in a profile are visible again (their providers stay off until you turn them on).
 
 ## What's new in v2.1.85
 
