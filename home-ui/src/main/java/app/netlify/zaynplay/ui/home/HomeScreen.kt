@@ -555,10 +555,28 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // with 11% padding inside the box. Size is exactly
             // 50dp — the same as the profile icon on the right,
             // never bigger; ZAYN PLAY text stays beside it.
-            // (v2.1.53 owner pick) Logo preview 14 "White +
-            // Red-Gold" exactly: play badge + white ZAYN +
-            // red-gold PLAY (near-black ZAYN in Light).
-            ZaynLogo14(fontSize = 21.sp, darkBackground = pal.isDarkGrad)
+            // (v2.1.54 owner correction) The red-gold badge
+            // did not match the app UI in the Home corner.
+            // Restore the previous transparent Design 40
+            // artwork first (white in Dark, black in Light,
+            // no tile/circle), then ZAYN PLAY in the app's
+            // own heading/muted gradient text so it matches
+            // the black-and-white UI exactly.
+            Image(
+                painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
+                contentDescription = "Zayn Play logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(50.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "ZAYN ",
+                style = gradHeadingStyle(pal, 21.sp, FontWeight.Black),
+            )
+            Text(
+                text = "PLAY",
+                style = gradMutedStyle(pal, 21.sp, FontWeight.Black),
+            )
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -626,8 +644,17 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         // Same transparent Logo Design 40 as the phone
         // AppBar: white artwork in Dark, black in Light,
         // no tile and no circle.
-        // (v2.1.53 owner pick) Same logo preview 14 as phone.
-        ZaynLogo14(fontSize = 19.sp, darkBackground = pal.isDarkGrad)
+        // (v2.1.54) Same restored transparent artwork +
+        // UI-matching ZAYN PLAY text as the phone AppBar.
+        Image(
+            painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
+            contentDescription = "Zayn Play logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(46.dp),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(text = "ZAYN ", style = gradHeadingStyle(pal, 19.sp, FontWeight.Black))
+        Text(text = "PLAY", style = gradMutedStyle(pal, 19.sp, FontWeight.Black))
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
