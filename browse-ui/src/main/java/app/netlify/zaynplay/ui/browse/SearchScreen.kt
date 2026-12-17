@@ -50,6 +50,8 @@ import app.netlify.zaynplay.ui.home.glassRimBrush
 import app.netlify.zaynplay.ui.home.glassSheetBrush
 import app.netlify.zaynplay.ui.home.glassSurface
 import app.netlify.zaynplay.ui.home.inkSurface
+import app.netlify.zaynplay.ui.home.GlassIcon
+import app.netlify.zaynplay.ui.home.GlassIconKind
 
 /**
  * (Phase 2 native Browse) Search — global `scr-search` + provider `scr-psearch`
@@ -176,10 +178,7 @@ fun SearchScreen(
                                 .clickable { viewModel.onSearchQueryChanged("", providerScope) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "✕", color = pal.ink2,
-                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                            )
+                            GlassIcon(GlassIconKind.X, pal.ink2, size = 11.dp)
                         }
                     }
                 }
@@ -207,6 +206,12 @@ fun SearchScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassIcon(
+                        GlassIconKind.SLIDERS,
+                        if (state.filter.isActive) pal.onInk else pal.ink,
+                        size = 17.dp,
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
                     Text(
                         text = BrowseStrings.filterLabel(bn),
                         color = if (state.filter.isActive) pal.onInk else pal.ink,
@@ -427,7 +432,7 @@ private fun SearchActiveFilterChips(
             ) {
                 Text(text = label, color = pal.onInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "✕", color = pal.onInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                GlassIcon(GlassIconKind.X, pal.onInk, size = 12.dp)
             }
         }
         Text(
