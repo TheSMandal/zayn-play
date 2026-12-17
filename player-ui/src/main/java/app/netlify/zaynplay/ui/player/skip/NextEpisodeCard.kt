@@ -35,10 +35,9 @@ import androidx.compose.ui.unit.dp
 import app.netlify.zaynplay.ui.player.NextEpisodeInfo
 import app.netlify.zaynplay.ui.player.PlayerStrings
 import app.netlify.zaynplay.ui.player.ZaynPlayerTokens
+import app.netlify.zaynplay.ui.player.glassBrush
 import app.netlify.zaynplay.ui.player.localizedEpisodeTitle
 import app.netlify.zaynplay.ui.player.panelBrush
-import app.netlify.zaynplay.ui.player.playerTile
-import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Next-episode card, ported from Nuvio's
@@ -70,9 +69,8 @@ internal fun NextEpisodeCard(
         Box(
             modifier = Modifier
                 .width(300.dp)
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(ZaynPlayerTokens.panelBrush(alpha = 0.92f))
-                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp))
                 .clickable(enabled = nextEpisode != null, onClick = onPlayNext)
                 .padding(12.dp),
         ) {
@@ -126,8 +124,9 @@ internal fun NextEpisodeCard(
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .playerTile(ZaynTiles.playback, RoundedCornerShape(13.dp)),
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(ZaynPlayerTokens.glassBrush())
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
