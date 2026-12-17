@@ -243,26 +243,54 @@ fun HomeScreen(viewModel: HomeViewModel) {
     // selected provider + first poster, so enrichment republishes
     // do not re-trigger it; PosterLoader dedupes in-flight loads.
     val prefetchContext = androidx.compose.ui.platform.LocalContext.current
-    val prefetchKey = state.selectedKey + "|" + (state.heroItems.firstOrNull()?.poster ?: "")
+    // (v2.1.74) Key includes rail count so partial-section arrivals
+    // re-stage the newly arrived rails (PosterLoader dedupes what
+    // is already cached/in flight).
+    val prefetchKey = state.selectedKey + "|" + state.feedKey + "|" +
+        (state.heroItems.firstOrNull()?.poster ?: "") + "|" +
+        state.dynamicSections.size
     LaunchedEffect(prefetchKey) {
         if (state.heroItems.isEmpty()) return@LaunchedEffect
         // (v2.1.42 perf) Hero posters prefetch at the hero's real
         // 1200px decode size (the old card-size prefetch never
         // warmed the hero bitmap and only stole bandwidth), cards
-        // at card size, both with their poster headers. Fewer,
-        // nearer cards so visible posters win the network first.
+        // at card size, both with their poster headers.
         PosterLoader.prefetch(
             prefetchContext,
             state.heroItems.map { it.poster to it.posterHeaders }
                 .filter { it.first.isNotBlank() }.distinctBy { it.first },
             maxPx = 1200,
         )
-        PosterLoader.prefetch(
-            prefetchContext,
-            state.dynamicSections.take(4)
-                .flatMap { sec -> sec.items.take(8).map { it.poster to it.posterHeaders } }
-                .filter { it.first.isNotBlank() }.distinctBy { it.first }.take(32),
-        )
+        // (v2.1.74) ALL rails staged, nearest first: the old pass
+        // warmed only 4 rails x 8, so every deeper rail still
+        // painted blank posters on scroll. Batches of one rail
+        // (max 12 cards) with a short gap, parking while Home is
+        // covered, so visible posters always win the network.
+        val rails: List<List<Pair<String, Map<String, String>>>> = buildList {
+            if (state.dynamicSections.isNotEmpty()) {
+                for (sec in state.dynamicSections) {
+                    add(sec.items.take(12).map { it.poster to it.posterHeaders })
+                }
+            } else {
+                add(state.trending.take(12).map { it.poster to it.posterHeaders })
+                add(state.series.take(12).map { it.poster to it.posterHeaders })
+                add(state.movies.take(12).map { it.poster to it.posterHeaders })
+            }
+            add(state.byw.take(12).map { it.poster to it.posterHeaders })
+            add(state.cw.take(12).map { it.poster to emptyMap() })
+        }
+        val seen = mutableSetOf<String>()
+        for ((index, rail) in rails.withIndex()) {
+            if (index > 0) delay(350L)
+            var parkedMs = 0L
+            while (!homeView.isShown && parkedMs < 30_000L) {
+                delay(500L)
+                parkedMs += 500L
+            }
+            if (!homeView.isShown) return@LaunchedEffect
+            val batch = rail.filter { it.first.isNotBlank() && seen.add(it.first) }
+            if (batch.isNotEmpty()) PosterLoader.prefetch(prefetchContext, batch)
+        }
     }
     // TV: initial focus on the hero Play action once the feed arrives.
     val feedReady = heroCount > 0
