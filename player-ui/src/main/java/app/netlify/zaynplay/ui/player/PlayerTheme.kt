@@ -24,7 +24,9 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import app.netlify.zaynplay.ui.home.ZaynTiles
 
 /**
  * (Phase 5B native Player) Theme + shared bits, standing in for Nuvio's
@@ -56,10 +58,13 @@ import androidx.compose.foundation.shape.CircleShape
  * regression; the baseline is NOT rewritten to hide it.
  */
 
-// (v2.1.22) Smoky Noir accent. ZaynPlayerRed keeps its name (it is
-// referenced by the loading indicator + focus ring) but is now the
-// preview's amber accent #fb923c.
-internal val ZaynPlayerRed = Color(0xFFFFFFFF) // (v2.1.30 B&W) player accent is white
+// (v2.1.52) Settings-hub parity: the player accent is the exact
+// Settings playback tile (ZaynTiles.playback). Panel/chrome
+// backgrounds stay smoked black (the B&W Dark surface over video);
+// only icon tiles, chips, the seek/level accent and selected rows
+// carry the shared colourful tile gradients. ZaynPlayerRed keeps
+// its name for the loading indicator + focus ring call sites.
+internal val ZaynPlayerRed = ZaynTiles.playback.second
 
 internal data class PlayerTokens(
     val accent: Color,
@@ -78,18 +83,19 @@ internal data class PlayerTokens(
 
 internal val ZaynPlayerTokens = PlayerTokens(
     accent = ZaynPlayerRed,
-    onAccent = Color(0xFF000000),
+    onAccent = Color.White,
     textPrimary = Color(0xFFFFFFFF),
     textSecondary = Color(0xFFD9D9DE),
     textMuted = Color(0xFFD9D9DE),
     // (v2.1.42 owner pick, preview Design 3 "Smoked Black") Deep
     // smoked-black glass: black 48% fill, white 24% hairline border,
-    // white icons/text. Strict black-and-white, no colour anywhere.
+    // white icons/text. (v2.1.52) Surfaces stay smoked black; the
+    // buttons/rows on them wear Settings tile colours.
     surfaceElevated = Color.Black.copy(alpha = 0.48f),
     surfaceCard = Color.Black.copy(alpha = 0.48f),
     surfacePopover = Color.Black.copy(alpha = 0.48f),
     borderDefault = Color.White.copy(alpha = 0.24f),
-    danger = Color(0xFFFFFFFF),
+    danger = ZaynTiles.playback.second,
     focusRing = ZaynPlayerRed,
     background = Color(0xFF000000),
 )
@@ -106,7 +112,7 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = ZaynPlayerRed,
-            onPrimary = Color(0xFF000000),
+            onPrimary = Color.White,
             background = Color(0xFF000000),
             surface = Color.Black.copy(alpha = 0.48f),
             onSurface = Color(0xFFFFFFFF),
@@ -115,13 +121,47 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     )
 }
 
-/** (gradient look) Accent brush: subtle white -> light-grey B&W
- *  gradient (dark player, black text/icons on top). Used by the
- *  seekbar active track, selected chips/buttons and level bars. */
+/** (v2.1.52) Accent brush = exact Settings playback tile gradient.
+ *  Used by the seekbar active track and level bars (white on top). */
 private val accentBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9)),
+    colors = listOf(ZaynTiles.playback.first, ZaynTiles.playback.second),
+    start = Offset.Zero, end = Offset.Infinite,
 )
 internal fun PlayerTokens.accentBrush(): Brush = accentBrushCached
+
+/** Settings tile gradient for a player icon tile / chip. */
+internal fun playerTileBrush(colors: Pair<Color, Color>): Brush = Brush.linearGradient(
+    colors = listOf(colors.first, colors.second),
+    start = Offset.Zero, end = Offset.Infinite,
+)
+
+/**
+ * Paint a chrome button as a Settings icon tile: exact tile
+ * gradient + the tile's white specular rim. Size, position and
+ * click handling stay the caller's — colour only.
+ */
+internal fun Modifier.playerTile(
+    colors: Pair<Color, Color>,
+    shape: RoundedCornerShape,
+): Modifier = this
+    .background(playerTileBrush(colors), shape)
+    .border(1.dp, Color.White.copy(alpha = 0.38f), shape)
+
+/** One exact Settings tile colour per bottom-row action, matching
+ *  the Settings hub rows they mirror (subtitles/audio = language,
+ *  quality = media, episodes/chapters = providers/backup…). */
+internal fun playerActionTileColors(id: String): Pair<Color, Color> = when (id) {
+    "next", "speed" -> ZaynTiles.playback
+    "subtitles", "audio" -> ZaynTiles.language
+    "quality" -> ZaynTiles.media
+    "chapters" -> ZaynTiles.backup
+    "episodes" -> ZaynTiles.providers
+    "resize" -> ZaynTiles.general
+    "external" -> ZaynTiles.providers
+    "info" -> ZaynTiles.about
+    "submitIntro" -> ZaynTiles.media
+    else -> ZaynTiles.general
+}
 
 /** (v2.1.42 Smoked Black) Panel/popup surface: smoked-black glass
  *  gradient (near-black top edge catching a little light, pure black
@@ -145,9 +185,14 @@ private val glassBrushCached: Brush = Brush.linearGradient(
 )
 internal fun PlayerTokens.glassBrush(): Brush = glassBrushCached
 
-/** (gradient look) Selected row/chip wash inside a panel. */
+/** (v2.1.52) Selected row/chip wash: playback tile colours at
+ *  smoked-glass alpha, so white text stays readable over video. */
 private val selectedBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.10f)),
+    colors = listOf(
+        ZaynTiles.playback.first.copy(alpha = 0.42f),
+        ZaynTiles.playback.second.copy(alpha = 0.30f),
+    ),
+    start = Offset.Zero, end = Offset.Infinite,
 )
 internal fun PlayerTokens.selectedBrush(): Brush = selectedBrushCached
 
@@ -182,25 +227,19 @@ internal fun PlayerBackButton(
     iconSize: Dp = 24.dp,
     contentDescription: String = PlayerStrings.CLOSE_PLAYER,
 ) {
+    // (v2.1.52) Back = Settings about tile (rounded-square tile
+    // material, same size); a fully transparent container stays
+    // transparent (toolbar).
+    val tileShape = RoundedCornerShape(buttonSize * 0.31f)
     Box(
         modifier = modifier
             .size(buttonSize)
-            .clip(CircleShape)
-            // (gradient look) Charcoal gradient circle; a fully
-            // transparent container stays transparent (toolbar).
-            .background(
-                if (containerColor == Color.Transparent) {
-                    Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                } else {
-                    // (v2.1.42 Smoked Black) black 48% glass.
-                    ZaynPlayerTokens.glassBrush()
-                },
-            )
+            .clip(tileShape)
             .then(
                 if (containerColor == Color.Transparent) {
                     Modifier
                 } else {
-                    Modifier.border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                    Modifier.playerTile(ZaynTiles.about, tileShape)
                 },
             )
             .clickable(onClick = onClick),
