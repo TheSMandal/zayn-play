@@ -373,6 +373,7 @@ internal class ZaynPlayerRuntime(
      *  videoH/muted/qualityLabel/source/audio. */
     fun applyStateSnapshot(json: JSONObject) {
         val playing = json.optBoolean("playing", false)
+        val playWhenReady = json.optBoolean("playWhenReady", playing)
         val buffering = json.optBoolean("buffering", false)
         val posMs = json.optInt("posSec", 0) * 1000L
         val durMs = json.optInt("durSec", 0) * 1000L
@@ -384,9 +385,10 @@ internal class ZaynPlayerRuntime(
             showControlPlaybackError(json.str("errorClass", ""))
         }
         snapshot = PlayerPlaybackSnapshot(
-            isLoading = buffering,
+            isLoading = buffering || (playWhenReady && !playing),
             isOpening = !initialLoadCompleted,
             isPlaying = playing,
+            playWhenReady = playWhenReady,
             isEnded = isEnded,
             durationMs = durMs,
             positionMs = posMs,
@@ -567,7 +569,9 @@ internal class ZaynPlayerRuntime(
     // ---- Playback actions (Nuvio PlayerScreenRuntimeGestureActions.kt) ----
 
     fun togglePlayback() {
-        if (snapshot.isPlaying) {
+        // Buffering/recovering (playWhenReady, not yet playing) must
+        // pause on tap, not send a no-op resume.
+        if (snapshot.isPlaying || snapshot.playWhenReady) {
             engineCall("pause")
         } else {
             if (isEnded) engineCall("seek", 0.0)
