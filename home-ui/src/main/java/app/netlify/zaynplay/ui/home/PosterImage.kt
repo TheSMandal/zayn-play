@@ -124,6 +124,13 @@ object PosterLoader {
      * the rest wait without holding a thread. */
     private val fetchSemaphore = Semaphore(12)
 
+    /** (v2.1.80) Provider icons are tiny and sit above the fold:
+     * they must never queue behind a rail of posters on the shared
+     * 12-permit lane (icons arrived seconds after Home painted).
+     * Their own small lane keeps them instant without unbounded
+     * parallelism. */
+    private val iconSemaphore = Semaphore(16)
+
     /** (cache audit) The disk Cache behind [client], kept so
      * [clearDiskCache] can evict it properly instead of the folder
      * being deleted under the live client. */
@@ -396,7 +403,9 @@ object PosterLoader {
         if (name.length < 2) return null
         val appContext = context.applicationContext
         val key = name.lowercase()
-        loadIconCache(appContext)
+        // (v2.1.80) First call used to read the cache file on the
+        // caller's thread — the main thread, from composition.
+        if (!iconCacheLoaded) withContext(Dispatchers.IO) { loadIconCache(appContext) }
         iconSearchCache[key]?.let { (url, ts) ->
             val maxAge = if (url.isBlank()) 3L * 24 * 3600_000 else 30L * 24 * 3600_000
             if (System.currentTimeMillis() - ts < maxAge) return url.ifBlank { null }
@@ -625,6 +634,7 @@ object PosterLoader {
         context: Context,
         entries: List<Pair<String, Map<String, String>>>,
         maxPx: Int = CARD_MAX_PX,
+        priority: Boolean = false,
     ) {
         val appContext = context.applicationContext
         for ((u, headers) in entries) {
@@ -633,7 +643,7 @@ object PosterLoader {
             // prefetch of a hotlink-protected poster 403'd, wasted
             // the slot, and (via in-flight dedupe) could poison the
             // real card load that carried the Referer.
-            fetchScope.async { load(appContext, u, maxPx, headers) }
+            fetchScope.async { load(appContext, u, maxPx, headers, priority) }
         }
     }
 
@@ -666,6 +676,7 @@ object PosterLoader {
         url: String,
         maxPx: Int = CARD_MAX_PX,
         headers: Map<String, String> = emptyMap(),
+        priority: Boolean = false,
     ): ImageBitmap? {
         val url = normalizeUrl(url) ?: return null
         ensureTrimHook(context.applicationContext)
@@ -682,7 +693,7 @@ object PosterLoader {
             if (existing != null) {
                 deferred = existing
             } else {
-                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx, headers) }
+                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx, headers, priority) }
                 inFlight[flightKey] = deferred
             }
         }
@@ -694,7 +705,7 @@ object PosterLoader {
     }
 
     /** One fetch: disk cache → 8 MB bound → downsampled decode → memory cache. */
-    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>): ImageBitmap? {
+    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>, priority: Boolean = false): ImageBitmap? {
         return try {
             // (v2.1.42 perf) data: posters decode locally — OkHttp
             // cannot fetch them, so they always failed (plus a
@@ -712,7 +723,7 @@ object PosterLoader {
             // (v2.1.43) Permit first (suspending, holds no thread),
             // then the blocking execute() on IO — at most 12 poster
             // fetches block threads / use the wire at once.
-            fetchSemaphore.withPermit {
+            (if (priority) iconSemaphore else fetchSemaphore).withPermit {
                 withContext(Dispatchers.IO) { fetchNetwork(appContext, url, maxPx, headers) }
             }
         } catch (e: CancellationException) {
@@ -923,6 +934,7 @@ fun PosterImage(
     // and re-centre the glyph so it fills the square tile properly
     // (Netflix arrived off-centre / badly fitted).
     centerIconContent: Boolean = false,
+    priority: Boolean = false,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // (v2.1.43) Headers are part of the load identity: a card that
@@ -938,7 +950,7 @@ fun PosterImage(
         // painted while the (re)load runs — no placeholder flicker.
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
-            val loaded = PosterLoader.load(context, url, targetMaxPx, headers)
+            val loaded = PosterLoader.load(context, url, targetMaxPx, headers, priority)
             if (loaded == null && retryTick < 2) {
                 delay(700L * (retryTick + 1))
                 retryTick += 1
@@ -952,8 +964,13 @@ fun PosterImage(
         }
     }
     val rawBitmap = bitmap
-    val current = remember(rawBitmap, centerIconContent) {
-        if (rawBitmap != null && centerIconContent) centerIconBitmap(rawBitmap) else rawBitmap
+    // (v2.1.80) Centring scans every pixel; the same icon appears
+    // in tabs/search/library rows, and each instance re-scanned on
+    // the main thread during composition. Cache per URL+size.
+    val current = remember(rawBitmap, centerIconContent, url, targetMaxPx) {
+        if (rawBitmap != null && centerIconContent) {
+            centeredIconCache.getOrPut("$url@$targetMaxPx") { centerIconBitmap(rawBitmap) }
+        } else rawBitmap
     }
     val imageAlpha by animateFloatAsState(
         targetValue = if (current != null) 1f else 0f,
@@ -989,6 +1006,8 @@ fun PosterImage(
  * Full-bleed icons (content already fills the frame, e.g. a
  * gradient app icon) are returned untouched.
  */
+private val centeredIconCache = ConcurrentHashMap<String, ImageBitmap>()
+
 private fun centerIconBitmap(source: ImageBitmap): ImageBitmap {
     return try {
         val bmp = source.asAndroidBitmap()
