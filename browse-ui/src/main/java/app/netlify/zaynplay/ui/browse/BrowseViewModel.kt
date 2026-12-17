@@ -402,11 +402,11 @@ class BrowseViewModel(
      * and a new batch supersedes the old. Failures are silent —
      * the tap path fetches for real and reports honestly. */
     fun prefetchDetails(items: List<HomeItem>) {
-        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(12)
+        val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(18)
         if (targets.isEmpty()) return
         detailsPrefetchJob?.cancel()
         detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val sem = Semaphore(3)
+            val sem = Semaphore(4)
             coroutineScope {
                 targets.map { item ->
                     async {
