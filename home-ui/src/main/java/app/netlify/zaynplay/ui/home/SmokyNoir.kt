@@ -449,7 +449,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                             .clickable { if ("home" != "home") viewModel.openDock("home") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.HOME, fg, if ("home" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("home")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -471,7 +471,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                             .clickable { if ("search" != "home") viewModel.openDock("search") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SEARCH, fg, if ("search" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("search")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -493,7 +493,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                             .clickable { if ("downloads" != "home") viewModel.openDock("downloads") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.DOWNLOADS, fg, if ("downloads" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("downloads")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -515,7 +515,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                             .clickable { if ("library" != "home") viewModel.openDock("library") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.LIBRARY, fg, if ("library" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("library")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
@@ -537,7 +537,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                             .clickable { if ("settings" != "home") viewModel.openDock("settings") },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            IosLineNavIcon(SmokyHomeIconKind.SETTINGS, fg, if ("settings" == "home") (if (dark) Color.White else Color.Black) else if (dark) Color(0xFF1B1B1F) else Color(0xFFF5F5F8), size = 21.dp)
+                            ZaynNavbarIcon("settings")
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
