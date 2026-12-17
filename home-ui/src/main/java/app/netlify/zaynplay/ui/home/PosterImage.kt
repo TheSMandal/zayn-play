@@ -303,6 +303,110 @@ object PosterLoader {
         return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
     }
 
+    /** (v2.1.66) Online icon lookup for a provider whose icon was
+     * not found any direct way (owner ask: search Google and add
+     * it automatically). Searches the provider name (Google first,
+     * then a plain web search as fallback), takes the first result
+     * that looks like the provider's own official site, and
+     * returns that site's real icon URL (Google favicon service).
+     * Automatic at runtime for newly added providers; returns null
+     * when nothing trustworthy is found — the letter tile then
+     * shows, never a fake/wrong icon. Result cached per name for
+     * the process so tiles do not re-search on every recompose. */
+    private val iconSearchCache = ConcurrentHashMap<String, String>()
+
+    suspend fun searchProviderIconUrl(context: Context, providerName: String): String? {
+        val name = providerName.trim()
+        if (name.length < 2) return null
+        iconSearchCache[name.lowercase()]?.let { return it.ifBlank { null } }
+        val found = try {
+            withContext(Dispatchers.IO) {
+                val query = java.net.URLEncoder.encode("$name official website", "UTF-8")
+                val hosts = mutableListOf<String>()
+                // Google first (owner ask), plain web search second.
+                for (searchUrl in listOf(
+                    "https://www.google.com/search?q=$query&hl=en",
+                    "https://html.duckduckgo.com/html/?q=$query",
+                )) {
+                    hosts += searchResultHosts(context.applicationContext, searchUrl)
+                    if (hosts.isNotEmpty()) break
+                }
+                hosts.firstOrNull { isPlausibleOfficialHost(it, name) }
+                    ?.let { "https://www.google.com/s2/favicons?domain=$it&sz=256" }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        }
+        iconSearchCache[name.lowercase()] = found ?: ""
+        return found
+    }
+
+    /** Hosts of result links on a search page, in result order. */
+    private fun searchResultHosts(appContext: Context, searchUrl: String): List<String> {
+        val request = Request.Builder().url(searchUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+            )
+            .header("Accept", "text/html")
+            .build()
+        val html = clientFor(appContext).newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body?.string()?.take(600_000) ?: return emptyList()
+        }
+        val hosts = linkedSetOf<String>()
+        // Google wraps results as /url?q=<target>; DuckDuckGo as
+        // //duckduckgo.com/l/?uddg=<encoded target>; both also carry
+        // plain hrefs. Collect every candidate target in order.
+        val patterns = listOf(
+            Regex("""[?&]q=(https?%3A%2F%2F[^&"']+)"""),
+            Regex("""uddg=([^&"']+)"""),
+            Regex("""href="(https?://[^"']+)"""),
+        )
+        for (pattern in patterns) {
+            for (match in pattern.findAll(html)) {
+                val raw = try {
+                    java.net.URLDecoder.decode(match.groupValues[1], "UTF-8")
+                } catch (e: Exception) {
+                    match.groupValues[1]
+                }
+                val host = try {
+                    java.net.URI(raw).host?.lowercase()?.removePrefix("www.")
+                } catch (e: Exception) {
+                    null
+                }
+                if (!host.isNullOrBlank()) hosts += host
+            }
+            if (hosts.isNotEmpty()) break
+        }
+        return hosts.toList()
+    }
+
+    /** A result host is trusted as the provider's own site only
+     * when it is not a search/social/store/wiki host and its name
+     * shares a real token with the provider name — so an unknown
+     * provider gets ITS icon, never some other site's. */
+    private fun isPlausibleOfficialHost(host: String, providerName: String): Boolean {
+        val blocked = listOf(
+            "google.", "duckduckgo.", "bing.", "yahoo.", "wikipedia.",
+            "youtube.", "facebook.", "instagram.", "twitter.", "x.com",
+            "play.google.", "apps.apple.", "github.", "reddit.",
+            "t.me", "telegram.", "amazon.", "imdb.", "justwatch.",
+        )
+        if (blocked.any { host.contains(it) }) return false
+        val hostToken = host.substringBefore('.').filter { it.isLetterOrDigit() }
+        if (hostToken.length < 3) return false
+        val nameTokens = providerName.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 }
+        val joined = nameTokens.joinToString("")
+        return nameTokens.any { hostToken.contains(it) || it.contains(hostToken) } ||
+            (joined.length >= 4 && hostToken.contains(joined))
+    }
+
     /** (v2.1.38 perf) Warm memory+disk cache for upcoming posters
      * (hero + first rails) before their cards compose, so scrolling
      * paints instantly. Deduped by load(); bounded by caller. */
@@ -600,6 +704,10 @@ fun PosterImage(
     // (v2.1.65) Provider icon tiles paint their letter tile behind
     // the icon: no opaque placeholder box over it while loading.
     showPlaceholder: Boolean = true,
+    // (v2.1.66) Provider icon tiles: trim uneven favicon padding
+    // and re-centre the glyph so it fills the square tile properly
+    // (Netflix arrived off-centre / badly fitted).
+    centerIconContent: Boolean = false,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // (v2.1.43) Headers are part of the load identity: a card that
@@ -628,7 +736,10 @@ fun PosterImage(
             }
         }
     }
-    val current = bitmap
+    val rawBitmap = bitmap
+    val current = remember(rawBitmap, centerIconContent) {
+        if (rawBitmap != null && centerIconContent) centerIconBitmap(rawBitmap) else rawBitmap
+    }
     val imageAlpha by animateFloatAsState(
         targetValue = if (current != null) 1f else 0f,
         animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
@@ -648,5 +759,95 @@ fun PosterImage(
                 contentScale = contentScale,
             )
         }
+    }
+}
+
+
+/**
+ * (v2.1.66) Re-centre a provider icon glyph in its square.
+ * Favicons often carry uneven transparent or solid-colour padding
+ * (Netflix's N sat off-centre / badly fitted in the tile), so:
+ * find the real content box (ignoring transparent pixels and a
+ * uniform corner-colour border), then rebuild a square bitmap
+ * with that content centred and a small even margin, padded with
+ * the icon's own border colour (transparent stays transparent).
+ * Full-bleed icons (content already fills the frame, e.g. a
+ * gradient app icon) are returned untouched.
+ */
+private fun centerIconBitmap(source: ImageBitmap): ImageBitmap {
+    return try {
+        val bmp = source.asAndroidBitmap()
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 8 || h < 8) return source
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        fun alpha(c: Int) = (c ushr 24) and 0xFF
+        fun red(c: Int) = (c ushr 16) and 0xFF
+        fun green(c: Int) = (c ushr 8) and 0xFF
+        fun blue(c: Int) = c and 0xFF
+        val corners = listOf(pixels[0], pixels[w - 1], pixels[(h - 1) * w], pixels[h * w - 1])
+        val transparentBorder = corners.count { alpha(it) < 24 } >= 3
+        // Uniform solid border only when all corners agree closely.
+        val borderColor: Int? = if (transparentBorder) {
+            null
+        } else {
+            val r = corners.map { red(it) }
+            val g = corners.map { green(it) }
+            val b = corners.map { blue(it) }
+            if ((r.maxOrNull() ?: 0) - (r.minOrNull() ?: 0) <= 18 &&
+                    (g.maxOrNull() ?: 0) - (g.minOrNull() ?: 0) <= 18 &&
+                    (b.maxOrNull() ?: 0) - (b.minOrNull() ?: 0) <= 18) {
+                (0xFF shl 24) or (r.average().toInt() shl 16) or
+                    (g.average().toInt() shl 8) or b.average().toInt()
+            } else {
+                null
+            }
+        }
+        if (!transparentBorder && borderColor == null) return source
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = pixels[y * w + x]
+                if (alpha(c) < 24) continue
+                if (borderColor != null) {
+                    val dr = red(c) - red(borderColor)
+                    val dg = green(c) - green(borderColor)
+                    val db = blue(c) - blue(borderColor)
+                    if (dr * dr + dg * dg + db * db < 28 * 28) continue
+                }
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        if (maxX < 0) return source
+        val contentW = maxX - minX + 1
+        val contentH = maxY - minY + 1
+        // Already fills the frame: leave the original icon alone.
+        if (contentW >= w * 0.92 && contentH >= h * 0.92) return source
+        // Square canvas: content + ~9% even margin each side.
+        val side = (maxOf(contentW, contentH) * 1.18f).toInt().coerceAtLeast(8)
+        val out = android.graphics.Bitmap.createBitmap(
+            side, side, android.graphics.Bitmap.Config.ARGB_8888,
+        )
+        if (borderColor != null) out.eraseColor(borderColor)
+        val canvas = android.graphics.Canvas(out)
+        val srcRect = android.graphics.Rect(minX, minY, maxX + 1, maxY + 1)
+        val dstLeft = (side - contentW) / 2f
+        val dstTop = (side - contentH) / 2f
+        val dstRect = android.graphics.RectF(
+            dstLeft, dstTop, dstLeft + contentW, dstTop + contentH,
+        )
+        canvas.drawBitmap(bmp, srcRect, dstRect, android.graphics.Paint(
+            android.graphics.Paint.FILTER_BITMAP_FLAG,
+        ))
+        out.asImageBitmap()
+    } catch (t: Throwable) {
+        source
     }
 }
