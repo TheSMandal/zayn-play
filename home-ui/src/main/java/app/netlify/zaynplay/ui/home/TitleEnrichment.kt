@@ -64,7 +64,7 @@ class TitleEnricher(
         // shared dispatcher/per-host budget and foreground
         // details/play never completed. 4 keeps healing moving
         // (a blank-title feed still heals, just behind the user).
-        private const val CONCURRENCY = 4
+        private const val CONCURRENCY = 2 // (v2.1.92) 4 flooded play/details (owner log)
         /** The one shared budget both instances drain through. */
         private val sharedSemaphore = Semaphore(CONCURRENCY)
         private const val ATTEMPT_TIMEOUT_MS = 20_000L
@@ -117,6 +117,13 @@ class TitleEnricher(
             backgroundJobs.add(job)
             job.invokeOnCompletion { backgroundJobs.remove(job) }
         }
+
+        // (v2.1.92) Playback-active gate: the 45 s timer expired
+        // mid-play/mid-load and enrichment resumed at full tilt
+        // (owner log titleProbe flood). Park for the whole play.
+        @Volatile var playbackActive: Boolean = false
+            private set
+        fun setPlaybackActive(active: Boolean) { playbackActive = active }
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
             backgroundJobs.forEach { it.cancel() }
@@ -193,7 +200,7 @@ class TitleEnricher(
             // its blanks jump ahead of older queued feeds (kept in
             // their own order), instead of healing last.
             val fresh = mutableListOf<HomeItem>()
-            for (item in candidates) {
+            for (item in candidates.take(96)) { // (v2.1.92) smart cap: visible first, rest re-queue on later derive
                 // A literal "Untitled" from a provider is a blank
                 // title, not a real one — it must enrich too.
                 val blankTitle = item.title.isBlank() ||
@@ -294,7 +301,7 @@ class TitleEnricher(
         // but at total concurrency 4 they no longer flood it.
         while (true) {
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            if (remaining <= 0L) break
+            if (remaining <= 0L && !playbackActive) break
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[item.id] = System.currentTimeMillis()
