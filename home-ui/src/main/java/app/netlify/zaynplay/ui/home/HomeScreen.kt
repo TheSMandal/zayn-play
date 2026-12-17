@@ -304,8 +304,12 @@ fun HomeScreen(viewModel: HomeViewModel) {
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                // (TEST fix) Inset OUTSIDE the scroll: feed content
+                // can no longer slide under the status-bar icons
+                // (owner screenshot: provider chips over the clock).
+                .statusBarsPadding()
                 .nestedScroll(ptrConnection),
-            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 118.dp),
+            contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 128.dp),
         ) {
             if (isTv) {
                 item { TvNav(pal, state, viewModel) }
@@ -516,7 +520,6 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -607,7 +610,6 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
