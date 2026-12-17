@@ -557,6 +557,7 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
                 ProviderIcon(
                     name = providerName, size = 16.dp,
                     pluginName = provider?.pluginName ?: "",
+                    iconUrl = provider?.iconUrl ?: "",
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
@@ -976,15 +977,15 @@ private fun FilterGroup(
 }
 
 /**
- * (v2.1.67 owner order) Provider icon = online search by
- * provider name + "icon" for EVERY provider (Google first),
- * never from inside the provider; same shared ProviderIcon on
+ * (v2.1.70) Inner providers show the approved original icon
+ * immediately; outer providers use their JSON iconUrl first,
+ * then online search. Same shared ProviderIcon on
  * every page, icon + name together wherever the name shows.
  * See ProviderIcon.kt.
  */
 @Composable
 private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
-    ProviderIcon(name = provider.name, size = size, pluginName = provider.pluginName)
+    ProviderIcon(name = provider.name, size = size, pluginName = provider.pluginName, iconUrl = provider.iconUrl)
 }
 
 @Composable
