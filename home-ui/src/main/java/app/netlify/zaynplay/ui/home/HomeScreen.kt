@@ -536,31 +536,27 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
 
 
 /**
- * (v2.1.66 owner pick from preview) Under the ZAYN PLAY wordmark,
- * small: a red-orange dot + the name of the provider currently
+ * (v2.1.66 owner pick, v2.1.67 icon) Under the ZAYN PLAY wordmark,
+ * small: the provider icon + the name of the provider currently
  * loaded/selected on Home. Tapping a provider icon tile changes
  * the selection, so this name changes with it. pal.ink2 keeps it
  * readable in Dark and Light; no name yet = wordmark only.
  */
 @Composable
 private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
-    val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name
+    val provider = state.providers.firstOrNull { it.key == state.selectedKey }
+    val providerName = provider?.name
     Column {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (!providerName.isNullOrBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 1.dp),
+                modifier = Modifier.padding(top = 2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFFFF2D55), Color(0xFFFF7A00)),
-                            ),
-                        ),
+                // (v2.1.67) Icon + name together, like every page.
+                ProviderIcon(
+                    name = providerName, size = 16.dp,
+                    pluginName = provider?.pluginName ?: "",
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
@@ -980,123 +976,15 @@ private fun FilterGroup(
 }
 
 /**
- * (v2.1.65) Original provider icon tiles on Home (owner pick from
- * preview): square icon boxes instead of name chips. Icon source,
- * in order — every step is a real fetched icon, nothing drawn up:
- *  1. Known brand (Hotstar, Netflix, Prime Video, Disney+, Marvel,
- *     MX Player, …): the brand's own site icon, fetched online.
- *  2. The provider's original iconUrl from its repo manifest.
- *  3. Any other/new provider: its own site's icon, auto-fetched
- *     from the provider's mainUrl host — so a provider added later
- *     gets its icon automatically, no app update needed.
- *  4. (v2.1.66) Still nothing: an online search for the provider
- *     name (Google first) finds its official site and that site's
- *     real icon is fetched automatically.
- *  5. Letter tile (only when no icon exists or every fetch fails).
- * Candidates are tried in order on load failure.
+ * (v2.1.67 owner order) Provider icon = online search by
+ * provider name + "icon" for EVERY provider (Google first),
+ * never from inside the provider; same shared ProviderIcon on
+ * every page, icon + name together wherever the name shows.
+ * See ProviderIcon.kt.
  */
-private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
-    "jiohotstar" to "hotstar.com",
-    "hotstar" to "hotstar.com",
-    "netflix" to "netflix.com",
-    "primevideo" to "primevideo.com",
-    "amazonprime" to "primevideo.com",
-    "disney" to "disneyplus.com",
-    "marvel" to "marvel.com",
-    "mxplayer" to "mxplayer.in",
-    "zee5" to "zee5.com",
-    "sonyliv" to "sonyliv.com",
-    "jiocinema" to "jiocinema.com",
-    "voot" to "voot.com",
-    "hulu" to "hulu.com",
-    "hbomax" to "max.com",
-    "appletv" to "tv.apple.com",
-    "crunchyroll" to "crunchyroll.com",
-    "youtube" to "youtube.com",
-    "peacock" to "peacocktv.com",
-    "paramount" to "paramountplus.com",
-    "hoichoi" to "hoichoi.tv",
-    "chorki" to "chorki.com",
-    "addatimes" to "addatimes.com",
-    "klikk" to "klikk.tv",
-    "bioscope" to "bioscopelive.com",
-    "shahid" to "shahid.mbc.net",
-    "tubi" to "tubitv.com",
-    "plex" to "plex.tv",
-)
-
-private fun providerIconCandidates(provider: HomeProvider): List<String> {
-    val out = linkedSetOf<String>()
-    fun siteIcon(domain: String) {
-        out += "https://www.google.com/s2/favicons?domain=$domain&sz=256"
-    }
-    val norm = (provider.name + provider.pluginName).lowercase()
-        .filter { it.isLetterOrDigit() }
-    PROVIDER_BRAND_DOMAINS.firstOrNull { norm.contains(it.first) }
-        ?.let { siteIcon(it.second) }
-    provider.iconUrl.takeIf { it.isNotBlank() }
-        ?.let { out += it.replace("%size%", "256") }
-    val host = try {
-        java.net.URI(provider.mainUrl).host?.lowercase()?.removePrefix("www.")
-    } catch (e: Exception) {
-        null
-    }
-    if (!host.isNullOrBlank()) siteIcon(host)
-    return out.toList()
-}
-
 @Composable
 private fun ProviderIconTile(provider: HomeProvider, size: Dp) {
-    val candidates = remember(
-        provider.key, provider.iconUrl, provider.mainUrl,
-        provider.name, provider.pluginName,
-    ) { providerIconCandidates(provider) }
-    var index by remember(provider.key, candidates) { mutableIntStateOf(0) }
-    // (v2.1.66) Last automatic step before the letter tile: when
-    // every direct candidate failed, search online for this
-    // provider's official site and fetch that site's real icon.
-    var searchedUrl by remember(provider.key) { mutableStateOf<String?>(null) }
-    var searchTried by remember(provider.key) { mutableStateOf(false) }
-    val tileContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(index, candidates.size, provider.key) {
-        if (index >= candidates.size && !searchTried) {
-            searchTried = true
-            searchedUrl = PosterLoader.searchProviderIconUrl(tileContext, provider.name)
-        }
-    }
-    val letter = provider.name.firstOrNull()?.uppercase() ?: "?"
-    Box(modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.28f))) {
-        // Letter tile behind: paints instantly, stays only when no
-        // real icon exists / every candidate failed to load.
-        ZaynLetterTile(letter, ZaynTiles.forName(provider.name), size = size) {
-            Text(
-                text = letter,
-                color = Color.White,
-                fontSize = (size.value * 0.42f).sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
-        val url = candidates.getOrNull(index) ?: searchedUrl
-        if (url != null) {
-            PosterImage(
-                url = url,
-                contentDescription = provider.name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                targetMaxPx = 256,
-                onError = {
-                    if (index < candidates.size) index += 1 else searchedUrl = null
-                },
-                showPlaceholder = false,
-                // (v2.1.66) Centre the real glyph in the square
-                // tile: favicons (Netflix especially) arrive with
-                // uneven padding, so the icon looked off-centre /
-                // badly fitted. Border padding is trimmed and the
-                // glyph re-centred before it fills the tile.
-                centerIconContent = true,
-            )
-        }
-    }
+    ProviderIcon(name = provider.name, size = size, pluginName = provider.pluginName)
 }
 
 @Composable
