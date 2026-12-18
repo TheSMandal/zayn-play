@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.network
 import android.content.Context
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.mvvm.safe
+import com.lagradost.nicehttp.FastestFamilyEventListener
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
@@ -86,6 +87,8 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     
     val dns = EngineApp.dnsMode
     val baseClient = OkHttpClient.Builder()
+        // (v2.4.9) fastest-family learning: derived clients inherit this.
+        .eventListenerFactory(FastestFamilyEventListener.Factory)
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
@@ -115,7 +118,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 6 -> addQuad9Dns()
                 7 -> addDnsSbDns()
                 8 -> addCanadianShieldDns()
-                // (v2.4.4) System DNS: IPv6 first, IPv4 fallback.
+                // (v2.4.9) System DNS: fastest-family smart ordering.
                 else -> dns(com.lagradost.nicehttp.Ipv6PreferredDns())
             }
         }
