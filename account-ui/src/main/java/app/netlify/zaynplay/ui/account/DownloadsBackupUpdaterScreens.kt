@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.netlify.zaynplay.ui.home.BlankTitleSkeleton
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.ZaynGlyph
 import app.netlify.zaynplay.ui.home.ZaynIconTile
@@ -353,11 +354,20 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     contentDescription = row.title.ifBlank { "Poster" },
                                     modifier = Modifier.size(width = 56.dp, height = 84.dp)
                                         .clip(RoundedCornerShape(10.dp)),
+                                    fallbackTitle = row.title,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        row.title.ifBlank { if (bn) "শিরোনাম নেই" else "Untitled" },
+                                    if (row.title.isBlank()) {
+                                        // (v2.1.96) Blank title =
+                                        // skeleton bar, never
+                                        // "Untitled"/"শিরোনাম নেই".
+                                        BlankTitleSkeleton(
+                                            spal.muted.copy(alpha = 0.35f),
+                                            Modifier.fillMaxWidth(0.65f).height(18.dp),
+                                        )
+                                    } else Text(
+                                        row.title,
                                         color = spal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
