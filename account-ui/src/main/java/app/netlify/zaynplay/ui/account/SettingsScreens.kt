@@ -167,7 +167,7 @@ private fun specTile(key: String): Pair<ZaynGlyph, Pair<Color, Color>> = when (k
     "layout" -> ZaynGlyph.GRID to TILE_GENERAL
     "posterUI" -> ZaynGlyph.FILM to TILE_GENERAL
     "backupFreq", "backupFolder" -> ZaynGlyph.BACKUP to TILE_BACKUP
-    "dlQuality" -> ZaynGlyph.DOWNLOAD to TILE_GENERAL
+    "dlQuality", "parallelDownloads" -> ZaynGlyph.DOWNLOAD to TILE_GENERAL
     "dns" -> ZaynGlyph.GLOBE to TILE_GENERAL
     "media" -> ZaynGlyph.FILM to TILE_MEDIA
     else -> ZaynGlyph.SLIDERS to TILE_GENERAL
@@ -307,14 +307,23 @@ private val OPT_DL_QUALITY = OptionSpec(
     "dlQuality", "Download quality", "ডাউনলোডের মান",
     listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto",
 )
-// (v2.1.99 owner) Network menu removed; Secure DNS is back in
-// General as before — same "dns" key and same real DoH resolvers
-// (EngineApp.dnsMode), so the saved choice carries over.
+// (v2.5.1 owner) CloudStream parallelDownloads, in Downloads.
+private val OPT_PARALLEL_DL = OptionSpec(
+    "parallelDownloads", "Parallel downloads", "একসাথে ডাউনলোড",
+    listOf("1", "2", "3", "4"), default = "2",
+)
+// (v2.1.99 owner) Network menu removed; DNS stays in General.
+// (v2.5.2 owner) CloudStream's DNS-over-HTTPS categories exactly
+// (None / Google / Cloudflare / AdGuard / DNS.WATCH / Quad9 /
+// DNS.SB / Canadian Shield), in the same Zayn Settings UI and
+// row. Same "dns" key/values, so the saved choice carries over;
+// Cloudflare stays the fresh-install default (owner's earlier
+// order), unlike CloudStream's None default.
 private val OPT_DNS = OptionSpec(
-    "dns", "Secure DNS", "নিরাপদ DNS",
-    listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
-    listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
-    listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
+    "dns", "DNS over HTTPS", "DNS over HTTPS",
+    listOf("system", "google", "cloudflare", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
+    listOf("None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
+    listOf("None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
     default = "cloudflare",
 )
 // Preferred Media page.
@@ -337,7 +346,7 @@ private val OPTION_SPEC_BY_KEY = listOf(
     OPT_BUFFER, OPT_BUF_DISK,
     OPT_LAYOUT, OPT_POSTER_UI,
     OPT_BACKUP_FREQ, OPT_BACKUP_FOLDER,
-    OPT_DL_QUALITY, OPT_DNS,
+    OPT_DL_QUALITY, OPT_PARALLEL_DL, OPT_DNS,
     OPT_MEDIA,
 ).associateBy { it.key }
 
@@ -884,7 +893,11 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
         entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
         entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
-        entry("Secure DNS", "নিরাপদ DNS", "General", "সাধারণ", "dns secure doh cloudflare google isp bypass", "opt:dns"),
+        entry("DNS over HTTPS", "DNS over HTTPS", "General", "সাধারণ", "dns over https doh cloudflare google adguard quad9 isp bypass", "opt:dns"),
+        entry("GitHub Proxy", "GitHub প্রক্সি", "General", "সাধারণ", "github proxy jsdelivr repo bypass প্রক্সি", "g-gen"),
+        entry("Parallel downloads", "একসাথে ডাউনলোড", "General", "সাধারণ", "parallel downloads concurrent ডাউনলোড", "opt:parallelDownloads"),
+        entry("Picture-in-picture", "ছবির মধ্যে ছবি", "Playback", "প্লেব্যাক", "pip picture in picture floating", "g-play"),
+        entry("Autoplay next episode", "পরের পর্ব অটো প্লে", "Playback", "প্লেব্যাক", "autoplay next episode auto play পরের পর্ব", "g-play"),
         entry("Clear watch history", "দেখার ইতিহাস মুছুন", "General", "সাধারণ", "history clear continue watching resume ইতিহাস", "g-gen"),
         entry("Reset settings", "সেটিংস রিসেট", "General", "সাধারণ", "reset defaults রিসেট", "g-gen"),
         entry("Battery settings", "ব্যাটারি সেটিংস", "General", "সাধারণ", "battery ব্যাটারি", "g-gen"),
@@ -1291,6 +1304,11 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "লিংক আবার ব্যবহার" else "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
             AccountDivider(pal)
+            // (v2.5.1 owner) CloudStream player options, same rows.
+            AccountToggleRow(pal, if (bn) "ছবির মধ্যে ছবি (PiP)" else "Picture-in-picture", if (bn) "অ্যাপ ছাড়লে ভিডিও ছোট উইন্ডোতে চলবে" else "Video keeps playing in a small window when you leave the app", vm.settingBool("pipEnabled", true)) { vm.setSetting("pipEnabled", it) }
+            AccountDivider(pal)
+            AccountToggleRow(pal, if (bn) "পরের পর্ব অটো প্লে" else "Autoplay next episode", if (bn) "পর্ব শেষ হলে পরের পর্ব নিজে থেকে চলবে" else "Next episode starts by itself when this one ends", vm.settingBool("autoPlayNext", false)) { vm.setSetting("autoPlayNext", it) }
+            AccountDivider(pal)
             // (v2.1.37 owner: no intermediate pages) Subtitles /
             // Gestures options live directly on this page.
             // (v2.1.39 owner) Cache options moved into General.
@@ -1584,11 +1602,15 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
-            // (v2.1.40 owner; v2.1.99 Secure DNS back here)
-            // General order: Secure DNS first, then Battery /
+            // General order: DNS over HTTPS first, then Battery /
             // Clear history / Reset, then the full Home &
             // posters section, then Downloads, then Cache last.
             PickRow(pal, vm, OPT_DNS)
+            AccountDivider(pal)
+            // (v2.5.2 owner) CloudStream GitHub Proxy (jsDelivr):
+            // same Zayn row/UI, CloudStream name + summary. Repo
+            // files load through jsDelivr instead of GitHub raw.
+            AccountToggleRow(pal, if (bn) "GitHub প্রক্সি" else "GitHub Proxy", if (bn) "jsDelivr দিয়ে GitHub raw লিংকের ব্লক এড়ানো যাবে। আপডেট কয়েক দিন দেরি হতে পারে।" else "Bypass blocking of raw github URLs using jsDelivr. May cause updates to be delayed by few days.", vm.settingBool("jsdelivrProxy", false)) { vm.setSetting("jsdelivrProxy", it) }
             AccountDivider(pal)
             AccountRow(
                 pal,
@@ -1652,6 +1674,8 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             // and the Cache section sits below it, last.
             SettingsSectionTitle(pal, if (bn) "ডাউনলোড" else "Downloads")
             PickRow(pal, vm, OPT_DL_QUALITY)
+            AccountDivider(pal)
+            PickRow(pal, vm, OPT_PARALLEL_DL)
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
             // (v2.1.39 owner) The Cache menu is removed from
