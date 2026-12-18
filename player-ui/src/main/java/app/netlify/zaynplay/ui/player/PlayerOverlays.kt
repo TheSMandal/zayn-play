@@ -171,6 +171,9 @@ internal fun PauseMetadataOverlay(
                 text = title,
                 style = MaterialTheme.typography.displayMedium.copy(
                     fontSize = max(metrics.titleSize.value * titleFontScale, 32f).sp,
+                    // (v2.6.4) Scaled font needs matching line height,
+                    // else lines overlap the text above/below.
+                    lineHeight = (max(metrics.titleSize.value * titleFontScale, 32f) * 1.15f).sp,
                     fontWeight = FontWeight.ExtraBold,
                 ),
                 color = Color.White,
