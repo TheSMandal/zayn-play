@@ -292,7 +292,14 @@ fun AccountGradientDialog(
  * and Light theme colours (owner order). Same artwork in Dark
  * and Light, on login/signup/OTP, profiles and update. The
  * exact white-tile version is the launcher icon / email /
- * website / README logo. */
+ * website / README logo.
+ * (v2.7.0) Unique resource name ic_preview_tv_logo in
+ * drawable-nodpi: the old name ic_logo_mark collided with a
+ * library vector of the same name whose default/night configs
+ * outranked our xxxhdpi PNG in Dark mode, so Settings ->
+ * Update (and every AccountGradientLogo surface in Dark)
+ * showed the library's white spotlight artwork instead of
+ * the preview TV icon. A unique nodpi name cannot collide. */
 @Composable
 fun AccountGradientLogo(
     pal: AccountPalette,
@@ -301,7 +308,7 @@ fun AccountGradientLogo(
 ) {
     androidx.compose.foundation.Image(
         painter = androidx.compose.ui.res.painterResource(
-            app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
+            app.netlify.zaynplay.accountui.R.drawable.ic_preview_tv_logo,
         ),
         contentDescription = "Zayn Play logo",
         contentScale = androidx.compose.ui.layout.ContentScale.Fit,
