@@ -302,7 +302,7 @@ private fun CenterControls(
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(maxOf(metrics.centerGap, 72.dp)),
+        horizontalArrangement = Arrangement.spacedBy(maxOf(metrics.centerGap, 48.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SideControlButton(
@@ -340,7 +340,7 @@ private fun SideControlButton(
             .clip(CircleShape)
             .background(ZaynPlayerTokens.glassBrush(), CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .size(maxOf(58.dp, metrics.playIconSize + 24.dp))
+            .size(maxOf(64.dp, metrics.playIconSize + 26.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -348,7 +348,7 @@ private fun SideControlButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color.White,
-            modifier = Modifier.size(maxOf(58.dp, metrics.playIconSize + 24.dp) * 0.55f),
+            modifier = Modifier.size(maxOf(64.dp, metrics.playIconSize + 26.dp) * 0.55f),
         )
     }
 }
@@ -365,13 +365,13 @@ internal fun PlayPauseControlButton(
             .clip(CircleShape)
             .background(ZaynPlayerTokens.glassBrush(), CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-            .size(maxOf(72.dp, metrics.playIconSize + 30.dp))
+            .size(maxOf(80.dp, metrics.playIconSize + 34.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (isBuffering) {
             PlayerLoadingIndicator(
-                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
+                modifier = Modifier.size(maxOf(80.dp, metrics.playIconSize + 34.dp) * 0.46f),
             )
         } else {
             Icon(
@@ -382,7 +382,7 @@ internal fun PlayPauseControlButton(
                     PlayerStrings.PLAY
                 },
                 tint = Color.White,
-                modifier = Modifier.size(maxOf(72.dp, metrics.playIconSize + 30.dp) * 0.46f),
+                modifier = Modifier.size(maxOf(80.dp, metrics.playIconSize + 34.dp) * 0.46f),
             )
         }
     }
@@ -423,7 +423,7 @@ internal fun LockedPlayerOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(78.dp)
+                    .size(86.dp)
                     .clip(CircleShape)
                     // (v2.1.43 owner order) Glass like every other
                     // player button — never a white fill.
@@ -436,7 +436,7 @@ internal fun LockedPlayerOverlay(
                     imageVector = PlayerIcons.unlock,
                     contentDescription = PlayerStrings.UNLOCK_CONTROLS,
                     tint = Color.White,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(38.dp),
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
