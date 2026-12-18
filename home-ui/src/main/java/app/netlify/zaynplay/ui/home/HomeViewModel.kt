@@ -296,7 +296,7 @@ class HomeViewModel(
      *  browse-ui dependency, so the bridge arrives as two lambdas).
      *  Null = no healing (the ViewModel stays constructible without it). */
     val healedRead: (suspend () -> JSONObject?)? = null,
-    val healedWrite: ((providerName: String, url: String, title: String, syn: String, type: String) -> Unit)? = null,
+    val healedWrite: ((providerName: String, url: String, title: String, syn: String, type: String, poster: String) -> Unit)? = null,
 ) : ViewModel() {
 
     companion object {
@@ -458,6 +458,10 @@ class HomeViewModel(
      * cancelled by any provider switch (selectProvider). A disk-
      * fresh feed is adopted into memory instead of re-fetched. */
     private fun scheduleProviderPrefetch(selectedKey: String) {
+        // (v2.1.95) Owner order: background content download OFF.
+        // Only the selected provider loads; no next-provider prefetch.
+        providerPrefetchJob?.cancel()
+        return
         providerPrefetchJob?.cancel()
         providerPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
             TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
@@ -567,7 +571,7 @@ class HomeViewModel(
     // showed 'Untitled'. Honest limit: on a FIRST visit the title can
     // never be instant — it arrives only after the enrichment fetch;
     // on repeat visits it is instant from the store.
-    private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long)
+    private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "")
     // (v2.1.24 B7) ConcurrentHashMap: written by the healed-store load and
     // by enrichment, read by applyHealed during derivation — all on IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
@@ -593,15 +597,19 @@ class HomeViewModel(
      * consumed without ever enriching — Home sat full of "Untitled"
      * (owner report 2026-12-16). The queue takes every blank, dedupes,
      * retries failures with backoff, and is never cancelled by a
-     * derive/provider switch. fetchTitle consults the healed store
+     * derive/provider switch. fetchHeal consults the healed store
      * first (covers the store-load race at cold start), then makes
      * the one cheap `details` call per card.
      */
     private val titleEnricher = TitleEnricher(
         scope = viewModelScope,
-        fetchTitle = { item ->
-            val fromStore = applyHealed(item).title
-            if (fromStore.isNotBlank()) fromStore else fetchDetailsTitle(item)
+        fetchHeal = { item ->
+            val fromStore = applyHealed(item)
+            if (fromStore.title.isNotBlank() && fromStore.poster.isNotBlank()) {
+                fromStore
+            } else {
+                mergeHeal(fromStore, fetchDetailsHeal(item))
+            }
         },
         onHealed = { healedItem ->
             saveHealed(healedItem)
@@ -639,7 +647,11 @@ class HomeViewModel(
         return ""
     }
 
-    private suspend fun detailsTitleFor(item: HomeItem, providerName: String): String {
+    /** (v2.1.96) One `details` reply -> real title + poster +
+     * poster headers (the poster used to be discarded, so a
+     * photoless card could never heal). Blank fields stay blank;
+     * nothing is invented. Returns [item] unchanged on failure. */
+    private suspend fun detailsHealFor(item: HomeItem, providerName: String): HomeItem {
         val d = try {
             val params = JSONObject().put("url", item.url).put("providerName", providerName)
             if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
@@ -647,25 +659,41 @@ class HomeViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return ""
+            return item
         }
-        return titleFromDetailsJson(d)
+        val poster = cleanNull(d.str("poster", "")).trim()
+            .ifBlank { cleanNull(d.str("backgroundPosterUrl", "")).trim() }
+        val headers = parsePosterHeaders(d)
+        return item.copy(
+            title = titleFromDetailsJson(d),
+            poster = poster,
+            posterHeaders = if (headers.isNotEmpty()) headers else item.posterHeaders,
+        )
     }
+
+    private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
+        title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
+        poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
+        posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
+            healed.posterHeaders.isNotEmpty()
+        ) healed.posterHeaders else base.posterHeaders,
+    )
 
     /**
      * (v2.1.34) Enrichment fetch: `details` under the tab/provider
-     * name first; when that fails or returns a blank title and the
+     * name first; when a needed field is still blank and the
      * item's apiName differs (multi-API plugin: tab name ≠ the
      * MainAPI name the engine resolves/loads under), retry ONCE
      * under apiName before giving the queue a blank to retry.
      */
-    private suspend fun fetchDetailsTitle(item: HomeItem): String {
-        val first = detailsTitleFor(item, item.providerName)
-        if (first.isNotBlank()) return first
+    private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
+        val first = detailsHealFor(item, item.providerName)
+        val merged = mergeHeal(item, first)
+        if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            return detailsTitleFor(item, item.apiName)
+            return mergeHeal(merged, detailsHealFor(item, item.apiName))
         }
-        return ""
+        return merged
     }
 
     private fun loadHealedIfNeeded() {
@@ -697,9 +725,10 @@ class HomeViewModel(
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val e = data.optJSONObject(k) ?: continue
-                    val t = e.str("t", "")
-                    if (t.isBlank()) continue
-                    val entry = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0))
+                    val t = cleanNull(e.str("t", ""))
+                    val poster = cleanNull(e.str("p", ""))
+                    if (t.isBlank() && poster.isBlank()) continue
+                    val entry = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0), poster)
                     // Merge, never clobber a fresher in-memory heal
                     // with an older stored row (same format as before).
                     val prev = healed[k]
@@ -743,10 +772,11 @@ class HomeViewModel(
         }
     }
 
-    /** Fill a blank title (+ type) from the healed store; real titles untouched. */
+    /** Fill a blank title/poster (+ type) from the healed store;
+     * real values untouched. (v2.1.96) Poster heals too. */
     private fun applyHealed(item: HomeItem): HomeItem {
         loadHealedIfNeeded()
-        if (item.title.isNotBlank()) return item
+        if (item.title.isNotBlank() && item.poster.isNotBlank()) return item
         // (v2.1.30) The same item can be healed under its provider
         // (tab) name or its apiName depending on the surface that
         // enriched it — check both keys.
@@ -757,16 +787,25 @@ class HomeViewModel(
                 null
             }
             ?: return item
-        return item.copy(title = h.title, type = if (h.type.isNotBlank()) h.type else item.type)
+        return item.copy(
+            title = if (item.title.isBlank() && h.title.isNotBlank()) h.title else item.title,
+            poster = if (item.poster.isBlank() && h.poster.isNotBlank()) h.poster else item.poster,
+            type = if (h.type.isNotBlank()) h.type else item.type,
+        )
     }
 
     /** Save a healed title (never a blank over a real one; max 2000, oldest evicted). */
     private fun saveHealed(item: HomeItem, syn: String = "") {
-        if (item.title.isBlank() || item.url.isBlank()) return
+        if ((item.title.isBlank() && item.poster.isBlank()) || item.url.isBlank()) return
         val key = "${item.providerName}|${item.url}"
         val existing = healed[key]
-        if (existing != null && existing.title == item.title) return
-        healed[key] = HealedEntry(item.title, syn, item.type, System.currentTimeMillis())
+        val title = item.title.ifBlank { existing?.title ?: "" }
+        val poster = item.poster.ifBlank { existing?.poster ?: "" }
+        val newSyn = syn.ifBlank { existing?.syn ?: "" }
+        if (existing != null && existing.title == title &&
+            existing.poster == poster && existing.syn == newSyn
+        ) return
+        healed[key] = HealedEntry(title, newSyn, item.type, System.currentTimeMillis(), poster)
         // (v2.1.30) 500 evicted healed titles too eagerly once whole
         // feeds enrich (one provider can heal 100+ cards): evicted
         // titles came back as "Untitled" on the next visit. 2000
@@ -775,7 +814,7 @@ class HomeViewModel(
             val oldest = healed.minByOrNull { it.value.at }?.key ?: break
             healed.remove(oldest)
         }
-        try { healedWrite?.invoke(item.providerName, item.url, item.title, syn, item.type) } catch (e: Exception) { }
+        try { healedWrite?.invoke(item.providerName, item.url, title, newSyn, item.type, poster) } catch (e: Exception) { }
     }
 
     /** Raw progress rows (for hero resume lookup), keyed by content key. */
@@ -1887,11 +1926,21 @@ class HomeViewModel(
             }
         }
         if (sources.isEmpty()) return emptyList()
+        // (v2.1.96) Titled+poster items fill the hero FIRST across
+        // every source section; blank-title/photoless items only
+        // fill leftover slots when nothing better exists (the hero
+        // is never emptied and the feed itself is untouched).
+        fun isGood(item: HomeItem): Boolean =
+            item.poster.isNotBlank() &&
+                !item.poster.trim().equals("null", ignoreCase = true) &&
+                item.title.isNotBlank() &&
+                !item.title.trim().equals("Untitled", ignoreCase = true) &&
+                !item.title.trim().equals("null", ignoreCase = true)
         // Per-section queues: poster+title items first (stable —
         // provider order inside each group is the release order).
         val queues = sources.map { sec ->
             val items = sec.items.distinctBy { it.id }
-            val good = items.filter { it.poster.isNotBlank() && it.title.isNotBlank() }
+            val good = items.filter { isGood(it) }
             val rest = items.filter { it !in good }
             good + rest
         }
@@ -1899,23 +1948,39 @@ class HomeViewModel(
         val picked = mutableListOf<HomeItem>()
         val seenIds = mutableSetOf<String>()
         val seenUrls = mutableSetOf<String>()
-        var progressed = true
-        while (picked.size < HERO_MAX && progressed) {
-            progressed = false
-            for (qi in queues.indices) {
-                if (picked.size >= HERO_MAX) break
-                val q = queues[qi]
-                while (queuePos[qi] < q.size) {
-                    val item = q[queuePos[qi]++]
-                    progressed = true
-                    if (item.id in seenIds) continue
-                    if (item.url.isNotBlank() && item.url in seenUrls) continue
-                    seenIds += item.id
-                    if (item.url.isNotBlank()) seenUrls += item.url
-                    picked += item
-                    break
+        // Two passes over the same queues/positions: pass 1 takes
+        // only good items (skipping rest in place), pass 2 fills
+        // any remaining slots with whatever is left.
+        for (goodOnly in listOf(true, false)) {
+            var progressed = true
+            while (picked.size < HERO_MAX && progressed) {
+                progressed = false
+                for (qi in queues.indices) {
+                    if (picked.size >= HERO_MAX) break
+                    val q = queues[qi]
+                    var pos = queuePos[qi]
+                    while (pos < q.size) {
+                        val item = q[pos]
+                        if (goodOnly && !isGood(item)) {
+                            pos++
+                            continue
+                        }
+                        pos++
+                        progressed = true
+                        if (item.id in seenIds) continue
+                        if (item.url.isNotBlank() && item.url in seenUrls) continue
+                        seenIds += item.id
+                        if (item.url.isNotBlank()) seenUrls += item.url
+                        picked += item
+                        break
+                    }
+                    queuePos[qi] = pos
                 }
             }
+            if (picked.size >= HERO_MAX) break
+            // Pass 2 rescans from the top for the skipped rest;
+            // seenIds/seenUrls keep duplicates out.
+            queuePos.fill(0)
         }
         // Movies AND web series: if the round-robin landed on one
         // type only but the source sections hold the other type,
@@ -2036,7 +2101,7 @@ class HomeViewModel(
         // Enqueue is a re-read trigger: if Browse healed titles
         // since our last store read (>30 s), pull them in before
         // queueing probes for blanks that may already be healed.
-        // (Async: fetchTitle re-checks the store at attempt time,
+        // (Async: fetchHeal re-checks the store at attempt time,
         // and the re-read's healStateFromStore repaints.)
         loadHealedIfNeeded()
         val state = _uiState.value
@@ -2074,9 +2139,14 @@ class HomeViewModel(
             // and recomposed the whole Home per heal; now only
             // the rail(s) actually containing the title change.
             fun healList(list: List<HomeItem>): List<HomeItem> {
-                if (list.none { sameItem(it, item) && it.title.isBlank() }) return list
+                if (list.none {
+                        sameItem(it, item) &&
+                            ((it.title.isBlank() && item.title.isNotBlank()) ||
+                                (it.poster.isBlank() && item.poster.isNotBlank()))
+                    }
+                ) return list
                 return list.map {
-                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                    if (sameItem(it, item)) mergeHeal(it, item) else it
                 }
             }
             s.copy(
@@ -2096,24 +2166,28 @@ class HomeViewModel(
                 // but a blank CW title must still paint on heal
                 // instead of sitting on "Untitled".
                 cw = if (s.cw.none {
-                        it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                        (it.title.isBlank() || it.poster.isBlank()) &&
+                            it.url.isNotBlank() && it.url == item.url &&
                             (it.providerName == item.providerName || it.providerName == item.apiName)
                     }
                 ) {
                     s.cw
                 } else {
                     s.cw.map {
-                        if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                        if (it.url.isNotBlank() && it.url == item.url &&
                             (it.providerName == item.providerName || it.providerName == item.apiName)
                         ) {
-                            it.copy(title = item.title)
+                            it.copy(
+                                title = if (it.title.isBlank() && item.title.isNotBlank()) item.title else it.title,
+                                poster = if (it.poster.isBlank() && item.poster.isNotBlank()) item.poster else it.poster,
+                            )
                         } else {
                             it
                         }
                     }
                 },
                 lpItem = s.lpItem?.let {
-                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                    if (sameItem(it, item)) mergeHeal(it, item) else it
                 },
             )
         }
