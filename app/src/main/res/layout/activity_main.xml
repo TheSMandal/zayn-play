@@ -72,15 +72,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- (v2.7.5 admin messages) Admin-message popup host: above the
-         app and splash, below the banned overlay (ban wins). GONE
-         unless an unread admin message is showing. -->
-    <androidx.compose.ui.platform.ComposeView
-        android:id="@+id/compose_message"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone" />
-
     <!-- (v2.7.1 ban popup) Banned-account overlay host: LAST child,
          above even the splash, so a known-banned account sees the
          popup instantly on open. GONE unless the account is
