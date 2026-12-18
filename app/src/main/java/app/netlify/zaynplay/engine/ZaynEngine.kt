@@ -264,13 +264,13 @@ class ZaynEngine(
             }
             val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 cloud.controlCommands(appliedBefore, email)
-            } ?: return
+            } ?: return appliedKeys
             if (!reply.optBoolean("ok", false)) return appliedKeys
             // Account switched while fetching: these commands are
             // not for whoever is signed in now. Drop them; the
             // next poll fetches with the new account's version.
             if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
-            val arr = reply.optJSONArray("commands") ?: return appliedKeys appliedKeys
+            val arr = reply.optJSONArray("commands") ?: return appliedKeys
             val commands = (0 until arr.length())
                 .mapNotNull { arr.optJSONObject(it) }
                 .sortedBy { it.optLong("version", 0L) }
