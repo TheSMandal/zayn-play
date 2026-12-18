@@ -609,7 +609,7 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 3.dp, start = 1.dp),
+            modifier = Modifier.padding(top = 2.dp, start = 1.dp),
         ) {
             // Glowing green dot: soft halo + bright core.
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
@@ -627,6 +627,7 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
                 text = providerName,
                 color = pal.ink2,
                 fontSize = 11.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
