@@ -645,9 +645,9 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-                        // (v2.1.62 owner pick) Design-9 icon first in the
-            // Home corner (dark tile kept, not transparent; Z
-            // inside is bigger). Its 50dp box matches the
+                        // (2026-12-18 owner pick) Design-28 logo mark first
+            // in the Home corner, TRANSPARENT so it matches the
+            // Dark/Light theme colour. Its 50dp box matches the
             // profile-picture size on the right; ZAYN PLAY stays
             // beside it.
             Image(
@@ -724,7 +724,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             .padding(horizontal = 30.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // (v2.1.62) Same design-9 icon as the phone
+        // (v2.1.62) Same design-28 logo mark as the phone
         // AppBar, at the same 50dp profile-picture size.
         Image(
             painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
