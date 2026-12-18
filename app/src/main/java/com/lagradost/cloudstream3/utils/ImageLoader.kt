@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 object ImageLoader {
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(com.lagradost.nicehttp.Ipv6PreferredDns())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
