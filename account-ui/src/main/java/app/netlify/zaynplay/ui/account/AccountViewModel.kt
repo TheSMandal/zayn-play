@@ -578,7 +578,7 @@ class AccountViewModel(
                 // account like provider state does (debounced
                 // snapshot push; the ViewModel survives the
                 // recreate below, so the push still lands).
-                if (key == "theme") scheduleCloudBackup()
+                if (!key.startsWith("cloud")) scheduleCloudBackup()
                 // (v2.1.30 B&W) Theme + layout picks recreate the
                 // activity so every module re-reads the mode at once.
                 if ((key == "layout" || key == "theme") && value is String) onNavigate(AccountNav.ReloadApp)
