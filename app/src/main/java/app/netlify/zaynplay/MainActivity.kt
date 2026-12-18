@@ -84,6 +84,8 @@ import app.netlify.zaynplay.ui.account.AccountDestination
 import app.netlify.zaynplay.ui.account.AccountNav
 import app.netlify.zaynplay.ui.account.AccountUiHost
 import app.netlify.zaynplay.ui.account.AccountViewModel
+import app.netlify.zaynplay.ui.account.BannedUiHost
+import app.netlify.zaynplay.ui.account.BannedUiState
 import app.netlify.zaynplay.ui.providers.ProvidersDestination
 import app.netlify.zaynplay.ui.providers.ProvidersNav
 import app.netlify.zaynplay.ui.providers.ProvidersUiHost
@@ -107,11 +109,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
@@ -245,6 +250,23 @@ class MainActivity : AppCompatActivity() {
     private var updatePopupProgressText: TextView? = null
     private var updatePopupErrorText: TextView? = null
     private var updatePopupDownloading = false
+
+    // (v2.7.1 ban popup) Banned-account overlay + watcher. The
+    // overlay host sits above every screen (even the splash);
+    // while it shows, Back is swallowed, touches are consumed by
+    // the Compose root, playback is paused and the update popup
+    // is dismissed/held. The watcher polls GET /me/status
+    // immediately on resume, then every 15 s while resumed
+    // (single-flight), and stops on pause — so a ban lands within
+    // 15 s while the app is open, immediately on open/resume and
+    // on "Check again". A persisted banned record (EngineStore)
+    // shows the popup instantly on reopen, even offline; only a
+    // poll answer (unbanned / token expired) can take it down.
+    private lateinit var composeBannedView: ComposeView
+    private val bannedUiState = MutableStateFlow(BannedUiState())
+    @Volatile private var bannedShowing = false
+    private var banPollJob: Job? = null
+    private val banPollInFlight = AtomicBoolean(false)
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
@@ -1046,6 +1068,19 @@ class MainActivity : AppCompatActivity() {
         )
         playerPipManager?.register()
 
+        // (v2.7.1 ban popup) Overlay host + instant persisted state:
+        // a known-banned account sees the popup from the first
+        // frame (above the splash), before any poll answers. The
+        // watcher itself starts in onResume.
+        composeBannedView = findViewById(R.id.compose_banned)
+        BannedUiHost.attach(
+            composeBannedView,
+            bannedUiState,
+            onCheckAgain = { pollBanStatusNow() },
+            onRequestUnban = { requestUnbanByEmail() },
+        )
+        applyPersistedBannedState()
+
         // Home is the default screen. A restored stack above already made
         // its view visible; otherwise show Home — unless the boot login
         // is showing (decideBootLogin / restoredBootLogin).
@@ -1088,6 +1123,9 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // (v2.7.1 ban popup) Back is swallowed while the
+                // banned overlay shows — it is non-dismissible.
+                if (bannedShowing) return
                 // (v2.1.33) Back does nothing while the splash shows.
                 if (splashOverlay?.visibility == View.VISIBLE) return
                 // (v2.1.74) Pending-navigation settle: a posted
@@ -1433,6 +1471,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        // (v2.7.1 ban popup) Stop the ban watcher while paused;
+        // onResume restarts it with an immediate poll.
+        stopBanPolling()
         // (v1.0.14 G2) Remember whether playback was playing BEFORE
         // pausing, so onResume can surface the paused state.
         wasPlayingAtPause = ::zaynPlayer.isInitialized && zaynPlayer.isPlaying()
@@ -1450,6 +1491,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // (v2.7.1 ban popup) Ban watcher: immediate poll now, then
+        // every 15 s while resumed (signed-in accounts only).
+        startBanPolling()
         startSystemVolumeObserver()
         // (v0.2.6) Re-point CommonActivity at this activity on every
         // resume, so plugins always see the live one.
@@ -2888,7 +2932,11 @@ class MainActivity : AppCompatActivity() {
                     // boot-login mode, account stack reset to Login,
                     // player hidden — Back can no longer re-enter
                     // the signed-in screens or go Home.
-                    "boot-login" -> showNativeLogin()
+                    // (v2.7.1) While the ban overlay shows, a
+                    // reactive 401 (sync/profile) must not move the
+                    // screen under it — the ban watcher owns the
+                    // exit (unban -> Login) itself.
+                    "boot-login" -> if (!bannedShowing) showNativeLogin()
                     else -> Unit
                 }
                 is AccountNav.PlayDownload -> {
@@ -3072,6 +3120,205 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- (v2.7.1) Ban popup watcher ----
+
+    /** Instant overlay from the persisted banned record (offline
+     * reopen included). Only for the same signed-in account: a
+     * record for a different email is stale and dropped, and a
+     * signed-out device never shows it. */
+    private fun applyPersistedBannedState() {
+        if (!::zaynEngine.isInitialized) return
+        val record = zaynEngine.cloudBannedRecord() ?: return
+        if (!zaynEngine.cloudSignedIn()) {
+            zaynEngine.cloudClearBanned()
+            return
+        }
+        val recordEmail = record.str("email", "")
+        val email = zaynEngine.cloudEmail()
+        if (recordEmail.isNotBlank() && email.isNotBlank() &&
+            !recordEmail.equals(email, ignoreCase = true)
+        ) {
+            zaynEngine.cloudClearBanned()
+            return
+        }
+        showBannedOverlay(record.str("name", ""), email.ifBlank { recordEmail })
+    }
+
+    /** onResume: immediate poll, then every 15 s while resumed. */
+    private fun startBanPolling() {
+        if (banPollJob?.isActive == true) return
+        banPollJob = engineScope.launch {
+            while (true) {
+                pollBanStatusOnce()
+                delay(15_000L)
+            }
+        }
+    }
+
+    private fun stopBanPolling() {
+        banPollJob?.cancel()
+        banPollJob = null
+    }
+
+    /** "Check again" button: one immediate poll (single-flight —
+     * a poll already running is the answer being waited for). */
+    private fun pollBanStatusNow() {
+        engineScope.launch { pollBanStatusOnce() }
+    }
+
+    private suspend fun pollBanStatusOnce() {
+        if (!::zaynEngine.isInitialized) return
+        if (!banPollInFlight.compareAndSet(false, true)) return
+        try {
+            if (!zaynEngine.cloudSignedIn()) {
+                // Signed out: no account to be banned. Drop any
+                // stale record/overlay (e.g. after a manual
+                // sign-out raced the watcher).
+                if (bannedShowing || zaynEngine.cloudBannedRecord() != null) {
+                    zaynEngine.cloudClearBanned()
+                    withContext(Dispatchers.Main) { hideBannedOverlay() }
+                }
+                return
+            }
+            if (bannedShowing) {
+                withContext(Dispatchers.Main) {
+                    bannedUiState.value = bannedUiState.value.copy(checking = true)
+                }
+            }
+            val status = zaynEngine.cloudAccountStatus()
+            val outcome = status.str("outcome", "unreachable")
+            val name = status.str("name", "")
+            val email = status.str("email", "").ifBlank { zaynEngine.cloudEmail() }
+            when (outcome) {
+                "banned" -> {
+                    // Keep the token: it is the only credential
+                    // /me/status answers for, so unban stays
+                    // learnable. Persist for instant reopen.
+                    zaynEngine.cloudSetBanned(name, email)
+                    withContext(Dispatchers.Main) { showBannedOverlay(name, email) }
+                }
+                "active" -> {
+                    // Not banned, session alive: normal use.
+                    zaynEngine.cloudClearBanned()
+                    withContext(Dispatchers.Main) { hideBannedOverlay() }
+                }
+                "revoked", "unauthorized" -> {
+                    // Not banned but the session is dead (the
+                    // post-unban state: unban does not un-revoke),
+                    // or the token itself expired/was forged. Clear
+                    // token + record and go to Login — OTP there
+                    // refuses a still-banned account honestly, so
+                    // this can never become an unban bypass, and a
+                    // banned user whose token expires is never
+                    // stranded behind the popup forever.
+                    val wasBanned = bannedShowing || zaynEngine.cloudBannedRecord() != null
+                    zaynEngine.cloudClearBanned()
+                    zaynEngine.cloudSignOutNow()
+                    withContext(Dispatchers.Main) {
+                        hideBannedOverlay()
+                        if (wasBanned) {
+                            for (key in listOf("cloudName", "cloudEmail", "cloudMobile", "cloudSex", "cloudBirthDate", "cloudLastBackup")) {
+                                try { engineStore.setSetting(key, "") } catch (e: Exception) { }
+                            }
+                            accountViewModel?.onExternalSignOut()
+                            showNativeLogin()
+                        }
+                    }
+                }
+                // "unreachable" / "signed_out": no confirmed answer
+                // (offline, server down) — keep the current state.
+                // A new ban cannot be learned offline; the next
+                // poll after connectivity returns catches it.
+                else -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "ban poll failed: ${e.javaClass.simpleName}")
+        } finally {
+            banPollInFlight.set(false)
+            if (bannedShowing) {
+                // onPause cancels the watcher mid-poll: clearing the
+                // spinner must not throw out of the finally.
+                try {
+                    withContext(Dispatchers.Main) {
+                        bannedUiState.value = bannedUiState.value.copy(checking = false)
+                    }
+                } catch (e: CancellationException) {
+                    bannedUiState.value = bannedUiState.value.copy(checking = false)
+                }
+            }
+        }
+    }
+
+    private fun showBannedOverlay(name: String, email: String) {
+        bannedShowing = true
+        bannedUiState.value = BannedUiState(
+            visible = true,
+            name = name.ifBlank { bannedUiState.value.name },
+            email = email.ifBlank { bannedUiState.value.email },
+            checking = bannedUiState.value.checking,
+        )
+        if (::composeBannedView.isInitialized) {
+            composeBannedView.visibility = View.VISIBLE
+            composeBannedView.bringToFront()
+        }
+        // Playback must not continue under the popup, and the
+        // update dialog must not sit over/under it.
+        try { playerViewModel?.pausePlayback() } catch (e: Exception) { }
+        if (::zaynPlayer.isInitialized) {
+            try { zaynPlayer.pauseForBackground() } catch (e: Exception) { }
+        }
+        updatePopupDialog?.dismiss()
+        updatePopupDialog = null
+    }
+
+    private fun hideBannedOverlay() {
+        bannedShowing = false
+        bannedUiState.value = BannedUiState()
+        if (::composeBannedView.isInitialized) {
+            composeBannedView.visibility = View.GONE
+        }
+    }
+
+    /** "Request unban" button: mail app with a prefilled request
+     * to the official address, carrying the account name + email
+     * so the admin can find the account. */
+    private fun requestUnbanByEmail() {
+        val state = bannedUiState.value
+        val name = state.name.ifBlank { engineStore.getSettingString("cloudName", "") }
+        val email = state.email.ifBlank {
+            if (::zaynEngine.isInitialized) zaynEngine.cloudEmail() else ""
+        }
+        val subject = "Request to unban my Zayn Play account"
+        val body = buildString {
+            append("Hello Zayn Play admin,\n\n")
+            append("My Zayn Play account has been banned. I believe this may be a mistake, ")
+            append("so please review my account and unban it if possible.\n\n")
+            if (name.isNotBlank()) append("Name: ").append(name).append('\n')
+            if (email.isNotBlank()) append("Email: ").append(email).append('\n')
+            append("\nThank you.")
+        }
+        val uri = android.net.Uri.parse(
+            "mailto:ZaynPlayOfficial@gmail.com" +
+                "?subject=" + android.net.Uri.encode(subject) +
+                "&body=" + android.net.Uri.encode(body),
+        )
+        try {
+            startActivity(Intent(Intent.ACTION_SENDTO, uri))
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                if (isBengaliUi()) {
+                    "মেইল অ্যাপ পাওয়া যায়নি — ZaynPlayOfficial@gmail.com-এ মেইল পাঠান"
+                } else {
+                    "No mail app found — please email ZaynPlayOfficial@gmail.com"
+                },
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     /**
      * (v2.1.27 Fix 5) Launch auto-update popup — the auto popup the
      * owner asked for ("a BEAUTIFUL small AUTO popup ... showing the
@@ -3130,6 +3377,9 @@ class MainActivity : AppCompatActivity() {
      * check that finished over boot login / another tab still pops
      * on the next Home entry — once per launch. */
     private fun tryShowPendingUpdatePopup() {
+        // (v2.7.1 ban popup) Never pop the update dialog over (or
+        // under) the banned overlay; it stays pending.
+        if (bannedShowing) return
         if (updatePopupShownThisLaunch) return
         val version = pendingUpdatePopupVersion ?: return
         if (showUpdatePopup(version, pendingUpdatePopupChangelog, pendingUpdatePopupRecord)) {
@@ -3159,6 +3409,7 @@ class MainActivity : AppCompatActivity() {
      * (v2.1.33) Install downloads right here with real progress,
      * then the Android install screen opens automatically. */
     private fun showUpdatePopup(version: String, changelog: String, record: JSONObject?): Boolean {
+        if (bannedShowing) return false // (v2.7.1) ban overlay owns the screen
         if (isFinishing || isDestroyed) return false
         if (updatePopupDialog?.isShowing == true) return false
         if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return false
