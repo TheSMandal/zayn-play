@@ -149,6 +149,13 @@ class PlayerViewModel(
         runtime.pausePlayback()
     }
 
+    /** (v2.6.5 playback) Player exit: drop any volume boost
+     *  back to plain system volume (engine stop does the same;
+     *  this keeps the gesture level truthful for the next play). */
+    fun resetVolumeBoost() {
+        runtime.gestureController?.resetVolumeBoost()
+    }
+
     val isPlaying: Boolean get() = runtime.snapshot.isPlaying
     val videoWidth: Int get() = runtime.snapshot.videoWidth
     val videoHeight: Int get() = runtime.snapshot.videoHeight
