@@ -85,6 +85,7 @@ object FeedCacheCodec {
             .put("repoId", item.repoId)
             .put("providerIconUrl", item.providerIconUrl)
             .put("providerPluginName", item.providerPluginName)
+            .put("backgroundPoster", item.backgroundPoster)
     }
 
     private fun clean(v: String): String =
@@ -122,6 +123,7 @@ object FeedCacheCodec {
             repoId = clean(o.str("repoId", "")),
             providerIconUrl = clean(o.str("providerIconUrl", "")),
             providerPluginName = clean(o.str("providerPluginName", "")),
+            backgroundPoster = if (o.isNull("backgroundPoster")) "" else clean(o.str("backgroundPoster", "")),
         )
     }
 }
