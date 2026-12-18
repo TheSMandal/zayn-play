@@ -7347,7 +7347,7 @@ class ZaynEngine(
             // Cronet parity; default DoH can pick a blocked
             // edge). See ZaynPlayer.playerHttpClient.
             .cache(null)
-            .apply { if (parityNetwork) dns(com.lagradost.nicehttp.Ipv4OnlyDns()) }
+            .apply { if (parityNetwork) dns(okhttp3.Dns.SYSTEM) } // (v2.5.7) system resolver, IPv6+IPv4 as CloudStream
             .connectTimeout(minOf(timeoutMs, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
