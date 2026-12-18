@@ -173,13 +173,6 @@ class EngineStore(context: Context) : HomeSettings {
             // DoH failure no longer breaks downloads — the v0.2.2
             // reason for the old system default no longer applies.
             "dns" to "cloudflare",
-            // (v2.1.77 Network) Local proxy toggles, both OFF by
-            // default: external-player streams relayed through
-            // 127.0.0.1 (app DNS + link headers), and extractor
-            // WebView traffic routed through the same local proxy.
-            "extPlayerProxy" to false,
-            "webViewProxy" to false,
-            "antiDpiMode" to false,
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
@@ -215,6 +208,11 @@ class EngineStore(context: Context) : HomeSettings {
             "cloudLastBackup" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
+            // (v2.1.38 profile provider delete) Repo ids deleted
+            // (hidden) in the ACTIVE profile only. Profile-scoped:
+            // swapped with the profile bundle, so deleting a repo
+            // in one profile never removes it from another.
+            "hiddenRepos" to emptyList<String>(),
             // (v2.1.30 provider reorder) Epoch-ms of the last explicit
             // reorder (Select Provider drag / Providers ↑↓). Rides in
             // the account snapshot next to providerOrder so a stale
@@ -351,9 +349,6 @@ class EngineStore(context: Context) : HomeSettings {
             "dns" to { v ->
                 isPick(v, "system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield")
             },
-            "extPlayerProxy" to { v -> isBool(v) },
-            "webViewProxy" to { v -> isBool(v) },
-            "antiDpiMode" to { v -> isBool(v) },
             "profileName" to { v -> v is String && v.length <= 40 },
             "profileBg" to { v -> v is String && v.length <= 200 },
             "profilePhoto" to { v -> v is String && v.length <= 200_000 },
@@ -375,6 +370,9 @@ class EngineStore(context: Context) : HomeSettings {
             "cloudBirthDate" to { v -> v is String && v.length <= 10 },
             "cloudLastBackup" to { v -> v is String },
             "providerOrder" to { v ->
+                v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
+            },
+            "hiddenRepos" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
             "providerOrderAt" to { v -> v is Number && v.toLong() >= 0L },
@@ -403,30 +401,28 @@ class EngineStore(context: Context) : HomeSettings {
     init {
         migrateFromPhaseA()
         ZaynMigration.runIfNeeded(context, prefs, room, secure)
-        removeRemovedFeatures()
+        removeWarpLeftovers()
     }
 
-    /** (v2.1.86) WARP and sub-profiles are removed (owner order).
-     * The live stores already hold the one remaining data set —
-     * library, progress, provider ON/OFF and settings are exactly
-     * what was active, so nothing is moved or lost. Only the dead
-     * bookkeeping goes: the profiles document (bundles/PINs), the
-     * per-profile hidden-repo list (repos it hid become visible
-     * again; their providers stay OFF until turned on), the WARP
-     * toggle value and its registration prefs. Idempotent. */
-    private fun removeRemovedFeatures() {
+    /** (v2.1.86, narrowed v2.1.99) WARP stays removed; Profiles are
+     * RESTORED (owner order — they were never meant to be removed),
+     * so the profiles document and the per-profile hiddenRepos list
+     * are live data again and must never be deleted here. Users who
+     * ran v2.1.86-98 already lost the local profiles document: their
+     * one live data set becomes the first/default profile when
+     * ZaynProfiles first reads it (doc() creates it from live data),
+     * and a cloud snapshot still carrying profiles merges back via
+     * backupImport. Only WARP bookkeeping goes: its toggle value
+     * and registration prefs. Idempotent. */
+    private fun removeWarpLeftovers() {
         try {
-            if (prefs.contains("zayn/profiles")) prefs.removeWrapper("zayn/profiles")
-            if (prefs.contains(SETTINGS_PREFIX + "hiddenRepos")) {
-                prefs.removeWrapper(SETTINGS_PREFIX + "hiddenRepos")
-            }
             if (prefs.contains(SETTINGS_PREFIX + "warpMode")) {
                 prefs.removeWrapper(SETTINGS_PREFIX + "warpMode")
             }
             context.getSharedPreferences("zayn_warp", Context.MODE_PRIVATE)
                 .edit().clear().apply()
         } catch (e: Exception) {
-            EngineLogger.log("store", "removed-features cleanup failed: ${e.javaClass.simpleName}")
+            EngineLogger.log("store", "warp-leftover cleanup failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -525,16 +521,27 @@ class EngineStore(context: Context) : HomeSettings {
     }
 
     // ---- (v2.1.74) disk home-feed cache ----
-    // One file per provider key under filesDir/feed-cache, named
-    // by SHA-256 so provider names/URLs never become file names.
-    // Deliberately NOT a setting: feeds must not ride backup/cloud
-    // sync or settings reset. Bounded: at most 48 files / ~8 MB,
+    // One file per (active profile, provider key) under
+    // filesDir/feed-cache, named by SHA-256 of the pair so provider
+    // names/URLs never become file names. Deliberately NOT a
+    // setting: feeds must not ride backup/cloud sync, settings
+    // reset, or the profile bundle swap — the profile id in the
+    // key is the isolation. Bounded: at most 24 files / ~4 MB,
     // oldest pruned on write; a single feed over 2 MB is not
     // cached (the in-memory cache still serves the session).
+
+    private fun activeProfileKey(): String = try {
+        val raw = prefs.getWrapper("zayn/profiles")
+        val id = raw?.let { JSONObject(it).optJSONObject("v")?.str("activeId", "") } ?: ""
+        id.ifBlank { "default" }
+    } catch (e: Exception) {
+        "default"
+    }
+
     private fun feedCacheFile(providerKey: String): java.io.File {
         val dir = java.io.File(context.filesDir, "feed-cache")
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest("default|$providerKey".toByteArray(Charsets.UTF_8))
+            .digest("${activeProfileKey()}|$providerKey".toByteArray(Charsets.UTF_8))
         val name = digest.joinToString("") { "%02x".format(it) } + ".json"
         return java.io.File(dir, name)
     }
@@ -632,7 +639,7 @@ class EngineStore(context: Context) : HomeSettings {
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup",
-            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme",
+            "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme", "hiddenRepos",
             "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
         )
         val entries = LinkedHashMap<String, String>()
@@ -758,20 +765,44 @@ class EngineStore(context: Context) : HomeSettings {
 
     /** (v0.2.11) C-10: ON providers as (repoId, name) pairs. Keys are
         "<repoId>|<name>"; a name alone cannot tell two repos apart. */
-    fun providerOnPairs(): List<Pair<String, String>> =
-        room.providerRows()
+    /** (v2.1.44 profile isolation) Repos hidden in the ACTIVE
+     * profile (added in another profile, or deleted here). Their
+     * providers must never count as ON for this profile — search
+     * fan-out, tabs and counts all read through here, and none
+     * of them filtered hiddenRepos, so another profile's repo
+     * was searched from this profile. */
+    fun hiddenRepoIds(): Set<String> =
+        getSettingStringList("hiddenRepos", emptyList()).toSet()
+
+    fun providerOnPairs(): List<Pair<String, String>> {
+        val hidden = hiddenRepoIds()
+        return room.providerRows()
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
+            .filter { it.first !in hidden }
+    }
 
     /** Names of all providers currently ON, across all repos. */
-    fun providerOnNames(): Set<String> =
-        room.providerRows()
+    fun providerOnNames(): Set<String> {
+        val hidden = hiddenRepoIds()
+        return room.providerRows()
             .filter { it.on }
+            .filter {
+                !it.key.contains("|") ||
+                    it.key.substringBefore("|") !in hidden
+            }
             .map { it.key.substringAfter("|", it.key) }
             .toSet()
+    }
 
-    fun providerOnCount(): Int =
-        room.providerRows().count { it.on }
+    fun providerOnCount(): Int {
+        val hidden = hiddenRepoIds()
+        return room.providerRows().count {
+            it.on && (!it.key.contains("|") ||
+                it.key.substringBefore("|") !in hidden)
+        }
+    }
+
 
     /** (v2.1.29 account provider state) Decision timestamps for the
      * backup/cloud snapshot: key -> updatedAt (the moment of the
@@ -835,8 +866,73 @@ class EngineStore(context: Context) : HomeSettings {
         return applied
     }
 
+    /** (v2.1.36 sub-profiles) Apply one profile's provider ON/OFF
+     * bundle as the live state: rows in the bundle take its value +
+     * decision time; rows absent from the bundle go OFF but keep
+     * their decision time (that time belongs to the other profile's
+     * bundle and is restored when switching back). Health/autoOff
+     * are device bookkeeping and are never touched. Returns keys
+     * whose ON/OFF actually changed. */
+    fun applyProfileProviderState(on: JSONObject, at: JSONObject): List<String> {
+        val changed = mutableListOf<String>()
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                val wantOn = on.optBoolean(row.key, false)
+                val wantAt = if (at.has(row.key)) at.optLong(row.key, row.updatedAt)
+                else row.updatedAt
+                if (row.on != wantOn || row.updatedAt != wantAt) {
+                    room.upsertProvider(row.copy(on = wantOn, updatedAt = wantAt))
+                    if (row.on != wantOn) changed += row.key
+                }
+            }
+            val keys = on.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.contains("|")) continue
+                if (room.providerRow(k) == null) {
+                    room.upsertProvider(
+                        ProviderRow(
+                            k, on.optBoolean(k, false), false, null, "",
+                            at.optLong(k, 0L),
+                        ),
+                    )
+                    if (on.optBoolean(k, false)) changed += k
+                }
+            }
+        }
+        return changed
+    }
+
     fun providerOnCount(repoId: String): Int =
         room.providerRows().count { it.on && it.key.startsWith("$repoId|") }
+
+    /** (v2.1.38 profile provider delete) Turn every ON provider of
+     * one repo OFF in the live (active profile) rows, stamping the
+     * decision time so the OFF syncs as this profile's decision.
+     * Rows are kept (not deleted): the other profiles' bundles hold
+     * their own ON state and restore it on switch. Returns changed
+     * keys so the caller can unload the plugins. */
+    fun turnOffRepoProviders(
+        repoId: String,
+        // (v2.1.44) Profile-bundle repair is not a user toggle:
+        // it must not stamp a fresh decision time that could
+        // outrank the owning profile's real ON decision.
+        stampDecision: Boolean = true,
+    ): List<String> {
+        val changed = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                if (!row.on || !row.key.startsWith("$repoId|")) continue
+                room.upsertProvider(
+                    if (stampDecision) row.copy(on = false, updatedAt = now)
+                    else row.copy(on = false),
+                )
+                changed += row.key
+            }
+        }
+        return changed
+    }
 
     /** (v2.1.38 perf) ON counts for EVERY repo in one Room scan.
      *  repos() called providerOnCount(repoId) per repo, and each
