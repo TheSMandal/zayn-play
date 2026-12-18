@@ -56,7 +56,7 @@ internal fun PlayerWatermark(
     modifier: Modifier = Modifier,
 ) {
     val (endPadding, bottomPadding, fontSize) = when (variant) {
-        PlayerWatermarkVariant.Phone -> Triple(14.dp, 10.dp, 19.sp)
+        PlayerWatermarkVariant.Phone -> Triple(14.dp, 6.dp, 19.sp)
         PlayerWatermarkVariant.Tv -> Triple(30.dp, 104.dp, 11.sp)
     }
     Box(
@@ -72,11 +72,11 @@ internal fun PlayerWatermark(
         ZaynLogo14(
             fontSize = fontSize,
             darkBackground = true,
-            alpha = 0.95f,
+            alpha = 1f,
             textShadow = Shadow(
-                color = Color.Black.copy(alpha = 0.85f),
+                color = Color.Black.copy(alpha = 0.95f),
                 offset = Offset(0f, 1f),
-                blurRadius = 8f,
+                blurRadius = 10f,
             ),
             boldStroke = true,
             showBadge = false,
