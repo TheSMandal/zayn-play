@@ -1694,6 +1694,83 @@ class BrowseViewModel(
     fun goSettings() = onNavigate(BrowseNav.Go("settings"))
     fun goDownloads() = onNavigate(BrowseNav.Go("downloads"))
 
+    /**
+     * (v2.1.44 profile isolation) Profile switched: Browse had NO
+     * switch handling (Home did), so the previous profile's
+     * in-memory title pool, feeds, details/filter caches, search
+     * results, provider list, library and progress all survived
+     * in this ViewModel — global search merged the local pool
+     * from BOTH profiles and the filter scan walked the stale
+     * provider list (owner: two profiles, different repos, search
+     * searched both). Clear everything profile-scoped, cancel
+     * in-flight profile work, bump every token so a late reply
+     * from the old profile can never paint, then reload from the
+     * new profile's live state. Downloads are device-level and
+     * deliberately untouched.
+     */
+    fun onProfileSwitched() {
+        searchDebounceJob?.cancel()
+        psearchDebounceJob?.cancel()
+        searchJob?.cancel()
+        psearchJob?.cancel()
+        searchFilterJob?.cancel()
+        detailsJob?.cancel()
+        detailsPrefetchJob?.cancel()
+        feedRetryJob?.cancel()
+        detailsInFlight.values.forEach { it.cancel() }
+        detailsInFlight.clear()
+        detailsGateJob?.cancel()
+        listJob?.cancel()
+        feedJob?.cancel()
+        providerJob?.cancel()
+        libraryJob?.cancel()
+        searchToken.incrementAndGet()
+        psearchToken.incrementAndGet()
+        searchFilterToken.incrementAndGet()
+        listToken.incrementAndGet()
+        synchronized(titles) { titles.clear() }
+        feedMem.clear()
+        detailsCache.clear()
+        detailsCacheAt.clear()
+        filterMetaCache.clear()
+        filterListCache.clear()
+        globalFilterCache.clear()
+        // (v2.1.75) Search/section caches + topic prefetch are
+        // profile-scoped like everything above.
+        searchCache.clear()
+        searchInFlight.values.forEach { it.cancel() }
+        searchInFlight.clear()
+        sectionMetaCache.clear()
+        topicPrefetchJob?.cancel()
+        progressRows = emptyList()
+        progressLoaded = false
+        savedProviderKey = null
+        planToggleInFlight.clear()
+        _uiState.update {
+            it.copy(
+                providers = emptyList(),
+                selectedKey = null,
+                providersLoading = true,
+                backStack = listOf(BrowseDestination.Search),
+                search = SearchUiState(),
+                psearch = SearchUiState(),
+                details = null,
+                detailsLoading = false,
+                list = null,
+                library = LibraryUiState(),
+                cwMenu = null,
+                searchHistory = emptyList(),
+                episodeDownloads = emptyMap(),
+                seasonDownload = null,
+                movieDownloadSheet = null,
+            )
+        }
+        loadProvidersLocal()
+        loadProviders()
+        loadLibrary()
+        refreshSearchHistory()
+    }
+
 
     // ---- search (global + provider; 300 ms dual debounce, token guards) ----
 
