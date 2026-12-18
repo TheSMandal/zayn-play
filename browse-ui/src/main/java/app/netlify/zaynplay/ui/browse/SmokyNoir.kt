@@ -1,11 +1,9 @@
 package app.netlify.zaynplay.ui.browse
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.shadow
@@ -152,30 +150,9 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         onGradient = Color(0xFF000000),
     )
 
-/** (Gradient Look) Preview screen background highlights: radial
- * glow top-right + bottom-left over the root gradBgBrush gradient
- * (Dark #1b1b1f->#060607->#111114 / Light inverse), both modes. */
-@Composable
-fun SmokyBrowseMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val glow1 = Color.Transparent
-        val glow2 = Color.Transparent
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(glow1, Color.Transparent),
-                center = Offset(size.width * 0.85f, -60f),
-                radius = size.width * 0.95f,
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(glow2, Color.Transparent),
-                center = Offset(-80f, size.height * 0.55f),
-                radius = size.width * 0.9f,
-            ),
-        )
-    }
-}
+// (v2.6.5 perf) SmokyBrowseMeshBackground deleted: both glow colours
+// were Color.Transparent, so the full-screen Canvas painted nothing
+// every frame — removing it is pixel-identical.
 
 /** One glass container (preview rows card: radius 16px, 1px line
  * border) for a Details section. Callers add their own outer
@@ -492,7 +469,7 @@ fun SmokyBrowseDock(
             val slot = (maxWidth) / 5
             Box(
                 modifier = Modifier.width(slot).height(50.dp)
-                    .offset(x = slot * slide.value)
+                    .graphicsLayer { translationX = slot.toPx() * slide.value } // (v2.6.5 perf) layer phase, not layout
                     .shadow(4.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
                     .background(pillBrush, RoundedCornerShape(999.dp)),
@@ -511,8 +488,8 @@ fun SmokyBrowseDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onHome() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("home", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("home") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -533,8 +510,8 @@ fun SmokyBrowseDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSearch() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("search", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("search") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -555,8 +532,8 @@ fun SmokyBrowseDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onDownloads() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("downloads", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("downloads") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -577,8 +554,8 @@ fun SmokyBrowseDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onLibrary() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("library", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("library") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -599,8 +576,8 @@ fun SmokyBrowseDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSettings() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("settings", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("settings") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text("Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
