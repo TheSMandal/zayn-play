@@ -851,7 +851,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // order, as single-column cards. Account is the card above;
     // Downloads/Cache live in General, Subtitles/Gestures in
     // Playback, and there is no Look menu (top-right toggle).
-    val rows = listOf(
+    // (v2.6.5 perf) Remembered: rebuilt on every recomposition
+    // (every search keystroke) before.
+    val rows = remember(bn, mediaCount) { listOf(
         HubMenu(
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history",
@@ -901,14 +903,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             if (bn) "অ্যাপ সম্পর্কে" else "About",
             "g-about", SmokyIconKind.INFO, TILE_ABOUT,
         ),
-    )
+    ) }
     // (v2.1.29 item 1) Keyword index over inner settings: title +
     // keywords -> target page. Searching "subtitles"/"colour"/
     // "downloads" now finds the inner setting, not an empty hub.
     data class SearchEntry(val title: String, val subtitle: String, val keywords: String, val page: String)
     fun entry(en: String, bnTitle: String, subEn: String, subBn: String, keywords: String, page: String) =
         SearchEntry(if (bn) bnTitle else en, if (bn) subBn else subEn, keywords, page)
-    val searchIndex = listOf(
+    val searchIndex = remember(bn) { listOf(
         entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "g-play"),
         entry("Subtitle colour", "সাবটাইটেলের রং", "Subtitles", "সাবটাইটেল", "colour color subtitle রং রঙ", "opt:subColor"),
         entry("Subtitle size", "সাবটাইটেলের আকার", "Subtitles", "সাবটাইটেল", "subtitle size আকার", "opt:subSize"),
@@ -955,15 +957,17 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Account", "অ্যাকাউন্ট", "Account", "অ্যাকাউন্ট", "account profile name photo email sign in অ্যাকাউন্ট প্রোফাইল", "profile"),
         entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
-    )
+    ) }
     val q = query.trim()
-    val searchResults = if (q.isBlank()) {
-        emptyList()
-    } else {
-        searchIndex.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                it.subtitle.contains(q, ignoreCase = true) ||
-                it.keywords.contains(q, ignoreCase = true)
+    val searchResults = remember(q, searchIndex) {
+        if (q.isBlank()) {
+            emptyList()
+        } else {
+            searchIndex.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.subtitle.contains(q, ignoreCase = true) ||
+                    it.keywords.contains(q, ignoreCase = true)
+            }
         }
     }
     // (v2.1.53 preview exact tokens) Pure black/white bg, solid
