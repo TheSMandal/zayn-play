@@ -17,6 +17,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -63,11 +64,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -1175,15 +1178,23 @@ private fun Hero(
     val provider = state.providers.firstOrNull { it.key == state.selectedKey }
     val tag = if (heroIndex == 0) (provider?.parent ?: provider?.name ?: "").uppercase() else hero.type.uppercase()
     var dragTotal by remember(hero.id) { mutableStateOf(0f) }
-    Column(modifier = Modifier.padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)) {
+    // (v2.4.2) Hero design 6 "Edge Fade" (owner pick from the
+    // 10-design preview): no card box — the banner runs edge to
+    // edge (no side padding, no rounded corners), phone height
+    // follows the preview's 16:12.5 frame, and the image's top
+    // and bottom edges fade into the page background instead of
+    // ending in a hard cut. Tablet/TV keep their hero height.
+    Column(modifier = Modifier.padding(top = 10.dp)) {
         // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
         Crossfade(targetState = hero, animationSpec = tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), label = "hero") { h ->
             val resumeSecH = viewModel.resumeSecFor(h)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(sizes.heroH)
-                .clip(RoundedCornerShape(20.dp))
+                .then(
+                    if (sizes.sidePad <= 14.dp) Modifier.aspectRatio(16f / 12.5f)
+                    else Modifier.height(sizes.heroH),
+                )
                 .pointerInput(h.id) {
                     detectHorizontalDragGestures(
                         onDragStart = { dragTotal = 0f },
@@ -1195,6 +1206,31 @@ private fun Hero(
                     )
                 },
         ) {
+            // (v2.4.2) Edge Fade mask, preview-exact stops
+            // (transparent -> opaque 9% -> opaque 82% ->
+            // transparent), applied to the image + scrim layer
+            // only so the title/buttons above stay fully opaque
+            // and tappable. graphicsLayer alpha < 1 forces the
+            // offscreen layer DstIn needs.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.99f }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.09f to Color.Black,
+                                0.82f to Color.Black,
+                                1f to Color.Transparent,
+                                startY = 0f,
+                                endY = size.height,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
             PosterImage(
                 url = h.poster,
                 // (v2.1.43) Hero painter gets the same headers the
@@ -1217,6 +1253,7 @@ private fun Hero(
                         ),
                     ),
             )
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1345,7 +1382,7 @@ private fun Hero(
         }
         // Hero dots.
         Row(
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(start = sizes.sidePad, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             state.heroItems.forEachIndexed { index, _ ->
@@ -1621,13 +1658,17 @@ private fun skeletonAlpha(): androidx.compose.runtime.State<Float> {
 @Composable
 private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
     val shimmer = skeletonAlpha()
+    // (v2.4.2) Matches the Edge Fade hero geometry (full-bleed,
+    // phone 16:12.5) so content does not jump when it lands.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = sizes.sidePad, end = sizes.sidePad, top = 10.dp)
-            .height(sizes.heroH)
+            .padding(top = 10.dp)
+            .then(
+                if (sizes.sidePad <= 14.dp) Modifier.aspectRatio(16f / 12.5f)
+                else Modifier.height(sizes.heroH),
+            )
             .graphicsLayer { alpha = shimmer.value }
-            .clip(RoundedCornerShape(20.dp))
             .background(gradChipBrush(pal)),
     )
 }
