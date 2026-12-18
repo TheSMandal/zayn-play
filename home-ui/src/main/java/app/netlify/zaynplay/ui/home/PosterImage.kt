@@ -978,7 +978,7 @@ fun PosterImage(
         if (bitmap != null && retryTick == 0) return@LaunchedEffect
         if (url.isNotBlank()) {
             val loaded = PosterLoader.load(context, url, targetMaxPx, headers, priority)
-            if (loaded == null && retryTick < 2) {
+            if (loaded == null && retryTick < 1) {
                 delay(700L * (retryTick + 1))
                 retryTick += 1
             } else {
