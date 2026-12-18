@@ -268,12 +268,19 @@ internal class ZaynPlayerRuntime(
             showStreamInfo || showSpeedPanel
 
     // ---- Chapters / skip / episodes / sources ----
-    // (v2.1.29) Episodes/next are fed by MainActivity; chapters and
-    // skip intervals still have no data source and stay empty, so
-    // their actions stay hidden — honest, never faked.
+    // (v2.1.29) Episodes/next are fed by MainActivity; chapters
+    // still have no data source and stay empty. (v2.5.4, step 2)
+    // Skip intervals are fed by CloudStream's video-skip engine
+    // (AniSkip/TheIntroDB/IntroDb via the engine bridge) — real
+    // markers only; no stamps = the button never appears.
     var chapters by mutableStateOf<List<PlayerChapter>>(emptyList())
     var skipIntervals by mutableStateOf<List<SkipInterval>>(emptyList())
     var skipIntervalDismissed by mutableStateOf(false)
+    /** (v2.5.4) CloudStream skip-op setting, read per play. */
+    var skipIntroEnabled by mutableStateOf(true)
+    /** (v2.5.4) Provider url of this play, for the stamp lookup. */
+    var playUrl: String = ""
+    private var skipFetchKey: String? = null
     var nextEpisodeInfo by mutableStateOf<NextEpisodeInfo?>(null)
     var showNextEpisodeCard by mutableStateOf(false)
     // (v2.1.29) Next-episode card dismissal for THIS play only:
@@ -419,6 +426,7 @@ internal class ZaynPlayerRuntime(
         if (json.has("error") && !json.isNull("error")) {
             showControlPlaybackError(json.str("errorClass", ""))
         }
+        maybeFetchSkipStamps(durMs)
         snapshot = PlayerPlaybackSnapshot(
             isLoading = buffering || (playWhenReady && !playing),
             isOpening = !initialLoadCompleted,
@@ -1430,6 +1438,54 @@ internal class ZaynPlayerRuntime(
 
     // ---- Skip intro / next episode (Nuvio skip package; data-fed only) ----
 
+    /** (v2.5.4, step 2) One stamp lookup per play, once the
+     *  real duration is known (AniSkip needs the episode
+     *  length). The engine answers from CloudStream's skip
+     *  databases; an empty reply leaves the button hidden. */
+    private fun maybeFetchSkipStamps(durationMs: Long) {
+        if (!skipIntroEnabled || durationMs <= 0L || playUrl.isBlank()) return
+        val key = "$playUrl|${seasonNumber ?: -1}|${episodeNumber ?: -1}"
+        if (skipFetchKey == key) return
+        skipFetchKey = key
+        scope.launch {
+            val params = JSONObject()
+                .put("providerName", providerName)
+                .put("url", playUrl)
+                .put("durationMs", durationMs)
+                .put("hasNextEpisode", nextEpisodeInfo != null)
+            seasonNumber?.let { params.put("season", it) }
+            episodeNumber?.let { params.put("episode", it) }
+            val reply = runCatching { engine.call("skipStamps", params) }.getOrNull()
+                ?: return@launch
+            if (skipFetchKey != key) return@launch
+            val arr = reply.optJSONObject("data")?.optJSONArray("stamps") ?: return@launch
+            val out = ArrayList<SkipInterval>()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val startMs = row.optLong("startMs", -1L)
+                val endMs = row.optLong("endMs", -1L)
+                if (startMs < 0L || endMs <= startMs) continue
+                out += SkipInterval(
+                    startTime = startMs / 1000.0,
+                    endTime = endMs / 1000.0,
+                    type = when (row.str("type", "")) {
+                        "Opening" -> "op"
+                        "Ending" -> "ed"
+                        "MixedOpening" -> "mixed-op"
+                        "MixedEnding" -> "mixed-ed"
+                        "Credits" -> "credits"
+                        "Intro" -> "intro"
+                        "Recap" -> "recap"
+                        "Preview" -> "preview"
+                        else -> "intro"
+                    },
+                    provider = row.str("source", ""),
+                )
+            }
+            if (out.isNotEmpty()) skipIntervals = out
+        }
+    }
+
     fun onSkipInterval(interval: SkipInterval) {
         val action = interval.internalSkipAction(skipIntervals, snapshot.durationMs) ?: return
         val durationMs = snapshot.durationMs
@@ -1567,6 +1623,10 @@ internal class ZaynPlayerRuntime(
         // (v2.1.29) A new play mount re-arms the next-episode card.
         nextEpisodeDismissed = false
         showNextEpisodeCard = false
+        // (v2.5.4) A new play re-arms the skip button + lookup.
+        skipIntervals = emptyList()
+        skipIntervalDismissed = false
+        skipFetchKey = null
         scrubbingPositionMs = null
         isScrubbingTimeline = false
         // (v2.1.53 pinch zoom) A new play starts un-zoomed.
@@ -1596,6 +1656,7 @@ internal class ZaynPlayerRuntime(
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
             autoPlayNextEnabled = settings.optBoolean("autoPlayNext", false)
+            skipIntroEnabled = settings.optBoolean("skipIntro", true)
             isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
@@ -1669,7 +1730,9 @@ internal class ZaynPlayerRuntime(
         episodeTitle: String?,
         artworkUrl: String?,
         isSeries: Boolean,
+        playUrl: String = "",
     ) {
+        this.playUrl = playUrl
         this.title = title
         this.streamTitle = streamTitle
         this.providerName = providerName
