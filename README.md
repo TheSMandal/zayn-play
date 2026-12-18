@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.4.4-00C2A8.svg" alt="Version 2.4.4" />
+  <img src="https://img.shields.io/badge/version-2.4.5-00C2A8.svg" alt="Version 2.4.5" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,27 +89,22 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.4.4
+## What's new in v2.4.5
 
-- New Home design "Balanced Premium": even spacing, balanced
-  buttons, a clear ring on the selected provider, and the
-  bottom menu no longer covers content — in Dark and White.
-- The hero banner keeps the Edge Fade look, now in a wider
-  16:9 frame so more of the banner shows.
-- IPv6 first, IPv4 fallback: when your connection has IPv6 the
-  app uses it first for everything — content, posters and video —
-  and falls back to IPv4 automatically when there is no IPv6.
+- The Home logo now matches the approved preview: the play
+  triangle in the middle of the icon is white in both Dark
+  and White (it showed black on Dark Home before).
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.4.4** — New Home design "Balanced Premium" in Dark and
+  White; hero Edge Fade in a wider 16:9 frame; IPv6 first
+  with automatic IPv4 fallback.
 - **v2.4.3** — Playback fix: one server search per play;
   a video with no picture for 20 seconds recovers by itself.
 - **v2.4.2** — New Home hero (Edge Fade): banner edge to
   edge, top and bottom fade into the background.
-- **v2.4.1** — Filter fixed (Type / Genre / Year / Language
-  return matching titles instead of "Nothing found");
-  automatic system theme follows your phone Dark/White.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
