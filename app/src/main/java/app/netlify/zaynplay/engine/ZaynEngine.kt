@@ -1178,7 +1178,7 @@ class ZaynEngine(
                 type = effectiveLinkType(link),
                 bypassDiskCache = bypassDiskCache,
                 disableTokenReattach = disableTokenReattach,
-                maxHeightCap = qualityValue(store.getSettingString("res", "Auto")),
+                maxHeightCap = qualityValue(store.getSettingString("res", "1080p")),
                 drm = drmInfoOf(link),
                 videoInterceptor = try {
                     ap.api?.getVideoInterceptor(link)
@@ -6945,7 +6945,7 @@ class ZaynEngine(
         // only burned tokens/quota before the real play.
         mirror: Boolean = false,
     ): List<RankedLink> {
-        val resPref = store.getSettingString("res", "Auto")
+        val resPref = store.getSettingString("res", "1080p")
         // (v1.0.18 P17-05) srcPrio "speed": TTFB-first WITHIN the
         // language tier (a Hindi link never loses to a faster Tamil
         // one — the language tier still dominates, only the quality
@@ -8414,7 +8414,7 @@ class ZaynEngine(
             referer = link.referer,
             headers = ZaynHeaderManager.headersFor(link),
             type = effectiveLinkType(link),
-            maxHeightCap = qualityValue(store.getSettingString("res", "Auto")),
+            maxHeightCap = qualityValue(store.getSettingString("res", "1080p")),
             drm = drmInfoOf(link),
             // (v2.1.87) The provider's video interceptor, finally
             // called (it never was anywhere in this app).
