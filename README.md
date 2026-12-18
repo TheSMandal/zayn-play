@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.3.0-00C2A8.svg" alt="Version 2.3.0" />
+  <img src="https://img.shields.io/badge/version-2.3.1-00C2A8.svg" alt="Version 2.3.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,11 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.3.1
+
+- Buffering fixed at the root: a cache-bypass header meant only for the stream playlist was being sent on every video segment request, forcing each segment past the CDN edge cache to the origin — on a fast connection that per-segment delay was the buffering. Segments now fetch normally, exactly like CloudStream, while playlists still always load fresh so a stored error page can never replay.
+- Playback now resumes after a stall with the same buffer cushion CloudStream uses (5 seconds instead of 1.5), so one network dip no longer turns into repeated buffering. The opening screen still completes server + buffer loading before the player opens directly playing.
 
 ## What's new in v2.3.0
 
