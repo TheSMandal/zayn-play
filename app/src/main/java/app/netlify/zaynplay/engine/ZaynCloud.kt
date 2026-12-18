@@ -74,6 +74,8 @@ class ZaynCloud(
                     // through Cloudflare DoH for the cloud host only
                     // if the plain attempt cannot connect (retry in
                     // http()).
+                    // (v2.4.4) System DNS: IPv6 first, IPv4 fallback.
+                    else -> dns(com.lagradost.nicehttp.Ipv6PreferredDns())
                 }
             }
             .build()
