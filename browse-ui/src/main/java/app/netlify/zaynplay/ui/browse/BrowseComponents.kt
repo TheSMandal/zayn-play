@@ -106,39 +106,41 @@ data class BrowsePalette(
     // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
     // dark (Smoky), the existing red-orange in light.
     val gradient1: Color = Color(0xFFFFFFFF),
-    val gradient2: Color = Color(0xFFA9A9B3),
+    val gradient2: Color = Color(0xFFB8B8B8),
     // (v2.1.30 B&W) Text/icon colour ON the gradient.
-    val onGradient: Color = Color(0xFF0A0A0B),
+    val onGradient: Color = Color(0xFF0A0A0A),
 )
 
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
+// (v2.6.8 grey theme) Flat mid tones of Dark #333333 -> #0A0A0A /
+// Light #FFFFFF -> #E2E2E2; screen backgrounds use gradBgBrush.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF000000),
-    panel = Color(0xFF0B0B0D),
-    panel2 = Color(0xFF151519),
-    line = Color(0xFF222228),
+    bg = Color(0xFF1F1F1F),
+    panel = Color(0xFF2E2E2E),
+    panel2 = Color(0xFF383838),
+    line = Color(0xFF4A4A4A),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFA7A7B0),
-    cardBorder = Color(0xFF222228),
-    lineStrong = Color(0xFF222228),
+    ink2 = Color(0xFFB8B8B8),
+    cardBorder = Color(0xFF4A4A4A),
+    lineStrong = Color(0xFF4A4A4A),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
-    onGradient = Color(0xFF000000),
+    onGradient = Color(0xFF0A0A0A),
 )
 
 val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF5F5F7),
-    panel2 = Color(0xFFECECF0),
-    line = Color(0xFFE2E2E8),
-    ink = Color(0xFF0A0A0C),
-    ink2 = Color(0xFF55555F),
-    cardBorder = Color(0xFFE2E2E8),
-    lineStrong = Color(0xFFE2E2E8),
-    gradient1 = Color(0xFF0A0A0C),
-    gradient2 = Color(0xFF0A0A0C),
+    bg = Color(0xFFF2F2F2),
+    panel = Color(0xFFFFFFFF),
+    panel2 = Color(0xFFEDEDED),
+    line = Color(0xFFCFCFCF),
+    ink = Color(0xFF1A1A1A),
+    ink2 = Color(0xFF555555),
+    cardBorder = Color(0xFFCFCFCF),
+    lineStrong = Color(0xFFCFCFCF),
+    gradient1 = Color(0xFF262626),
+    gradient2 = Color(0xFF262626),
     onGradient = Color(0xFFFFFFFF),
 )
 
@@ -161,7 +163,7 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * deterministic colour from the same palette (hash of its name). */
 private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color = Color(0xFF26262C) // (v2.1.30 B&W) dark grey tile, white initial, both modes
+fun providerTileColor(name: String): Color = Color(0xFF333333) // (v2.1.30 B&W) dark grey tile, white initial, both modes
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -354,21 +356,28 @@ fun BrowseHeader(pal: BrowsePalette, title: String, onBack: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "‹",
-            color = pal.ink,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
+        // (owner: bigger back/arrow everywhere) Same 52dp circle +
+        // 26sp extra-bold arrow as the account/settings header
+        // (was a ~39x35dp padded 24sp chevron).
+        Box(
             modifier = Modifier
+                .size(52.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(gradChipBrush(pal))
                 .border(1.dp, pal.line, androidx.compose.foundation.shape.CircleShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { onBack() }
-                .padding(horizontal = 13.dp, vertical = 3.dp),
-        )
+                ) { onBack() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "\u2190",
+                color = pal.ink,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
         Spacer(modifier = Modifier.width(12.dp))
         ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.forName(title))
         Spacer(modifier = Modifier.width(10.dp))
@@ -434,11 +443,11 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
             .background(if (quality) gradCardBrush(pal) else gradChipBrush(pal))
             .border(1.dp, pal.line, RoundedCornerShape(999.dp))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (quality) {
-                ZaynGlyphIcon(ZaynGlyph.EYE, ZaynTiles.media.first, size = 14.dp)
+                ZaynGlyphIcon(ZaynGlyph.EYE, ZaynTiles.media.first, size = 16.dp)
             } else {
                 Box(
                     modifier = Modifier
@@ -450,7 +459,7 @@ fun GenreChip(pal: BrowsePalette, text: String, quality: Boolean = false, onClic
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = text, color = pal.ink,
-                fontSize = 12.5.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -576,7 +585,7 @@ fun EpisodeRowView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (downloadState?.status == "done") {
@@ -595,7 +604,7 @@ fun EpisodeRowView(
                                 Text(
                                     text = "${downloadState.pct}%",
                                     color = pal.ink,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                 )
@@ -609,7 +618,7 @@ fun EpisodeRowView(
                                         else -> ZaynGlyph.DOWNLOAD
                                     },
                                     if (downloadState?.status == "done") Color.White else pal.ink,
-                                    size = 18.dp,
+                                    size = 24.dp,
                                 )
                             }
                         }
@@ -853,7 +862,7 @@ fun SeasonPills(
             }
             Box(
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .then(
                         if (selected) Modifier.background(gradSelectedBrush(pal))
@@ -864,16 +873,16 @@ fun SeasonPills(
                         onClick = { viewModel.setDetailsSeason(opt) },
                         onLongClick = onSeasonLongClick?.let { cb -> { cb(opt) } },
                     )
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                    .padding(horizontal = 18.dp, vertical = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (selected) {
-                        ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 13.dp)
+                        ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 16.dp)
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(8.dp)
                                 .clip(CircleShape)
                                 .background(ZaynTiles.forIndex(index).first),
                         )
@@ -882,7 +891,7 @@ fun SeasonPills(
                     Text(
                         text = label,
                         color = if (selected) pal.onGradient else pal.ink,
-                        fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
                 }
@@ -907,10 +916,10 @@ fun ListFooter(
         if (state.error != null) {
             Text(text = state.error, color = pal.ink2, fontSize = 13.sp)
             Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onLoadMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
-                ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 16.dp)
+            TextButton(onClick = onLoadMore, modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
+                ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 19.dp)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = "Retry", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Retry", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             return
         }
@@ -922,12 +931,12 @@ fun ListFooter(
             Text(text = text, color = pal.ink2, fontSize = 13.sp)
             return
         }
-        TextButton(onClick = onLoadMore, enabled = !state.loadingMore, modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
-            ZaynGlyphIcon(ZaynGlyph.PLUS, ZaynTiles.language.first, size = 16.dp)
+        TextButton(onClick = onLoadMore, enabled = !state.loadingMore, modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp)).background(gradChipBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(999.dp))) {
+            ZaynGlyphIcon(ZaynGlyph.PLUS, ZaynTiles.language.first, size = 19.dp)
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = if (state.loadingMore) BrowseStrings.LOADING else BrowseStrings.LOAD_MORE,
-                color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
             )
         }
     }
@@ -1221,7 +1230,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 10.dp, end = 10.dp)
-                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A41), Color(0xCC000000))), RoundedCornerShape(999.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A3A), Color(0xCC000000))), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
@@ -1259,7 +1268,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Brush.linearGradient(listOf(Color(0x663A3A41), Color(0x661D1D21)))),
+                    .background(Brush.linearGradient(listOf(Color(0x663A3A3A), Color(0x661D1D1D)))),
             ) {
                 Box(
                     modifier = Modifier
@@ -1296,7 +1305,7 @@ private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val (glyph, tile) = when (icon) {
@@ -1310,12 +1319,12 @@ private fun MenuSheetRow(label: String, icon: MenuSheetIconKind, danger: Boolean
             MenuSheetIconKind.EXTERNAL -> ZaynGlyph.SHARE to ZaynTiles.providers
             MenuSheetIconKind.DOWNLOAD -> ZaynGlyph.DOWNLOAD to ZaynTiles.update
         }
-        ZaynIconTile(glyph, tile)
-        Spacer(modifier = Modifier.width(11.dp))
+        ZaynIconTile(glyph, tile, size = 38.dp)
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
             color = if (danger) ZaynTiles.playback.first else color,
-            fontSize = 15.5.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Medium,
         )
     }
@@ -1342,14 +1351,14 @@ fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: ()
                 if (selected) Modifier else Modifier.border(BorderStroke(1.dp, pal.line), RoundedCornerShape(999.dp)),
             )
             .clickable { onClick() }
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .padding(horizontal = 17.dp, vertical = 11.dp),
     ) {
         if (selected) {
-            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 13.dp)
+            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 16.dp)
         } else {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(8.dp)
                     .clip(CircleShape)
                     .background(ZaynTiles.forName(label).first),
             )
@@ -1358,7 +1367,7 @@ fun FilterChip(pal: BrowsePalette, label: String, selected: Boolean, onClick: ()
         Text(
             text = label,
             color = if (selected) pal.onGradient else pal.ink2,
-            fontSize = 13.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
