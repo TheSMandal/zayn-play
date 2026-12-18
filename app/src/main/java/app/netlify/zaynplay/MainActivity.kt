@@ -3054,7 +3054,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // (v2.1.62 owner pick) Design-9 icon, centred, bigger
+        // (v2.1.62 owner pick) Design-28 logo mark, centred, bigger
         // (96dp, larger Z, dark tile kept) — same as Home/splash.
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_splash)
