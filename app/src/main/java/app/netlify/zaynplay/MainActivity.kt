@@ -273,8 +273,6 @@ class MainActivity : AppCompatActivity() {
     private var banPollJob: Job? = null
     private val banPollInFlight = AtomicBoolean(false)
 
-    private var pendingAdminRecreate = false
-
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
     // player UI follows the system volume both ways.
@@ -1087,6 +1085,7 @@ class MainActivity : AppCompatActivity() {
             onRequestUnban = { requestUnbanByEmail() },
         )
         applyPersistedBannedState()
+
         // Home is the default screen. A restored stack above already made
         // its view visible; otherwise show Home — unless the boot login
         // is showing (decideBootLogin / restoredBootLogin).
@@ -1361,6 +1360,7 @@ class MainActivity : AppCompatActivity() {
                 if (!bootLoginActive && ::composeHomeView.isInitialized &&
                     composeHomeView.visibility == View.VISIBLE
                 ) {
+                    maybeRequestNotificationPermission()
                 }
                 maybeShowUpdatePopup()
             }
@@ -1891,13 +1891,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             showHome()
         }
-        // (v2.7.6 instant apply) Deferred admin theme/layout
-        // recreate lands now that playback has ended.
-        if (pendingAdminRecreate && !inPip) {
-            pendingAdminRecreate = false
-            requestedOrientation = formOrientation(formFactor())
-            recreate()
-        }
     }
 
     /** Show one Compose screen, hide the other four. Main thread only. */
@@ -1950,6 +1943,7 @@ class MainActivity : AppCompatActivity() {
         homeViewModel?.onReturnedToHome()
         // (v2.1.29) Post-login Home entry is where the one-time
         // notification permission ask belongs (never before login).
+        maybeRequestNotificationPermission()
         // (v2.1.28) A launch update popup that landed while Home was
         // hidden shows now, on this Home entry (once per launch).
         tryShowPendingUpdatePopup()
@@ -2487,7 +2481,26 @@ class MainActivity : AppCompatActivity() {
      * (ThemePrefs prefs file) before requesting, so a process
      * death mid-dialog cannot re-nag.
      */
-    // (v2.7.9) No notifications: POST_NOTIFICATIONS removed, never requested.
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (bootLoginActive) return
+        try {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            if (ThemePrefs.notificationPermissionAsked(this)) return
+            ThemePrefs.markNotificationPermissionAsked(this)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2901)
+        } catch (e: Exception) {
+            EngineLogger.log(
+                "settings",
+                "notification permission request failed: " +
+                    ZaynLogRedactor.redactText(e.message),
+            )
+        }
+    }
 
     /**
      * (Phase 6) Progress saving — port of JS saveProgress (old
@@ -3142,10 +3155,8 @@ class MainActivity : AppCompatActivity() {
     private fun startBanPolling() {
         if (banPollJob?.isActive == true) return
         banPollJob = engineScope.launch {
-            var tick = 0
             while (true) {
                 pollBanStatusOnce()
-                tick++
                 delay(15_000L)
             }
         }
@@ -3197,19 +3208,6 @@ class MainActivity : AppCompatActivity() {
                     // Not banned, session alive: normal use.
                     zaynEngine.cloudClearBanned()
                     withContext(Dispatchers.Main) { hideBannedOverlay() }
-                    // (v2.7.4 admin remote control) Same 15 s
-                    // cadence as the ban watcher, but launched
-                    // separately (single-flight inside the
-                    // engine) so a slow repo-add command can
-                    // never delay the next ban poll.
-                    engineScope.launch {
-                        val appliedKeys = zaynEngine.pollAdminControl()
-                        if (appliedKeys.isNotEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                refreshAdminAppliedUi(appliedKeys)
-                            }
-                        }
-                    }
                 }
                 "revoked", "unauthorized" -> {
                     // Not banned but the session is dead for real
@@ -3259,41 +3257,6 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: CancellationException) {
                     bannedUiState.value = bannedUiState.value.copy(checking = false)
                 }
-            }
-        }
-    }
-
-    /** (v2.7.6 instant apply) An admin command just landed in
-     * the store while the app is open: repaint every live surface
-     * NOW (Settings snapshot incl. the Providers menu hide/show,
-     * Home provider tabs, Browse provider list, Providers
-     * catalog) instead of waiting for a restart/navigation.
-     * Theme/layout need the same recreate a manual pick does —
-     * deferred only while the player is actually up. */
-    private fun refreshAdminAppliedUi(appliedKeys: Set<String>) {
-        // Silent apply only: no toast/notice/popup tells the user
-        // an admin change landed — the UI just reflects it.
-        providersViewModel?.consumeToast()
-        accountViewModel?.loadSettings()
-        homeViewModel?.onReturnedToHome()
-        browseViewModel?.refreshFromStore()
-        providersViewModel?.refreshFromStore()
-        if (::engineStore.isInitialized && engineStore.providersLocked() &&
-            ::composeProvidersView.isInitialized &&
-            composeProvidersView.visibility == View.VISIBLE
-        ) {
-            // Locked while standing inside Providers: leave at
-            // once to the Settings hub (menu already hidden).
-            showAccountView(AccountDestination.SettingsHub)
-        }
-        if ("theme" in appliedKeys || "layout" in appliedKeys) {
-            val playerUp = ::composePlayerView.isInitialized &&
-                composePlayerView.visibility == View.VISIBLE
-            if (playerUp) {
-                pendingAdminRecreate = true
-            } else {
-                requestedOrientation = formOrientation(formFactor())
-                recreate()
             }
         }
     }
@@ -3864,14 +3827,6 @@ class MainActivity : AppCompatActivity() {
      * Back. */
     private fun showProvidersView(dest: ProvidersDestination) {
         if (!::composeProvidersView.isInitialized) return
-        // (v2.7.5 admin lock) Every Providers entry point lands
-        // here: while locked for this account, Providers cannot
-        // be entered at all — back to the Settings hub, where
-        // the Providers option is hidden.
-        if (::engineStore.isInitialized && engineStore.providersLocked()) {
-            showAccountView(AccountDestination.SettingsHub)
-            return
-        }
         showOnly(composeProvidersView)
         providersViewModel?.navigateAsRoot(dest)
     }
