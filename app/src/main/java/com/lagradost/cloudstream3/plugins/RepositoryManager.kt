@@ -17,6 +17,11 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginSanitizedFileName
 import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -492,11 +497,51 @@ object RepositoryManager {
         }
     }
 
+    // (v2.6.5 perf) Manifest single-flight: concurrent callers for
+    // the same repo (boot check + Providers + toggle rescue + update
+    // check) each fetched the manifest + plugin lists separately on
+    // a cold/expired cache. Same url+forceRefresh now shares ONE
+    // fetch; the shared fetch runs in its own scope so one caller's
+    // cancellation does not kill it for the others, and its result
+    // still lands in the 15-min cache. A forceRefresh never joins a
+    // non-force fetch (manual refresh must really be fresh).
+    private val repoFetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repoFetchesInFlight =
+        ConcurrentHashMap<String, Deferred<RepoPluginsResult>>()
+
     /** Same as getRepoPlugins, but the failure kind is preserved (v0.2.1-o/p). */
     suspend fun getRepoPluginsResult(
         repositoryData: RepositoryData,
         forceRefresh: Boolean = false,
     ): RepoPluginsResult {
+        if (!forceRefresh) {
+            cachedRepo(repositoryData.url)?.wrappers?.let { return RepoPluginsResult.Ok(it) }
+        }
+        val flightKey = repositoryData.url + "|" + forceRefresh
+        val deferred = synchronized(repoFetchesInFlight) {
+            val existing = repoFetchesInFlight[flightKey]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = repoFetchScope.async {
+                    fetchRepoPluginsResult(repositoryData, forceRefresh)
+                }
+                repoFetchesInFlight[flightKey] = created
+                created.invokeOnCompletion {
+                    repoFetchesInFlight.remove(flightKey, created)
+                }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
+    private suspend fun fetchRepoPluginsResult(
+        repositoryData: RepositoryData,
+        forceRefresh: Boolean,
+    ): RepoPluginsResult {
+        // Double-checked cache: a fetch that finished while this one
+        // was being created already populated it.
         if (!forceRefresh) {
             cachedRepo(repositoryData.url)?.wrappers?.let { return RepoPluginsResult.Ok(it) }
         }
