@@ -5818,7 +5818,13 @@ class ZaynEngine(
             epKeyMatch?.groupValues?.get(2)?.toIntOrNull()
                 ?: params.str("ep", "").removePrefix("E").toIntOrNull()
         }
-        if (wantSeason == null && wantEpisode == null) return loadDataOf(resp)
+        if (wantSeason == null && wantEpisode == null) {
+            val first = loadDataOf(resp)
+            if (first.isNullOrBlank()) {
+                EngineLogger.log("bridge", "fresh load has no episode data (empty episode list or blank data)")
+            }
+            return first
+        }
         val all: List<Episode> = when (resp) {
             is TvSeriesLoadResponse -> resp.episodes
             is AnimeLoadResponse -> resp.episodes.values.flatten()
@@ -6644,6 +6650,25 @@ class ZaynEngine(
                         APIRepository(api).load(pageUrl, forceReload = true)
                     }
                     val resp = (loaded as? Resource.Success<LoadResponse>)?.value
+                    // (v2.6.0 owner-log diagnostic) The HDHub4U
+                    // log showed freshPresent=false with no reason:
+                    // load failure, empty episode list and blank
+                    // episode data were indistinguishable. Name it.
+                    if (resp == null) {
+                        val why = if (loaded is Resource.Failure) {
+                            redactUrlForLog(loaded.errorString)
+                        } else {
+                            "timeout-or-null"
+                        }
+                        EngineLogger.log("bridge", "resolveLinks forced fresh load failed why=$why")
+                    } else {
+                        val epCount = when (resp) {
+                            is TvSeriesLoadResponse -> resp.episodes.size
+                            is AnimeLoadResponse -> resp.episodes.values.sumOf { it.size }
+                            else -> -1
+                        }
+                        EngineLogger.log("bridge", "resolveLinks forced fresh load ok type=${resp.type} episodes=$epCount")
+                    }
                     // (v2.1.43 season fix) Exact requested episode,
                     // never loadDataOf's first-episode default.
                     if (resp != null) episodeDataOf(resp, params) else null
