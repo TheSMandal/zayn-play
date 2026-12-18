@@ -564,9 +564,11 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
     // (v2.3.7 owner correction of v2.3.5) -9dp pulled the
     // provider row TOO close under the wordmark on the phone.
-    // -6dp keeps a light, visible gap between ZAYN PLAY and
-    // the green dot + provider name — close, never touching.
-    Column(verticalArrangement = Arrangement.spacedBy((-6).dp)) {
+    // (v2.7.0 owner: with the Cinzel wordmark -6dp touches;
+    // move the provider name a bit down) -2dp keeps a
+    // balanced, visible gap between ZAYN PLAY and the green
+    // dot + provider name — not touching, not too much.
+    Column(verticalArrangement = Arrangement.spacedBy((-2).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
