@@ -119,16 +119,16 @@ object PosterLoader {
     /** (v2.5.2 owner) CloudStream DNS-over-HTTPS mode, pushed in
      * from :app (EngineApp.dnsMode) at boot and on every DNS
      * settings change/reset — home-ui cannot import the engine.
-     * 0 None/system (fresh-install default, v2.5.8),
-     * 1 Google, 2 Cloudflare, 4 AdGuard, 5 DNS.WATCH,
-     * 6 Quad9, 7 DNS.SB, 8 Canadian Shield. The initial mode
-     * follows the setting's fresh-install default (system);
+     * 0 None/system, 1 Google, 2 Cloudflare
+     * (fresh-install default, v2.6.0), 4 AdGuard,
+     * 5 DNS.WATCH, 6 Quad9, 7 DNS.SB, 8 Canadian Shield.
+     * The initial mode follows the fresh-install default;
      * the saved choice is pushed in at boot via setDnsMode —
      * posters never hardcode Cloudflare behind its back.
      * (v2.5.7) Dual-stack exactly as CloudStream: IPv6 + IPv4
      * answers kept in resolver order, nothing filtered. */
     @Volatile
-    private var dnsMode: Int = 0
+    private var dnsMode: Int = 2 // Cloudflare until boot push (v2.6.0)
 
     @Volatile
     private var clientDnsMode: Int = -1
