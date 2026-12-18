@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.2.5-00C2A8.svg" alt="Version 2.2.5" />
+  <img src="https://img.shields.io/badge/version-2.2.6-00C2A8.svg" alt="Version 2.2.6" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,12 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.2.6
+
+- The ZAYN PLAY wordmark now uses the picked Baloo 2 ExtraBold font (wordmark font preview design 3), bundled in the app so it paints instantly — ZAYN in white, PLAY in the logo's teal-to-blue gradient, on Home and in the player watermark.
+- Under the wordmark the dot is now green (active) and the name beside it is the selected provider's name, not the profile name.
+- Details hero is faster: when the wide backdrop is already known (from the feed or an earlier visit to that title) it starts loading the moment you tap, in parallel with the details fetch, and paints with no fade once it lands. Still one image only — never the poster first and then a different image.
 
 ## What's new in v2.2.5
 
