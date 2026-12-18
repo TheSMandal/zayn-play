@@ -58,9 +58,7 @@ import okhttp3.Request
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.dnsoverhttps.DnsOverHttps
-import java.net.ConnectException
 import java.net.InetAddress
-import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -118,16 +116,32 @@ object PosterLoader {
     @Volatile
     private var client: OkHttpClient? = null
 
-    /** (v2.1.43) System-DNS clone of [client] (shares cache/pool):
-     * one retry when the DoH answer is unusable (connect failure
-     * before any response), instead of a grey poster. */
+    /** (v2.5.2 owner) CloudStream DNS-over-HTTPS mode, pushed in
+     * from :app (EngineApp.dnsMode) at boot and on every DNS
+     * settings change/reset — home-ui cannot import the engine.
+     * 0 None/system, 1 Google, 2 Cloudflare (fresh-install
+     * default), 4 AdGuard, 5 DNS.WATCH, 6 Quad9, 7 DNS.SB,
+     * 8 Canadian Shield. Posters no longer hardcode Cloudflare
+     * or fall back to system DNS behind the setting's back. */
     @Volatile
-    private var systemDnsClient: OkHttpClient? = null
+    private var dnsMode: Int = 2
 
-    /** (v2.1.43) The fallback DNS behind [client], kept so a connect
-     * failure can evict that host's cached answer. */
     @Volatile
-    private var posterDns: PosterFallbackDns? = null
+    private var clientDnsMode: Int = -1
+
+    fun setDnsMode(mode: Int) {
+        synchronized(this) {
+            if (dnsMode != mode) {
+                dnsMode = mode
+                posterDns = null
+            }
+        }
+    }
+
+    /** The DNS behind [client], kept so a failed lookup can evict
+     * that host's cached answer. */
+    @Volatile
+    private var posterDns: PosterIpv4Dns? = null
 
     /** (v2.1.43) Real concurrency bound. Fetches are synchronous
      * execute() calls, so the Dispatcher caps (64/24) never applied
@@ -215,15 +229,13 @@ object PosterLoader {
         }
     }
 
-    /** (v2.1.43) DoH first, system fallback — same shape as the
-     * provider stack's FallbackDns (home-ui cannot import the
-     * vendored engine). Poster CDNs that the WiFi/ISP DNS blocks or
-     * mis-resolves loaded on mobile data but never on WiFi.
-     * Answers are cached per host for 5 minutes: without this,
-     * every poster on a rail paid a fresh DoH round-trip (OkHttp
-     * itself keeps no DNS cache). A connect failure evicts the
-     * host (see [evict]) so a bad answer is not reused. */
-    private class PosterFallbackDns(private val primary: Dns) : Dns {
+    /** (v2.5.2 owner) The selected CloudStream DNS category,
+     * IPv4-only (v2.5.0 owner order). Answers are cached per host
+     * for 5 minutes: without this, every poster on a rail paid a
+     * fresh DoH round-trip (OkHttp itself keeps no DNS cache).
+     * No custom fallback to another resolver — the setting is
+     * honoured exactly, like CloudStream. */
+    private class PosterIpv4Dns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
@@ -231,18 +243,15 @@ object PosterLoader {
             cache[hostname]?.let { (ips, ts) ->
                 if (now - ts < DNS_CACHE_MS) return ips
             }
-            val resolved = try {
-                primary.lookup(hostname).ifEmpty { throw UnknownHostException(hostname) }
-            } catch (e: Exception) {
-                Dns.SYSTEM.lookup(hostname)
-            }
-            // (v2.5.0) IPv4 only — owner's order, IPv6 removed
-            // because much content would not load over it. Only
-            // IPv4 (A) addresses are kept/cached, so poster and
-            // hero loads can never open an IPv6 connection.
+            val resolved = primary.lookup(hostname)
+                .ifEmpty { throw UnknownHostException(hostname) }
+            // IPv4 only — owner's order, IPv6 removed because much
+            // content would not load over it. Only IPv4 (A)
+            // addresses are kept/cached, so poster and hero loads
+            // can never open an IPv6 connection.
             val ips = resolved.filter { it is java.net.Inet4Address }
             if (ips.isEmpty()) throw UnknownHostException("No IPv4 address for $hostname")
-            if (ips.isNotEmpty()) cache[hostname] = ips to now
+            cache[hostname] = ips to now
             return ips
         }
 
@@ -252,46 +261,56 @@ object PosterLoader {
 
         private companion object {
             const val DNS_CACHE_MS = 5L * 60L * 1000L
-
         }
     }
 
+    /** CloudStream DohProviders endpoints/bootstrap hosts, by mode. */
+    private fun dnsForMode(mode: Int): Dns {
+        val provider = when (mode) {
+            1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
+            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
+            4 -> "https://dns.adguard.com/dns-query" to listOf("94.140.14.140", "94.140.14.141")
+            5 -> "https://resolver2.dns.watch/dns-query" to listOf("84.200.69.80", "84.200.70.40")
+            6 -> "https://dns.quad9.net/dns-query" to listOf("9.9.9.9", "149.112.112.112")
+            7 -> "https://doh.dns.sb/dns-query" to listOf("185.222.222.222", "45.11.45.11")
+            8 -> "https://private.canadianshield.cira.ca/dns-query" to listOf("149.112.121.10", "149.112.122.10")
+            else -> null // None = system DNS, CloudStream mode 0
+        }
+        val primary: Dns = if (provider == null) {
+            Dns.SYSTEM
+        } else {
+            // Bootstrap client with hard 3 s timeouts so one dead
+            // DoH endpoint cannot stall every poster lookup for
+            // OkHttp's ~10 s defaults.
+            val bootstrap = OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .writeTimeout(3, TimeUnit.SECONDS)
+                .callTimeout(3, TimeUnit.SECONDS)
+                .build()
+            DnsOverHttps.Builder()
+                .client(bootstrap)
+                .url(provider.first.toHttpUrl())
+                .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
+                .build()
+        }
+        return PosterIpv4Dns(primary).also { posterDns = it }
+    }
+
     private fun clientFor(context: Context): OkHttpClient {
-        return client ?: synchronized(this) {
-            client ?: OkHttpClient.Builder()
-                // the bootstrap DoH client inside apply{} is NOT
-                // wired (its connects are to the DoH endpoint).
-                .apply {
-                    // (v2.1.43) NOTE: the Secure DNS setting itself is
-                    // not readable from home-ui (it lives in :app's
-                    // prefs store behind EngineApp, which home-ui
-                    // cannot import), so posters stay DoH-first
-                    // (Cloudflare) with a fast system fallback
-                    // whatever the setting says. The bootstrap
-                    // client gets hard 3 s timeouts: it used to
-                    // inherit OkHttp's ~10 s defaults with no call
-                    // timeout, so one dead DoH endpoint stalled
-                    // every poster lookup for ~10 s before the
-                    // system fallback even ran.
-                    val bootstrap = OkHttpClient.Builder()
-                        .connectTimeout(3, TimeUnit.SECONDS)
-                        .readTimeout(3, TimeUnit.SECONDS)
-                        .writeTimeout(3, TimeUnit.SECONDS)
-                        .callTimeout(3, TimeUnit.SECONDS)
-                        .build()
-                    dns(
-                        PosterFallbackDns(
-                            DnsOverHttps.Builder()
-                                .client(bootstrap)
-                                .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
-                                .bootstrapDnsHosts(
-                                    listOf("1.1.1.1", "1.0.0.1")
-                                        .map { InetAddress.getByName(it) },
-                                )
-                                .build(),
-                        ).also { posterDns = it },
-                    )
-                }
+        client?.let { if (clientDnsMode == dnsMode) return it }
+        return synchronized(this) {
+            val existing = client
+            if (existing != null && clientDnsMode == dnsMode) {
+                existing
+            } else if (existing != null) {
+                // DNS setting changed: clone sharing the same disk
+                // Cache/pool/dispatcher, only the resolver swaps.
+                existing.newBuilder().dns(dnsForMode(dnsMode)).build()
+                    .also { client = it; clientDnsMode = dnsMode }
+            } else {
+                OkHttpClient.Builder()
+                .dns(dnsForMode(dnsMode))
                 .cache(
                     Cache(File(context.cacheDir, "compose-posters"), 40L * 1024L * 1024L) // (v2.1.90) small cache: was 100 MB
                         .also {
@@ -336,7 +355,8 @@ object PosterLoader {
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .build()
-                .also { client = it }
+                .also { client = it; clientDnsMode = dnsMode }
+            }
         }
     }
 
@@ -821,7 +841,7 @@ object PosterLoader {
         // force-cache) must heal instead of failing for 7 days.
         var forceNetwork = false
         while (true) {
-            val resp = executeWithDnsFallback(appContext, buildRequest(forceNetwork))
+            val resp = executeRequest(appContext, buildRequest(forceNetwork))
             var retryFromNetwork = false
             var evictAfterClose = false
             val image = resp.use { resp ->
@@ -865,25 +885,15 @@ object PosterLoader {
         }
     }
 
-    /** execute() with one system-DNS retry: if the DoH answer leads
-     * to a connect failure before any response (unknown host /
-     * connect refused-or-timeout / socket timeout), evict that
-     * host's cached DNS answer and retry once on a client clone
-     * using the system resolver (same disk cache/pool). */
-    private fun executeWithDnsFallback(appContext: Context, request: Request): okhttp3.Response {
-        val primary = clientFor(appContext)
+    /** execute() on the selected-DNS client. A failed lookup
+     * evicts that host's cached answer so the next poster retries
+     * fresh; no silent switch to another resolver (v2.5.2). */
+    private fun executeRequest(appContext: Context, request: Request): okhttp3.Response {
         return try {
-            primary.newCall(request).execute()
+            clientFor(appContext).newCall(request).execute()
         } catch (e: Exception) {
-            if (e !is UnknownHostException && e !is ConnectException &&
-                e !is SocketTimeoutException
-            ) throw e
-            posterDns?.evict(request.url.host)
-            val fallback = systemDnsClient ?: synchronized(this) {
-                systemDnsClient ?: primary.newBuilder().dns(PosterFallbackDns(Dns.SYSTEM)).build()
-                    .also { systemDnsClient = it }
-            }
-            fallback.newCall(request).execute()
+            if (e is UnknownHostException) posterDns?.evict(request.url.host)
+            throw e
         }
     }
 
