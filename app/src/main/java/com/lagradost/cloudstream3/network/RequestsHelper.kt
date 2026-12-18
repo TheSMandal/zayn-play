@@ -115,6 +115,8 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 6 -> addQuad9Dns()
                 7 -> addDnsSbDns()
                 8 -> addCanadianShieldDns()
+                // (v2.4.4) System DNS: IPv6 first, IPv4 fallback.
+                else -> dns(com.lagradost.nicehttp.Ipv6PreferredDns())
             }
         }
         // Needs to be build as otherwise the other builders will change this object
