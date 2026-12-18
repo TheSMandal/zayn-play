@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.7-00C2A8.svg" alt="Version 2.6.7" />
+  <img src="https://img.shields.io/badge/version-2.6.8-00C2A8.svg" alt="Version 2.6.8" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -57,7 +57,7 @@ or the [official website](https://zaynplay.netlify.app).
   library, progress, providers and settings.
 - **Cloud sync** — sign in with an email code and your settings, providers,
   library and progress follow your account.
-- **Themes** — true AMOLED black Dark mode and clean white Light mode.
+- **Themes** — grey gradient Dark mode and grey-white gradient Light mode.
 - **DNS over HTTPS + GitHub Proxy** — CloudStream ISP-bypass options in Settings → General.
 - **11 languages** — English, Bengali, Hindi, Marathi, Telugu, Tamil,
   Gujarati, Urdu, Kannada, Odia and Malayalam.
@@ -89,7 +89,14 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.7
+## What's new in v2.6.8
+
+- New grey theme across the whole app: Dark mode is now a
+  grey-to-black gradient and Light mode a white-to-grey
+  gradient, on every screen. Layout and features are
+  unchanged.
+
+### v2.6.7
 
 - Repository cards now show the repository's own icon from
   its manifest, refreshed whenever the repository updates,
@@ -105,27 +112,11 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 - Larger poster and content caches, so revisits are
   instant. The UI is unchanged.
 
-### v2.6.5
-
-- Playback only; the UI is unchanged. External subtitles in
-  ASS/SSA and TTML/DFXP formats are now recognised correctly
-  (including signed URLs), instead of being treated as SRT.
-- Downloadable subtitles are searched in your subtitle
-  language first, then English, using the release year.
-- The volume and brightness swipes now go up to 200%:
-  volume adds real extra gain above 100%, and both reset
-  when you leave the player.
-- Live streams start at the live edge and no longer save a
-  resume position.
-- Faster everywhere, with the same UI: the selected provider
-  loads first at startup, search stops wasting time on the
-  previous query, posters and provider lists load with less
-  repeated work, and scrolling, the bottom bar, Settings and
-  Downloads do less work per frame.
-
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.6.5** — External ASS/SSA and TTML subtitles, subtitle
+  language first, 200% volume/brightness swipes, live edge start.
 - **v2.6.4** — Fast play and removed-provider cleanup.
 
 
