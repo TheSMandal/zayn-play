@@ -64,12 +64,23 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- (v2.1.33) The ONE splash, topmost: covers the UI while
-         providers load behind it (~3 s), then fades out. -->
+    <!-- (v2.1.33) The ONE splash: covers the UI while providers
+         load behind it (~3 s), then fades out. -->
     <include
         android:id="@+id/splash_overlay"
         layout="@layout/activity_splash"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!-- (v2.7.1 ban popup) Banned-account overlay host: LAST child,
+         above even the splash, so a known-banned account sees the
+         popup instantly on open. GONE unless the account is
+         banned (MainActivity ban watcher); non-dismissible, Back
+         swallowed, touches consumed by the Compose root. -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_banned"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
 </FrameLayout>
