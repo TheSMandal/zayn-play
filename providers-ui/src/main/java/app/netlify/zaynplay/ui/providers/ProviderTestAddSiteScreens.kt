@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -76,7 +77,7 @@ fun TestAllScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 ) { vm.runTestAll() }
                 if (ta.running) {
                     Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = { vm.cancelTestAll() }) {
+                    TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.cancelTestAll() }) {
                         Text(if (bn) "বাতিল" else "Cancel", color = ZaynTiles.playback.second, fontSize = 14.sp)
                     }
                 }
