@@ -370,6 +370,7 @@ fun SearchScreen(
             onDismiss = { lpItem = null },
             onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
             onPlay = { lpItem = null; viewModel.playItem(item) },
+            onPlayExternal = { lpItem = null; viewModel.playItem(item, forceExternal = true) },
             onPlayFromBeginning = null,
             onMarkWatched = {
                 lpItem = null
