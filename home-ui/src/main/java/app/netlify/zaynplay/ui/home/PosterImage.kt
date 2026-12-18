@@ -1013,9 +1013,13 @@ fun PosterImage(
             centeredIconCache.getOrPut("$url@$targetMaxPx") { centerIconBitmap(rawBitmap) }
         } else rawBitmap
     }
+    // (v2.2.6) Priority heroes (Home/Details) paint at full
+    // alpha the frame the bitmap lands — the 180 ms fade made
+    // an already-loaded hero still look like it was loading.
     val imageAlpha by animateFloatAsState(
         targetValue = if (current != null) 1f else 0f,
-        animationSpec = tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
+        animationSpec = if (priority) tween(0)
+            else tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "posterFade",
     )
     val dark = isSystemInDarkTheme()
