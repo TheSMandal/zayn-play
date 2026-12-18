@@ -46,7 +46,7 @@ private fun sharedHttpCacheFor(context: Context): Cache =
     sharedHttpCache ?: synchronized(RequestsHelperLock) {
         sharedHttpCache ?: Cache(
             directory = File(context.applicationContext.cacheDir, "http_cache"),
-            maxSize = 20L * 1024L * 1024L, // (v2.1.90) 20 MiB, was 50
+            maxSize = 50L * 1024L * 1024L, // (v2.6.3) 50 MiB, upstream CloudStream parity (was 20 since v2.1.90)
         ).also {
             sharedHttpCache = it
             try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { }
@@ -89,12 +89,12 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
-        // (combined fix) OkHttp's default Dispatcher caps 5 requests per
-        // host — the real bottleneck behind the JS enrichment concurrency
-        // of 8: 32 cards took ~7 sequential waves natively, not 4. 16
-        // covers the JS 8 plus the type-correction pass and other
-        // traffic on the same host. Total cap stays the 64 default.
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
+        // (v2.5.8 audit) OkHttp/CloudStream default: 5 requests
+        // per host. The raised 16 let feed/enrichment floods
+        // saturate one host (and the shared connection pool)
+        // against resolve/playback traffic to the same host.
+        // Total cap stays the 64 default.
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 5 })
         .apply {
             if (ignoreSSL) {
                 ignoreAllSSLErrors()
@@ -115,8 +115,13 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 6 -> addQuad9Dns()
                 7 -> addDnsSbDns()
                 8 -> addCanadianShieldDns()
-                // (v2.5.0) System DNS, IPv4 only.
-                else -> dns(com.lagradost.nicehttp.Ipv4OnlyDns())
+                // 0/None = system DNS exactly as CloudStream:
+                // resolver order untouched (IPv6 + IPv4
+                // dual-stack, v2.5.7 owner order). (v2.6.3)
+                // Only a 5-minute answer cache wraps it, like
+                // PosterImage's: OkHttp keeps no DNS cache, so
+                // every request otherwise paid a fresh lookup.
+                else -> dns(CachedDns(okhttp3.Dns.SYSTEM))
             }
         }
         // Needs to be build as otherwise the other builders will change this object
