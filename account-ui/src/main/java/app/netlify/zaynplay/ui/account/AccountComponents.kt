@@ -61,9 +61,9 @@ import app.netlify.zaynplay.ui.home.ZaynTiles
  * output is unchanged — this aligns the definition itself so the
  * green/black values cannot leak back through any consumer
  * (AccountUiHost's host background, the `dest == null` box).
- * Light keeps its existing standard palette (the app is always dark
- * since v2.1.23 Fix 16 — ThemePrefs forces MODE_NIGHT_YES — so the
- * light values never render; they are not re-invented here).
+ * Light keeps its existing standard palette — it renders in
+ * Light mode and in System mode on a White-mode phone (v2.4.1);
+ * the values are not re-invented here.
  */
 data class AccountPalette(
     val bg: Color,
