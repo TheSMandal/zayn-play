@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.network.clearSharedHttpCache
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.AnimeLoadResponse
@@ -303,6 +304,9 @@ class ZaynEngine(
         // more, so one incident could restart loadLinks 4+
         // times (mirror probe + bypass each time).
         @Volatile var freshReresolveSpent: Boolean = false,
+        // (v2.2.9 Hotstar log) Validated malformed-manifest
+        // variant recovery spent once per incident.
+        @Volatile var malformedVariantSpent: Boolean = false,
         // (v2.2.7) Attempt cap frozen at session start: a fresh
         // list replacing `ranked` used to grow the cap with it,
         // so recovery could walk far past the original budget.
@@ -639,6 +643,7 @@ class ZaynEngine(
                     ap.decodeReresolved = false
                     ap.rateReresolved = false
                     ap.freshReresolveSpent = false
+                    ap.malformedVariantSpent = false
                     ap.attemptCap = maxOf(ap.ranked.size, 4)
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
@@ -701,6 +706,7 @@ class ZaynEngine(
                 ap.decodeReresolved = false
                 ap.rateReresolved = false
                 ap.freshReresolveSpent = false
+                    ap.malformedVariantSpent = false
                 ap.attemptCap = maxOf(ap.ranked.size, 4)
                 ap.sameSourceRetries = 0
                 ap.recoveryDeadlineAtMs =
@@ -878,6 +884,20 @@ class ZaynEngine(
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
                     launchRetry(ap) { retryNextLink(ap) }
+                    true
+                } else if (!ap.malformedVariantSpent) {
+                    // (v2.2.9 Hotstar log) MALFORMED on the ONLY
+                    // link: a fresh re-resolve returned the same
+                    // identity and dead-ended, and user Retry
+                    // replayed the identical (possibly cached)
+                    // request. First try validated variants of
+                    // the link already in hand — cache-bypass,
+                    // WebView cookies + UA, no child-token
+                    // re-attach — replaying only a variant whose
+                    // manifest fetch actually starts #EXTM3U.
+                    ap.malformedVariantSpent = true
+                    EngineLogger.log("player", "recovery errorClass=$errorClass action=malformed-variant attempts=${ap.attempts} session=${ap.session}")
+                    launchRetry(ap) { malformedVariantRetry(ap) }
                     true
                 } else {
                     // (v2.1.13) MALFORMED on the last link: a fresh re-resolve
@@ -1091,7 +1111,15 @@ class ZaynEngine(
      * Shared by retryNextLink (next link in the current list) and
      * reresolveAndRetry (first link of a freshly resolved list).
      */
-    private suspend fun playRetryLink(ap: ActivePlay, ranked: List<RankedLink>, next: Int, candidate: RankedLink) {
+    private suspend fun playRetryLink(
+        ap: ActivePlay,
+        ranked: List<RankedLink>,
+        next: Int,
+        candidate: RankedLink,
+        headerOverrides: Map<String, String>? = null,
+        bypassDiskCache: Boolean = false,
+        disableTokenReattach: Boolean = false,
+    ) {
         // (v2.1.54) Final identity recheck: probing/resolving above
         // can take minutes, during which the user may exit or start
         // a new play — never start this stale session's media then.
@@ -1141,8 +1169,10 @@ class ZaynEngine(
                 qualityLabel = qualityLabel(link.quality),
                 audio = candidate.audio,
                 referer = link.referer,
-                headers = ZaynHeaderManager.headersFor(link),
+                headers = headerOverrides ?: ZaynHeaderManager.headersFor(link),
                 type = effectiveLinkType(link),
+                bypassDiskCache = bypassDiskCache,
+                disableTokenReattach = disableTokenReattach,
                 drm = drmInfoOf(link),
                 videoInterceptor = try {
                     ap.api?.getVideoInterceptor(link)
@@ -1178,6 +1208,113 @@ class ZaynEngine(
                 .put("errorClass", lastPlaybackErrorClass ?: "OTHER")
                 .put("retryable", true),
         )
+    }
+
+    /**
+     * (v2.2.9 Hotstar log) MALFORMED on the only/last link:
+     * diagnose + validated variants of the SAME link, inside
+     * the recovery deadline, without another loadLinks (the
+     * v2.2.7 single-shot mirror resolve stays). Each variant
+     * fetches the manifest first (no-store); only a variant
+     * whose body is a real playlist is replayed in the player
+     * with that variant's headers/flags. If none validates,
+     * fall through to the one fresh re-resolve as before.
+     * The diagnosis log (status/content-type/body class) is
+     * what distinguishes WAF page vs cookie demand vs child
+     * token failure on the next phone log.
+     */
+    private suspend fun malformedVariantRetry(ap: ActivePlay) {
+        if (activePlay !== ap) return
+        val candidate = ap.ranked.getOrNull(ap.index)
+        if (candidate == null) {
+            reresolveAndRetry(ap)
+            return
+        }
+        val link = candidate.link
+        val baseHeaders = ZaynHeaderManager.headersFor(link)
+        data class Variant(
+            val name: String,
+            val headers: Map<String, String>,
+            val bypassDiskCache: Boolean,
+            val disableTokenReattach: Boolean,
+        )
+        val variants = mutableListOf<Variant>()
+        variants.add(Variant("cache-bypass", baseHeaders, true, false))
+        // WebView clearance cookies (plugin bypass / killer
+        // solve) + WebView UA: cf_clearance is UA-bound, and
+        // the player path never read CookieManager before.
+        val host = try { java.net.URI(link.url).host } catch (e: Exception) { null }
+        val cookieParts = mutableListOf<String>()
+        CloudflareKiller.webViewCookiesFor(link.url)
+            ?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it) }
+        if (host != null) {
+            CloudflareKiller.savedCookies[host]
+                ?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+                ?.takeIf { it.isNotBlank() }?.let { cookieParts.add(it) }
+        }
+        val cookieHeader = cookieParts.distinct().joinToString("; ")
+        if (cookieHeader.isNotBlank()) {
+            val headers = LinkedHashMap(baseHeaders)
+            val existing = headers.entries
+                .firstOrNull { it.key.equals("cookie", ignoreCase = true) }?.value
+            headers["Cookie"] =
+                if (existing.isNullOrBlank()) cookieHeader
+                else "$existing; $cookieHeader"
+            if (cookieHeader.contains("cf_clearance")) {
+                WebViewResolver.getWebViewUserAgent()?.let {
+                    headers["User-Agent"] = it
+                }
+            }
+            variants.add(Variant("webview-cookies", headers, true, false))
+        }
+        if (ZaynHeaderManager.isSignedUrl(link.url)) {
+            variants.add(Variant("no-token-reattach", baseHeaders, true, true))
+        }
+        for (variant in variants) {
+            if (activePlay !== ap) return
+            if (System.currentTimeMillis() > ap.recoveryDeadlineAtMs) break
+            val fetch = try {
+                fetchManifestText(link, link.url, variant.headers, timeoutMs = 6_000L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EngineLogger.log(
+                    "player",
+                    "malformed-variant ${variant.name} fetch failed ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)} session=${ap.session}",
+                )
+                continue
+            }
+            val head = fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            val isDash = effectiveLinkType(link) == ExtractorLinkType.DASH
+            val valid = fetch.status == 200 && !fetch.tooLarge &&
+                if (isDash) fetch.body.contains("<MPD") else head.startsWith("#EXTM3U")
+            val bodyClass = when {
+                valid -> "manifest"
+                head.startsWith("<", ignoreCase = true) -> "html"
+                head.startsWith("{") || head.startsWith("[") -> "json"
+                head.isBlank() -> "empty"
+                else -> "text"
+            }
+            val safeHead = redactUrlForLog(
+                head.take(80).replace(Regex("[A-Za-z0-9_\\-]{24,}"), "<redacted>"),
+            )
+            EngineLogger.log(
+                "player",
+                "malformed-variant ${variant.name} status=${fetch.status} contentType=${fetch.contentType} body=$bodyClass valid=$valid head=$safeHead session=${ap.session}",
+            )
+            if (valid) {
+                playRetryLink(
+                    ap, ap.ranked, ap.index, candidate,
+                    headerOverrides = variant.headers,
+                    bypassDiskCache = variant.bypassDiskCache,
+                    disableTokenReattach = variant.disableTokenReattach,
+                )
+                return
+            }
+        }
+        if (activePlay !== ap) return
+        EngineLogger.log("player", "malformed-variant none validated — fresh re-resolve session=${ap.session}")
+        reresolveAndRetry(ap)
     }
 
     /**
@@ -5295,6 +5432,7 @@ class ZaynEngine(
             EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
             return ok(JSONObject().put("warming", false))
         }
+        EngineLogger.log("bridge", "warmLinks started provider=$providerName")
         warmLinksJob = bridgeScope.launch {
             val warmT0 = System.currentTimeMillis()
             try {
@@ -7260,7 +7398,9 @@ class ZaynEngine(
                     // (v1.0.13 P3-B) Signed URLs: never serve a manifest
                     // fetch from cache, and never store one — a cacheable
                     // error response must not be replayed to the player.
-                    ZaynHeaderManager.cacheControlFor(url)?.let { header("Cache-Control", it) }
+                    ZaynHeaderManager.cacheControlFor(url)?.let {
+                        header("Cache-Control", "no-cache, no-store")
+                    }
                 }
                 .build()
             probeClient(timeoutMs).newCall(req).await().use { resp ->
