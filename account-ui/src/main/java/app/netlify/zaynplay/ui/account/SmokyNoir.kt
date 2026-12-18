@@ -129,18 +129,18 @@ data class SmokyTokens(
 private val SMOKY_DARK_TOKENS = SmokyTokens(
     // (Gradient look) Preview dark stops as flat fallbacks; the
     // painted surfaces use AccountPalette's gradient brushes.
-    meshBase = Color(0xFF000000),
-    blobEmber = Color(0xFF151519),
-    blobDeep = Color(0xFF000000),
-    blobDark = Color(0xFF000000),
+    meshBase = Color(0xFF1F1F1F),
+    blobEmber = Color(0xFF333333),
+    blobDeep = Color(0xFF1F1F1F),
+    blobDark = Color(0xFF0A0A0A),
     ink = Color.White,
-    muted = Color(0xFFA7A7B0),
-    desc = Color(0xFFA7A7B0),
-    glassCard = Color(0xFF0B0B0D),
-    glassSurface = Color(0xFF151519),
-    line = Color(0xFF222228),
-    lineStrong = Color(0xFF222228),
-    line20 = Color(0xFF222228),
+    muted = Color(0xFFB8B8B8),
+    desc = Color(0xFFB8B8B8),
+    glassCard = Color(0xFF2E2E2E),
+    glassSurface = Color(0xFF383838),
+    line = Color(0xFF4A4A4A),
+    lineStrong = Color(0xFF4A4A4A),
+    line20 = Color(0xFF4A4A4A),
     amber = Color(0xFFFFFFFF),
     amber2 = Color.White,
     redOrange1 = Color(0xFFFFFFFF),
@@ -149,9 +149,9 @@ private val SMOKY_DARK_TOKENS = SmokyTokens(
     badgeRed2 = Color.White,
     star = Color(0xFFFFFFFF),
     green = Color(0xFF30D158),
-    providerBlue = Color(0xFF26262C),
+    providerBlue = Color(0xFF333333),
     avatarFrom = Color(0xFFFFFFFF),
-    avatarTo = Color(0xFFECECF1),
+    avatarTo = Color(0xFFE2E2E2),
 )
 
 /** The preview's exact dark Smoky tokens (cached singleton — no
@@ -164,7 +164,7 @@ private val SMOKY_ACCOUNT_PALETTE = AccountDarkPalette
 
 fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
     if (tokens === SMOKY_DARK_TOKENS) SMOKY_ACCOUNT_PALETTE else AccountPalette(
-        bg = Color(0xFF000000),
+        bg = Color(0xFF1F1F1F),
         card = tokens.glassCard,
         text = tokens.ink,
         muted = tokens.muted,
@@ -173,7 +173,7 @@ fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
         danger = tokens.ink,
         green = tokens.green,
         border = tokens.line,
-        onAccent = Color(0xFF000000),
+        onAccent = Color(0xFF0A0A0A),
     )
 
 /** Gradient mesh background: base #0a0a0f + the three preview radial
@@ -600,10 +600,10 @@ fun SmokyDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF141419) else Color.White
-    val dockBorder = if (dark) Color(0xFF26262F) else Color(0xFFE3E3EA)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
-        else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
+    val dockBg = if (dark) Color(0xFF2E2E2E) else Color(0xFFF7F7F7)
+    val dockBorder = if (dark) Color(0xFF4A4A4A) else Color(0xFFCFCFCF)
+    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFE2E2E2)))
+        else Brush.verticalGradient(listOf(Color(0xFF333333), Color(0xFF1A1A1A)))
     Box(
         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
@@ -627,7 +627,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -649,7 +649,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -671,7 +671,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -693,7 +693,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -715,7 +715,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
