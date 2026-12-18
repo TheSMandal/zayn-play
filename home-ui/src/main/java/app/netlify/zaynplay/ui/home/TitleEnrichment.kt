@@ -150,6 +150,36 @@ class TitleEnricher(
             private set
         fun setPlaybackActive(active: Boolean) { playbackActive = active }
         fun isForegroundBusy(): Boolean = playbackActive || System.currentTimeMillis() < foregroundBusyUntilMs
+
+        // (v2.6.2 MLSBD/CineFreak) Foreground feed gate:
+        // enrichment was never parked during a foreground feed
+        // load, so blank-title details probes (full provider
+        // load() calls against the same host / per-host budget)
+        // competed with the section fan-out of a slow provider
+        // and pushed sections past their budgets. Home/Browse
+        // hold a token for the whole feed fetch (including the
+        // background section retry); attempts park before
+        // starting while any token is held. Token-set, not a
+        // counter: a leaked/stale end can never drive it
+        // negative or lift another feed's gate.
+        private val foregroundFeedTokens =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<Long, Boolean>(),
+            )
+        private val foregroundFeedSeq = AtomicLong(0)
+
+        fun beginForegroundFeed(): Long {
+            val token = foregroundFeedSeq.incrementAndGet()
+            foregroundFeedTokens.add(token)
+            return token
+        }
+
+        fun endForegroundFeed(token: Long) {
+            foregroundFeedTokens.remove(token)
+        }
+
+        fun isForegroundFeedActive(): Boolean =
+            foregroundFeedTokens.isNotEmpty()
         fun renewForegroundActivity(durationMs: Long = 45_000L) { val until = System.currentTimeMillis() + durationMs; if (until > foregroundBusyUntilMs) foregroundBusyUntilMs = until }
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
@@ -344,7 +374,12 @@ class TitleEnricher(
         // but at total concurrency 4 they no longer flood it.
         while (true) {
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            if (remaining <= 0L && !playbackActive) break
+            // (v2.6.2) Park during a foreground feed load too:
+            // the feed the user is waiting on owns the host
+            // budget; healing resumes the moment it settles.
+            if (remaining <= 0L && !playbackActive &&
+                !isForegroundFeedActive()
+            ) break
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[item.id] = System.currentTimeMillis()
