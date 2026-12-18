@@ -1068,12 +1068,33 @@ class ZaynDownloads(
     }
 
     private fun notify(id: String, title: String, text: String, pct: Int, done: Boolean = false) {
-        // (v2.7.9) No notifications (owner order): progress lives in
-        // the app's Downloads screen. The foreground-service
-        // notification object is still updated because Android
-        // requires one for a running FGS; without the
-        // POST_NOTIFICATIONS permission it is not shown as an alert.
-        if (!done) updateFgs(title, pct)
+        try {
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("Zayn Play — $title")
+                .setContentText(text)
+                // (v2.1.29 E-61) Downloading icon while downloading.
+                .setSmallIcon(
+                    if (done) android.R.drawable.stat_sys_download_done
+                    else android.R.drawable.stat_sys_download,
+                )
+                .setOngoing(!done)
+                .setOnlyAlertOnce(true)
+            // (v2.1.29 E-42) Tap opens the app.
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+                builder.setContentIntent(
+                    android.app.PendingIntent.getActivity(
+                        context, notifIdFor(id), launch,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                            android.app.PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+            }
+            if (!done) builder.setProgress(100, pct.coerceIn(0, 100), pct < 0)
+            notifManager.notify(notifIdFor(id), builder.build())
+            if (!done) updateFgs(title, pct)
+        } catch (e: Exception) {
+            // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
+        }
     }
 
     /** (v2.1.43 audit) Download HTTP client: a clone of the shared
