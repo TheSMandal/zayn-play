@@ -1234,6 +1234,33 @@ class ZaynPlayer(
     private fun playerHttpClient(link: PlayLink? = null) =
         app.baseClient.newBuilder()
             .apply { interceptors().removeAll { it is com.lagradost.cloudstream3.network.CloudflareKiller } }
+            // (v2.3.0 CNC root fix) NEVER share the plugin/feed
+            // OkHttp http_cache with playback. NiceHttp rewrites
+            // plugin responses to FORCE_CACHE, so any warm/plugin
+            // fetch that returned an error page poisoned the exact
+            // cache the player then read — the manifest error page
+            // replayed without touching the network. CloudStream
+            // plays through Cronet with its OWN cache; the player
+            // here gets no HTTP cache at all (segments still use
+            // the Media3 disk cache below).
+            .cache(null)
+            .apply {
+                // (v2.3.0) Mirror/signed links resolve with the
+                // SYSTEM resolver, exactly like CloudStream's
+                // Cronet player. Zayn's default Secure DNS
+                // (Cloudflare DoH, inherited via baseClient) can
+                // return a different/geo-shifted edge for the
+                // mirror CDN — the edge that answers a block page
+                // instead of a playlist (owner log: UnknownHost
+                // tv.imgcdn.kim, then manifest malformed) — while
+                // CloudStream on the same phone plays. Secure DNS
+                // still applies to feed/plugin traffic.
+                if (link != null &&
+                    ZaynHeaderManager.needsParityNetwork(link.source, link.url)
+                ) {
+                    dns(okhttp3.Dns.SYSTEM)
+                }
+            }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -1748,9 +1775,29 @@ class ZaynPlayer(
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient(link))
             .setUserAgent(providerUa ?: USER_AGENT)
             .setDefaultRequestProperties(restHeaders)
+        // (v2.3.0) Fresh cookie state for this play's host: a
+        // WAF/session cookie captured by an earlier failed attempt
+        // must not be replayed into this one (see
+        // ZaynHeaderManager.clearCookiesForHost).
+        if (ZaynHeaderManager.needsParityNetwork(link.source, link.url)) {
+            ZaynHeaderManager.clearCookiesForHost(
+                try { java.net.URI(link.url).host } catch (e: Exception) { null },
+            )
+        }
         val reattachedLogged = HashSet<String>()
+        // (v2.3.0) Mirror links: NO child-token re-attach.
+        // CloudStream resolves HLS children untouched and plays
+        // these links, so the token is not required on children;
+        // appending the master's ?in=... to every child changed
+        // every child URL vs CloudStream and can trip per-path
+        // token validation. Non-mirror signed links keep the
+        // re-attach their CDNs were proven to need.
+        val mirrorLink = ZaynHeaderManager.isMirrorSource(link.source)
+        if (mirrorLink && ZaynHeaderManager.isSignedUrl(link.url)) {
+            EngineLogger.log("player", "play child token re-attach OFF (mirror parity) source=${link.source}")
+        }
         val playFactory: DataSource.Factory =
-            if (!link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
+            if (!mirrorLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
                 EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
                 TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
                     val redacted = redactUrlForLog(rewritten)
