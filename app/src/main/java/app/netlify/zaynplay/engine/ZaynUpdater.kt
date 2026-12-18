@@ -439,7 +439,7 @@ class ZaynUpdater(
         val (installedCode, installedName) = installedVersion()
         val releasesText = try {
             app.get(
-                url = "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/releases",
+                url = "https://api.github.com/repos/$GITHUB_USER/$GITHUB_REPO/releases?per_page=5",
                 headers = mapOf("Accept" to "application/vnd.github.v3+json"),
             ).text
         } catch (e: Exception) {
