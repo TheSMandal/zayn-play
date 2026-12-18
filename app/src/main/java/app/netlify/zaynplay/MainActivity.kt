@@ -284,6 +284,10 @@ class MainActivity : AppCompatActivity() {
     private val adminMessageUiState = MutableStateFlow(AdminMessageUiState())
     @Volatile private var adminMessageShowing = false
     private val pendingAdminMessages = java.util.ArrayDeque<JSONObject>()
+    // (v2.7.6 instant apply) Admin theme/layout change applied
+    // while the player is up: recreate is deferred to player exit
+    // so playback is never cut; every other change repaints live.
+    private var pendingAdminRecreate = false
     private val seenAdminMessageIds = mutableSetOf<String>()
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
@@ -1915,6 +1919,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             showHome()
         }
+        // (v2.7.6 instant apply) Deferred admin theme/layout
+        // recreate lands now that playback has ended.
+        if (pendingAdminRecreate && !inPip) {
+            pendingAdminRecreate = false
+            requestedOrientation = formOrientation(formFactor())
+            recreate()
+        }
     }
 
     /** Show one Compose screen, hide the other four. Main thread only. */
@@ -3238,7 +3249,14 @@ class MainActivity : AppCompatActivity() {
                     // separately (single-flight inside the
                     // engine) so a slow repo-add command can
                     // never delay the next ban poll.
-                    engineScope.launch { zaynEngine.pollAdminControl() }
+                    engineScope.launch {
+                        val appliedKeys = zaynEngine.pollAdminControl()
+                        if (appliedKeys.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                refreshAdminAppliedUi(appliedKeys)
+                            }
+                        }
+                    }
                 }
                 "revoked", "unauthorized" -> {
                     // Not banned but the session is dead for real
@@ -3288,6 +3306,38 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: CancellationException) {
                     bannedUiState.value = bannedUiState.value.copy(checking = false)
                 }
+            }
+        }
+    }
+
+    /** (v2.7.6 instant apply) An admin command just landed in
+     * the store while the app is open: repaint every live surface
+     * NOW (Settings snapshot incl. the Providers menu hide/show,
+     * Home provider tabs, Browse provider list, Providers
+     * catalog) instead of waiting for a restart/navigation.
+     * Theme/layout need the same recreate a manual pick does —
+     * deferred only while the player is actually up. */
+    private fun refreshAdminAppliedUi(appliedKeys: Set<String>) {
+        accountViewModel?.loadSettings()
+        homeViewModel?.onReturnedToHome()
+        browseViewModel?.refreshFromStore()
+        providersViewModel?.refreshFromStore()
+        if (::engineStore.isInitialized && engineStore.providersLocked() &&
+            ::composeProvidersView.isInitialized &&
+            composeProvidersView.visibility == View.VISIBLE
+        ) {
+            // Locked while standing inside Providers: leave at
+            // once to the Settings hub (menu already hidden).
+            showAccountView(AccountDestination.SettingsHub)
+        }
+        if ("theme" in appliedKeys || "layout" in appliedKeys) {
+            val playerUp = ::composePlayerView.isInitialized &&
+                composePlayerView.visibility == View.VISIBLE
+            if (playerUp) {
+                pendingAdminRecreate = true
+            } else {
+                requestedOrientation = formOrientation(formFactor())
+                recreate()
             }
         }
     }
