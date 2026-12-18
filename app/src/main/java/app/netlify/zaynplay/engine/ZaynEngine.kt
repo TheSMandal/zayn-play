@@ -2668,6 +2668,19 @@ class ZaynEngine(
         return when (val result = RepositoryManager.getRepoPluginsResult(repo)) {
             is RepoPluginsResult.Ok -> {
                 val providers = providerEntries(repo, result.wrappers)
+                // (v2.6.4 removed-provider reconcile) A successful
+                // manifest is the truth: providers it no longer lists
+                // (UHDmovies, CineFreak) must vanish from Providers +
+                // Home. Before, only the snapshot was overwritten —
+                // the ON row, remembered names and .cs3 stayed, so
+                // providersLocal kept tabbing them and an older cloud
+                // snapshot kept resurrecting them. Runs ONLY here, on
+                // a successful fetch: offline/failure never wipes.
+                try {
+                    reconcileRemovedProviders(repo, result.wrappers, providers)
+                } catch (e: Exception) {
+                    EngineLogger.log("repo", "reconcile removed providers threw ${e.javaClass.simpleName}")
+                }
                 // (v2.1.25 Fix 2) Persist the last-good provider rows
                 // for this repo (disk, SharedPreferences key
                 // "providersSnapshot/<repoId>"): the next cold start
@@ -2695,6 +2708,78 @@ class ZaynEngine(
                 RepoLoadError.PARSE -> err("repo_parse_error", "Could not read that repository")
             }
         }
+    }
+
+    /** (v2.6.4) Purge providers a successful manifest no longer
+        lists. Identity comes from the OLD snapshot rows (name ->
+        internalName) vs the new manifest's internalNames, so a
+        multi-API plugin's per-API ON rows are purged with it and a
+        renamed provider still in the manifest is never touched.
+        Tombstones stop older cloud/profile snapshots resurrecting
+        the rows; the .cs3 is unloaded + deleted. */
+    private suspend fun reconcileRemovedProviders(
+        repo: RepositoryData,
+        wrappers: List<PluginWrapper>,
+        providers: JSONArray,
+    ) {
+        val rid = repoId(repo.url)
+        val manifestInternals = wrappers.map { it.plugin.internalName }.toSet()
+        val manifestNames = mutableSetOf<String>()
+        for (w in wrappers) manifestNames += w.plugin.name
+        for (i in 0 until providers.length()) {
+            providers.optJSONObject(i)?.str("name", "")?.takeIf { it.isNotBlank() }
+                ?.let { manifestNames += it }
+        }
+        // Provider is back in the manifest: its tombstone goes.
+        store.clearProviderTombstones(
+            manifestNames.map { "$rid|$it" } + manifestInternals.map { "$rid|@$it" },
+        )
+        val oldRows = snapshotRowsFor(repo)
+        if (oldRows.isEmpty()) return
+        // Empty-manifest guard: an upstream accident returning []
+        // must not wipe every installed provider.
+        if (wrappers.isEmpty()) return
+        val removedInternals = oldRows
+            .map { it.str("internalName", "") }
+            .filter { it.isNotBlank() && it !in manifestInternals }
+            .toSet()
+        if (removedInternals.isEmpty()) return
+        val purgeNames = mutableSetOf<String>()
+        for (row in oldRows) {
+            if (row.str("internalName", "") !in removedInternals) continue
+            row.str("name", "").takeIf { it.isNotBlank() }?.let { purgeNames += it }
+            row.str("pluginName", "").takeIf { it.isNotBlank() }?.let { purgeNames += it }
+        }
+        for (internal in removedInternals) {
+            purgeNames += store.providerApiNames(rid, internal)
+        }
+        purgeNames.removeAll(manifestNames)
+        for (name in purgeNames) store.deleteProviderRow(rid, name)
+        store.tombstoneProviderKeys(
+            purgeNames.map { "$rid|$it" } + removedInternals.map { "$rid|@$it" },
+        )
+        for (internal in removedInternals) {
+            store.forgetProviderApiNames(rid, internal)
+            val data = storedPluginData(repo, internal)
+            if (data != null) {
+                try {
+                    PluginManager.deletePlugin(File(data.filePath))
+                } catch (e: Exception) {
+                    EngineLogger.log("repo", "delete removed plugin $internal threw ${e.javaClass.simpleName}")
+                }
+            }
+        }
+        val order = store.getSettingStringList("providerOrder", emptyList())
+        val keptOrder = order.filter { entry ->
+            purgeNames.none { entry == "$rid|$it" }
+        }
+        if (keptOrder != order) store.setSetting("providerOrder", JSONArray(keptOrder))
+        val saved = store.getSettingString("savedProvider", "")
+        if (purgeNames.any { saved == "$rid|$it" }) store.setSetting("savedProvider", "")
+        EngineLogger.log(
+            "repo",
+            "reconcile removed providers repo=$rid removed=${removedInternals.joinToString(",")} purgedRows=${purgeNames.size}",
+        )
     }
 
     /**
@@ -6097,12 +6182,40 @@ class ZaynEngine(
         return match.data
     }
 
+    /** (v2.6.4 fast-play) The still-running loadLinks job handed
+     *  off at the early-play threshold: playback starts on the
+     *  links in hand while the SAME single loadLinks call keeps
+     *  collecting the remaining servers in the background (never
+     *  a second loadLinks). liveLinks/liveSubs are the exact
+     *  synchronized lists the plugin callbacks append to. */
+    private data class BackgroundCollection(
+        val job: kotlinx.coroutines.Deferred<APIRepository.LoadLinksResult>,
+        val liveLinks: MutableList<ExtractorLink>,
+        val liveSubs: MutableList<SubtitleFile>,
+        val api: MainAPI,
+        val providerName: String,
+        val cacheKey: String,
+    )
+
+    @Volatile
+    private var backgroundCollection: BackgroundCollection? = null
+
+    private fun cancelBackgroundCollection(reason: String) {
+        val bg = backgroundCollection ?: return
+        backgroundCollection = null
+        if (!bg.job.isCompleted) {
+            bg.job.cancel()
+            EngineLogger.log("bridge", "fast-play background collection cancelled reason=$reason provider=${bg.providerName}")
+        }
+    }
+
     private data class ResolvedLinks(
         val api: MainAPI,
         val links: List<ExtractorLink>,
         val subtitles: List<SubtitleFile>,
         val partial: Boolean,
         val timedOut: Boolean = false,
+        val background: BackgroundCollection? = null,
         // (v1.0.23 D) Timeout while the mirror probe was still cold:
         // a distinct cause from a generic timeout (see resolveLinks).
         val coldProbeTimeout: Boolean = false,
@@ -6149,6 +6262,7 @@ class ZaynEngine(
     private data class EarlyLoadLinksResult(
         val result: APIRepository.LoadLinksResult,
         val earlyPartial: Boolean,
+        val background: BackgroundCollection? = null,
     )
 
     /** (v2.1.72 SonyLIV) DRM this player can actually play, the
@@ -6228,6 +6342,14 @@ class ZaynEngine(
         graceMs: Long = 700L,
         // (v2.2.7) Mirror providers: no 700 ms early-cancel.
         mirror: Boolean = false,
+        // (v2.6.4 fast-play) Auto-play only: once enough servers
+        // at/below the selected quality are in hand, return and
+        // let this same loadLinks keep collecting in background.
+        fastPlay: Boolean = false,
+        providerName: String = "",
+        cacheKey: String = "",
+        liveSubs: MutableList<SubtitleFile> =
+            java.util.Collections.synchronizedList(mutableListOf()),
         callback: (ExtractorLink) -> Unit,
     ): EarlyLoadLinksResult {
         // Callback gate: closed before EVERY return path, so a late
@@ -6244,7 +6366,24 @@ class ZaynEngine(
         // Child of the caller's job (NOT detached, NOT supervisorScope):
         // outer timeout / user exit cancels the extractor, but returning
         // early never waits for a plugin stuck in a blocking call.
-        val job = CoroutineScope(currentCoroutineContext()).async {
+        // (v2.6.4 fast-play) Auto-play runs it on bridgeScope so the
+        // threshold handoff can outlive this resolve; every non-handoff
+        // return path below still cancels it explicitly (finally), and
+        // a handed-off job is bounded by its own timeout wrapper and
+        // cancelled on new play / session end by the watcher.
+        var handedOff = false
+        val job = if (fastPlay) {
+            bridgeScope.async(kotlinx.coroutines.Dispatchers.IO) {
+                withTimeout(150_000L) {
+                    APIRepository(api).loadLinks(
+                        data,
+                        false,
+                        { s -> synchronized(foundLinks) { if (!closed.get()) subtitleCallback(s) } },
+                        { l -> synchronized(foundLinks) { if (!closed.get()) callback(l) } },
+                    )
+                }
+            }
+        } else CoroutineScope(currentCoroutineContext()).async {
             APIRepository(api).loadLinks(
                 data,
                 false,
@@ -6359,7 +6498,30 @@ class ZaynEngine(
                     // recovery) still need 2+ so their lists
                     // are not truncated to one mirror.
                     var cancelRule = ""
-                    val graceDone = if (mirror) {
+                    // (v2.6.4 fast-play, owner order) No skip
+                    // button: as soon as the selected quality
+                    // (e.g. 1080p) plus a few servers at/below it
+                    // are in hand, start playing and let the rest
+                    // keep loading in the background. Above-cap
+                    // links never count toward the threshold
+                    // (quality cap respected); unknown-quality
+                    // manifest links count (player ABR cap still
+                    // applies). 3 at/below including one AT the
+                    // cap, or 4 at/below after a short wait when
+                    // no exact-cap server exists yet.
+                    val fastCap = qualityValue(store.getSettingString("res", "1080p"))
+                    val atOrBelow = playable.count { l ->
+                        fastCap <= 0 || l.quality <= 0 ||
+                            l.quality == Qualities.Unknown.value ||
+                            l.quality <= fastCap
+                    }
+                    val atCap = fastCap > 0 && playable.any { it.quality == fastCap }
+                    val fastDone = fastPlay && !longGrace && (
+                        (atOrBelow >= 3 && (atCap || fastCap <= 0)) ||
+                            (atOrBelow >= 4 && elapsed >= 1_500L)
+                        )
+                    if (fastDone) cancelRule = "fast-play-threshold"
+                    val graceDone = fastDone || if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
                         // 700 ms manifest grace cancelled the
                         // plugin mid-burst, keeping a partial
@@ -6418,6 +6580,24 @@ class ZaynEngine(
                         }
                     }
                     if (graceDone) {
+                        if (cancelRule == "fast-play-threshold") {
+                            // Hand the SAME job off: gate stays
+                            // OPEN so late callbacks keep appending
+                            // to foundLinks/foundSubs; the watcher
+                            // in playInternal appends new servers
+                            // to the live session + Sources list.
+                            handedOff = true
+                            val bg = BackgroundCollection(
+                                job, foundLinks, liveSubs,
+                                api, providerName, cacheKey,
+                            )
+                            EngineLogger.log("bridge", "fast-play threshold: playing now, remaining servers keep loading in background count=$playableCount atOrBelow=$atOrBelow cap=$fastCap elapsedMs=$elapsed provider=$providerName")
+                            return EarlyLoadLinksResult(
+                                APIRepository.LoadLinksResult(true, null),
+                                earlyPartial = true,
+                                background = bg,
+                            )
+                        }
                         closeGate()
                         job.cancel()
                         // Bounded join: give the extractor a moment to
@@ -6449,8 +6629,10 @@ class ZaynEngine(
             // child (parent cancellation already propagates through
             // supervisorScope; this makes the stop explicit and covers
             // the early-return path too).
-            closeGate()
-            if (!job.isCompleted) job.cancel()
+            if (!handedOff) {
+                closeGate()
+                if (!job.isCompleted) job.cancel()
+            }
         }
     }
 
@@ -6470,11 +6652,12 @@ class ZaynEngine(
         graceMs: Long = 700L,
         background: Boolean = false,
         bypassLinksCache: Boolean = false,
+        fastPlay: Boolean = false,
     ): Pair<ResolvedLinks?, String?> =
         CloudflareKiller.withLinkResolve(
             pluginOwnBypass = isMirrorParams(params),
         ) {
-            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache)
+            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache, fastPlay)
         }
 
     private suspend fun resolveLinksInner(
@@ -6483,6 +6666,7 @@ class ZaynEngine(
         graceMs: Long = 700L,
         background: Boolean = false,
         bypassLinksCache: Boolean = false,
+        fastPlay: Boolean = false,
     ): Pair<ResolvedLinks?, String?> {
         // (v2.1.74) Consume the details link-prefetch slot when it
         // matches this resolve; a mismatched/expired slot is
@@ -6811,6 +6995,7 @@ class ZaynEngine(
         // timedOut: timedOut gates the remaining legs, so one slow
         // leg must not cancel the legs that could still play.
         var legTimedOut = false
+        var bgCollection: BackgroundCollection? = null
         // (v1.0.13 P2-A) Universal data adapter: normalize Id JSON to
         // LoadData JSON BEFORE loadLinks (see normalizeLoadData) — the
         // Id-parse runs before any fresh load, so a fresh load returning
@@ -6834,7 +7019,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
                     val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
@@ -6847,6 +7032,7 @@ class ZaynEngine(
                     // (v2.1.43 audit) Early-play subset is partial:
                     // honest in the links reply, never cached complete.
                     if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                 }
             }
         } catch (e: TimeoutCancellationException) {
@@ -6886,7 +7072,7 @@ class ZaynEngine(
                 withTimeout(legMs()) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
                         val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
@@ -6898,6 +7084,7 @@ class ZaynEngine(
                             if (isDeserializationError(linksError)) logDataShapeOnFailure(dataForLinks, dataSource)
                         }
                         if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -6917,7 +7104,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -6927,6 +7114,7 @@ class ZaynEngine(
                         rawResult.error?.let { EngineLogger.log("bridge", "resolveLinks raw loadLinks failed: $it") }
                     }
                     if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                 }
             } catch (e: TimeoutCancellationException) {
                 partial = true
@@ -7025,7 +7213,7 @@ class ZaynEngine(
                     try {
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = retrySubs) { l -> retryLinks += l }
                             val retryResult = early.result
                             if (retryResult.ok && retryLinks.isNotEmpty()) {
                                 synchronized(foundLinks) {
@@ -7048,6 +7236,7 @@ class ZaynEngine(
                                 if (isDeserializationError(retryResult.error)) logDataShapeOnFailure(freshData, "fresh")
                             }
                             if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                         }
                     } catch (e: TimeoutCancellationException) {
                         partial = true
@@ -7075,7 +7264,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
@@ -7084,6 +7273,7 @@ class ZaynEngine(
                         rawResult.error?.let { EngineLogger.log("bridge", "resolveLinks raw loadLinks failed: $it") }
                     }
                     if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                 }
             } catch (e: TimeoutCancellationException) {
                 partial = true
@@ -7109,7 +7299,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
                     val pageResult = early.result
                     if (pageResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -7118,6 +7308,7 @@ class ZaynEngine(
                         pageResult.error?.let { EngineLogger.log("bridge", "resolveLinks pageUrl loadLinks failed: $it") }
                     }
                     if (early.earlyPartial) partial = true
+                            early.background?.let { bgCollection = it }
                 }
             } catch (e: TimeoutCancellationException) {
                 partial = true
@@ -7153,7 +7344,7 @@ class ZaynEngine(
                         val sibSubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs, isMirror(sibling, sibling.name)) { l -> sibLinks += l }
+                            val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs, isMirror(sibling, sibling.name), fastPlay, providerName, linksCacheKey, liveSubs = sibSubs) { l -> sibLinks += l }
                             if (early.result.ok && sibLinks.isNotEmpty()) {
                                 synchronized(foundLinks) { foundLinks.clear(); foundLinks += sibLinks.toList() }
                                 synchronized(foundSubs) { foundSubs.clear(); foundSubs += sibSubs.toList() }
@@ -7227,7 +7418,8 @@ class ZaynEngine(
         // list ranking/playback is reading.
         val linksSnapshot = synchronized(foundLinks) { foundLinks.toList() }
         val subsSnapshot = synchronized(foundSubs) { foundSubs.toList() }
-        val resolved = ResolvedLinks(resolvedApi, linksSnapshot, subsSnapshot, partial, timedOut, coldProbeTimeout = timedOut && coldProbe && linksSnapshot.isEmpty() && !loadLinksOk)
+        bgCollection?.let { backgroundCollection = it }
+        val resolved = ResolvedLinks(resolvedApi, linksSnapshot, subsSnapshot, partial, timedOut, background = bgCollection, coldProbeTimeout = timedOut && coldProbe && linksSnapshot.isEmpty() && !loadLinksOk)
         // (v1.0.28 D-F3) Populate the cache only on a real success with
         // no signed URL among the links (a signed token must never be
         // served from cache to a later play). (v2.1.43 audit) Never
@@ -7654,6 +7846,7 @@ class ZaynEngine(
         // pre-play fetches on signed/rate-limited mirror links
         // only burned tokens/quota before the real play.
         mirror: Boolean = false,
+        measureSpeed: Boolean = true,
     ): List<RankedLink> {
         val resPref = store.getSettingString("res", "1080p")
         // (v1.0.18 P17-05) srcPrio "speed": TTFB-first WITHIN the
@@ -7755,7 +7948,7 @@ class ZaynEngine(
         // and are still probed in the retry walk. A single
         // candidate needs no measurement.
         val top = scored.sortedByDescending { it.second.first }.take(8).map { it.first }
-        val ttfb = if (mirror || top.size <= 1) emptyMap() else measureTtfb(top)
+        val ttfb = if (mirror || !measureSpeed || top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
         }.sortedWith(
@@ -8669,7 +8862,87 @@ class ZaynEngine(
             .put("ttfbMs", r.ttfbMs ?: JSONObject.NULL)
     }
 
+    /** (v2.6.4 fast-play) Watch a handed-off background
+     *  collection during playback: every newly arrived server is
+     *  ranked (no TTFB burst — playback bandwidth first; per-host
+     *  HTTP limits already apply inside the plugin's requests)
+     *  and appended to the live session ranked list, so recovery
+     *  can use it and the Sources panel updates live via the
+     *  sourcesUpdated event. Ends when the job completes, the
+     *  session is superseded, or playback stops. On completion
+     *  the full list may populate the links cache (never the
+     *  partial subset, never signed URLs). */
+    private fun watchBackgroundCollection(ap: ActivePlay, bg: BackgroundCollection) {
+        if (backgroundCollection !== bg) cancelBackgroundCollection("superseded")
+        backgroundCollection = bg
+        bridgeScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var known = ap.ranked.map { it.link.url }.toSet()
+            while (true) {
+                if (activePlay !== ap) {
+                    if (backgroundCollection === bg) cancelBackgroundCollection("session-ended")
+                    return@launch
+                }
+                val live = synchronized(bg.liveLinks) { bg.liveLinks.toList() }
+                val fresh = live.filter { isPlausiblyPlayable(it) && it.url !in known }
+                    .distinctBy { it.url }
+                if (fresh.isNotEmpty()) {
+                    val rankedFresh = rankLinks(
+                        fresh, bg.providerName,
+                        isMirror(bg.api, bg.providerName),
+                        measureSpeed = false,
+                    )
+                    if (activePlay === ap && rankedFresh.isNotEmpty()) {
+                        ap.ranked = ap.ranked + rankedFresh
+                        ap.attemptCap = maxOf(ap.attemptCap, ap.ranked.size)
+                        known = ap.ranked.map { it.link.url }.toSet()
+                        stashRanked(ap.params, ap.ranked)
+                        val arr = JSONArray()
+                        for ((i, r) in ap.ranked.withIndex()) arr.put(linkJson(r, i))
+                        EngineLogger.log("bridge", "fast-play background servers appended +${rankedFresh.size} total=${ap.ranked.size} provider=${bg.providerName}")
+                        try {
+                            onEvent(
+                                "sourcesUpdated",
+                                JSONObject()
+                                    .put("links", arr)
+                                    .put("url", ap.params.str("url", ""))
+                                    .put("providerName", ap.params.str("providerName", ""))
+                                    .put("ep", ap.params.str("ep", "")),
+                            )
+                        } catch (e: Exception) {}
+                    }
+                }
+                if (bg.job.isCompleted) break
+                kotlinx.coroutines.delay(700L)
+            }
+            val result = try { bg.job.await() } catch (e: Exception) { null }
+            if (backgroundCollection === bg) backgroundCollection = null
+            val all = synchronized(bg.liveLinks) { bg.liveLinks.toList() }
+            EngineLogger.log("bridge", "fast-play background collection done ok=${result?.ok} links=${all.size} provider=${bg.providerName}")
+            if (result?.ok == true && all.isNotEmpty() &&
+                all.none { ZaynHeaderManager.isSignedUrl(it.url) }
+            ) {
+                val subs = synchronized(bg.liveSubs) { bg.liveSubs.toList() }
+                resolvedLinksCache[bg.cacheKey] = ResolvedLinksEntry(
+                    ResolvedLinks(bg.api, all, subs, partial = false),
+                    System.currentTimeMillis(),
+                )
+            }
+        }
+    }
+
     private suspend fun links(params: JSONObject): JSONObject {
+        // (v2.6.4 fast-play) Sources for the CURRENT play serves
+        // the live session list — including servers the background
+        // collection appended during playback — instead of a
+        // second loadLinks against the same provider.
+        val apLive = activePlay
+        if (apLive != null && apLive.ranked.isNotEmpty() &&
+            stashKey(params) == stashKey(apLive.params)
+        ) {
+            val arr = JSONArray()
+            for ((i, r) in apLive.ranked.withIndex()) arr.put(linkJson(r, i))
+            return ok(JSONObject().put("links", arr).put("subtitles", JSONArray()).put("partial", backgroundCollection != null))
+        }
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
         // blank keeps the global fallback for old callers.
         val (resolved, reason) = resolveLinks(params, params.str("repoId", "").takeIf { it.isNotBlank() }, graceMs = 3_500L)
@@ -8768,6 +9041,7 @@ class ZaynEngine(
     // (v1.0.12 §7) One log line on every early return, so the next log can
     // classify a play that died before playActive (the c31–c36 residue).
     private fun reject(code: String, message: String, requestId: String?, detail: String? = null): JSONObject {
+        cancelBackgroundCollection("play-rejected")
         EngineLogger.log("player", "play rejected $code request=${requestId ?: "?"}${if (detail != null) " detail=$detail" else ""}")
         return err(code, message, detail)
     }
@@ -8793,6 +9067,7 @@ class ZaynEngine(
         // NOW, not after this resolve: its retry job is cancelled
         // and a late error from it can no longer resurrect it.
         cancelRetry()
+        cancelBackgroundCollection("new-play")
         activePlay = null
         val mode = params.str("mode", store.getSettingString("mode", "auto"))
         val titleForLog = params.str("title", "")
@@ -8849,6 +9124,10 @@ class ZaynEngine(
             val (resolvedOrNull, reason) = resolveLinks(
                 params,
                 bypassLinksCache = titleFailedRecently,
+                // (v2.6.4 fast-play) Auto play only — manual
+                // server list / explicit pick / download keep
+                // collecting to completion exactly as before.
+                fastPlay = mode == "auto" && linkIndexForLog < 0,
             )
             lastPlayResolveMs = System.currentTimeMillis() - playT0
             if (resolvedOrNull == null) {
@@ -9251,7 +9530,11 @@ class ZaynEngine(
         player.diagSessionId = session
         // (v2.1.54) Arm the session BEFORE starting media, so an
         // instant error's recovery hook sees this session, not null.
-        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
+        val newActivePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
+        activePlay = newActivePlay
+        // (v2.6.4 fast-play) Remaining servers keep loading in
+        // the background during playback and append live.
+        resolved.background?.let { watchBackgroundCollection(newActivePlay, it) }
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
@@ -9450,6 +9733,7 @@ class ZaynEngine(
                 linkPrefetchSlot?.deferred?.cancel(); linkPrefetchSlot = null
                 warmLinksJob?.cancel()
                 cancelRetry()
+                cancelBackgroundCollection("stop")
                 activePlay = null
                 player.stopPlayback()
                 ok(JSONObject().put("state", activeStateSnapshot()))
@@ -9939,6 +10223,21 @@ class ZaynEngine(
                 if (at > local.optLong(k, 0L)) local.put(k, at)
             }
             store.writeJsonMap("zayn/repoTombstones", local)
+        }
+        // (v2.6.4) Same max-wins merge for removed-provider
+        // tombstones, BEFORE provider decisions merge below, so a
+        // snapshot carrying both the tombstone and a stale ON row
+        // cannot resurrect the removed provider.
+        val incomingProvTombstones = json.optJSONObject("provTombstones")
+        if (incomingProvTombstones != null) {
+            val local = store.readJsonMap("zayn/removedProviders")
+            val tKeys = incomingProvTombstones.keys()
+            while (tKeys.hasNext()) {
+                val k = tKeys.next()
+                val at = incomingProvTombstones.optLong(k, 0L)
+                if (at > local.optLong(k, 0L)) local.put(k, at)
+            }
+            store.writeJsonMap("zayn/removedProviders", local)
         }
         val snapshotSavedAt = json.optLong("savedAt", 0L)
         var restoredRepos = 0
