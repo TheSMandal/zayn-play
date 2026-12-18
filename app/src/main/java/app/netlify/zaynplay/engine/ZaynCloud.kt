@@ -14,7 +14,6 @@ import com.lagradost.cloudstream3.network.addDNSWatchDns
 import com.lagradost.cloudstream3.network.addDnsSbDns
 import com.lagradost.cloudstream3.network.addGoogleDns
 import com.lagradost.cloudstream3.network.addQuad9Dns
-import com.lagradost.nicehttp.FastestFamilyEventListener
 import org.json.JSONObject
 
 /**
@@ -56,7 +55,6 @@ class ZaynCloud(
         val mode = EngineApp.dnsMode
         cachedClient?.let { if (it.first == mode) return it.second }
         val built = OkHttpClient.Builder()
-            .eventListenerFactory(FastestFamilyEventListener.Factory) // (v2.4.9) fastest-family learning
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
@@ -76,8 +74,8 @@ class ZaynCloud(
                     // through Cloudflare DoH for the cloud host only
                     // if the plain attempt cannot connect (retry in
                     // http()).
-                    // (v2.4.9) System DNS: fastest-family smart ordering.
-                    else -> dns(com.lagradost.nicehttp.Ipv6PreferredDns())
+                    // (v2.5.0) System DNS, IPv4 only.
+                    else -> dns(com.lagradost.nicehttp.Ipv4OnlyDns())
                 }
             }
             .build()
@@ -89,7 +87,6 @@ class ZaynCloud(
      * primary (system-DNS) attempt cannot connect at all. */
     private val dohFallbackClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .eventListenerFactory(FastestFamilyEventListener.Factory) // (v2.4.9) fastest-family learning
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
