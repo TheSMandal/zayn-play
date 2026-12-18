@@ -136,6 +136,7 @@ class WebViewResolver constructor(
                 ).apply {
                     // Bare minimum to bypass captcha
                     settings.javaScriptEnabled = true
+                    safe { CookieManager.getInstance().setAcceptCookie(true); CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) }
                     settings.domStorageEnabled = true
 
                     webViewUserAgent = settings.userAgentString
