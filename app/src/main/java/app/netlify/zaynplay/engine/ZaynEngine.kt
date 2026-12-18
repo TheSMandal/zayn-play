@@ -393,8 +393,14 @@ class ZaynEngine(
                                 val k = atKeys.next()
                                 if (k !in keys) keys.add(k)
                             }
+                            val scopeUrl = cmd.str("repo_url", "").trim()
+                            val scopeRid = if (scopeUrl.isBlank()) ""
+                                else findRepo(scopeUrl)?.let { repoId(it.url) }
+                                    ?: repoId(scopeUrl)
                             for (key in keys) {
                                 if (!key.contains("|")) continue
+                                if (scopeRid.isNotBlank() &&
+                                    !key.startsWith("$scopeRid|")) continue
                                 provOn.put(key, on)
                                 provOnAt.put(key, atMs)
                             }
@@ -590,7 +596,13 @@ class ZaynEngine(
                                 if (name.isNotBlank()) keys.add("$rid|$name")
                             }
                         }
-                        for (key in keys) {
+                        val scopeUrl = cmd.str("repo_url", "").trim()
+                        val scopeRid = if (scopeUrl.isBlank()) ""
+                            else findRepo(scopeUrl)?.let { repoId(it.url) }
+                                ?: repoId(scopeUrl)
+                        val scopedKeys = if (scopeRid.isBlank()) keys
+                            else keys.filter { it.startsWith("$scopeRid|") }
+                        for (key in scopedKeys) {
                             val rid = key.substringBefore("|")
                             val name = key.substringAfter("|")
                             if (rid.isBlank() || name.isBlank()) continue
@@ -601,7 +613,7 @@ class ZaynEngine(
                                 if (findRepo(rid) != null) unhideRepo(rid)
                             }
                         }
-                        restoreProviderPlugins(keys.toList())
+                        restoreProviderPlugins(scopedKeys.toList())
                         null
                     }
                 }
