@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.1-00C2A8.svg" alt="Version 2.6.1" />
+  <img src="https://img.shields.io/badge/version-2.6.2-00C2A8.svg" alt="Version 2.6.2" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,40 +89,38 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.1
+## What's new in v2.6.2
 
-- Slow providers are no longer cut off early: Home/Browse
-  feeds, search, details and server search now get the full
-  provider time budget instead of shorter app-side caps that
-  cancelled slow-but-valid answers.
-- Server collection waits for the working mirrors: the first
-  burst of a direct-file provider is often only dead servers,
-  so collection now needs a quiet period before stopping
-  instead of stopping at a fixed server count.
-- SonyLIV/DRM playback follows the upstream shape exactly:
-  no pre-play probe, no child-token rewriting, no disk cache,
-  and secure audio decoders are never forced to software.
-- Signed stream links are never fetched before play, so a
-  one-time token cannot be spent by a probe.
-- Playback recovery is strictly bounded: progress can only
-  refill the recovery budget a limited number of times, and
-  an audio-only stream no longer opens the player on a black
-  screen.
-- A backup no longer turns the default DNS into a saved
-  choice; your explicit DNS choice is always kept.
+- StreamPlay and similar providers load again: providers that
+  register themselves after the plugin batch finishes now get
+  that signal, a plugin that loaded with no provider is
+  repaired instead of staying stuck on "Provider not found",
+  and multi-dex plugins load fully.
+- Slow providers such as MLSBD and CineFreak finish loading
+  their Home feed: the whole-feed time cap that cancelled
+  sections still answering is gone (each section keeps its
+  own budget and rails paint as they arrive), a timed-out
+  section no longer kills the whole feed, and title healing
+  no longer competes with a feed that is still loading.
+- 4K / direct-file providers play again: server collection
+  now waits for the working mirrors instead of stopping at
+  the first burst, a probe answer from a direct-file host no
+  longer marks a working server dead, and a slow first frame
+  that is still downloading is no longer cut off early.
 - The Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.6.1** — Slow providers get their full time budget;
+  server collection waits for working mirrors; SonyLIV/DRM
+  playback follows the upstream shape; signed links are
+  never fetched before play.
 - **v2.6.0** — Direct-file providers play again: Cloudflare
   is the default DNS over HTTPS once more; saved DNS choices
   are never changed.
 - **v2.5.9** — Endless loading fixed: playback recovery is
   strictly bounded and failures show the real error.
-- **v2.5.8** — Stalled playback moves straight to the next
-  server; full server-list collection; CloudStream parity
-  networking and Cloudflare bypass fixes.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
