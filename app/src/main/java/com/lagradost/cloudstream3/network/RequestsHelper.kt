@@ -14,7 +14,6 @@ import org.conscrypt.Conscrypt
 import java.io.File
 import java.security.Security
 import app.netlify.zaynplay.engine.EngineApp
-import app.netlify.zaynplay.engine.ZaynAntiDpi
 
 // Backwards compatible constructor, mark as deprecated later
 fun Requests.initClient(context: Context) {
@@ -70,8 +69,6 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     
     val dns = EngineApp.dnsMode
     val baseClient = OkHttpClient.Builder()
-        // (v2.1.81) AntiDPI fragmentation socket (live flag check per write)
-        .socketFactory(ZaynAntiDpi.socketFactory)
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
