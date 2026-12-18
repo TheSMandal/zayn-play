@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -28,7 +30,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import org.json.JSONArray
@@ -157,13 +158,14 @@ class BrowseViewModel(
             "trending", "trending now", "popular", "most popular", "top 10", "top10",
         )
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
-        // (v2.1.24 B3, raised v2.6.1) Whole-feed cap, same value
-        // as Home: aligned with the engine's 150 s section budget
-        // (upstream getMainPage 120 s). The old 60 s cap cancelled
-        // slow-but-valid sections before the provider answered;
-        // sections paint progressively, so this only bounds the
-        // slowest rail.
-        private const val FEED_TIMEOUT_MS = 150_000L
+        // (v2.6.2 MLSBD/CineFreak) NO whole-feed cap (Home
+        // twin): the 150 s cap bound gate waves + the
+        // all-missing inline retry into one budget and killed
+        // slow many-section feeds whole. Per-section engine
+        // budgets are terminal, sections cache progressively,
+        // a timed-out section is missing (retry), and the
+        // inline retry gets fresh per-section budgets.
+        private const val FEED_SECTION_BUDGET_MS = 150_000L
         private const val SEARCH_DEBOUNCE_MS = 150L
         // (v2.1.34) Safety bounds only — the old 10-page/500-item
         // caps stopped categories mid-content (owner report).
@@ -998,9 +1000,14 @@ class BrowseViewModel(
         provider: HomeProvider,
         onRefreshed: ((List<HomeSection>) -> Unit)? = null,
     ): List<HomeSection> {
-        // (v2.1.24 B3) Whole-feed cap, same as Home: the fetch below can
-        // otherwise stack per-section 150 s caps for many minutes.
-        val sections = withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider, onRefreshed) }
+        // (v2.6.2) No whole-feed cap (see FEED_SECTION_BUDGET_MS);
+        // enrichment parks for the whole feed fetch.
+        val feedToken = TitleEnricher.beginForegroundFeed()
+        val sections = try {
+            fetchFeed(provider, onRefreshed)
+        } finally {
+            TitleEnricher.endForegroundFeed(feedToken)
+        }
         if (sections.isNotEmpty()) {
             cacheFeed(provider.key, sections, System.currentTimeMillis())
             registerItems(sections.flatMap { it.items })
@@ -1052,6 +1059,9 @@ class BrowseViewModel(
                         JSONObject().put("providerName", provider.name).put("repoId", provider.repoId).put("page", 1).put("sectionIndex", i),
                     )
                     byIndex[i] = parseFeedSections(data, provider)
+                } catch (e: TimeoutCancellationException) {
+                    // (v2.6.2) Section timeout = missing section.
+                    if (!currentCoroutineContext().isActive) throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1091,6 +1101,11 @@ class BrowseViewModel(
                                     }
                                 }
                                 i to secs
+                            } catch (e: TimeoutCancellationException) {
+                                // (v2.6.2) Section timeout =
+                                // missing section, not dead feed.
+                                if (!currentCoroutineContext().isActive) throw e
+                                i to emptyList<HomeSection>()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -1138,6 +1153,9 @@ class BrowseViewModel(
                     if (secs.any { it.items.isNotEmpty() }) {
                         synchronized(target) { target[i] = secs }
                     }
+                } catch (e: TimeoutCancellationException) {
+                    // (v2.6.2) Retry timeout: absent, never fatal.
+                    if (!currentCoroutineContext().isActive) throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1172,7 +1190,13 @@ class BrowseViewModel(
                     delay(400L)
                     parkedMs += 400L
                 }
-                retrySections(snapshot)
+                // (v2.6.2) Enrichment parks during retry feed work.
+                val feedToken = TitleEnricher.beginForegroundFeed()
+                try {
+                    retrySections(snapshot)
+                } finally {
+                    TitleEnricher.endForegroundFeed(feedToken)
+                }
                 val merged = (0 until sectionCount)
                     .flatMap { snapshot[it] ?: emptyList() }
                 if (merged.any { it.items.isNotEmpty() }) {
