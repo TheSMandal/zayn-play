@@ -230,6 +230,58 @@ class ZaynPlayer(
     // (lastPosMs can still hold the pre-seek position, e.g. 0:12).
     @Volatile private var seekAwaitingPlaybackMs: Long = -1L
     @Volatile private var seekAwaitingSinceMs: Long = 0L
+    // (v2.5.9 unbounded-recovery audit) The marker above is only
+    // POSITION memory (where recovery should resume). Budget
+    // replenishment is a separate, stricter signal: it is armed
+    // ONLY by an explicit user seek during playback (first frame
+    // already rendered). Before, prepareAndPlay/recoverCurrent
+    // re-armed the marker on every engine-driven retry prepare,
+    // the engine error hook consumed it as a fresh user seek and
+    // replenished attempts/deadline/triedUrls every cycle, and
+    // retryNextLink wrapped to the head — mirrors cycled forever
+    // behind the opening screen and the error never surfaced.
+    // Engine-driven prepares must never set this flag.
+    @Volatile private var seekBudgetArmed = false
+    // (v2.5.9) Engine recovery (probe / re-resolve / next link) is
+    // running for this session: the first-frame deadline defers
+    // to it (bounded by the engine recovery deadline + the hard
+    // cap in checkStall) instead of firing duplicate stall
+    // errors into a recovery that already owns the outcome.
+    @Volatile private var recoveryInFlight = false
+    fun setRecoveryInFlight(inFlight: Boolean) {
+        recoveryInFlight = inFlight
+    }
+    // (v2.5.9) Explicit pause (player UI pause/toggle, external
+    // player handoff, background tap-to-resume pause): the ONLY
+    // pause shape that holds the first-frame deadline. Engine
+    // pauses and playback suppression do not set it.
+    @Volatile private var userPaused = false
+    // (v2.5.9) A playerError event has already surfaced to the
+    // UI for this attempt: the first-frame deadline must not
+    // fire synthetic errors over the error overlay. Cleared by
+    // every fresh prepare / recovery re-prepare.
+    @Volatile private var errorSurfaced = false
+
+    /** (v2.5.9) Explicit user seek (player UI seek action):
+     *  remember the target, and arm budget replenishment only
+     *  when playback had already started (first frame rendered).
+     *  A seek during the opening load still wins the position,
+     *  but the session budget is already fresh there and it must
+     *  not grant another one. */
+    private fun armUserSeekMarker(targetMs: Long) {
+        seekAwaitingPlaybackMs = targetMs
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        seekBudgetArmed = !awaitingFirstFrame
+    }
+
+    /** (v2.5.9) Engine-driven prepare (initial resume, retry
+     *  link, subtitle rebuild): position memory only, never a
+     *  budget grant. */
+    private fun armResumeMarker(targetMs: Long) {
+        seekAwaitingPlaybackMs = targetMs
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        seekBudgetArmed = false
+    }
     @Volatile private var muted = false
     @Volatile private var preMuteVolume = 1f
     // (v1.0.22 C ITEM 7) Live video size (from onVideoSizeChanged) + the
@@ -362,26 +414,40 @@ class ZaynPlayer(
 
     private fun checkStall() {
         val p = player ?: return
-        if (currentLink == null || p.playerError != null) return
+        if (currentLink == null) return
         // (v2.4.3) First-frame deadline: 20 s from prepare with
         // no rendered frame fires the same stall recovery
         // whatever the state — BUFFERING (manifest never landed,
         // owner Netflix log) or READY with audio advancing and
         // no video (owner Prime log, previously unreachable).
-        // Paused/suppressed playback never fires it.
+        // (v2.5.9 watchdog-blind-states audit) It used to require
+        // BUFFERING/READY + playWhenReady + no suppression, and
+        // checkStall returned forever once playerError was set:
+        // IDLE (error suppressed while a retry was dropped),
+        // suppressed, or playWhenReady=false shapes had NO
+        // deadline and the opening overlay stayed forever. The
+        // deadline now fires in every state except explicit
+        // user pause (userPaused), ENDED, or an error already
+        // surfaced to the UI. While an engine recovery is in
+        // flight it owns the outcome (bounded by the engine
+        // recovery deadline), so the deadline defers — with a
+        // 170 s hard cap so even a hung recovery routes to the
+        // engine deadline branch and fails honestly.
         if (awaitingFirstFrame && firstFrameArmedAtMs > 0L &&
-            p.playWhenReady &&
-            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            (p.playbackState == Player.STATE_BUFFERING ||
-                p.playbackState == Player.STATE_READY)
+            !userPaused && !errorSurfaced &&
+            p.playbackState != Player.STATE_ENDED
         ) {
             val waitedMs =
                 android.os.SystemClock.elapsedRealtime() - firstFrameArmedAtMs
             if (waitedMs >= 20_000L) {
+                if (recoveryInFlight && waitedMs < 170_000L) return
                 EngineLogger.log(
                     "player",
                     "first-frame deadline fired waitedMs=$waitedMs " +
-                        "state=${p.playbackState} posMs=${p.currentPosition.coerceAtLeast(0)}",
+                        "state=${p.playbackState} playWhenReady=${p.playWhenReady} " +
+                        "suppression=${p.playbackSuppressionReason} " +
+                        "playerError=${p.playerError != null} " +
+                        "posMs=${p.currentPosition.coerceAtLeast(0)}",
                 )
                 firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
                 // (v2.4.7) Audio already advanced well past the
@@ -400,6 +466,7 @@ class ZaynPlayer(
                 return
             }
         }
+        if (p.playerError != null) return
         // (v2.1.84) READY + playWhenReady + frozen position: the
         // decoder/clock shape above. Only when data is buffered
         // ahead (or the first frame never arrived) and playback
@@ -562,6 +629,7 @@ class ZaynPlayer(
         // Recovery exhausted: stop the zombie buffering behind the
         // error overlay and surface the real reason with Retry.
         try { p.pause() } catch (e: Exception) {}
+        errorSurfaced = true
         disarmStallWatchdog()
         lastPlaying = false
         onEvent(
@@ -633,8 +701,7 @@ class ZaynPlayer(
         val target = (sec * 1000).toLong().coerceAtLeast(0)
         val dur = p.duration
         val clamped = if (dur > 0) target.coerceAtMost(dur) else target
-        seekAwaitingPlaybackMs = clamped
-        seekAwaitingSinceMs = System.currentTimeMillis()
+        armUserSeekMarker(clamped)
         lastPosMs = clamped
         EngineLogger.log("player", "queued seek applied targetMs=$clamped")
         p.seekTo(clamped)
@@ -1172,14 +1239,18 @@ class ZaynPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastPlaying = isPlaying
-            // (v2.1.42 seek recheck) Do NOT clear the seek marker
-            // the instant isPlaying flips true: ExoPlayer can resume
-            // briefly from buffered data at the seek target and then
-            // fail on the next segment fetch — clearing here lost
-            // the fresh recovery budget and the exact target, which
-            // is the returning seek error. The marker is one-shot
-            // and already expires after 90 s in
-            // consumeSeekAwaitingPlaybackMs().
+            // (v2.1.42 seek recheck) Do NOT clear a budget-armed
+            // user-seek marker the instant isPlaying flips true:
+            // ExoPlayer can resume briefly from buffered data at
+            // the seek target and then fail on the next segment
+            // fetch — clearing here lost the fresh recovery budget
+            // and the exact target, which is the returning seek
+            // error. (v2.5.9) That marker is now armed only by an
+            // explicit user seek during playback, is one-shot,
+            // and expires after 90 s in
+            // consumeSeekAwaitingPlaybackMs(), so keeping it
+            // cannot loop. The engine-driven resume marker is
+            // cleared on the first rendered frame instead.
             // (v2.1.50 click/seek error) Playback actually resumed:
             // any seek still queued from an IDLE/ENDED spell is stale
             // now (recovery and prepareAndPlay consume it before
@@ -1302,6 +1373,13 @@ class ZaynPlayer(
             // re-report see the surface already visible.
             awaitingFirstFrame = false
             firstFrameArmedAtMs = 0L
+            // (v2.5.9) First frame rendered: the engine-driven
+            // resume marker has done its job — clear it so a
+            // later failure can never consume it as a user seek.
+            // A budget-armed explicit user-seek marker is kept
+            // (one-shot, 90 s expiry; v2.1.42 brief-resume-then-
+            // segment-fail shape above).
+            if (!seekBudgetArmed) seekAwaitingPlaybackMs = -1L
             textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
         }
@@ -1363,6 +1441,7 @@ class ZaynPlayer(
             }
             EngineLogger.log("player", "error ${error.errorCodeName}")
             lastPlaying = false
+            errorSurfaced = true
             onEvent(
                 "playerError",
                 JSONObject()
@@ -2319,9 +2398,9 @@ class ZaynPlayer(
     /** (v2.1.50) Rebuild the current item (subtitle attach/remove)
      *  through the per-link factory above, keeping position — never
      *  p.setMediaItem, which drops the link's headers/token. The
-     *  re-fetch at [posMs] is a user-action seek: arm the seek
-     *  marker so a failure there gets the fresh bounded recovery
-     *  budget at that position instead of the spent start-up one. */
+     *  re-fetch at [posMs] keeps the position marker so a
+     *  failure there recovers at that position. (v2.5.9) It is
+     *  not a user seek, so it grants no recovery budget. */
     private fun rebuildAndResume(
         p: ExoPlayer,
         link: PlayLink,
@@ -2332,11 +2411,18 @@ class ZaynPlayer(
         p.setMediaSource(
             mediaSourceFor(link, item, mediaSourceFactoryFor(link)),
         )
-        seekAwaitingPlaybackMs = posMs.coerceAtLeast(0)
-        seekAwaitingSinceMs = System.currentTimeMillis()
+        // (v2.5.9) Subtitle rebuild is a user action but not a
+        // seek: position memory only, no budget grant.
+        armResumeMarker(posMs.coerceAtLeast(0))
+        errorSurfaced = false
         p.seekTo(posMs)
         p.prepare()
         if (playWhenReady) p.play() else p.pause()
+        // (v2.5.9) Fresh watchdog/deadline window for the
+        // re-prepare (it previously inherited the old armed-at
+        // instant, so the first-frame deadline could fire
+        // immediately or, with playerError set, never).
+        armStallWatchdog()
     }
 
     /**
@@ -2451,6 +2537,10 @@ class ZaynPlayer(
             // never land on this (possibly different-server) media.
             pendingSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            userPaused = false
+            errorSurfaced = false
+            recoveryInFlight = false
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
@@ -2603,15 +2693,24 @@ class ZaynPlayer(
         queuedSeekSec = null
         pendingSeekSec = null
         val effectiveStartMs = queuedSeekMs ?: startAtMs
+        // (v2.5.9) Every prepare here is engine-driven (initial
+        // resume, retry link, queued seek applied before the
+        // first frame): position memory only. It must never arm
+        // budget replenishment — that re-arm on every retry was
+        // the unbounded recovery loop.
+        errorSurfaced = false
+        userPaused = false
         if (effectiveStartMs > 0) {
-            // (v2.1.64 seek-restart) Arm the seek marker for the
-            // start/resume position too: an error while buffering
-            // there must recover at this position, not at whatever
-            // positionMs() happens to hold.
-            seekAwaitingPlaybackMs = effectiveStartMs
-            seekAwaitingSinceMs = System.currentTimeMillis()
+            // (v2.1.64 seek-restart) Arm the position marker for
+            // the start/resume position too: an error while
+            // buffering there must recover at this position, not
+            // at whatever positionMs() happens to hold.
+            armResumeMarker(effectiveStartMs)
             lastPosMs = effectiveStartMs
             p.seekTo(effectiveStartMs)
+        } else {
+            seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
         }
         p.play()
         armStallWatchdog()
@@ -3116,15 +3215,36 @@ class ZaynPlayer(
             }
             try {
             when (action) {
-                "pause" -> p?.pause()
-                "resume" -> p?.play()
-                "toggle" -> if (p?.isPlaying == true) p.pause() else p?.play()
+                "pause" -> {
+                    userPaused = true
+                    p?.pause()
+                }
+                "resume" -> {
+                    userPaused = false
+                    // Fresh first-frame window from the resume,
+                    // not from the prepare the user paused over.
+                    if (awaitingFirstFrame) {
+                        firstFrameArmedAtMs =
+                            android.os.SystemClock.elapsedRealtime()
+                    }
+                    p?.play()
+                }
+                "toggle" -> if (p?.isPlaying == true) {
+                    userPaused = true
+                    p.pause()
+                } else {
+                    userPaused = false
+                    if (awaitingFirstFrame) {
+                        firstFrameArmedAtMs =
+                            android.os.SystemClock.elapsedRealtime()
+                    }
+                    p?.play()
+                }
                 "seek" -> {
                     val target = ((value ?: 0.0) * 1000).toLong()
                     val dur = p?.duration ?: 0L
                     val clamped = target.coerceIn(0, if (dur > 0) dur else target)
-                    seekAwaitingPlaybackMs = clamped
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(clamped)
                     // (v2.1.64 seek-restart) Never seekTo() a
                     // non-seekable window: Media3 lands it on the
                     // default position (0). Queue for seekable.
@@ -3248,36 +3368,32 @@ class ZaynPlayer(
                     // queued seek never restarted playback).
                     pendingSeekSec = null
                     val target = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingPlaybackMs = target
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(target)
                     lastPosMs = target
                     p?.seekTo(target)
                 } else if (!hasActiveMedia() && currentLink != null) {
                     queuedSeekSec = sec
-                    seekAwaitingPlaybackMs = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker((sec * 1000).toLong().coerceAtLeast(0))
                     EngineLogger.log("player", "control seek queued during recovery")
                 } else if (!hasActiveMedia()) {
                     pendingSeekSec = null
                     seekAwaitingPlaybackMs = -1L
+                    seekBudgetArmed = false
                     EngineLogger.log("player", "control seek rejected — no active media (playback_error)")
                 } else if (p != null && !p.isCurrentMediaItemSeekable) {
                     // (v2.1.64 seek-restart) Same guard as control():
                     // seekTo() on a non-seekable window lands at 0.
                     pendingSeekSec = null
                     val target = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingPlaybackMs = target
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(target)
                     queueSeekSec(sec)
                     EngineLogger.log("player", "control seek queued — timeline not seekable targetMs=$target")
                 } else {
                     pendingSeekSec = null
-                    seekAwaitingPlaybackMs = -1L
                     val target = (sec * 1000).toLong()
                     val dur = p?.duration ?: 0L
                     val clamped = target.coerceIn(0, if (dur > 0) dur else target)
-                    seekAwaitingPlaybackMs = clamped
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(clamped)
                     lastPosMs = clamped
                     p?.seekTo(clamped)
                 }
@@ -3319,13 +3435,22 @@ class ZaynPlayer(
     /** (v2.1.29 seek-error) Class of the last error, for the UI reason. */
     fun lastErrorClassName(): String? = lastErrorClass?.name
 
-    /** (v2.1.41) Consume the pending user-seek target on the first
-     *  error after that seek (null when none / stale >90 s). One-shot:
-     *  recovery retries at the target do not re-grant the budget. */
+    /** (v2.1.41, v2.5.9) Consume the pending EXPLICIT user-seek
+     *  target on the first error after that seek — the only
+     *  signal that replenishes the recovery budget. Null when
+     *  the marker is engine-driven position memory (initial
+     *  resume / retry prepare / recovery re-prepare / subtitle
+     *  rebuild), when none is pending, or when stale >90 s.
+     *  One-shot either way: recovery retries at the target do
+     *  not re-grant the budget. Resume position for engine-
+     *  driven failures comes from positionMs()/lastPosMs, which
+     *  every prepare/recovery sets to the target. */
     fun consumeSeekAwaitingPlaybackMs(): Long? {
         val target = seekAwaitingPlaybackMs
-        if (target < 0) return null
+        val armed = seekBudgetArmed
         seekAwaitingPlaybackMs = -1L
+        seekBudgetArmed = false
+        if (target < 0 || !armed) return null
         if (System.currentTimeMillis() - seekAwaitingSinceMs > 90_000) return null
         return target
     }
@@ -3359,14 +3484,20 @@ class ZaynPlayer(
                     "player",
                     "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady",
                 )
+                errorSurfaced = false
                 p.prepare()
                 if (targetMs > 0) {
-                    // (v2.1.64 seek-restart) Re-arm the seek marker:
-                    // it is one-shot and was consumed by the error
-                    // that brought us here, so a SECOND failure at
-                    // this same position fell back to positionMs()
-                    // (0/stale after IDLE) and the retry restarted
-                    // from the beginning.
+                    // (v2.1.64 seek-restart) Re-arm the POSITION
+                    // marker: a SECOND failure at this same
+                    // position must recover here, not at
+                    // positionMs() (0/stale after IDLE) — the
+                    // retry restarted from the beginning.
+                    // (v2.5.9) This re-arm must NOT grant budget:
+                    // seekBudgetArmed is left exactly as the
+                    // explicit user seek (if any) set it, and the
+                    // error hook already consumed it one-shot on
+                    // the failure that brought us here. Re-arming
+                    // the budget here was the unbounded loop.
                     seekAwaitingPlaybackMs = targetMs
                     seekAwaitingSinceMs = System.currentTimeMillis()
                     p.seekTo(targetMs)
@@ -3388,6 +3519,12 @@ class ZaynPlayer(
 
     fun pauseForBackground() {
         mainHandler.post {
+            // Background pause is tap-to-resume (MainActivity
+            // never auto-resumes): hold the first-frame deadline
+            // like an explicit pause so recovery does not burn
+            // attempts/deadline while the app is away. The
+            // resume tap re-arms a fresh deadline window.
+            userPaused = true
             player?.pause()
         }
     }
@@ -3420,6 +3557,10 @@ class ZaynPlayer(
             pendingSeekSec = null
             queuedSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            userPaused = false
+            errorSurfaced = false
+            recoveryInFlight = false
             lastBuffering = false
             lastPosMs = 0L
             // (v2.1.54) Push the stopped state: a stale isPlaying
@@ -3523,6 +3664,8 @@ class ZaynPlayer(
             currentLink = null
             pendingSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            recoveryInFlight = false
             cacheExecutor.shutdown()
         }
     }
