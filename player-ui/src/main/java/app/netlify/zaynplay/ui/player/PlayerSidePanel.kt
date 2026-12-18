@@ -65,7 +65,7 @@ internal fun PlayerSidePanel(
                 .heightIn(max = (maxHeight - bottom - 16.dp).coerceAtLeast(120.dp))
                 .shadow(30.dp, cardShape)
                 .clip(cardShape)
-                .background(Color.Black.copy(alpha = 0.48f), cardShape)
+                .background(Color(0xFF2B2B2B).copy(alpha = 0.55f), cardShape)
                 .border(1.dp, Color.White.copy(alpha = 0.24f), cardShape)
                 .padding(10.dp),
         ) {
