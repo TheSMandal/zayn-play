@@ -1227,6 +1227,7 @@ class ZaynPlayer(
      */
     private fun playerHttpClient(link: PlayLink? = null) =
         app.baseClient.newBuilder()
+            .apply { interceptors().removeAll { it is com.lagradost.cloudstream3.network.CloudflareKiller } }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
