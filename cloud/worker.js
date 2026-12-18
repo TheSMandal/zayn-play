@@ -1719,7 +1719,9 @@ async function handleAdminUserDelete(request, env) {
     return errorResponse(404, "user_not_found", "No account exists for that email.");
   }
   await ensureAdminControlTable(env);
+  await ensureMessagesTable(env);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM admin_messages WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM admin_control WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM backups WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
@@ -2012,6 +2014,151 @@ async function handleMeControlAck(request, env) {
     ).bind(applied, nowSeconds(), session.userId).run();
   }
   return jsonResponse(200, { ok: true, version: latest, applied_version: applied });
+}
+
+// ---------------------------------------------------------------------------
+// Admin <-> user messages (v2.7.5): the owner sends a message from the
+// admin app; the user's app polls GET /me/messages and shows a popup;
+// the user can reply from the popup (POST /me/messages/reply); the
+// whole thread is visible to the owner (GET /admin/user/messages).
+// One table, sender = 'admin' | 'user', read_at marks the other side
+// having seen it. Lazy CREATE TABLE, same pattern as admin_control.
+// ---------------------------------------------------------------------------
+let messagesTableEnsured = false;
+async function ensureMessagesTable(env) {
+  if (messagesTableEnsured) return;
+  messagesTableEnsured = true;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS admin_messages (
+       id TEXT PRIMARY KEY,
+       user_id TEXT NOT NULL,
+       sender TEXT NOT NULL,
+       title TEXT NOT NULL DEFAULT '',
+       body TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       read_at INTEGER
+     )`,
+  ).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_admin_messages_user ON admin_messages (user_id, created_at)",
+  ).run();
+}
+
+function messageRow(r) {
+  return {
+    id: r.id,
+    sender: r.sender,
+    title: r.title || "",
+    body: r.body || "",
+    created_at: r.created_at,
+    read_at: r.read_at || null,
+  };
+}
+
+// POST /admin/user/message { email, title, body } — owner-only.
+async function handleAdminUserMessage(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureMessagesTable(env);
+  const body = await readJsonBody(request);
+  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const title = body && typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+  const text = body && typeof body.body === "string" ? body.body.trim().slice(0, 2000) : "";
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  if (!text) {
+    return errorResponse(400, "invalid_body", "Message text is required.");
+  }
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  const id = crypto.randomUUID();
+  const at = nowSeconds();
+  await env.DB.prepare(
+    "INSERT INTO admin_messages (id, user_id, sender, title, body, created_at, read_at) VALUES (?, ?, 'admin', ?, ?, ?, NULL)",
+  ).bind(id, user.id, title, text, at).run();
+  return jsonResponse(200, { ok: true, id, email: user.email, created_at: at });
+}
+
+// GET /admin/user/messages?email= — owner-only full thread, oldest
+// first. Opening the thread marks the user's replies as read.
+async function handleAdminUserMessages(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureMessagesTable(env);
+  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  const user = await env.DB.prepare("SELECT id, email, name FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  const rows = await env.DB.prepare(
+    "SELECT id, sender, title, body, created_at, read_at FROM admin_messages WHERE user_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300",
+  ).bind(user.id).all();
+  await env.DB.prepare(
+    "UPDATE admin_messages SET read_at = ? WHERE user_id = ? AND sender = 'user' AND read_at IS NULL",
+  ).bind(nowSeconds(), user.id).run();
+  return jsonResponse(200, {
+    ok: true,
+    email: user.email,
+    name: user.name || "",
+    messages: (rows.results || []).map(messageRow),
+  });
+}
+
+// GET /me/messages — the signed-in user's unread admin messages,
+// oldest first (the app shows them one popup at a time).
+async function handleMeMessages(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  await ensureMessagesTable(env);
+  const rows = await env.DB.prepare(
+    "SELECT id, sender, title, body, created_at, read_at FROM admin_messages WHERE user_id = ? AND sender = 'admin' AND read_at IS NULL ORDER BY created_at ASC, rowid ASC LIMIT 20",
+  ).bind(session.userId).all();
+  return jsonResponse(200, { ok: true, messages: (rows.results || []).map(messageRow) });
+}
+
+// POST /me/messages/read { id } — mark one admin message read.
+async function handleMeMessageRead(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  await ensureMessagesTable(env);
+  const body = await readJsonBody(request);
+  const id = body && typeof body.id === "string" ? body.id.trim() : "";
+  if (!id) return errorResponse(400, "invalid_id", "Message id is required.");
+  await env.DB.prepare(
+    "UPDATE admin_messages SET read_at = ? WHERE id = ? AND user_id = ? AND sender = 'admin' AND read_at IS NULL",
+  ).bind(nowSeconds(), id, session.userId).run();
+  return jsonResponse(200, { ok: true });
+}
+
+// POST /me/messages/reply { body, reply_to? } — the user replies to
+// the admin; replying also marks that admin message read.
+async function handleMeMessageReply(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  await ensureMessagesTable(env);
+  const body = await readJsonBody(request);
+  const text = body && typeof body.body === "string" ? body.body.trim().slice(0, 2000) : "";
+  const replyTo = body && typeof body.reply_to === "string" ? body.reply_to.trim() : "";
+  if (!text) {
+    return errorResponse(400, "invalid_body", "Reply text is required.");
+  }
+  const id = crypto.randomUUID();
+  const at = nowSeconds();
+  await env.DB.prepare(
+    "INSERT INTO admin_messages (id, user_id, sender, title, body, created_at, read_at) VALUES (?, ?, 'user', '', ?, ?, NULL)",
+  ).bind(id, session.userId, text, at).run();
+  if (replyTo) {
+    await env.DB.prepare(
+      "UPDATE admin_messages SET read_at = ? WHERE id = ? AND user_id = ? AND sender = 'admin' AND read_at IS NULL",
+    ).bind(at, replyTo, session.userId).run();
+  }
+  return jsonResponse(200, { ok: true, id, created_at: at });
 }
 
 // GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
@@ -2370,6 +2517,11 @@ export default {
       if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
       if (method === "POST" && path === "/admin/user/control") return await handleAdminUserControlPost(request, env);
       if (method === "GET" && path === "/admin/user/control") return await handleAdminUserControlGet(request, env);
+      if (method === "GET" && path === "/me/messages") return await handleMeMessages(request, env);
+      if (method === "POST" && path === "/me/messages/read") return await handleMeMessageRead(request, env);
+      if (method === "POST" && path === "/me/messages/reply") return await handleMeMessageReply(request, env);
+      if (method === "POST" && path === "/admin/user/message") return await handleAdminUserMessage(request, env);
+      if (method === "GET" && path === "/admin/user/messages") return await handleAdminUserMessages(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
