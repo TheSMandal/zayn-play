@@ -3179,30 +3179,30 @@ class MainActivity : AppCompatActivity() {
         // (gradient look) Subtle B&W gradients: Dark charcoal card /
         // white accent, Light inverse (white card / black accent).
         val cardColors = if (night) {
-            intArrayOf(Color.parseColor("#2B2B30"), Color.parseColor("#111113"))
+            intArrayOf(Color.parseColor("#3A3A3A"), Color.parseColor("#262626"))
         } else {
-            intArrayOf(Color.WHITE, Color.parseColor("#E9E9EC"))
+            intArrayOf(Color.WHITE, Color.parseColor("#EDEDED"))
         }
         val innerColors = if (night) {
-            intArrayOf(Color.parseColor("#1E1E22"), Color.parseColor("#0A0A0B"))
+            intArrayOf(Color.parseColor("#454545"), Color.parseColor("#333333"))
         } else {
-            intArrayOf(Color.parseColor("#F7F7F9"), Color.parseColor("#E7E7EA"))
+            intArrayOf(Color.parseColor("#F2F2F2"), Color.parseColor("#E2E2E2"))
         }
         val accentColors = if (night) {
             intArrayOf(Color.WHITE, Color.parseColor("#D9D9D9"))
         } else {
-            intArrayOf(Color.parseColor("#3A3A40"), Color.BLACK)
+            intArrayOf(Color.parseColor("#333333"), Color.parseColor("#1A1A1A"))
         }
         val laterColors = if (night) {
             intArrayOf(Color.argb(28, 255, 255, 255), Color.argb(13, 255, 255, 255))
         } else {
-            intArrayOf(Color.WHITE, Color.parseColor("#EDEDEF"))
+            intArrayOf(Color.WHITE, Color.parseColor("#EDEDED"))
         }
-        val textPrimary = if (night) Color.WHITE else Color.parseColor("#0A0A0B")
-        val textSecondary = if (night) Color.parseColor("#D9D9DE") else Color.parseColor("#3D3D44")
-        val accent = if (night) Color.WHITE else Color.BLACK
+        val textPrimary = if (night) Color.WHITE else Color.parseColor("#1A1A1A")
+        val textSecondary = if (night) Color.parseColor("#D9D9D9") else Color.parseColor("#555555")
+        val accent = if (night) Color.WHITE else Color.parseColor("#262626")
         val onAccent = if (night) Color.BLACK else Color.WHITE
-        val borderColor = if (night) Color.argb(36, 255, 255, 255) else Color.parseColor("#E3E3E7")
+        val borderColor = if (night) Color.argb(36, 255, 255, 255) else Color.parseColor("#CFCFCF")
         fun roundedGradient(colors: IntArray, radiusDp: Int, stroke: Int = 0): GradientDrawable =
             GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
                 cornerRadius = dip(radiusDp).toFloat()
