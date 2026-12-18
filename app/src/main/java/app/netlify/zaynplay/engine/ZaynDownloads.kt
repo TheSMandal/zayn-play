@@ -1098,6 +1098,17 @@ class ZaynDownloads(
      * a Secure-DNS re-init is never pinned to a stale client. */
     private fun downloadClient(): okhttp3.OkHttpClient =
         app.baseClient.newBuilder()
+            // (v2.2.7) Strip the Cloudflare killer like the
+            // probe/player clients: a download segment answering
+            // a bare CF 403 used to block in a WebView solve /
+            // cookie replay instead of failing or flowing, and
+            // for CNC mirror links it intercepted the plugin's
+            // own bypass headers (CloudStream parity).
+            .apply {
+                interceptors().removeAll {
+                    it is com.lagradost.cloudstream3.network.CloudflareKiller
+                }
+            }
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
 
