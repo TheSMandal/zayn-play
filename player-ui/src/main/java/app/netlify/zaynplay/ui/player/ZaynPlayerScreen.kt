@@ -102,14 +102,27 @@ internal fun ZaynPlayerScreen(
     }
 
     // ---- Pause overlay (Effects.kt:544) ----
-    LaunchedEffect(snapshot.isPlaying) {
-        if (snapshot.isPlaying) {
+    // (v2.6.4 owner report) Buffering/stall/recovery also has
+    // isPlaying=false, so keying on isPlaying alone showed the
+    // "You're watching" pause overlay ~5 s into every stall even
+    // though the user never paused (playWhenReady stays true).
+    // Only a genuine pause — not playing, not playWhenReady, not
+    // loading — may arm the overlay.
+    val genuinelyPaused = !snapshot.isPlaying && !snapshot.playWhenReady && !snapshot.isLoading
+    LaunchedEffect(genuinelyPaused) {
+        if (!genuinelyPaused) {
             runtime.pausedOverlayVisible = false
             return@LaunchedEffect
         }
         delay(PlayerPausedOverlayDelayMs)
-        if (!snapshot.isPlaying) {
+        val now = runtime.snapshot
+        if (!now.isPlaying && !now.playWhenReady && !now.isLoading) {
             runtime.pausedOverlayVisible = true
+            // (v2.6.4 owner screenshot) Overlay title/episode lines
+            // overlapped the controls' own title block. Hide controls
+            // when the overlay shows; a tap wakes controls and the
+            // render guard below hides the overlay meanwhile.
+            runtime.controlsVisible = false
         }
     }
 
@@ -347,7 +360,7 @@ internal fun ZaynPlayerScreen(
                 }
 
                 // ---- Pause metadata overlay ----
-                if (!openingGateActive && runtime.pausedOverlayVisible && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
+                if (!openingGateActive && runtime.pausedOverlayVisible && genuinelyPaused && !runtime.controlsVisible && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
                     PauseMetadataOverlay(
                         title = runtime.title,
                         logo = null,
