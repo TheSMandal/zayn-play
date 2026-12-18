@@ -160,6 +160,22 @@ class ProvidersViewModel(
         engine = e
     }
 
+    /** (v2.2.0 profile isolation) Providers had no switch reset:
+     * old profile's order/toggle marks/catalog painted and could be
+     * persisted into the new profile. Clear everything profile-
+     * scoped, cancel in-flight work, reload settings + catalog. */
+    fun onProfileSwitched() {
+        catalogJob?.cancel(); settingsJob?.cancel(); testAllJob?.cancel()
+        loadPollJob?.cancel(); deleteArmJob?.cancel()
+        toggleJobs.values.forEach { it.cancel() }; toggleJobs.clear()
+        synchronized(toggleMarks) { toggleMarks.clear() }
+        synchronized(recentToggle) { recentToggle.clear() }
+        catalogSeq.incrementAndGet()
+        val bengali = _uiState.value.isBengali
+        _uiState.value = ProvidersUiState(isBengali = bengali, catalogLoading = true)
+        loadSettings(); loadCatalog()
+    }
+
     init {
         loadSettings()
         // (v2.1.28 Fix 3) Catalog + custom sites load on first
@@ -506,8 +522,9 @@ class ProvidersViewModel(
                 }.awaitAll().filterNotNull().toMap()
             }
             if (byRepo.isEmpty() || seq != catalogSeq.get()) return repos
-            val merged = _uiState.value.providersByRepo +
-                byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
+            // (v2.2.0 profile isolation) Replace, never merge:
+            // merged rows of a repo hidden in this profile survived.
+            val merged = byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
             _uiState.update { it.copy(repos = repos, providersByRepo = merged) }
         } catch (e: CancellationException) {
             throw e
