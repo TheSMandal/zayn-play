@@ -231,10 +231,21 @@ object PosterLoader {
             cache[hostname]?.let { (ips, ts) ->
                 if (now - ts < DNS_CACHE_MS) return ips
             }
-            val ips = try {
+            val resolved = try {
                 primary.lookup(hostname).ifEmpty { throw UnknownHostException(hostname) }
             } catch (e: Exception) {
                 Dns.SYSTEM.lookup(hostname)
+            }
+            // (v2.4.4) IPv6 first, IPv4 fallback — same rule as the
+            // engine's Ipv6PreferredDns (home-ui cannot import it):
+            // reorder only when the phone holds a global IPv6
+            // address; OkHttp retries the next address on connect
+            // failure, so IPv4 stays as the fallback route.
+            val ips = if (resolved.size > 1 && deviceHasGlobalIpv6()) {
+                val (v6, rest) = resolved.partition { it is java.net.Inet6Address }
+                if (v6.isEmpty() || rest.isEmpty()) resolved else v6 + rest
+            } else {
+                resolved
             }
             if (ips.isNotEmpty()) cache[hostname] = ips to now
             return ips
@@ -246,6 +257,43 @@ object PosterLoader {
 
         private companion object {
             const val DNS_CACHE_MS = 5L * 60L * 1000L
+
+            @Volatile
+            private var ipv6CheckedAtMs: Long = 0L
+
+            @Volatile
+            private var ipv6Cached: Boolean = false
+
+            fun deviceHasGlobalIpv6(): Boolean {
+                val now = System.currentTimeMillis()
+                if (now - ipv6CheckedAtMs < 30_000L) return ipv6Cached
+                val found = try {
+                    val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+                    var has = false
+                    while (!has && interfaces.hasMoreElements()) {
+                        val iface = interfaces.nextElement()
+                        if (!iface.isUp || iface.isLoopback) continue
+                        val addrs = iface.inetAddresses
+                        while (addrs.hasMoreElements()) {
+                            val addr = addrs.nextElement()
+                            if (addr is java.net.Inet6Address &&
+                                !addr.isLinkLocalAddress &&
+                                !addr.isLoopbackAddress &&
+                                !addr.isAnyLocalAddress
+                            ) {
+                                has = true
+                                break
+                            }
+                        }
+                    }
+                    has
+                } catch (e: Exception) {
+                    false
+                }
+                ipv6Cached = found
+                ipv6CheckedAtMs = now
+                return found
+            }
         }
     }
 
@@ -871,7 +919,7 @@ object PosterLoader {
             ) throw e
             posterDns?.evict(request.url.host)
             val fallback = systemDnsClient ?: synchronized(this) {
-                systemDnsClient ?: primary.newBuilder().dns(Dns.SYSTEM).build()
+                systemDnsClient ?: primary.newBuilder().dns(PosterFallbackDns(Dns.SYSTEM)).build()
                     .also { systemDnsClient = it }
             }
             fallback.newCall(request).execute()
