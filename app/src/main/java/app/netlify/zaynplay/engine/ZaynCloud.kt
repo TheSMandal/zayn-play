@@ -400,58 +400,6 @@ class ZaynCloud(
         }
     }
 
-    /**
-     * (v2.7.5 admin messages) Native-only message channel, same
-     * shape as the control channel above: GET /me/messages,
-     * POST /me/messages/read, POST /me/messages/reply. Not routed
-     * through http()/isAllowedPath, so the JS bridge can never
-     * read or answer admin messages. Blocking HTTP: IO callers.
-     * @return server JSON on HTTP 200, else null (offline / 401 /
-     * not-yet-deployed 404 — caller keeps state, retries later).
-     */
-    fun adminMessages(): JSONObject? = messageRequest("GET", "/me/messages", null)
-
-    fun adminMessageRead(id: String): Boolean =
-        messageRequest(
-            "POST", "/me/messages/read",
-            JSONObject().put("id", id).toString(),
-        ) != null
-
-    fun adminMessageReply(replyTo: String, text: String): Boolean =
-        messageRequest(
-            "POST", "/me/messages/reply",
-            JSONObject().put("reply_to", replyTo).put("body", text.take(2000)).toString(),
-        ) != null
-
-    private fun messageRequest(method: String, path: String, body: String?): JSONObject? {
-        val token = store.accountEntry(PROVIDER)?.str("token", "") ?: ""
-        if (token.isBlank()) return null
-        return try {
-            val reqBuilder = Request.Builder().url(BASE_URL + path)
-                .addHeader("Authorization", "Bearer $token")
-            if (method == "GET") {
-                reqBuilder.get()
-            } else {
-                reqBuilder.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
-            }
-            executeWithDnsFallback(reqBuilder.build()).use { resp ->
-                val raw = resp.body?.string() ?: ""
-                if (resp.code != 200) {
-                    EngineLogger.log("cloud", "message $method $path -> HTTP ${resp.code}")
-                    return null
-                }
-                try {
-                    JSONObject(raw)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        } catch (e: Exception) {
-            EngineLogger.log("cloud", "message $method $path failed: ${e.javaClass.simpleName}")
-            null
-        }
-    }
-
     private fun isAllowedPath(path: String): Boolean {
         if (!path.startsWith("/")) return false
         if (path.contains("..")) return false
