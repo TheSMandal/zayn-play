@@ -1,6 +1,5 @@
 package com.lagradost.cloudstream3.network
 
-import com.lagradost.nicehttp.Ipv4OnlyDns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
@@ -10,22 +9,15 @@ import java.net.InetAddress
  * Based on https://github.com/tachiyomiorg/tachiyomi/blob/master/app/src/main/java/eu/kanade/tachiyomi/network/DohProviders.kt
  */
 
-// (v2.5.2 owner) CloudStream's DoH construction exactly — no
-// custom system-DNS fallback wrapper. The only Zayn difference
-// is the owner's IPv4-only order (v2.5.0): answers and bootstrap
-// hosts are filtered to IPv4.
 fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
-    Ipv4OnlyDns(
-        DnsOverHttps
-            .Builder()
-            .client(build())
-            .url(url.toHttpUrl())
-            .bootstrapDnsHosts(
-                ips.map { InetAddress.getByName(it) }
-                    .filter { it is java.net.Inet4Address }
-            )
-            .build()
-    )
+    DnsOverHttps
+        .Builder()
+        .client(build())
+        .url(url.toHttpUrl())
+        .bootstrapDnsHosts(
+            ips.map { InetAddress.getByName(it) }
+        )
+        .build()
 )
 
 fun OkHttpClient.Builder.addGoogleDns() = (
@@ -44,6 +36,8 @@ fun OkHttpClient.Builder.addCloudFlareDns() = (
             listOf(
                 "1.1.1.1",
                 "1.0.0.1",
+                "2606:4700:4700::1111",
+                "2606:4700:4700::1001"
             )
         ))
 
@@ -55,6 +49,8 @@ fun OkHttpClient.Builder.addCloudFlareDns() = (
 //            listOf(
 //                "208.67.222.222",
 //                "208.67.220.220",
+//                "2620:119:35::35",
+//                "2620:119:53::53",
 //            )
 //        ))
 
