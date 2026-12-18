@@ -252,6 +252,10 @@ private const val FEATHER_INFO =
 // "moon" and "sun", same verbatim path-data pattern as above.
 private const val FEATHER_MOON =
     "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+// (v2.4.1 owner: System theme) Half-filled circle, same verbatim
+// path-data pattern as FEATHER_MOON/FEATHER_SUN.
+private const val FEATHER_AUTO =
+    "M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z M12 2a10 10 0 0 1 0 20z"
 private const val FEATHER_SUN =
     "M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z " +
         "M12 1v2 M12 21v2 M4.22 4.22l1.42 1.42 M18.36 18.36l1.42 1.42 " +
@@ -259,7 +263,7 @@ private const val FEATHER_SUN =
 
 enum class SmokyIconKind {
     HOME, SEARCH, LIBRARY, DOWNLOADS, SETTINGS,
-    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE, BACKUP, WIFI,
+    SLIDERS, GRID, PLAY_CIRCLE, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, AUTO, UPDATE, BACKUP, WIFI,
 }
 
 private fun SmokyIconKind.pathData(): String = when (this) {
@@ -283,6 +287,7 @@ private fun SmokyIconKind.pathData(): String = when (this) {
         "M21 8v13H3V8 M1 3h22v5H1z M10 12h4"
     SmokyIconKind.MOON -> FEATHER_MOON
     SmokyIconKind.SUN -> FEATHER_SUN
+    SmokyIconKind.AUTO -> FEATHER_AUTO
     // (v2.1.36 sub-profiles) Feather "users".
     SmokyIconKind.USERS ->
         "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 " +
@@ -340,6 +345,7 @@ private fun SmokyIconKind.zaynGlyph(): ZaynGlyph = when (this) {
     SmokyIconKind.USERS -> ZaynGlyph.USERS
     SmokyIconKind.MOON -> ZaynGlyph.MOON
     SmokyIconKind.SUN -> ZaynGlyph.SUN
+    SmokyIconKind.AUTO -> ZaynGlyph.AUTO
     SmokyIconKind.UPDATE -> ZaynGlyph.UPDATE
     SmokyIconKind.WIFI -> ZaynGlyph.WIFI
     SmokyIconKind.BACKUP -> ZaynGlyph.BACKUP
