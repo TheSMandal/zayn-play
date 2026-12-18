@@ -25,9 +25,21 @@ class Event<T> {
     }
 
     operator fun invoke(value: T) {
-        synchronized(observers) {
-            for (observer in observers)
+        // (v2.6.2 StreamPlay) Observer-isolated snapshot invoke:
+        // the old shape called every observer under the lock, so
+        // one plugin observer throwing (or subscribing /
+        // unsubscribing inside its callback) broke every later
+        // observer and could deadlock against a concurrent
+        // plusAssign. Snapshot first, then call each observer in
+        // its own guard — a broken plugin callback must never
+        // break the host or the other plugins.
+        val snapshot = synchronized(observers) { observers.toList() }
+        for (observer in snapshot) {
+            try {
                 observer(value)
+            } catch (e: Exception) {
+                android.util.Log.e("Event", "observer threw: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 }
@@ -50,9 +62,14 @@ class EmptyEvent {
     }
 
     operator fun invoke() {
-        synchronized(observers) {
-            for (observer in observers)
+        // (v2.6.2) Same observer isolation as Event above.
+        val snapshot = synchronized(observers) { observers.toList() }
+        for (observer in snapshot) {
+            try {
                 observer.run()
+            } catch (e: Exception) {
+                android.util.Log.e("Event", "observer threw: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 }
