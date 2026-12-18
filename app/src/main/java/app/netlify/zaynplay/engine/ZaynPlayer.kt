@@ -72,7 +72,7 @@ import org.json.JSONObject
 /**
  * Phase C player (engine-design.md §5.5, §4.3 E13–E15).
  *
- * One headless ExoPlayer (Media3 1.4.1) owned by MainActivity. It renders
+ * One headless ExoPlayer (Media3 1.9.3) owned by MainActivity. It renders
  * into a plain [TextureView] — there is no media3-ui PlayerView and no
  * native controller: every control is native Compose (Phase 5B/6) and
  * drives [control].
@@ -741,8 +741,7 @@ class ZaynPlayer(
      * UNSUPPORTED, DECODING_FORMAT_UNSUPPORTED /
      * DECODING_FORMAT_EXCEEDS_CAPABILITIES). PLAYBACK_INTERRUPTED: the
      * load position fell behind the live window (BEHIND_LIVE_WINDOW).
-     * STALLED: reserved — Media3 1.4.1 has NO error code for a stall
-     * (no ERROR_CODE_TIMEOUT exists), so a stall surfaces upstream as
+     * STALLED: reserved — a stall surfaces upstream as
      * NETWORK_TIMEOUT; STALLED is never returned by classifyPlaybackError
      * and exists so the §13 set is named in full for a future
      * stall detector (e.g. ticker-based no-progress) to return.
@@ -857,6 +856,13 @@ class ZaynPlayer(
     // on the next play() — never mid-play.
     private var pendingBufferLevel: String = "normal"
     private var builtBufferLevel: String? = null
+
+    // (v2.5.5, step 3) Software decoding mode (Settings > Playback >
+    // Software decoding; CloudStream modes). The renderers factory
+    // is build-time, so a mode change rebuilds the player on the
+    // next play() — never mid-play (same shape as bufferLevel).
+    private var pendingSoftwareDecoding: String = "auto"
+    private var builtSoftwareDecoding: String? = null
 
     /**
      * (v1.0.4) Load-control presets per Buffering level, least to most:
@@ -1024,7 +1030,7 @@ class ZaynPlayer(
     }
 
     private val listener = object : Player.Listener {
-        // (v1.0.18 P17-02) Subtitle cues: Media3 1.4.1 delivers cues to
+        // (v1.0.18 P17-02) Subtitle cues: Media3 delivers cues to
         // Player.Listener.onCues (CueGroup) — there is no addTextOutput /
         // setTextOutput on ExoPlayer (0 occurrences in the shipped dex).
         // Cues flow to the HTML subtitle overlay, styled from Settings.
@@ -1539,19 +1545,21 @@ class ZaynPlayer(
      * set, with the updated Matroska extractor (recursive SeekHead
      * following: cues at the back of the file, reachable only via a
      * secondary SeekHead, still build a seek map instead of the
-     * stock 1.4.1 unseekable verdict). Matroska seek-for-cues stays
-     * ON (cues at the back of the
-     * file are fetched so seeking works), fragmented MP4 merges
-     * sidx boxes (seek index for fMP4 direct files, CloudStream
-     * parity), TS allows non-IDR keyframes + access-unit detection
+     * stock unseekable verdict; the extractor itself is now
+     * CloudStream's original, Media3 1.9.3). Matroska seek-for-cues
+     * stays ON (cues at the back of the
+     * file are fetched so seeking works), TS allows non-IDR
+     * keyframes + access-unit detection
      * (seek lands instead of freezing on sparse-IDR encodes), and
      * MP3/ADTS/AMR get constant-bitrate seeking so a seek in those
      * containers is a real seek, not a restart/no-op.
      */
     private fun extractorsFactory() = UpdatedDefaultExtractorsFactory()
         .setMatroskaExtractorFlags(0)
-        // FLAG_MERGE_FRAGMENTED_SIDX does not exist in Media3
-        // 1.4.1; stock fMP4 seek behaviour stays.
+        // FLAG_MERGE_FRAGMENTED_SIDX exists in Media3 1.9.3
+        // (CloudStream sets it), but the flag VALUE stays 0 this
+        // round: stock fMP4 seek behaviour is unchanged until the
+        // owner orders otherwise.
         .setFragmentedMp4ExtractorFlags(0)
         .setTsExtractorFlags(
             DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
@@ -1574,8 +1582,12 @@ class ZaynPlayer(
      * the audio clock — video "plays" but position freezes and
      * seek does nothing. Returning no MediaCodec for those mimes
      * makes MediaCodecAudioRenderer report unsupported, so the
-     * already-bundled FFmpeg audio renderer (software, same AAR)
-     * decodes them. Every other mime keeps the stock list.
+     * nextlib FFmpeg audio renderer (software) decodes them.
+     * Every other mime keeps the stock list. The one exception
+     * is the honest "hw" (hardware only) software-decoding mode,
+     * which does not apply this selector at all — there the
+     * hardware decoder must be allowed to claim these formats,
+     * exactly as in CloudStream (see renderersFactoryFor).
      */
     private val codecSelector = MediaCodecSelector { mimeType, secure, tunneling ->
         when (mimeType) {
@@ -1625,6 +1637,72 @@ class ZaynPlayer(
         }
     }
 
+    /**
+     * (v2.5.5, step 3) Renderers factory per Software decoding
+     * mode, CloudStream CS3IPlayer mapping:
+     *  - "auto" / "hwsw": nextlib video+audio, EXTENSION_RENDERER_
+     *    MODE_ON (hardware preferred, software fallback);
+     *  - "swhw": nextlib video+audio, MODE_PREFER (software first);
+     *  - "hw": stock factory, MODE_OFF — honest hardware only, no
+     *    software fallback at all (and no codecSelector, so the
+     *    hardware decoder may claim AC-3/E-AC-3/etc. itself);
+     *  - "swaudio": audio-only nextlib, MODE_PREFER (software
+     *    audio preferred, hardware video);
+     *  - "hwaudio": audio-only nextlib, MODE_ON (hardware audio
+     *    preferred, software audio fallback, hardware video).
+     * Unknown values fall back to "auto". Every mode keeps
+     * setEnableDecoderFallback(true) (CloudStream parity) and,
+     * except "hw", the existing codecSelector; the H.264
+     * rendition preference in play() is untouched in all modes
+     * (dropping it broke playback in v2.3.6). Logged once per
+     * player build so a phone log proves the chosen mode.
+     */
+    private fun renderersFactoryFor(mode: String): DefaultRenderersFactory {
+        val (factory, name, extension): Triple<DefaultRenderersFactory, String, Int> =
+            when (mode) {
+                "swhw" -> Triple(
+                    FixedNextRenderersFactory(context), "nextlib",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+                )
+                "hw" -> Triple(
+                    DefaultRenderersFactory(context), "stock",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+                )
+                "swaudio" -> Triple(
+                    FixedNextRenderersFactoryWithoutVideo(context), "nextlib-audio",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+                )
+                "hwaudio" -> Triple(
+                    FixedNextRenderersFactoryWithoutVideo(context), "nextlib-audio",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+                )
+                else -> Triple(
+                    FixedNextRenderersFactory(context), "nextlib",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+                )
+            }
+        val extensionName = when (extension) {
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER -> "PREFER"
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF -> "OFF"
+            else -> "ON"
+        }
+        EngineLogger.log(
+            "player",
+            "renderers=$name mode=$mode extension=$extensionName",
+        )
+        factory
+            // (v2.1.78 smoothness audit) CloudStream parity
+            // (CS3IPlayer: setEnableDecoderFallback(true)): when
+            // the first-choice decoder fails to initialise or
+            // cannot handle the stream, Media3 falls back to the
+            // next decoder instead of erroring the whole play
+            // into link recovery.
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(extension)
+        if (mode != "hw") factory.setMediaCodecSelector(codecSelector)
+        return factory
+    }
+
     private fun ensurePlayer(cacheSizeBytes: Long) {
         if (player != null) return
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient())
@@ -1648,37 +1726,18 @@ class ZaynPlayer(
             EngineLogger.log("player", "cache unavailable, direct source")
             upstream
         }
-        // (v1.0.29 item 7) FFmpeg AUDIO extension (E-AC-3 etc.): a phone
-        // with no hardware E-AC-3 decoder failed with
-        // ERROR_CODE_DECODER_INIT_FAILED / NO_UNSUPPORTED_TYPE on
-        // audio/eac3 6ch 48kHz (log-2026-11-28-2309-eac3.txt line 92),
-        // and the DECODE_ERROR next-link retry cannot help (same audio
-        // on every link). EXTENSION_RENDERER_MODE_ON lets Media3's
-        // DefaultRenderersFactory load FfmpegAudioRenderer by
-        // reflection (androidx.media3.decoder.ffmpeg, from the
-        // lib-decoder-ffmpeg AAR built from source in CI — see
-        // scripts/build-ffmpeg-extension.sh) as a SOFTWARE fallback.
-        // Hardware-first order is UNCHANGED: with mode ON the factory
-        // appends the extension renderer AFTER MediaCodecAudioRenderer
-        // (DefaultRenderersFactory 1.4.1 buildAudioRenderers), so AAC
-        // etc. still decode in hardware. AUDIO ONLY: no video
-        // decoders, no second player engine, no player-behaviour change; the
+        // (v2.5.5, step 3) Software decoding (CloudStream parity):
+        // the renderers factory follows the Software decoding
+        // setting, mapped exactly as CS3IPlayer maps its modes —
+        // see renderersFactoryFor. Default "auto" keeps the
+        // previous behaviour: hardware first, FFmpeg (nextlib)
+        // software fallback for video and audio, so a phone with
+        // no hardware E-AC-3 decoder still plays (v1.0.29 item 7)
+        // and AC-3/E-AC-3/DTS/TrueHD/FLAC/ALAC still go to the
+        // software audio renderer via codecSelector above. The
         // DECODE_ERROR recovery path below is untouched.
         val exo = ExoPlayer.Builder(context)
-            .setRenderersFactory(
-                DefaultRenderersFactory(context)
-                    // (v2.1.78 smoothness audit) CloudStream parity
-                    // (CS3IPlayer: setEnableDecoderFallback(true)):
-                    // when the first-choice decoder fails to
-                    // initialise or cannot handle the stream, Media3
-                    // falls back to the next decoder instead of
-                    // erroring the whole play into link recovery.
-                    // Default is false, so a decoder hiccup here was
-                    // a restart where CloudStream just continues.
-                    .setEnableDecoderFallback(true)
-                    .setMediaCodecSelector(codecSelector)
-                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
-            )
+            .setRenderersFactory(renderersFactoryFor(pendingSoftwareDecoding))
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()))
             .setLoadControl(loadControlFor(pendingBufferLevel))
             // (v2.4.8 CloudStream engine) CS3IPlayer live speed
@@ -1708,7 +1767,7 @@ class ZaynPlayer(
         // (see the `listener` object below) to the HTML subtitle overlay,
         // which renders them styled from the Settings values
         // (subColor/subStyle/subPosV/subPosH/subSize). The video path is
-        // untouched — this only adds cue delivery. NOTE: Media3 1.4.1 has
+        // untouched — this only adds cue delivery. NOTE: there is
         // NO addTextOutput/setTextOutput on ExoPlayer (verified: 0
         // occurrences in the shipped dex; CI runs 46103232379 +
         // 46103904561 failed on both names) — onCues is the API.
@@ -1732,6 +1791,7 @@ class ZaynPlayer(
         // first frame and in postSurfaceCheck.
         EngineLogger.log("player", "texture id=${System.identityHashCode(textureView?.surfaceTexture)}")
         builtBufferLevel = pendingBufferLevel
+        builtSoftwareDecoding = pendingSoftwareDecoding
         builtCacheSizeBytes = cacheSizeBytes
         EngineLogger.log("player", "ExoPlayer created")
     }
@@ -2263,6 +2323,7 @@ class ZaynPlayer(
         bufferLevel: String = "normal",
         preferredAudioLang: String? = null,
         subtitleStyle: org.json.JSONObject? = null,
+        softwareDecoding: String = "auto",
     ) {
         // (v1.0.13 P2-B T1) Log every player.play() entry (token-redacted):
         // a second play path, if one exists, becomes visible here.
@@ -2296,6 +2357,7 @@ class ZaynPlayer(
             // (LoadControl is build-time); the new play starts fresh
             // anyway, so nothing in progress is disturbed.
             pendingBufferLevel = bufferLevel
+            pendingSoftwareDecoding = softwareDecoding
             // (v1.0.28 item 1) A changed bufDisk rebuilds the cache
             // too (same shape as the buffer-level check): releaseNow()
             // drops the player + its SimpleCache, and ensurePlayer
@@ -2303,6 +2365,7 @@ class ZaynPlayer(
             // (loadControlFor) are untouched — disk cache and RAM
             // buffer are different things.
             if (player != null && ((builtBufferLevel != null && builtBufferLevel != bufferLevel) ||
+                (builtSoftwareDecoding != null && builtSoftwareDecoding != softwareDecoding) ||
                 (builtCacheSizeBytes != null && builtCacheSizeBytes != cacheSizeBytes))) {
                 releaseNow()
             }
@@ -2397,8 +2460,7 @@ class ZaynPlayer(
             // when a manifest offers both H.264 and HEVC — the
             // HEVC hardware path is the frozen one on marginal
             // decoders; an explicit quality pin still wins.
-            // No setTunnelingEnabled in Media3 1.4.1 TSP; tunneling
-            // is off by default there.
+            // Tunneling is never enabled here; it stays off.
             tspBuilder.setAudioOffloadPreferences(
                 TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(
