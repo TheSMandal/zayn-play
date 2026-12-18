@@ -767,6 +767,20 @@ class ZaynEngine(
                 incidentPosSec <= 0 &&
                     errorClass ==
                     ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT -> 0
+                // (v2.4.6 SonyLIV 502 log 2026-12-18 14:03) The
+                // probe already got HTTP 502 on this manifest and
+                // the player then got 502 four times before the
+                // error surfaced; a same-source re-prepare only
+                // repeated the identical 502 round and delayed
+                // the fresh re-resolve. Pre-first-frame 5xx on
+                // the manifest goes straight to recovery routing
+                // (next link / fresh re-resolve). Mid-playback
+                // transients keep their same-source budget: that
+                // server proved itself.
+                incidentPosSec <= 0 &&
+                    errorClass ==
+                    ZaynPlayer.PlaybackErrorClass.MANIFEST_HTTP &&
+                    (httpStatus ?: 0) >= 500 -> 0
                 incidentPosSec <= 0 -> 1
                 else -> 2
             }
@@ -1380,7 +1394,7 @@ class ZaynEngine(
         // final for this incident (the old empty-second-resolve
         // restarted the whole plugin flow again).
         val resolved = withTimeoutOrNull(remainingMs) {
-            resolveLinks(ap.params, graceMs = 8_000L).first
+            resolveLinks(ap.params, graceMs = 8_000L, bypassLinksCache = true).first
         }
         if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
@@ -5934,11 +5948,12 @@ class ZaynEngine(
         repoId: String? = null,
         graceMs: Long = 700L,
         background: Boolean = false,
+        bypassLinksCache: Boolean = false,
     ): Pair<ResolvedLinks?, String?> =
         CloudflareKiller.withLinkResolve(
             pluginOwnBypass = isMirrorParams(params),
         ) {
-            resolveLinksInner(params, repoId, graceMs, background)
+            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache)
         }
 
     private suspend fun resolveLinksInner(
@@ -5946,6 +5961,7 @@ class ZaynEngine(
         repoId: String? = null,
         graceMs: Long = 700L,
         background: Boolean = false,
+        bypassLinksCache: Boolean = false,
     ): Pair<ResolvedLinks?, String?> {
         // (v2.1.74) Consume the details link-prefetch slot when it
         // matches this resolve; a mismatched/expired slot is
@@ -6205,12 +6221,26 @@ class ZaynEngine(
         // season 4 inside the TTL.
         val linksCacheKey = "${repoIdEff ?: ""}|$providerName|" +
             "${params.str("ep", "")}|${sha256Hex16(data)}"
-        resolvedLinksCache[linksCacheKey]?.let { entry ->
-            if (System.currentTimeMillis() - entry.atMs < 60_000) {
-                EngineLogger.log("bridge", "resolveLinks cache hit provider=$providerName")
-                return entry.resolved to null
-            } else {
-                resolvedLinksCache.remove(linksCacheKey)
+        // (v2.4.6 SonyLIV 502 log 2026-12-18 14:03) Recovery's
+        // "fresh re-resolve" hit this 60 s cache and got back
+        // the identical dead link (log: fresh-resolve ->
+        // resolveLinks cache hit -> same .mpd -> no playable
+        // link), and a manual Retry inside the TTL replayed it
+        // again. A bypass resolve (recovery, or a new play for
+        // a title with a recently failed URL) evicts the entry
+        // and mints for real; the fresh result re-populates
+        // the cache below on success.
+        if (bypassLinksCache) {
+            resolvedLinksCache.remove(linksCacheKey)
+            EngineLogger.log("bridge", "resolveLinks cache bypass (fresh resolve) provider=$providerName")
+        } else {
+            resolvedLinksCache[linksCacheKey]?.let { entry ->
+                if (System.currentTimeMillis() - entry.atMs < 60_000) {
+                    EngineLogger.log("bridge", "resolveLinks cache hit provider=$providerName")
+                    return entry.resolved to null
+                } else {
+                    resolvedLinksCache.remove(linksCacheKey)
+                }
             }
         }
         val dataSource = when {
@@ -8153,7 +8183,25 @@ class ZaynEngine(
             ranked = stashHit.ranked
             lastPlayResolveMs = 0L
         } else {
-            val (resolvedOrNull, reason) = resolveLinks(params)
+            // (v2.4.6) A title whose URL just failed (recorded
+            // for 10 min) must mint fresh on the next auto play
+            // instead of replaying the 60 s resolved-links cache
+            // entry holding that dead link (SonyLIV 502 log:
+            // manual Retry 2 s after failure = cache hit, same
+            // .mpd, same 502). Explicit server picks keep the
+            // cache: the user's choice wins.
+            val titleFailedRecently = linkIndexForLog < 0 &&
+                failedUrlsFor(
+                    library.progressKey(
+                        params.str("url", ""),
+                        params.str("providerName", ""),
+                        params.str("ep", ""),
+                    ),
+                ).isNotEmpty()
+            val (resolvedOrNull, reason) = resolveLinks(
+                params,
+                bypassLinksCache = titleFailedRecently,
+            )
             lastPlayResolveMs = System.currentTimeMillis() - playT0
             if (resolvedOrNull == null) {
                 return if (reason == "no_data") reject("no_data", "This title has no playable data", requestId)
