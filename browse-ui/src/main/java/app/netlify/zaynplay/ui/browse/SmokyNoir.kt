@@ -111,17 +111,17 @@ data class SmokyBrowseTokens(
 
 /** The preview's exact dark Smoky tokens. Call only in dark mode. */
 fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
-    meshBase = Color(0xFF0C0C0E),
-    blobEmber = Color(0xFF2B2B31),
-    blobDeep = Color(0xFF0C0C0E),
-    blobDark = Color(0xFF0C0C0E),
+    meshBase = Color(0xFF000000),
+    blobEmber = Color(0xFF151519),
+    blobDeep = Color(0xFF000000),
+    blobDark = Color(0xFF000000),
     ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
-    desc = Color(0xFFF0EEFF).copy(alpha = 0.66f),
-    glassCard = Color.White.copy(alpha = 0.15f),
-    line = Color.White.copy(alpha = 0.20f),
-    lineStrong = Color.White.copy(alpha = 0.16f),
-    line20 = Color.White.copy(alpha = 0.20f),
+    muted = Color(0xFFA7A7B0),
+    desc = Color(0xFFA7A7B0),
+    glassCard = Color(0xFF0B0B0D),
+    line = Color(0xFF222228),
+    lineStrong = Color(0xFF222228),
+    line20 = Color(0xFF222228),
     amber = Color(0xFFFFFFFF),
     amber2 = Color(0xFFFFFFFF),
     redOrange1 = Color(0xFFFFFFFF),
@@ -136,9 +136,9 @@ fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
  * Transparent: the mesh is drawn behind the screen. */
 fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
     BrowsePalette(
-        bg = Color(0xFF0C0C0E),
+        bg = Color(0xFF000000),
         panel = tokens.glassCard,
-        panel2 = Color.White.copy(alpha = 0.07f),
+        panel2 = Color(0xFF151519),
         line = tokens.line,
         ink = tokens.ink,
         ink2 = tokens.muted,
@@ -146,10 +146,10 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         // (v2.1.23 Fix 7) Home's dark value (White .18), NOT
         // tokens.lineStrong (.16) — the pill must match Home's
         // SearchButton border exactly.
-        lineStrong = Color.White.copy(alpha = 0.20f),
+        lineStrong = Color(0xFF222228),
         gradient1 = tokens.redOrange1,
         gradient2 = Color.White,
-        onGradient = Color(0xFF111114),
+        onGradient = Color(0xFF000000),
     )
 
 /** (Gradient Look) Preview screen background highlights: radial
@@ -158,8 +158,8 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
 @Composable
 fun SmokyBrowseMeshBackground(dark: Boolean, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.fillMaxSize()) {
-        val glow1 = Color.White.copy(alpha = if (dark) 0.14f else 0.55f)
-        val glow2 = Color.White.copy(alpha = if (dark) 0.14f else 0.55f)
+        val glow1 = Color.Transparent
+        val glow2 = Color.Transparent
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(glow1, Color.Transparent),
@@ -214,18 +214,18 @@ val BrowsePalette.isDarkGrad: Boolean get() = ink.red > 0.5f
 private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
     val c = { hex: Long -> Color(hex) }
     return when (kind) {
-        "bg" -> if (dark) arrayOf(0f to c(0xFF2B2B31), 1f to c(0xFF0C0C0E))
-            else arrayOf(0f to c(0xFFF5F5F9), 1f to c(0xFFD8D8E2))
-        "card" -> if (dark) arrayOf(0f to Color.White.copy(alpha = 0.15f), 1f to Color.White.copy(alpha = 0.07f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.62f))
-        "chip" -> if (dark) arrayOf(0f to Color.White.copy(alpha = 0.15f), 1f to Color.White.copy(alpha = 0.07f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.62f))
+        "bg" -> if (dark) arrayOf(0f to c(0xFF000000), 1f to c(0xFF000000))
+            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
+        "card" -> if (dark) arrayOf(0f to c(0xFF0B0B0D), 1f to c(0xFF0B0B0D))
+            else arrayOf(0f to c(0xFFF5F5F7), 1f to c(0xFFF5F5F7))
+        "chip" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF151519))
+            else arrayOf(0f to c(0xFFECECF0), 1f to c(0xFFECECF0))
         "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
-            else arrayOf(0f to c(0xFF121016), 1f to c(0xFF121016))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF16141E).copy(alpha = 0.88f), 1f to Color(0xFF16141E).copy(alpha = 0.88f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.92f))
-        "tile" -> if (dark) arrayOf(0f to c(0xFF2B2B31), 1f to c(0xFF17171B))
-            else arrayOf(0f to c(0xFF121016), 1f to c(0xFF121016))
+            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF1E1E22).copy(alpha = 0.55f), 1f to Color(0xFF1E1E22).copy(alpha = 0.55f))
+            else arrayOf(0f to Color.White.copy(alpha = 0.55f), 1f to Color.White.copy(alpha = 0.55f))
+        "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
+            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
         "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
             else arrayOf(0f to Color(0xFF787880).copy(alpha = 0.32f), 1f to Color(0xFF787880).copy(alpha = 0.32f))
         else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
@@ -259,8 +259,8 @@ fun gradSheetBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush {
     // posters stay readable: Dark #2b2b31, Light white.
     val dark = forceDark || pal.isDarkGrad
     return Brush.linearGradient(
-        if (dark) listOf(Color(0xFF2B2B31), Color(0xFF17171B))
-        else listOf(Color.White.copy(alpha = 0.97f), Color.White.copy(alpha = 0.94f)),
+        if (dark) listOf(Color(0xFF0B0B0D), Color(0xFF0B0B0D))
+        else listOf(Color.White, Color.White),
         start = Offset.Zero, end = Offset.Infinite,
     )
 }
@@ -285,9 +285,9 @@ fun gradHeadingStyle(
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
         *(if (forceDark || pal.isDarkGrad) arrayOf(
-            0f to Color.White, 1f to Color(0xFFC9C9CF),
+            0f to Color.White, 1f to Color.White,
         ) else arrayOf(
-            0f to Color(0xFF111114), 1f to Color(0xFF55555C),
+            0f to Color(0xFF0A0A0C), 1f to Color(0xFF0A0A0C),
         )),
     ),
     fontSize = size,
@@ -297,8 +297,8 @@ fun gradHeadingStyle(
 /** Muted companion gradient (preview .gm) for the PLAY wordmark half. */
 fun gradMutedStyle(pal: BrowsePalette, size: TextUnit, weight: FontWeight): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        if (pal.isDarkGrad) listOf(Color(0xFFF0EEFF).copy(alpha = 0.66f), Color(0xFFF0EEFF).copy(alpha = 0.66f))
-        else listOf(Color(0xFF6B6B76), Color(0xFF6B6B76)),
+        if (pal.isDarkGrad) listOf(Color(0xFFA7A7B0), Color(0xFFA7A7B0))
+        else listOf(Color(0xFF55555F), Color(0xFF55555F)),
     ),
     fontSize = size,
     fontWeight = weight,
@@ -445,7 +445,14 @@ private fun IosLineNavIcon(kind: SmokyBrowseIconKind, color: Color, knobBg: Colo
     )
 }
 
-/** (v2.1.49) Navbar Design 3 "Slim Pill" exact — see Home dock. */
+/** (v2.2.2) Navbar Design 8 "Outline Glass" — owner pick
+ * 2026-12-18, preview zayn-play-navbar-compact-preview, exact
+ * values: height 58dp, bottom gap 12dp, side gap 12dp, radius
+ * 29dp, outline icon 21dp, label 11sp, bg rgba(30,30,34,.55)
+ * dark / rgba(255,255,255,.55) light, border white-38% dark /
+ * black-22% light, padding 4dp, sliding pill (50dp) white->
+ * #d9d9de dark / #232329->black light, selected icon scale 1.1.
+ * Identical in Home, Browse and Account docks. */
 @Composable
 fun SmokyBrowseDock(
     pal: BrowsePalette,
@@ -467,136 +474,137 @@ fun SmokyBrowseDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF16141E).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color.White))
-        else Brush.verticalGradient(listOf(Color(0xFF121016), Color(0xFF121016)))
+    val dockBg = if (dark) Color(0xFF1E1E22).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.22f)
+    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
+        else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().height(58.dp)
-                .shadow(10.dp, RoundedCornerShape(999.dp))
-                .clip(RoundedCornerShape(999.dp))
-                .background(dockBg, RoundedCornerShape(999.dp))
-                .padding(5.dp),
+                .shadow(12.dp, RoundedCornerShape(29.dp))
+                .clip(RoundedCornerShape(29.dp))
+                .background(dockBg, RoundedCornerShape(29.dp))
+                .border(1.dp, dockBorder, RoundedCornerShape(29.dp))
+                .padding(4.dp),
         ) {
             val slot = (maxWidth) / 5
             Box(
-                modifier = Modifier.width(slot).height(48.dp)
+                modifier = Modifier.width(slot).height(50.dp)
                     .offset(x = slot * slide.value)
                     .shadow(4.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
                     .background(pillBrush, RoundedCornerShape(999.dp)),
             )
-            Row(modifier = Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
                 run {
                     val fg by animateColorAsState(
-                        if (current == "home") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (current == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onHome() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("home")
+                            ZaynNavbarIcon("home", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text("Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (current == "home") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (current == "search") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (current == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSearch() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("search")
+                            ZaynNavbarIcon("search", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text("Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (current == "search") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (current == "downloads") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (current == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onDownloads() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("downloads")
+                            ZaynNavbarIcon("downloads", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text("Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (current == "downloads") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (current == "library") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (current == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onLibrary() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("library")
+                            ZaynNavbarIcon("library", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text("Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (current == "library") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (current == "settings") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (current == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSettings() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("settings")
+                            ZaynNavbarIcon("settings", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text("Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text("Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (current == "settings") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
