@@ -5523,11 +5523,22 @@ class ZaynEngine(
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
         val mirror = isMirrorProvider(api)
+        // (v2.1.98) Mirror foreground budget must cover the whole
+        // job in ONE leg: Cloudflare WebView solve (60 s window)
+        // + mirror probe + extractor stages. Owner log v2.1.97:
+        // api base was cached (<24 h) so coldProbe was false and
+        // the play got the generic 30 s leg / 45 s deadline — the
+        // leg timeout cancelled loadLinks mid-solve, then the
+        // identical retry restarted and blocked on the still-held
+        // solve lock, links=0 at 45 s every time. Background
+        // warming that used to absorb this is OFF (v2.1.95 owner
+        // order), so foreground mirror resolve gets the same
+        // 60 s leg / 120 s deadline coldProbe already had.
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
-            .let { if (background && !mirror) minOf(it, 15) else if (background) maxOf(it, 60) else it }
+            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 60) else it }
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
-                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (coldProbe) maxOf(it, 120_000L) else it }
+                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (mirror || coldProbe) maxOf(it, 120_000L) else it }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
@@ -5638,7 +5649,10 @@ class ZaynEngine(
         // report the links, not a stale timeout; on a second timeout
         // the honest timeout stands. No Thread.sleep, no unlimited
         // waiting, no invented data.
-        if (!background && timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
+        // (v2.1.98) No identical retry for mirror providers: the
+        // single 60 s leg already covers solve+probe, and a retry
+        // only restarts the probe / blocks on the solve lock.
+        if (!background && !mirror && timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
             resolveDeadlineAtMs - System.currentTimeMillis() > 3_000L) {
             EngineLogger.log("bridge", "resolveLinks direct loadLinks timed out after ${timeoutSec}s — one bounded retry windowMs=${legMs()}")
             timedOut = false
