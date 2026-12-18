@@ -1361,7 +1361,6 @@ class MainActivity : AppCompatActivity() {
                 if (!bootLoginActive && ::composeHomeView.isInitialized &&
                     composeHomeView.visibility == View.VISIBLE
                 ) {
-                    maybeRequestNotificationPermission()
                 }
                 maybeShowUpdatePopup()
             }
@@ -1951,7 +1950,6 @@ class MainActivity : AppCompatActivity() {
         homeViewModel?.onReturnedToHome()
         // (v2.1.29) Post-login Home entry is where the one-time
         // notification permission ask belongs (never before login).
-        maybeRequestNotificationPermission()
         // (v2.1.28) A launch update popup that landed while Home was
         // hidden shows now, on this Home entry (once per launch).
         tryShowPendingUpdatePopup()
@@ -2489,26 +2487,7 @@ class MainActivity : AppCompatActivity() {
      * (ThemePrefs prefs file) before requesting, so a process
      * death mid-dialog cannot re-nag.
      */
-    private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (bootLoginActive) return
-        try {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                return
-            }
-            if (ThemePrefs.notificationPermissionAsked(this)) return
-            ThemePrefs.markNotificationPermissionAsked(this)
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2901)
-        } catch (e: Exception) {
-            EngineLogger.log(
-                "settings",
-                "notification permission request failed: " +
-                    ZaynLogRedactor.redactText(e.message),
-            )
-        }
-    }
+    // (v2.7.9) No notifications: POST_NOTIFICATIONS removed, never requested.
 
     /**
      * (Phase 6) Progress saving — port of JS saveProgress (old
