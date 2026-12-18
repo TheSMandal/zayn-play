@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.5.0-00C2A8.svg" alt="Version 2.5.0" />
+  <img src="https://img.shields.io/badge/version-2.5.2-00C2A8.svg" alt="Version 2.5.2" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -58,7 +58,7 @@ or the [official website](https://zaynplay.netlify.app).
 - **Cloud sync** — sign in with an email code and your settings, providers,
   library and progress follow your account.
 - **Themes** — true AMOLED black Dark mode and clean white Light mode.
-- **Secure DNS** — built-in encrypted DNS option in Settings → General.
+- **DNS over HTTPS + GitHub Proxy** — CloudStream ISP-bypass options in Settings → General.
 - **11 languages** — English, Bengali, Hindi, Marathi, Telugu, Tamil,
   Gujarati, Urdu, Kannada, Odia and Malayalam.
 - **No ads.**
@@ -89,23 +89,25 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.0
+## What's new in v2.5.2
 
-- IPv4 only: IPv6 is removed completely, so content, posters
-  and servers load over IPv4 only — no more content failing
-  to load on IPv6 routes.
+- CloudStream DNS over HTTPS categories (None, Google,
+  Cloudflare, AdGuard, DNS.WATCH, Quad9, DNS.SB, Canadian
+  Shield) and GitHub Proxy, in the same Zayn Play Settings
+  UI. The custom DNS fallback is removed, and posters now
+  honour the selected DNS instead of always using Cloudflare.
+  IPv4-only loading and the saved DNS choice are kept.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.5.1** — CloudStream engine settings in the same Zayn
+  UI: GitHub Proxy, picture-in-picture on/off, autoplay next
+  episode, and parallel downloads (1–4).
+- **v2.5.0** — IPv4 only: IPv6 removed completely, so
+  content, posters and servers load over IPv4 only.
 - **v2.4.9** — Smart fastest-connection ordering
   (superseded by IPv4 only in v2.5.0).
-- **v2.4.8** — CloudStream player engine (Cronet: HTTP/2,
-  QUIC, Brotli) inside the same Zayn Play player UI, for
-  smoother playback with less buffering.
-- **v2.4.7** — Buffering fix: no duplicate provider section
-  fetching, feed refresh waits during playback, and
-  audio-with-no-picture recovery moves to the next server.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
