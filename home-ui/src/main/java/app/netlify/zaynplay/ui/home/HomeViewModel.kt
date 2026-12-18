@@ -15,7 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
@@ -325,15 +326,21 @@ class HomeViewModel(
         )
         private const val HERO_MAX = 8
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
-        /** (v2.1.23 Fix 12, raised v2.6.1) Whole-feed cap aligned
-         *  with the engine/upstream budget: each section call is
-         *  allowed 150 s in the engine (upstream getMainPage
-         *  120 s), so the old 60 s UI cap cancelled slow-but-valid
-         *  sections (owner log: sections started, no terminal
-         *  line) before the provider could answer. Sections paint
-         *  progressively as they land, so the longer cap only
-         *  bounds the slowest rail, never first paint. */
-        private const val FEED_TIMEOUT_MS = 150_000L
+        /** (v2.6.2 MLSBD/CineFreak) NO whole-feed UI cap. The
+         *  150 s cap (v2.6.1) was still the binding constraint:
+         *  sections run through the 5-permit FeedSectionGate in
+         *  waves, so a many-section slow provider needs
+         *  waves x per-section budget, and the all-missing
+         *  inline retry then had no budget left at all — the
+         *  feed died whole while sections were still answering.
+         *  Each section call is terminal on its own (engine
+         *  150 s dispatch / 120 s getMainPage), sections paint
+         *  progressively, a timed-out section is isolated as
+         *  missing (retry/background merge), and the inline
+         *  all-missing retry gets its own fresh per-section
+         *  budgets. Total time is bounded by construction:
+         *  waves x section budget, never unbounded. */
+        private const val FEED_SECTION_BUDGET_MS = 150_000L
         private const val PROVIDER_LOAD_RETRIES = 3
         private const val PROVIDER_LOAD_RETRY_DELAY_MS = 3_000L
     }
@@ -566,7 +573,15 @@ class HomeViewModel(
                 existing?.cancel()
                 val gen = bumpFeedGen(provider.key)
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider, gen) }
+                    // (v2.6.2) Park title enrichment for the
+                    // whole foreground feed; no whole-feed cap
+                    // (per-section terminal budgets bound it).
+                    val feedToken = TitleEnricher.beginForegroundFeed()
+                    try {
+                        fetchFeed(provider, gen)
+                    } finally {
+                        TitleEnricher.endForegroundFeed(feedToken)
+                    }
                 }
                 feedInFlight[provider.key] = created
                 created.invokeOnCompletion {
@@ -1541,7 +1556,8 @@ class HomeViewModel(
             }
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
-                // Whole-feed cap inside fetchFeedShared (FEED_TIMEOUT_MS).
+                // (v2.6.2) No whole-feed cap: per-section
+                // terminal budgets + progressive paint.
                 // (v2.1.74) A user refresh forces a NEW fetch instead of
                 // joining a prefetch that started before the refresh.
                 val sections = fetchFeedShared(provider, forceNew = force)
@@ -1681,6 +1697,12 @@ class HomeViewModel(
                     verifyFeedProvider(data, provider)
                     byIndex[i] = parseFeedSections(data, provider)
                     publishPartialSections(byIndex, sectionCount, provider)
+                } catch (e: TimeoutCancellationException) {
+                    // (v2.6.2) A section's own engine timeout is
+                    // a missing section (retry/background
+                    // merge), never a dead feed; only a real
+                    // outer cancellation propagates.
+                    if (!currentCoroutineContext().isActive) throw e
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1712,6 +1734,11 @@ class HomeViewModel(
                                     publishPartialSections(byIndex, sectionCount, provider)
                                 }
                                 i to secs
+                            } catch (e: TimeoutCancellationException) {
+                                // (v2.6.2) Section timeout =
+                                // missing section, not dead feed.
+                                if (!currentCoroutineContext().isActive) throw e
+                                i to emptyList<HomeSection>()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -1808,7 +1835,14 @@ class HomeViewModel(
                 delay(400L)
                 parkedMs += 400L
             }
-            retrySections(provider, byIndex, missing, sequential, delayMs)
+            // (v2.6.2) Enrichment parks during the retry too:
+            // it is feed work against the same host.
+            val feedToken = TitleEnricher.beginForegroundFeed()
+            try {
+                retrySections(provider, byIndex, missing, sequential, delayMs)
+            } finally {
+                TitleEnricher.endForegroundFeed(feedToken)
+            }
             if (feedGen(provider.key) != gen) return@launch
             val merged = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
             if (merged.isEmpty() || merged.all { it.items.isEmpty() }) return@launch
@@ -1844,6 +1878,10 @@ class HomeViewModel(
                 if (secs.any { it.items.isNotEmpty() }) {
                     synchronized(byIndex) { byIndex[i] = secs }
                 }
+            } catch (e: TimeoutCancellationException) {
+                // (v2.6.2) Retry section timeout: absent this
+                // load, never kills the feed/retry.
+                if (!currentCoroutineContext().isActive) throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
