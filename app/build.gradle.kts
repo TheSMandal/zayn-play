@@ -1,5 +1,3 @@
-import java.util.zip.ZipFile
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -41,8 +39,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2502
-        versionName = "2.5.2"
+        versionCode = 2505
+        versionName = "2.5.5"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -164,43 +162,6 @@ android {
     }
 }
 
-// (v1.0.29 item 7) Fail fast when the FFmpeg audio extension AAR is
-// missing or lacks a native lib for any ABI. A files() dependency on a
-// missing AAR is silently IGNORED by Gradle — and because
-// DefaultRenderersFactory loads FfmpegAudioRenderer by reflection, the
-// build would then SUCCEED while shipping an APK with no software
-// E-AC-3 decoder at all. So preBuild (every variant) requires
-// app/libs/lib-decoder-ffmpeg-release.aar with jni/<abi>/libffmpegJNI.so
-// for all four split ABIs. The AAR is produced by
-// scripts/build-ffmpeg-extension.sh (run by the CI workflow before this
-// build); run that script locally if you build outside CI.
-val ffmpegExtensionAar = file("libs/lib-decoder-ffmpeg-release.aar")
-tasks.named("preBuild") {
-    doFirst {
-        if (!ffmpegExtensionAar.exists()) {
-            throw GradleException(
-                "Missing app/libs/lib-decoder-ffmpeg-release.aar (FFmpeg audio " +
-                    "extension, v1.0.29 item 7). Build it with " +
-                    "scripts/build-ffmpeg-extension.sh (CI runs it before " +
-                    ":app:assembleRelease) — refusing to ship an APK with no " +
-                    "software E-AC-3 decoder."
-            )
-        }
-        val requiredAbis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-        ZipFile(ffmpegExtensionAar).use { zip ->
-            val missing = requiredAbis
-                .map { "jni/$it/libffmpegJNI.so" }
-                .filter { zip.getEntry(it) == null }
-            if (missing.isNotEmpty()) {
-                throw GradleException(
-                    "FFmpeg audio extension AAR is missing native libs: $missing. " +
-                        "Rebuild it with scripts/build-ffmpeg-extension.sh."
-                )
-            }
-        }
-    }
-}
-
 // (V1.0.4) Exactly ONE coroutines-core on every classpath: the patched jar
 // in dependencies below. Any Maven coroutines-core — pulled transitively by
 // coroutines-android, ktor-http, or anything else — would put a second
@@ -257,44 +218,30 @@ dependencies {
     // PINNED: rhino 1.9.0+ needs minSdk 26.
     implementation("org.mozilla:rhino:1.8.1")
     // Media3 player stack (Phase C player; no media3-ui/cast/session).
-    // PINNED 1.4.1: the last release whose AAR metadata allows
-    // compileSdk 34 (verified: aar-metadata.properties minCompileSdk=34
-    // for all five modules). 1.5.1 already needs 35, and the toolchain is
-    // FROZEN at compileSdk 34 / AGP 8.5.2, so 1.9.3 fails
-    // checkDebugAarMetadata (CI run 45835898352, 10 issues, all media3).
-    // No Phase B code references androidx.media3, so the downgrade changes
-    // no behaviour; the Phase C player targets 1.4.1 APIs.
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
-    implementation("androidx.media3:media3-common:1.4.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
-    // (v2.4.8 CloudStream engine) Cronet video datasource, same
-    // 1.4.1 line: CloudStream plays video through Cronet
-    // (HTTP/2, QUIC, Brotli, Chrome TLS fingerprint); Zayn now
-    // does the same inside its own player UI.
-    implementation("androidx.media3:media3-datasource-cronet:1.4.1")
-    // (v1.0.29 item 7) FFmpeg AUDIO extension (lib-decoder-ffmpeg,
-    // Media3 1.4.1, built from source in CI — see
-    // scripts/build-ffmpeg-extension.sh). There is NO prebuilt
-    // androidx.media3 FFmpeg artifact on Google Maven or Maven
-    // Central (both artifact names 404), and no community prebuilt
-    // targets Media3 1.4.1 (anilbeesetti nextlib-media3ext starts at
-    // 1.7.1; darkstar085 nextlib-extended-media3ext targets 1.11.1
-    // + kotlin-stdlib 2.2.10), so the AAR is built from the official
-    // androidx/media 1.4.1 sources + FFmpeg 6.0.1 with NDK r26b and
-    // the CI workflow copies it to app/libs/ before this build.
-    // A files() dep carries NO transitive deps — none are needed:
-    // the AAR's lib-decoder / lib-exoplayer classes already arrive
-    // via media3-exoplayer:1.4.1 above (its POM depends on
-    // media3-decoder:1.4.1). The AAR contains ONE native lib per ABI
-    // (libffmpegJNI.so, statically linking libavcodec/libavutil/
-    // libswresample) — audio decoders only, built with
-    // --disable-everything + the decoder list in the script, NO
-    // --enable-gpl / --enable-version3 / --enable-nonfree (LGPL).
-    // The preBuild check below fails the build instead of silently
-    // shipping an APK without the decoder if the AAR is missing.
-    implementation(files("libs/lib-decoder-ffmpeg-release.aar"))
+    // (v2.5.5, step 3) Media3 1.9.3 — CloudStream's exact version
+    // (gradle/libs.versions.toml media3=1.9.3 upstream). The old
+    // 1.4.1 pin existed only because the toolchain was frozen at
+    // compileSdk 34 (1.5.1+ AAR metadata needs minCompileSdk 35);
+    // compileSdk is 36 now, so 1.9.3 (minCompileSdk 35) fits.
+    implementation("androidx.media3:media3-exoplayer:1.9.3")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.3")
+    implementation("androidx.media3:media3-exoplayer-dash:1.9.3")
+    implementation("androidx.media3:media3-common:1.9.3")
+    implementation("androidx.media3:media3-datasource-okhttp:1.9.3")
+    // (v2.4.8 CloudStream engine) Cronet video datasource:
+    // CloudStream plays video through Cronet (HTTP/2, QUIC,
+    // Brotli, Chrome TLS fingerprint); Zayn does the same inside
+    // its own player UI.
+    implementation("androidx.media3:media3-datasource-cronet:1.9.3")
+    // (v2.5.5, step 3) nextlib software decoder — CloudStream's
+    // exact artifact/version (nextlibMedia3=1.9.3-0.12.0 upstream):
+    // FFmpeg video + audio renderers, prebuilt on Maven Central.
+    // Replaces the custom FFmpeg AAR that CI used to
+    // build from source (audio-only); no NDK/CMake step any more.
+    // kotlin-stdlib excluded (forced to 1.9.24 below anyway).
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.9.3-0.12.0") {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+    }
     // PINNED: conscrypt-android 2.5.3 crashes everything.
     implementation("org.conscrypt:conscrypt-android:2.5.2")
     // OkHttp 4.12.0 for the vendored NiceHttp source (its 5.3.2 binary is
@@ -303,7 +250,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.json:json:20251224")
     // PreferenceManager (vendored DataStore). Base artifact only — no
-    // preference-ktx, no Compose, no Coil, no Navigation, no nextlib.
+    // preference-ktx, no Compose, no Coil, no Navigation.
     implementation("androidx.preference:preference:1.2.1")
     // NOT added (grep-proven: zero references in the vendored code):
     // fuzzywuzzy, juniversalchardet, cryptography (call sites rewritten
