@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.4.0-00C2A8.svg" alt="Version 2.4.0" />
+  <img src="https://img.shields.io/badge/version-2.4.2-00C2A8.svg" alt="Version 2.4.2" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,22 +89,23 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.4.0
+## What's new in v2.4.2
 
-- Fixed the splash screen flashing for a few seconds after
-  pressing Back from the player in White (Light) mode: Back
-  now returns straight to the page you came from. The splash
-  now shows only when the app first opens.
+- New Home hero (Edge Fade): the banner now runs edge to
+  edge with no card box, and its top and bottom edges fade
+  smoothly into the background instead of ending in a hard
+  cut. Title, Watch/Resume and + stay fully clear on top.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.4.1** — Filter fixed (Type / Genre / Year / Language
+  return matching titles instead of "Nothing found");
+  automatic system theme follows your phone Dark/White.
+- **v2.4.0** — No splash flash after pressing Back from the
+  player in White mode; splash shows only on app open.
 - **v2.3.9** — Portrait videos play upright in portrait mode;
   video quality defaults to 1080p.
-- **v2.3.8** — Playback restored (Netflix, Prime Video, Disney,
-  Hotstar, MovieBox play again); smoother playback kept.
-- **v2.3.7** — Feed retries parked during playback; resolution
-  setting caps adaptive quality; header/watermark spacing.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
