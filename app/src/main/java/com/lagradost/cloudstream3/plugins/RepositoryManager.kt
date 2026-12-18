@@ -17,6 +17,11 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.plugins.PluginManager.getPluginSanitizedFileName
 import com.lagradost.cloudstream3.plugins.PluginManager.unloadPlugin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -492,6 +497,18 @@ object RepositoryManager {
         }
     }
 
+    // (v2.6.5 perf) Manifest single-flight: concurrent callers for
+    // the same repo (boot check + Providers + toggle rescue + update
+    // check) each fetched the manifest + plugin lists separately on
+    // a cold/expired cache. Same url+forceRefresh now shares ONE
+    // fetch; the shared fetch runs in its own scope so one caller's
+    // cancellation does not kill it for the others, and its result
+    // still lands in the 15-min cache. A forceRefresh never joins a
+    // non-force fetch (manual refresh must really be fresh).
+    private val repoFetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repoFetchesInFlight =
+        ConcurrentHashMap<String, Deferred<RepoPluginsResult>>()
+
     /** Same as getRepoPlugins, but the failure kind is preserved (v0.2.1-o/p). */
     suspend fun getRepoPluginsResult(
         repositoryData: RepositoryData,
@@ -500,8 +517,43 @@ object RepositoryManager {
         if (!forceRefresh) {
             cachedRepo(repositoryData.url)?.wrappers?.let { return RepoPluginsResult.Ok(it) }
         }
+        val flightKey = repositoryData.url + "|" + forceRefresh
+        val deferred = synchronized(repoFetchesInFlight) {
+            val existing = repoFetchesInFlight[flightKey]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = repoFetchScope.async {
+                    fetchRepoPluginsResult(repositoryData, forceRefresh)
+                }
+                repoFetchesInFlight[flightKey] = created
+                created.invokeOnCompletion {
+                    repoFetchesInFlight.remove(flightKey, created)
+                }
+                created
+            }
+        }
+        return deferred.await()
+    }
+
+    private suspend fun fetchRepoPluginsResult(
+        repositoryData: RepositoryData,
+        forceRefresh: Boolean,
+    ): RepoPluginsResult {
+        // Double-checked cache: a fetch that finished while this one
+        // was being created already populated it.
+        if (!forceRefresh) {
+            cachedRepo(repositoryData.url)?.wrappers?.let { return RepoPluginsResult.Ok(it) }
+        }
         return try {
             val repo = fetchRepository(repositoryData.url, forceRefresh)
+            // (v2.6.7 repo icon) A manifest refresh must also refresh
+            // the STORED repo record (name/iconUrl/description): it was
+            // only filled at repoAdd time, so an icon added to the
+            // manifest later never reached the Added Repos card (ZP
+            // letter tile forever). Only an already-stored repo is
+            // updated — a deleted repo is never resurrected here.
+            syncStoredRepoMetadata(repositoryData.url, repo)
             val list = repo.pluginLists.amap { url ->
                 parsePlugins(url).map {
                     PluginWrapper(repo, repositoryData, it)
@@ -882,6 +934,29 @@ object RepositoryManager {
             val repos = getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
             reposMemo = repos
             return repos
+        }
+    }
+
+    /** (v2.6.7) Replace a stored repo's name/icon/description from a
+     * fresh manifest, in place, without invalidating the manifest
+     * cache just fetched. No-op when the repo is not stored or the
+     * metadata is already current. */
+    suspend fun syncStoredRepoMetadata(url: String, manifest: Repository) {
+        repoLock.withLock {
+            val current = getRepositories()
+            val index = current.indexOfFirst { canonicalRepoUrl(it.url) == canonicalRepoUrl(url) }
+            if (index == -1) return
+            val stored = current[index]
+            val updated = stored.copy(
+                iconUrl = manifest.iconUrl,
+                name = manifest.name.ifBlank { stored.name },
+                description = manifest.description,
+            )
+            if (updated == stored) return
+            current[index] = updated
+            setKey(REPOSITORIES_KEY, current)
+            reposMemo = null
+            EngineLogger.log("repo", "repo metadata synced icon=${!manifest.iconUrl.isNullOrBlank()}")
         }
     }
 
