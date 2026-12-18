@@ -130,18 +130,18 @@ data class SmokyTokens(
 private val SMOKY_DARK_TOKENS = SmokyTokens(
     // (Gradient look) Preview dark stops as flat fallbacks; the
     // painted surfaces use AccountPalette's gradient brushes.
-    meshBase = Color(0xFF0C0C0E),
-    blobEmber = Color(0xFF2B2B31),
-    blobDeep = Color(0xFF0C0C0E),
-    blobDark = Color(0xFF0C0C0E),
+    meshBase = Color(0xFF000000),
+    blobEmber = Color(0xFF151519),
+    blobDeep = Color(0xFF000000),
+    blobDark = Color(0xFF000000),
     ink = Color.White,
-    muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
-    desc = Color(0xFFF0EEFF).copy(alpha = 0.66f),
-    glassCard = Color.White.copy(alpha = 0.15f),
-    glassSurface = Color.White.copy(alpha = 0.07f),
-    line = Color.White.copy(alpha = 0.20f),
-    lineStrong = Color.White.copy(alpha = 0.16f),
-    line20 = Color.White.copy(alpha = 0.20f),
+    muted = Color(0xFFA7A7B0),
+    desc = Color(0xFFA7A7B0),
+    glassCard = Color(0xFF0B0B0D),
+    glassSurface = Color(0xFF151519),
+    line = Color(0xFF222228),
+    lineStrong = Color(0xFF222228),
+    line20 = Color(0xFF222228),
     amber = Color(0xFFFFFFFF),
     amber2 = Color.White,
     redOrange1 = Color(0xFFFFFFFF),
@@ -165,7 +165,7 @@ private val SMOKY_ACCOUNT_PALETTE = AccountDarkPalette
 
 fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
     if (tokens === SMOKY_DARK_TOKENS) SMOKY_ACCOUNT_PALETTE else AccountPalette(
-        bg = Color(0xFF0C0C0E),
+        bg = Color(0xFF000000),
         card = tokens.glassCard,
         text = tokens.ink,
         muted = tokens.muted,
@@ -174,7 +174,7 @@ fun smokyAccountPalette(tokens: SmokyTokens): AccountPalette =
         danger = tokens.ink,
         green = tokens.green,
         border = tokens.line,
-        onAccent = Color(0xFF111114),
+        onAccent = Color(0xFF000000),
     )
 
 /** Gradient mesh background: base #0a0a0f + the three preview radial
@@ -562,7 +562,14 @@ private fun IosLineNavIcon(kind: SmokyIconKind, color: Color, knobBg: Color, siz
     )
 }
 
-/** (v2.1.49) Navbar Design 3 "Slim Pill" exact — see Home dock. */
+/** (v2.2.2) Navbar Design 8 "Outline Glass" — owner pick
+ * 2026-12-18, preview zayn-play-navbar-compact-preview, exact
+ * values: height 58dp, bottom gap 12dp, side gap 12dp, radius
+ * 29dp, outline icon 21dp, label 11sp, bg rgba(30,30,34,.55)
+ * dark / rgba(255,255,255,.55) light, border white-38% dark /
+ * black-22% light, padding 4dp, sliding pill (50dp) white->
+ * #d9d9de dark / #232329->black light, selected icon scale 1.1.
+ * Identical in Home, Browse and Account docks. */
 @Composable
 fun SmokyDock(
     active: String,
@@ -588,136 +595,137 @@ fun SmokyDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF16141E).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.12f)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color.White))
-        else Brush.verticalGradient(listOf(Color(0xFF121016), Color(0xFF121016)))
+    val dockBg = if (dark) Color(0xFF1E1E22).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.22f)
+    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
+        else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().height(58.dp)
-                .shadow(10.dp, RoundedCornerShape(999.dp))
-                .clip(RoundedCornerShape(999.dp))
-                .background(dockBg, RoundedCornerShape(999.dp))
-                .padding(5.dp),
+                .shadow(12.dp, RoundedCornerShape(29.dp))
+                .clip(RoundedCornerShape(29.dp))
+                .background(dockBg, RoundedCornerShape(29.dp))
+                .border(1.dp, dockBorder, RoundedCornerShape(29.dp))
+                .padding(4.dp),
         ) {
             val slot = (maxWidth) / 5
             Box(
-                modifier = Modifier.width(slot).height(48.dp)
+                modifier = Modifier.width(slot).height(50.dp)
                     .offset(x = slot * slide.value)
                     .shadow(4.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
                     .background(pillBrush, RoundedCornerShape(999.dp)),
             )
-            Row(modifier = Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
                 run {
                     val fg by animateColorAsState(
-                        if (active == "home") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (active == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onHome() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("home")
+                            ZaynNavbarIcon("home", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "হোম" else "Home", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text(if (bn) "হোম" else "Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (active == "home") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (active == "search") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (active == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSearch() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("search")
+                            ZaynNavbarIcon("search", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (active == "search") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (active == "downloads") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (active == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onDownloads() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("downloads")
+                            ZaynNavbarIcon("downloads", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (active == "downloads") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (active == "library") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (active == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onLibrary() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("library")
+                            ZaynNavbarIcon("library", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (active == "library") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 run {
                     val fg by animateColorAsState(
-                        if (active == "settings") (if (dark) Color.Black else Color.White)
-                        else if (dark) Color.White.copy(alpha = 0.62f) else Color(0xFF4A4458),
+                        if (active == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
+                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(999.dp))
+                        modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSettings() },
                     ) {
                         Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("settings")
+                            ZaynNavbarIcon("settings", fg)
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 10.5.sp, lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                        Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                            fontWeight = if (active == "settings") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
                 }
