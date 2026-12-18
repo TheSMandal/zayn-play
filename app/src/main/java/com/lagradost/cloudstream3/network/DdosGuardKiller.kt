@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.network
 
 import androidx.annotation.AnyThread
 import com.lagradost.cloudstream3.app
+import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.cookies
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -19,13 +20,13 @@ import java.util.concurrent.ConcurrentHashMap
  * site sits behind DDoS-Guard, so ordinary feed/poster traffic
  * and the CNC mirror flow are untouched.
  *
- * Two deliberate adaptations, behaviour otherwise upstream:
- * - Cookie fetch goes through `app.get` instead of a fresh
- *   a fresh Requests instance (whose default client would bypass the
- *   selected DNS over HTTPS resolver and the IPv4-only rule).
- * - The 403 response is closed before the bypass replay
- *   (upstream leaks that connection), and the cookie map is
- *   concurrent (interceptors run on dispatcher threads).
+ * (v2.5.7) Cookie fetch is upstream's fresh Requests()
+ * instance again — dual-stack networking exactly as
+ * CloudStream, no IPv4-only adaptation. Two safety fixes
+ * kept, behaviour otherwise upstream: the 403 response is
+ * closed before the bypass replay (upstream leaks that
+ * connection), and the cookie map is concurrent
+ * (interceptors run on dispatcher threads).
  *
  * @param alwaysBypass will pre-emptively fetch ddos guard cookies if true.
  * If false it will only try to get cookies when a request returns 403
@@ -60,7 +61,8 @@ class DdosGuardKiller(private val alwaysBypass: Boolean) : Interceptor {
             savedCookiesMap[request.url.host]
             // If no cookies are found fetch and save em.
                 ?: (request.url.scheme + "://" + request.url.host + (ddosBypassPath ?: "")).let {
-                    app.get(it).cookies.also { cookies ->
+                    // Somehow app.get fails (upstream comment)
+                    Requests().get(it).cookies.also { cookies ->
                         savedCookiesMap[request.url.host] = cookies
                     }
                 }
