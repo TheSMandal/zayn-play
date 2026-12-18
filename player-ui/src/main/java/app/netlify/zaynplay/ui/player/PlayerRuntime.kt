@@ -89,12 +89,15 @@ internal class ZaynPlayerRuntime(
     // either (audio pipeline running, no frame yet). Both real
     // signals are required; see completeInitialLoadIfReady().
     private var firstFrameReceived = false
-    // (v2.2.7) Advancing-position fallback for a missed
-    // first-frame event: two consecutive playing snapshots
-    // whose position actually advanced. The old fallback also
-    // demanded buffered-ahead + known size/duration, so a
-    // stream that WAS playing could stay hidden behind the
-    // opening screen (gate hiding a playing stream).
+    // (v2.2.7, removed v2.6.1) Advancing-position tracking.
+    // It used to set firstFrameReceived after two advancing
+    // snapshots as a missed-event fallback — but an audio-only
+    // stream (position advancing, no video frame ever) lifted
+    // the opening gate onto a black screen and hid the failure
+    // the audio-no-video recovery exists to fix. The gate now
+    // lifts only on the real playerFirstFrame event; a stream
+    // that never renders a frame stays on the opening screen
+    // until the bounded engine recovery/error surfaces.
     private var advancingSnapshots = 0
     private var lastPlayingPosMs = -1L
     // (v2.1.41 Glass Ring loading) Real opening progress 0f..1f for
@@ -138,7 +141,39 @@ internal class ZaynPlayerRuntime(
     var gestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
     var liveGestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
     var renderedGestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
+    // (v2.6.5 playback) Wiring the controller also wires its
+    // volume-boost reports (>100% swipe) to the engine gain.
     var gestureController: PlayerGestureController? = null
+        set(value) {
+            field = value
+            value?.onVolumeBoostChanged = { boost -> sendVolumeBoost(boost) }
+        }
+    private var lastBoostSentMs = 0L
+    private var pendingBoost: Float? = null
+    private var boostSendJob: Job? = null
+
+    /** (v2.6.5 playback) Throttled boost send (a swipe fires per
+     *  move event): at most one bridge call per 50 ms, and the
+     *  final resting value is always delivered. */
+    private fun sendVolumeBoost(boost: Float) {
+        pendingBoost = boost
+        val now = System.currentTimeMillis()
+        if (now - lastBoostSentMs >= 50L) {
+            lastBoostSentMs = now
+            pendingBoost = null
+            engineCall("volumeBoost", boost.toDouble())
+            return
+        }
+        if (boostSendJob?.isActive == true) return
+        boostSendJob = scope.launch {
+            delay(60)
+            pendingBoost?.let { latest ->
+                pendingBoost = null
+                lastBoostSentMs = System.currentTimeMillis()
+                engineCall("volumeBoost", latest.toDouble())
+            }
+        }
+    }
     var isHoldToSpeedGestureActive by mutableStateOf(false)
     private var speedBoostRestoreSpeed: Float? = null
     private var accumulatedSeekState by mutableStateOf<PlayerAccumulatedSeekState?>(null)
@@ -250,6 +285,11 @@ internal class ZaynPlayerRuntime(
     var isLoadingAddonSubtitles by mutableStateOf(false)
     var subtitleStyle by mutableStateOf(SubtitleStyleState.DEFAULT)
     var subtitleDelayMs by mutableStateOf(0)
+    // (v2.6.5 playback) The user's subtitle language as a code
+    // (Settings subLang, loaded in loadPlayerSettings; default
+    // matches the EngineStore default বাংলা). Addic7ed search
+    // tries this first, then English.
+    private var subtitleLanguageCode: String = "bn"
     var subtitleCueText by mutableStateOf("")
     private var subtitleCueJob: Job? = null
 
@@ -268,12 +308,19 @@ internal class ZaynPlayerRuntime(
             showStreamInfo || showSpeedPanel
 
     // ---- Chapters / skip / episodes / sources ----
-    // (v2.1.29) Episodes/next are fed by MainActivity; chapters and
-    // skip intervals still have no data source and stay empty, so
-    // their actions stay hidden — honest, never faked.
+    // (v2.1.29) Episodes/next are fed by MainActivity; chapters
+    // still have no data source and stay empty. (v2.5.4, step 2)
+    // Skip intervals are fed by CloudStream's video-skip engine
+    // (AniSkip/TheIntroDB/IntroDb via the engine bridge) — real
+    // markers only; no stamps = the button never appears.
     var chapters by mutableStateOf<List<PlayerChapter>>(emptyList())
     var skipIntervals by mutableStateOf<List<SkipInterval>>(emptyList())
     var skipIntervalDismissed by mutableStateOf(false)
+    /** (v2.5.4) CloudStream skip-op setting, read per play. */
+    var skipIntroEnabled by mutableStateOf(true)
+    /** (v2.5.4) Provider url of this play, for the stamp lookup. */
+    var playUrl: String = ""
+    private var skipFetchKey: String? = null
     var nextEpisodeInfo by mutableStateOf<NextEpisodeInfo?>(null)
     var showNextEpisodeCard by mutableStateOf(false)
     // (v2.1.29) Next-episode card dismissal for THIS play only:
@@ -419,6 +466,7 @@ internal class ZaynPlayerRuntime(
         if (json.has("error") && !json.isNull("error")) {
             showControlPlaybackError(json.str("errorClass", ""))
         }
+        maybeFetchSkipStamps(durMs)
         snapshot = PlayerPlaybackSnapshot(
             isLoading = buffering || (playWhenReady && !playing),
             isOpening = !initialLoadCompleted,
@@ -453,16 +501,16 @@ internal class ZaynPlayerRuntime(
             // must not leave a full-screen error over playing video.
             errorMessage = null
             deadSessionLatched = false
-            // (v2.2.1) Playing alone no longer lifts the opening
+            // (v2.2.1) Playing alone never lifts the opening
             // screen: the first frame must also have rendered, so
             // the player interface opens on directly-playing
-            // video, never on a second loading spinner. A missed
-            // first-frame event (audio-only/black case) is covered
-            // by the consecutive-playing-snapshots fallback: the
-            // engine ticker pushes state every second while
-            // playing, so two in a row with a known stream and
-            // data buffered ahead prove playback is really
-            // running even if the event never arrived.
+            // video, never on a second loading spinner.
+            // (v2.6.1) Advancing position no longer counts as a
+            // frame: audio-only playback advances the position
+            // with no video at all, and lifting the gate on it
+            // showed a black player instead of the opening
+            // screen + bounded recovery. Only the real
+            // playerFirstFrame event sets firstFrameReceived.
             if (!initialLoadCompleted) {
                 if (lastPlayingPosMs >= 0L && posMs > lastPlayingPosMs) {
                     advancingSnapshots++
@@ -470,7 +518,6 @@ internal class ZaynPlayerRuntime(
                     advancingSnapshots = 0
                 }
                 lastPlayingPosMs = posMs
-                if (advancingSnapshots >= 2) firstFrameReceived = true
             }
             completeInitialLoadIfReady()
         } else {
@@ -524,10 +571,9 @@ internal class ZaynPlayerRuntime(
      *  when the interface appears, the video is already playing
      *  and snapshot.isLoading is false. */
     private fun completeInitialLoadIfReady() {
-        // (v2.2.7) Lift on first frame OR advancing playing
-        // position (advancingSnapshots sets firstFrameReceived):
-        // requiring BOTH hid already-playing streams behind
-        // the opening screen when one signal was missed.
+        // (v2.6.1) Lift only on a real rendered first frame
+        // (playerFirstFrame). Advancing audio position is not a
+        // frame and must never open the player interface.
         if (initialLoadCompleted || !firstFrameReceived) return
         initialLoadCompleted = true
         openingProgress = 1f
@@ -926,7 +972,9 @@ internal class ZaynPlayerRuntime(
     }
 
     fun showBrightnessFeedback(level: Float) {
-        val percentage = (level.coerceIn(0f, 1f) * 100f).roundToInt()
+        // (v2.6.5 playback) Extra brightness reads to 200%; the
+        // level bar itself stays full above 100% (same UI).
+        val percentage = (level.coerceIn(0f, 2f) * 100f).roundToInt()
         showGestureFeedback(
             GestureFeedbackState(
                 message = PlayerStrings.brightnessLevel("$percentage%"),
@@ -937,7 +985,9 @@ internal class ZaynPlayerRuntime(
     }
 
     fun showVolumeFeedback(level: PlayerAudioLevel) {
-        val percentage = (level.fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+        // (v2.6.5 playback) Volume boost reads to 200%; the level
+        // bar itself stays full above 100% (same UI).
+        val percentage = (level.fraction.coerceIn(0f, 2f) * 100f).roundToInt()
         showGestureFeedback(
             GestureFeedbackState(
                 message = if (level.isMuted) PlayerStrings.MUTED
@@ -1282,42 +1332,93 @@ internal class ZaynPlayerRuntime(
         }
     }
 
+    /** (v2.6.5 playback) Settings subLang display name -> code.
+     *  "Off" (and anything unknown) searches English: tapping
+     *  the addon fetch is an explicit request for subtitles. */
+    private fun subtitleCodeForSetting(name: String): String = when (name.trim()) {
+        "English" -> "en"
+        "বাংলা", "Bengali" -> "bn"
+        "हिन्दी", "Hindi" -> "hi"
+        "मराठी", "Marathi" -> "mr"
+        "తెలుగు", "Telugu" -> "te"
+        "தமிழ்", "Tamil" -> "ta"
+        "ગુજરાતી", "Gujarati" -> "gu"
+        "اردو", "Urdu" -> "ur"
+        "ಕನ್ನಡ", "Kannada" -> "kn"
+        "ଓଡ଼ିଆ", "Odia" -> "or"
+        "മലയാളം", "Malayalam" -> "ml"
+        else -> "en"
+    }
+
     /** Fetch downloadable subtitles for the current title (bridge
-     *  subtitlesSearch + subtitlesLoad, Addic7ed — ZaynEngine.kt:988-989).
-     *  The search language is English until the page's subtitle-language
-     *  preference is fed to the native player (see the port report). */
+     *  subtitlesSearch + subtitlesLoad, Addic7ed — no API key).
+     *  (v2.6.5 playback) Searches the user's subtitle language
+     *  first and falls back to English when it finds nothing
+     *  (or Addic7ed has no such language), passing the release
+     *  year when the played item carries one so same-title
+     *  remakes resolve to the right movie page. */
     fun fetchAddonSubtitles() {
         if (title.isBlank()) return
         isLoadingAddonSubtitles = true
+        // Release year from the played item's releaseInfo
+        // ("Movie • 2024" / "Series • 2024"); absent = no year.
+        val year = releaseInfo?.let {
+            Regex("(?:19|20)\\d{2}").find(it)?.value?.toIntOrNull()
+        }
         scope.launch {
-            val reply = runCatching {
-                engine.call(
-                    "subtitlesSearch",
-                    JSONObject().put("title", title).put("lang", "en"),
-                )
-            }.getOrNull()
-            val rows = reply?.optJSONObject("data")?.optJSONArray("subtitles")
-                ?: reply?.optJSONArray("subtitles")
-            val found = mutableListOf<AddonSubtitle>()
-            if (rows != null) {
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val id = row.str("id", "")
-                    val url = row.str("url", "")
-                    if (id.isBlank() && url.isBlank()) continue
-                    found += AddonSubtitle(
-                        id = id,
-                        url = url,
-                        language = row.str("lang", "en"),
-                        display = row.str("name", "").takeIf { it.isNotBlank() }
-                            ?: languageLabelForCode(row.str("lang", "en")),
-                        addonName = "Addic7ed",
-                    )
+            // Fresh subLang read: the per-play settings load may
+            // not have landed yet when the modal opens.
+            runCatching { engine.call("settingsGet", JSONObject()) }
+                .getOrNull()
+                ?.optJSONObject("data")?.optJSONObject("settings")
+                ?.let { settings ->
+                    subtitleLanguageCode =
+                        subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
                 }
+            // Languages Addic7ed actually carries among the 11
+            // app languages (its table has no gu/ur/or): searching
+            // those would query its "Completed" bucket, so go
+            // straight to the English fallback for them.
+            val preferred = subtitleLanguageCode
+                .takeIf { it in ADDIC7ED_APP_LANGS } ?: "en"
+            var found = searchAddonSubtitles(preferred, year)
+            if (found.isEmpty() && preferred != "en") {
+                found = searchAddonSubtitles("en", year)
             }
             addonSubtitles = found
             isLoadingAddonSubtitles = false
         }
+    }
+
+    private suspend fun searchAddonSubtitles(
+        lang: String,
+        year: Int?,
+    ): List<AddonSubtitle> {
+        val params = JSONObject().put("title", title).put("lang", lang)
+        if (year != null && year > 0) params.put("year", year)
+        val reply = runCatching {
+            engine.call("subtitlesSearch", params)
+        }.getOrNull()
+        val rows = reply?.optJSONObject("data")?.optJSONArray("subtitles")
+            ?: reply?.optJSONArray("subtitles")
+        val found = mutableListOf<AddonSubtitle>()
+        if (rows != null) {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = row.str("id", "")
+                val url = row.str("url", "")
+                if (id.isBlank() && url.isBlank()) continue
+                found += AddonSubtitle(
+                    id = id,
+                    url = url,
+                    language = row.str("lang", lang),
+                    display = row.str("name", "").takeIf { it.isNotBlank() }
+                        ?: languageLabelForCode(row.str("lang", lang)),
+                    addonName = "Addic7ed",
+                )
+            }
+        }
+        return found
     }
 
     /** Load a searched subtitle's text (subtitlesLoad) and attach it
@@ -1429,6 +1530,54 @@ internal class ZaynPlayerRuntime(
     }
 
     // ---- Skip intro / next episode (Nuvio skip package; data-fed only) ----
+
+    /** (v2.5.4, step 2) One stamp lookup per play, once the
+     *  real duration is known (AniSkip needs the episode
+     *  length). The engine answers from CloudStream's skip
+     *  databases; an empty reply leaves the button hidden. */
+    private fun maybeFetchSkipStamps(durationMs: Long) {
+        if (!skipIntroEnabled || durationMs <= 0L || playUrl.isBlank()) return
+        val key = "$playUrl|${seasonNumber ?: -1}|${episodeNumber ?: -1}"
+        if (skipFetchKey == key) return
+        skipFetchKey = key
+        scope.launch {
+            val params = JSONObject()
+                .put("providerName", providerName)
+                .put("url", playUrl)
+                .put("durationMs", durationMs)
+                .put("hasNextEpisode", nextEpisodeInfo != null)
+            seasonNumber?.let { params.put("season", it) }
+            episodeNumber?.let { params.put("episode", it) }
+            val reply = runCatching { engine.call("skipStamps", params) }.getOrNull()
+                ?: return@launch
+            if (skipFetchKey != key) return@launch
+            val arr = reply.optJSONObject("data")?.optJSONArray("stamps") ?: return@launch
+            val out = ArrayList<SkipInterval>()
+            for (i in 0 until arr.length()) {
+                val row = arr.optJSONObject(i) ?: continue
+                val startMs = row.optLong("startMs", -1L)
+                val endMs = row.optLong("endMs", -1L)
+                if (startMs < 0L || endMs <= startMs) continue
+                out += SkipInterval(
+                    startTime = startMs / 1000.0,
+                    endTime = endMs / 1000.0,
+                    type = when (row.str("type", "")) {
+                        "Opening" -> "op"
+                        "Ending" -> "ed"
+                        "MixedOpening" -> "mixed-op"
+                        "MixedEnding" -> "mixed-ed"
+                        "Credits" -> "credits"
+                        "Intro" -> "intro"
+                        "Recap" -> "recap"
+                        "Preview" -> "preview"
+                        else -> "intro"
+                    },
+                    provider = row.str("source", ""),
+                )
+            }
+            if (out.isNotEmpty()) skipIntervals = out
+        }
+    }
 
     fun onSkipInterval(interval: SkipInterval) {
         val action = interval.internalSkipAction(skipIntervals, snapshot.durationMs) ?: return
@@ -1567,6 +1716,10 @@ internal class ZaynPlayerRuntime(
         // (v2.1.29) A new play mount re-arms the next-episode card.
         nextEpisodeDismissed = false
         showNextEpisodeCard = false
+        // (v2.5.4) A new play re-arms the skip button + lookup.
+        skipIntervals = emptyList()
+        skipIntervalDismissed = false
+        skipFetchKey = null
         scrubbingPositionMs = null
         isScrubbingTimeline = false
         // (v2.1.53 pinch zoom) A new play starts un-zoomed.
@@ -1596,7 +1749,9 @@ internal class ZaynPlayerRuntime(
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
             autoPlayNextEnabled = settings.optBoolean("autoPlayNext", false)
+            skipIntroEnabled = settings.optBoolean("skipIntro", true)
             isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
+            subtitleLanguageCode = subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
             // default "1"): applied once per play mount, even when
@@ -1669,7 +1824,9 @@ internal class ZaynPlayerRuntime(
         episodeTitle: String?,
         artworkUrl: String?,
         isSeries: Boolean,
+        playUrl: String = "",
     ) {
+        this.playUrl = playUrl
         this.title = title
         this.streamTitle = streamTitle
         this.providerName = providerName
@@ -1703,3 +1860,7 @@ internal data class PlayerSurfaceGestureCallbacks(
     val onPinchZoom: State<(Float) -> Unit>,
     val commitPinchZoom: State<() -> Unit>,
 )
+
+/** (v2.6.5 playback) App subtitle languages Addic7ed carries
+ *  (ZaynSubtitles LANG_TABLE); gu/ur/or are absent there. */
+private val ADDIC7ED_APP_LANGS = setOf("en", "bn", "hi", "mr", "te", "ta", "kn", "ml")
