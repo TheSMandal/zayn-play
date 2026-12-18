@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.2.8-00C2A8.svg" alt="Version 2.2.8" />
+  <img src="https://img.shields.io/badge/version-2.2.9-00C2A8.svg" alt="Version 2.2.9" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,12 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.2.9
+
+- Details first, then server: the Details page now loads fully and appears together before any server search starts — the CNC Verse warm-up only begins after the page is on screen, so it can never slow the page down. Episode thumbnails also load on the priority lane.
+- Hotstar playback error fixed at the root: a signed stream manifest can no longer be served from cache (a stored error page was being replayed on every Retry), and if a server returns a non-playlist page, the player now tries validated alternatives — cache-bypass, WebView clearance cookies, and no child-token re-attach — instead of repeating the identical failing request.
+- Home: the gap between ZAYN PLAY and the green dot + provider name is much smaller.
 
 ## What's new in v2.2.8
 
