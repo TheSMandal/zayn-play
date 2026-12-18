@@ -564,9 +564,9 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
     // (v2.3.7 owner correction of v2.3.5) -9dp pulled the
     // provider row TOO close under the wordmark on the phone.
-    // -6dp keeps a light, visible gap between ZAYN PLAY and
+    // (2026-12-18 owner: gap too much) -9dp, light visible gap between ZAYN PLAY and
     // the green dot + provider name — close, never touching.
-    Column(verticalArrangement = Arrangement.spacedBy((-6).dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy((-9).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -615,12 +615,13 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // triangle in the middle is opaque white like the
             // approved preview (v2.4.5) — it was transparent, so
             // on Dark Home it showed black. ZAYN PLAY stays
-            // beside it.
+            // beside it. (owner: logo bigger) 42dp -> 54dp; the
+            // avatar on the right stays 42dp.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
                 contentDescription = "Zayn Play logo",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(54.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
@@ -645,8 +646,8 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
         }
     }
     // (Gradient Look) Conic gradient ring (preview .ava): outer
-    // size 50dp — same as the Home logo box (owner 2026-12-16:
-    // left logo and right profile boxes equal), 3dp ring.
+    // size 42dp, 2dp ring. (owner: logo bigger) The Home logo
+    // is now 54dp; the avatar deliberately stays 42dp.
     Box(
         modifier = Modifier
             .size(42.dp)
@@ -693,12 +694,12 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // (v2.1.62) Same design-28 logo mark as the phone
-        // AppBar, at the same 50dp profile-picture size.
+        // AppBar. (owner: logo bigger) TV 50dp -> 60dp.
         Image(
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
             contentDescription = "Zayn Play logo",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.size(50.dp),
+            modifier = Modifier.size(60.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
         // (v2.3.3 owner) Same slight increase as the phone Home.
