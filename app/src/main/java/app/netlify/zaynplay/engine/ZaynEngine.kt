@@ -33,6 +33,12 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.LoadResponse.Companion.getImdbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.getMalId
+import com.lagradost.cloudstream3.LoadResponse.Companion.getTMDbId
+import com.lagradost.cloudstream3.utils.videoskip.SkipAPI
+import com.lagradost.cloudstream3.utils.videoskip.SkipIds
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.plugins.Plugin
@@ -1119,7 +1125,11 @@ class ZaynEngine(
         // one on the main thread (first play falls back to direct
         // upstream until the warm build lands — see ZaynPlayer).
         player.warmCache(cacheSizeBytes)
-        player.play(link, startAtMs, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes, bufferLevel, preferredAudioLang, subtitleStyle)
+        // (v2.5.5, step 3) Software decoding mode is read here so
+        // EVERY caller (normal play, retries, download playback)
+        // gets the Settings choice; playActive's signature and its
+        // callers are unchanged.
+        player.play(link, startAtMs, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes, bufferLevel, preferredAudioLang, subtitleStyle, store.getSettingString("softwareDecoding", "auto"))
     }
 
     private fun activeStateSnapshot(): JSONObject = player.stateSnapshot()
@@ -1736,6 +1746,11 @@ class ZaynEngine(
                 "playerState" -> ok(activeStateSnapshot())
                 "externalPlay" -> withTimeout(outerCapMs(params)) { externalPlay(params) }
                 "playerStage" -> playerStage(params)
+                // (v2.5.4, step 2) CloudStream video-skip stamps
+                // (AniSkip/TheIntroDB/IntroDb) for the existing
+                // Skip Intro button. Bounded: three small API
+                // calls at most, first non-empty wins.
+                "skipStamps" -> withTimeout(30_000) { skipStamps(params) }
                 // ---- Phase C: subtitles (E17–E18) ----
                 // (audit P2 #37 / W7-8) Bound to the JS 30 s wait: the
                 // Addic7ed fetches ride app.get with no timeout (same
@@ -5167,6 +5182,85 @@ class ZaynEngine(
         ))
     }
 
+    // (v2.5.4, step 2) CloudStream video-skip engine wiring.
+    // Details caches each title's sync ids (MAL/IMDb/TMDB) +
+    // real TvType; at play time the player asks for stamps and
+    // the vendored SkipAPI (AniSkip -> TheIntroDB -> IntroDb,
+    // upstream order) answers. No ids / no stamps = empty list,
+    // so the existing Skip Intro button simply never appears —
+    // real markers only, never faked. A play that skipped
+    // Details (Continue Watching) fresh-loads once, bounded,
+    // to recover the ids.
+    private data class SkipIdEntry(val ids: SkipIds, val type: TvType)
+    private val skipIdCache = ConcurrentHashMap<String, SkipIdEntry>()
+
+    private fun rememberSkipIds(providerName: String, url: String, resp: LoadResponse) {
+        if (url.isBlank()) return
+        val ids = SkipIds(
+            malId = runCatching { resp.getMalId() }.getOrNull()?.takeIf { it.isNotBlank() },
+            imdbId = runCatching { resp.getImdbId() }.getOrNull()?.takeIf { it.isNotBlank() },
+            tmdbId = runCatching { resp.getTMDbId() }.getOrNull()?.takeIf { it.isNotBlank() },
+        )
+        skipIdCache["$providerName|$url"] = SkipIdEntry(ids, resp.type)
+    }
+
+    private suspend fun skipStamps(params: JSONObject): JSONObject {
+        val providerName = params.str("providerName", "")
+        val url = params.str("url", "")
+        val season = if (params.has("season") && !params.isNull("season")) params.optInt("season") else null
+        val episode = if (params.has("episode") && !params.isNull("episode")) params.optInt("episode") else null
+        val durationMs = params.optLong("durationMs", 0L)
+        val hasNext = params.optBoolean("hasNextEpisode", false)
+        var entry = skipIdCache["$providerName|$url"]
+        if (entry == null && url.isNotBlank() && providerName.isNotBlank()) {
+            val api = resolveApiWithLoad(
+                params.str("repoId", "").takeIf { it.isNotBlank() }, providerName,
+            )
+            if (api != null) {
+                val loaded = try {
+                    withTimeout(minOf(APIRepository.getTimeout(api.loadTimeoutMs), 30_000)) {
+                        APIRepository(api).load(url)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                (loaded as? Resource.Success<LoadResponse>)?.value?.let { resp ->
+                    rememberSkipIds(providerName, url, resp)
+                    entry = skipIdCache["$providerName|$url"]
+                }
+            }
+        }
+        val e = entry
+        if (e == null || e.ids.isEmpty || durationMs <= 0L) {
+            return ok(JSONObject().put("stamps", JSONArray()))
+        }
+        val stamps = SkipAPI.videoStamps(
+            cacheKey = "$providerName|$url|${season ?: -1}|${episode ?: -1}",
+            ids = e.ids,
+            type = e.type,
+            season = season,
+            episode = episode,
+            episodeDurationMs = durationMs,
+            hasNextEpisode = hasNext,
+        )
+        val arr = JSONArray()
+        for (stamp in stamps) {
+            if (stamp.timestamp.endMs <= stamp.timestamp.startMs) continue
+            arr.put(
+                JSONObject()
+                    .put("startMs", stamp.timestamp.startMs)
+                    .put("endMs", stamp.timestamp.endMs)
+                    .put("type", stamp.timestamp.type.name)
+                    .put("source", stamp.source)
+                    .put("skipToNextEpisode", stamp.skipToNextEpisode),
+            )
+        }
+        EngineLogger.log("player", "skipStamps provider=$providerName type=${e.type} stamps=${arr.length()}")
+        return ok(JSONObject().put("stamps", arr))
+    }
+
     private suspend fun details(url: String, providerName: String, repoId: String? = null): JSONObject {
         if (url.isBlank()) return err("invalid_input", "Missing details link")
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
@@ -5194,6 +5288,10 @@ class ZaynEngine(
         // supply a real name (TRACE-1.0.23-TITLE §5.4)? Presence and
         // length only — never the title text, never a URL.
         EngineLogger.log("bridge", "details titleProbe provider=$providerName titlePresent=${resp.name.isNotBlank()} titleLen=${resp.name.length} elapsedMs=${System.currentTimeMillis() - _detailsT0}")
+        // (v2.5.4, step 2) Cache the sync ids + real type for
+        // the skip-stamp lookup at play time (the play bridge
+        // carries only url/provider/season/episode).
+        rememberSkipIds(providerName, url, resp)
         return ok(detailsJson(resp, api.mainUrl))
     }
 
@@ -7159,9 +7257,9 @@ class ZaynEngine(
             val effective = effectiveLinkType(link)
             if (effective != ExtractorLinkType.M3U8 && effective != ExtractorLinkType.DASH) score -= 50
             // (v2.1.84 codec audit) Codec-aware tiebreak inside the
-            // language tier: there is NO software HEVC/AV1 decoder
-            // in this build (Media3 1.4.1 FFmpeg extension is
-            // audio-only; its video renderer is a stub), so an
+            // language tier: software HEVC/AV1 decoding (nextlib,
+            // v2.5.5) is far slower than hardware and only a
+            // fallback in the default mode, so an
             // HEVC Main10 / AV1 encode depends entirely on the
             // phone's hardware decoder and can sit frozen on
             // marginal hardware while the same title's x264
@@ -10440,6 +10538,10 @@ class ZaynEngine(
                 },
             )
             .put("synonyms", synonyms)
+            // (v2.5.4, step 2) Real sync ids for skip stamps.
+            .put("malId", runCatching { resp.getMalId() }.getOrNull()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("imdbId", runCatching { resp.getImdbId() }.getOrNull()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("tmdbId", runCatching { resp.getTMDbId() }.getOrNull()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("engName", realStrOrNull(anime?.engName) ?: JSONObject.NULL)
             .put("japName", realStrOrNull(anime?.japName) ?: JSONObject.NULL)
     }
