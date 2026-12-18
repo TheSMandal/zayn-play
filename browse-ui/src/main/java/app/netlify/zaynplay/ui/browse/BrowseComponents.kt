@@ -116,30 +116,30 @@ data class BrowsePalette(
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF0C0C0E),
-    panel = Color.White.copy(alpha = 0.15f),
-    panel2 = Color.White.copy(alpha = 0.07f),
-    line = Color.White.copy(alpha = 0.20f),
+    bg = Color(0xFF000000),
+    panel = Color(0xFF0B0B0D),
+    panel2 = Color(0xFF151519),
+    line = Color(0xFF222228),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFF0EEFF).copy(alpha = 0.66f),
-    cardBorder = Color.White.copy(alpha = 0.20f),
-    lineStrong = Color.White.copy(alpha = 0.20f),
+    ink2 = Color(0xFFA7A7B0),
+    cardBorder = Color(0xFF222228),
+    lineStrong = Color(0xFF222228),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
-    onGradient = Color(0xFF111114),
+    onGradient = Color(0xFF000000),
 )
 
 val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFD8D8E2),
-    panel = Color.White.copy(alpha = 0.92f),
-    panel2 = Color.White.copy(alpha = 0.62f),
-    line = Color.White.copy(alpha = 0.80f),
-    ink = Color(0xFF111114),
-    ink2 = Color(0xFF6B6B76),
-    cardBorder = Color.White.copy(alpha = 0.80f),
-    lineStrong = Color.White.copy(alpha = 0.80f),
-    gradient1 = Color(0xFF121016),
-    gradient2 = Color(0xFF121016),
+    bg = Color(0xFFFFFFFF),
+    panel = Color(0xFFF5F5F7),
+    panel2 = Color(0xFFECECF0),
+    line = Color(0xFFE2E2E8),
+    ink = Color(0xFF0A0A0C),
+    ink2 = Color(0xFF55555F),
+    cardBorder = Color(0xFFE2E2E8),
+    lineStrong = Color(0xFFE2E2E8),
+    gradient1 = Color(0xFF0A0A0C),
+    gradient2 = Color(0xFF0A0A0C),
     onGradient = Color(0xFFFFFFFF),
 )
 
