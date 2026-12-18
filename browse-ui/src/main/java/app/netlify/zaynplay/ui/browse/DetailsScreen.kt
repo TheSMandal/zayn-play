@@ -285,7 +285,7 @@ fun DetailsScreen(
                 // zayn-play-details-page-preview) Full-hero scrim:
                 // rgba(0,0,0,.25) -> transparent 35% ->
                 // rgba(0,0,0,.55) 72% -> black (light: page bg).
-                val fadeTo = if (dark) Color(0xFF0C0C0E) else Color(0xFFD8D8E2)
+                val fadeTo = if (dark) Color(0xFF000000) else Color(0xFFFFFFFF)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
