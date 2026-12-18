@@ -3190,10 +3190,15 @@ class MainActivity : AppCompatActivity() {
     private fun startBanPolling() {
         if (banPollJob?.isActive == true) return
         banPollJob = engineScope.launch {
+            var tick = 0
             while (true) {
-                pollBanStatusOnce()
+                // (v2.7.7) Messages poll every 5 s so an admin
+                // message pops up near-instantly (queued one at
+                // a time, sequential); ban/control stay at 15 s.
+                if (tick % 3 == 0) pollBanStatusOnce()
                 pollAdminMessagesOnce()
-                delay(15_000L)
+                tick++
+                delay(5_000L)
             }
         }
     }
