@@ -115,6 +115,12 @@ data class BrowseUiState(
     val psearch: SearchUiState = SearchUiState(),
     val details: DetailsData? = null,
     val detailsLoading: Boolean = false,
+    // (v2.2.7) Bumped when progress rows land: resume/watch
+    // state reads the non-observable progressRows list, so
+    // without this a Details page revealed before the rows
+    // arrived kept "Play" instead of "Continue" until some
+    // unrelated state change recomposed it.
+    val progressTick: Int = 0,
     val list: ListUiState? = null,
     val library: LibraryUiState = LibraryUiState(),
     val toast: String? = null,
@@ -2889,8 +2895,9 @@ class BrowseViewModel(
                 TitleEnricher.renewForegroundActivity()
             }
         }
-        val cached = detailsCache[item.id]
-        if (cached != null) {
+        val cachedRaw = detailsCache[item.id]
+        if (cachedRaw != null) {
+            val cached = cachedRaw.withPreselectedSeason()
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
             warmLinkPrefetch(cached)
@@ -2963,9 +2970,16 @@ class BrowseViewModel(
                 val data = fetchDetailsShared(healedItem)
                 if (_uiState.value.details?.item?.id != healedItem.id) return@launch
                 val parsedRaw = parseDetails(healedItem, data)
-                val parsed = parsedRaw.copy(
-                    seasonSel = _uiState.value.details?.seasonSel ?: parsedRaw.seasonSel,
-                )
+                // (v2.2.7) Season is preselected BEFORE publish
+                // (parseDetails); only a real user/cached choice
+                // (never the initial "all") overrides it, so the
+                // episode list never reshuffles after reveal.
+                val curSel = _uiState.value.details?.seasonSel
+                val parsed = if (curSel != null && curSel != "all") {
+                    parsedRaw.copy(seasonSel = curSel)
+                } else {
+                    parsedRaw
+                }
                 cacheDetails(healedItem.id, parsed)
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 warmLinkPrefetch(parsed)
@@ -3233,6 +3247,11 @@ class BrowseViewModel(
         val fp = fingerprintFor(item, plot, cast, episodes, trailer, false, meta)
         return DetailsData(
             item = item, syn = plot, cast = cast, episodes = episodes,
+            // (v2.2.7) First real season selected in the parsed
+            // data itself — the old post-publish effect flipped
+            // "all" -> Season 1 after the page was already up,
+            // reshuffling the episode list under the user.
+            seasonSel = preselectedSeason(correctedType, episodes),
             seasonNames = seasonNames, recommendations = emptyList(), genres = genres,
             trailer = trailer, data = data, loading = false, fingerprint = fp,
             durationMin = durationMin,
@@ -3245,6 +3264,24 @@ class BrowseViewModel(
             synonyms = synonyms,
         )
     }
+
+    /** (v2.2.7) First real season for a series, else "all". */
+    private fun preselectedSeason(type: String, episodes: List<EpisodeRow>): String =
+        if (type == "series" && episodes.isNotEmpty()) {
+            episodes.mapNotNull { it.season }.minOrNull()?.toString() ?: "other"
+        } else {
+            "all"
+        }
+
+    /** (v2.2.7) Apply the preselect to a cached copy that still
+     *  carries the initial "all" (cached before this build in the
+     *  same process); a real cached choice is preserved. */
+    private fun DetailsData.withPreselectedSeason(): DetailsData =
+        if (seasonSel == "all") {
+            copy(seasonSel = preselectedSeason(item.type, episodes))
+        } else {
+            this
+        }
 
     fun setDetailsSeason(sel: String) {
         val cur = _uiState.value.details ?: return
@@ -5934,6 +5971,7 @@ class BrowseViewModel(
                 }
                 progressRows = rows
                 progressLoaded = true
+                _uiState.update { it.copy(progressTick = it.progressTick + 1) }
             } catch (e: Exception) {
                 progressRows = emptyList()
             }
