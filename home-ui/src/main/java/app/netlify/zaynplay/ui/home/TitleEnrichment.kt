@@ -27,7 +27,11 @@ import java.util.concurrent.atomic.AtomicLong
  * per section, never held across a whole feed.
  */
 object FeedSectionGate {
-    val semaphore = Semaphore(10)
+    // (v2.5.8 audit) 10 -> 5, matching the OkHttp per-host
+    // default restored in RequestsHelper: section fan-out
+    // beyond the per-host cap only queued inside OkHttp while
+    // holding permits and competing with resolve/playback.
+    val semaphore = Semaphore(5)
 }
 
 /**
