@@ -128,6 +128,7 @@ fun ListScreen(
             onDismiss = { lpItem = null },
             onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
             onPlay = { lpItem = null; viewModel.playItem(item) },
+            onPlayExternal = { lpItem = null; viewModel.playItem(item, forceExternal = true) },
             onPlayFromBeginning = if (hist != null) {
                 { lpItem = null; viewModel.playFromBeginning(hist) }
             } else null,
