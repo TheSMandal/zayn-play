@@ -43,7 +43,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -248,76 +247,12 @@ fun HomeScreen(viewModel: HomeViewModel) {
             if (homeView.isShown) viewModel.heroNext()
         }
     }
-    // (v2.1.38 perf) Prefetch hero + first-rail posters as soon as
-    // the feed paints, so cards below the fold are already cached
-    // when scrolled to (owner: photos load slowly). Keyed on the
-    // selected provider + first poster, so enrichment republishes
-    // do not re-trigger it; PosterLoader dedupes in-flight loads.
-    val prefetchContext = androidx.compose.ui.platform.LocalContext.current
-    // (v2.1.74) Key includes rail count so partial-section arrivals
-    // re-stage the newly arrived rails (PosterLoader dedupes what
-    // is already cached/in flight).
-    // (v2.1.80) Warm every provider icon the moment the provider
-    // list lands (local cache list at cold start), on the priority
-    // lane, so tabs paint with real icons instead of arriving one
-    // by one behind the poster rails.
-    val iconPrefetchKey = state.providers.joinToString(",") { it.key }
-    LaunchedEffect(iconPrefetchKey) {
-        if (state.providers.isEmpty()) return@LaunchedEffect
-        val entries = state.providers.mapNotNull { provider ->
-            providerIconPrefetchUrl(provider.name, provider.pluginName, provider.iconUrl)
-                ?.let { it to emptyMap<String, String>() }
-        }.distinctBy { it.first }
-        if (entries.isNotEmpty()) {
-            PosterLoader.prefetch(prefetchContext, entries, maxPx = 192, priority = true)
-        }
-    }
-    val prefetchKey = state.selectedKey + "|" + state.feedKey + "|" +
-        (state.heroItems.firstOrNull()?.poster ?: "") + "|" +
-        state.dynamicSections.size
-    LaunchedEffect(prefetchKey) {
-        if (state.heroItems.isEmpty()) return@LaunchedEffect
-        // (v2.1.42 perf) Hero posters prefetch at the hero's real
-        // 1200px decode size (the old card-size prefetch never
-        // warmed the hero bitmap and only stole bandwidth), cards
-        // at card size, both with their poster headers.
-        PosterLoader.prefetch(
-            prefetchContext,
-            state.heroItems.map { it.poster to it.posterHeaders }
-                .filter { it.first.isNotBlank() }.distinctBy { it.first },
-            maxPx = 1200,
-        )
-        // (v2.1.74) ALL rails staged, nearest first: the old pass
-        // warmed only 4 rails x 8, so every deeper rail still
-        // painted blank posters on scroll. Batches of one rail
-        // (max 12 cards) with a short gap, parking while Home is
-        // covered, so visible posters always win the network.
-        val rails: List<List<Pair<String, Map<String, String>>>> = buildList {
-            if (state.dynamicSections.isNotEmpty()) {
-                for (sec in state.dynamicSections.take(2)) { // (v2.1.90) near rails only
-                    add(sec.items.take(8).map { it.poster to it.posterHeaders })
-                }
-            } else {
-                add(state.trending.take(12).map { it.poster to it.posterHeaders })
-                add(state.series.take(12).map { it.poster to it.posterHeaders })
-                add(state.movies.take(12).map { it.poster to it.posterHeaders })
-            }
-            add(state.byw.take(12).map { it.poster to it.posterHeaders })
-            add(state.cw.take(12).map { it.poster to emptyMap() })
-        }
-        val seen = mutableSetOf<String>()
-        for ((index, rail) in rails.withIndex()) {
-            if (index > 0) delay(350L)
-            var parkedMs = 0L
-            while (!homeView.isShown && parkedMs < 30_000L) {
-                delay(500L)
-                parkedMs += 500L
-            }
-            if (!homeView.isShown) return@LaunchedEffect
-            val batch = rail.filter { it.first.isNotBlank() && seen.add(it.first) }
-            if (batch.isNotEmpty()) PosterLoader.prefetch(prefetchContext, batch)
-        }
-    }
+    // (v2.6.5 perf) Dead poster/icon prefetch effects deleted:
+    // PosterLoader.prefetch has been a no-op since the v2.1.95
+    // owner order (background download OFF), but these call
+    // sites still built joinToString keys and entry lists on
+    // every feed arrival. Visible posters/icons load on demand
+    // exactly as before — no background download revival.
     // TV: initial focus on the hero Play action once the feed arrives.
     val feedReady = heroCount > 0
     LaunchedEffect(feedReady, isTv) {
@@ -364,13 +299,24 @@ fun HomeScreen(viewModel: HomeViewModel) {
             .fillMaxSize()
             .background(gradBgBrush(pal)),
     ) {
-        SmokyHomeMeshBackground(dark)
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16,
         // supersedes the Column-flow double-layer structure): the
         // feed fills the WHOLE screen and scrolls behind/under the
         // floating glass pill to the bottom edge — no black band.
         // Bottom content padding lets the last rail scroll clear of
         // the pill.
+        // (v2.6.5 perf) Stable section keys: name + occurrence among
+        // same-named sections. The old name|listIndex key changed for
+        // every section below an inserted/removed one (partial feed
+        // arrivals), forcing those rails to recompose from scratch.
+        val keyedSections = remember(state.dynamicSections) {
+            val seen = mutableMapOf<String, Int>()
+            state.dynamicSections.map { sec ->
+                val n = seen.getOrDefault(sec.name, 0)
+                seen[sec.name] = n + 1
+                sec to "section|${sec.name}|$n"
+            }
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -379,25 +325,25 @@ fun HomeScreen(viewModel: HomeViewModel) {
             contentPadding = PaddingValues(bottom = if (isTv) 34.dp else 112.dp),
         ) {
             if (isTv) {
-                item { TvNav(pal, state, viewModel) }
+                item(key = "tv-nav", contentType = "header") { TvNav(pal, state, viewModel) }
             } else {
-                item {
+                item(key = "app-bar", contentType = "header") {
                     AppBar(pal, state, viewModel)
                 }
-                item {
+                item(key = "search-button", contentType = "header") {
                     SearchButton(pal, state, viewModel)
                 }
             }
-            item {
+            item(key = "provider-tabs", contentType = "header") {
                 ProviderTabs(pal, state, viewModel, isTv)
             }
             // (v2.1.35) Active filter chips (✕ clears one facet).
             if (state.appliedFilter.isActive) {
-                item { ActiveFilterChips(pal, state, viewModel) }
+                item(key = "filter-chips", contentType = "header") { ActiveFilterChips(pal, state, viewModel) }
             }
             // L6: update banner (arm `appUpdateCheck`) above the hero.
             if (state.updateAvailable) {
-                item {
+                item(key = "update-banner", contentType = "banner") {
                     UpdateBanner(pal, state.updateVersion, viewModel)
                 }
             }
@@ -406,20 +352,20 @@ fun HomeScreen(viewModel: HomeViewModel) {
             // the list itself starts with the hero / skeleton / empty / error.
             when {
                 state.emptyNoProvider && !state.providersLoading -> {
-                    item { EmptyState(pal, viewModel) }
+                    item(key = "empty", contentType = "state") { EmptyState(pal, viewModel) }
                 }
                 state.feedError != null && state.heroItems.isEmpty() && state.dynamicSections.isEmpty() -> {
-                    item { ErrorState(pal, state.feedError!!, viewModel) }
+                    item(key = "error", contentType = "state") { ErrorState(pal, state.feedError!!, viewModel) }
                 }
                 state.heroItems.isEmpty() && state.feedLoading -> {
-                    item { SkeletonHero(pal, sizes) }
-                    item { SkeletonRail(pal, sizes, "Trending") }
-                    item { SkeletonRail(pal, sizes, "Series") }
-                    item { SkeletonRail(pal, sizes, "Movies") }
+                    item(key = "skeleton-hero", contentType = "skeleton") { SkeletonHero(pal, sizes) }
+                    item(key = "skeleton-trending", contentType = "skeleton") { SkeletonRail(pal, sizes, "Trending") }
+                    item(key = "skeleton-series", contentType = "skeleton") { SkeletonRail(pal, sizes, "Series") }
+                    item(key = "skeleton-movies", contentType = "skeleton") { SkeletonRail(pal, sizes, "Movies") }
                 }
                 else -> {
                     if (state.heroItems.isNotEmpty()) {
-                        item {
+                        item(key = "hero", contentType = "hero") {
                             Hero(
                                 pal = pal,
                                 sizes = sizes,
@@ -435,64 +381,64 @@ fun HomeScreen(viewModel: HomeViewModel) {
                     // old small notice text had no retry and was easy to
                     // miss, so the tap looked like a no-op.
                     if (state.feedError != null) {
-                        item {
+                        item(key = "feed-error", contentType = "banner") {
                             FeedErrorBanner(pal, sizes, state.feedError!!, viewModel)
                         }
                     }
                     // Continue Watching (hidden when empty, JS buildCW).
                     if (state.rowCw && state.cw.isNotEmpty()) {
-                        item {
+                        item(key = "cw-head", contentType = "rail-head") {
                             RailHead(pal, sizes, "Continue Watching", onSeeAll = { viewModel.openSeeAll("cw") })
                         }
-                        item {
+                        item(key = "cw-rail", contentType = "rail") {
                             CwRail(pal, sizes, state, viewModel, isTv)
                         }
                     }
                     if (state.dynamicSections.isNotEmpty()) {
-                        // (v2.1.29 P7 + Bug 11) Stable key name+index;
-                        // See All carries the section NAME, never the
-                        // filtered-list index.
-                        itemsIndexed(
-                            state.dynamicSections,
-                            key = { index, section -> "${section.name}|$index" },
-                            contentType = { _, _ -> "section" },
-                        ) { _, section ->
+                        // (v2.1.29 P7 + Bug 11) See All carries the
+                        // section NAME, never the filtered-list index.
+                        // (v2.6.5) Key from keyedSections above.
+                        items(
+                            keyedSections,
+                            key = { it.second },
+                            contentType = { "section" },
+                        ) { (section, _) ->
                             RailHead(pal, sizes, section.name, onSeeAll = { viewModel.openSeeAll("section|" + section.name) })
                             ContentRail(pal, sizes, section.items, state, viewModel, isTv, section = section)
                         }
                     } else {
                         // Fixed shells (only when there are no named sections).
                         if (state.rowTrend && state.trending.isNotEmpty()) {
-                            item {
+                            item(key = "trending-head", contentType = "rail-head") {
                                 RailHead(pal, sizes, state.trendingLabel, onSeeAll = { viewModel.openSeeAll("trending") })
                             }
-                            item {
+                            item(key = "trending-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.trending, state, viewModel, isTv)
                             }
                         }
                         if (state.series.isNotEmpty()) {
-                            item {
+                            item(key = "series-head", contentType = "rail-head") {
                                 RailHead(pal, sizes, "Series", onSeeAll = { viewModel.openSeeAll("series") })
                             }
-                            item {
+                            item(key = "series-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.series, state, viewModel, isTv)
                             }
                         }
                         if (state.movies.isNotEmpty()) {
-                            item {
+                            item(key = "movies-head", contentType = "rail-head") {
                                 RailHead(pal, sizes, "Movies", onSeeAll = { viewModel.openSeeAll("movies") })
                             }
-                            item {
+                            item(key = "movies-rail", contentType = "rail") {
                                 ContentRail(pal, sizes, state.movies, state, viewModel, isTv)
                             }
                         }
                     }
                     // Because You Watched (hidden until populated, JS buildBYW).
                     if (state.byw.isNotEmpty()) {
-                        item {
+                        item(key = "byw-head", contentType = "rail-head") {
                             RailHead(pal, sizes, "Because you watched", onSeeAll = null)
                         }
-                        item {
+                        item(key = "byw-rail", contentType = "rail") {
                             ContentRail(pal, sizes, state.byw, state, viewModel, isTv)
                         }
                     }
