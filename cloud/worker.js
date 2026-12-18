@@ -1264,7 +1264,7 @@ async function handleAdminStats(request, env) {
     count("SELECT COUNT(*) AS c FROM users WHERE banned = 1"),
   ]);
   const latest = await env.DB.prepare(
-    `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
+    `SELECT u.id, u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
             u.banned, u.photo_key, b.updated_at AS last_sync,
             CASE WHEN u.photo_key IS NOT NULL THEN 1
                  WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot) AND
@@ -1604,6 +1604,115 @@ function detailSettings(settings) {
   }
   return out;
 }
+
+// Desired-state overlay (owner order 2026-12-19): admin provider
+// changes must stay visible in the admin panel even while the user
+// is offline. Commands already persist in admin_control and the app
+// applies them on next open/poll, but the detail view was built only
+// from the last synced snapshot, so a refresh reverted the admin
+// view to the old state (deleted repo came back, added repo and
+// ON/OFF flips disappeared). Overlay every command that is not yet
+// reflected in the snapshot: pending commands, and applied commands
+// newer than the snapshot. Once the app applies + syncs, the
+// snapshot itself carries the state and the overlay stops applying
+// that command, so a later manual change by the user wins honestly.
+export function applyDesiredControl(snap, commands, appliedVersion, snapshotSec, repoIdByUrl = {}) {
+  const root = detailObj(snap);
+  const profilesDoc = detailObj(root.profiles);
+  const activeId = detailStr(profilesDoc.activeId, 100);
+  const bundles = [];
+  for (const prof of detailArr(profilesDoc.profiles)) {
+    const pr = detailObj(prof);
+    if (!pr.bundle || typeof pr.bundle !== "object") pr.bundle = {};
+    bundles.push({ id: detailStr(pr.id, 100), bundle: pr.bundle });
+  }
+  const normUrl = (u) => String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+  const targetsFor = (cmd) => {
+    const pid = detailStr(cmd.profile_id, 100).trim();
+    if (pid && pid !== activeId) {
+      const hit = bundles.filter((b) => b.id === pid).map((b) => b.bundle);
+      return hit.length ? hit : [];
+    }
+    const out = [root];
+    for (const b of bundles) if (b.id === activeId) out.push(b.bundle);
+    return out;
+  };
+  const provMaps = (holder) => {
+    if (!holder.provOn || typeof holder.provOn !== "object") holder.provOn = {};
+    if (!holder.provOnAt || typeof holder.provOnAt !== "object") holder.provOnAt = {};
+    return [holder.provOn, holder.provOnAt];
+  };
+  const sorted = [...detailArr(commands)].sort(
+    (a, b) => (Number(a.version) || 0) - (Number(b.version) || 0));
+  for (const cmd of sorted) {
+    const version = Number(cmd.version) || 0;
+    const at = Number(cmd.at) || 0;
+    const reflected = version <= appliedVersion && at <= snapshotSec;
+    if (reflected) continue;
+    const type = detailStr(cmd.type, 60);
+    if (type === "set_provider") {
+      const name = detailStr(cmd.name, 200).trim();
+      if (!name || typeof cmd.on !== "boolean") continue;
+      for (const holder of targetsFor(cmd)) {
+        const [provOn, provOnAt] = provMaps(holder);
+        let hit = false;
+        for (const key of Object.keys(provOn)) {
+          if (key.slice(key.indexOf("|") + 1) === name) {
+            provOn[key] = cmd.on; provOnAt[key] = at * 1000; hit = true;
+          }
+        }
+        if (!hit && detailStr(cmd.repo_id, 200).trim()) {
+          const key = `${detailStr(cmd.repo_id, 200).trim()}|${name}`;
+          provOn[key] = cmd.on; provOnAt[key] = at * 1000;
+        }
+      }
+    } else if (type === "set_all_providers") {
+      if (typeof cmd.on !== "boolean") continue;
+      const scopeRid = cmd.repo_url ? (repoIdByUrl[detailStr(cmd.repo_url, 500)] || "") : "";
+      for (const holder of targetsFor(cmd)) {
+        const [provOn, provOnAt] = provMaps(holder);
+        for (const key of Object.keys(provOn)) {
+          if (!key.includes("|")) continue;
+          if (scopeRid && !key.startsWith(`${scopeRid}|`)) continue;
+          provOn[key] = cmd.on; provOnAt[key] = at * 1000;
+        }
+      }
+    } else if (type === "add_repo") {
+      const url = detailStr(cmd.url, 500).trim();
+      if (!url) continue;
+      if (!Array.isArray(root.repos)) root.repos = [];
+      if (!root.repos.some((r) => normUrl(detailObj(r).url) === normUrl(url))) {
+        let name = url;
+        try { name = new URL(url).hostname || url; } catch { /* shortcode */ }
+        root.repos.push({ name, url, description: "" });
+      }
+    } else if (type === "delete_repo") {
+      const url = detailStr(cmd.url, 500).trim();
+      if (!url) continue;
+      const rid = repoIdByUrl[url] || "";
+      if (Array.isArray(root.repos)) {
+        root.repos = root.repos.filter((r) => normUrl(detailObj(r).url) !== normUrl(url));
+      }
+      const holders = [root, ...bundles.map((b) => b.bundle)];
+      for (const holder of holders) {
+        const [provOn] = provMaps(holder);
+        for (const key of Object.keys(provOn)) {
+          if (rid && key.startsWith(`${rid}|`)) delete provOn[key];
+        }
+      }
+    } else if (type === "set_setting" && cmd.key === "providersLocked" &&
+               typeof cmd.value === "boolean") {
+      if (!root.settings || typeof root.settings !== "object") root.settings = {};
+      root.settings.providersLocked = cmd.value;
+      for (const b of bundles) {
+        if (!b.bundle.settings || typeof b.bundle.settings !== "object") b.bundle.settings = {};
+        b.bundle.settings.providersLocked = cmd.value;
+      }
+    }
+  }
+  return root;
+}
+
 async function handleAdminUserDetail(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -1631,6 +1740,31 @@ async function handleAdminUserDetail(request, env) {
       // Corrupt snapshot: report has_snapshot=false honestly below.
     }
   }
+  // Desired-state overlay: pending / not-yet-synced admin commands
+  // win over the stale snapshot in this view (see applyDesiredControl).
+  try {
+    await ensureAdminControlTable(env);
+    const ctl = await env.DB.prepare(
+      "SELECT payload, applied_version FROM admin_control WHERE user_id = ?",
+    ).bind(row.id).first();
+    if (ctl) {
+      const commands = parseControlPayload(ctl.payload);
+      const urls = [];
+      for (const c of commands) {
+        if (c && typeof c.url === "string") urls.push({ url: c.url });
+        if (c && typeof c.repo_url === "string") urls.push({ url: c.repo_url });
+      }
+      const cmdRepoIds = await detailRepoIdsByUrlAsync(urls);
+      const snapshotSec = Math.max(
+        detailNum(row.last_sync),
+        Math.floor(detailNum(snap.savedAt) / 1000),
+      );
+      snap = applyDesiredControl(
+        snap, commands, Number(ctl.applied_version) || 0,
+        snapshotSec, cmdRepoIds,
+      );
+    }
+  } catch { /* detail must never fail because of the overlay */ }
   const settings = detailObj(snap.settings);
   const repoNames = await detailRepoNameMap(snap.repos);
   const repoIdsByUrl = await detailRepoIdsByUrlAsync(snap.repos);
