@@ -89,29 +89,28 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.5
+## What's new in v2.5.7
 
-- Step 3 of the CloudStream engine parity work: the player
-  engine is now Media3 1.9.3 (CloudStream's exact version) with
-  the nextlib software decoder (FFmpeg video + audio), replacing
-  the old custom FFmpeg audio extension. New Settings →
-  Playback → Software decoding option with CloudStream's modes
-  (Automatic by default: hardware first, software fallback).
-  The Zayn Play UI, theme, login, profiles and IPv4-only
-  loading are unchanged.
+- Networking now works exactly like CloudStream: IPv6 and
+  IPv4 dual-stack with the system resolver order — the
+  IPv4-only filtering, IPv6-first sorting and fastest-family
+  learning are all removed. DNS over HTTPS categories,
+  GitHub Proxy and your saved DNS choice are kept, and the
+  Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.5.6** — All 112 CloudStream extractor engines
+  re-installed fresh from the original CloudStream source,
+  plus the real NewPipe-based YouTube extractor.
+- **v2.5.5** — Step 3 of the CloudStream engine parity work:
+  Media3 1.9.3 player engine with the nextlib software
+  decoder; Software decoding option in Settings → Playback.
 - **v2.5.4** — Step 2 of the CloudStream engine parity work:
   the video-skip engine (AniSkip, TheIntroDB and IntroDb)
   feeds the player's Skip Intro button; Skip intro toggle in
   Settings → Playback (on by default).
-- **v2.5.3** — Step 1 of the CloudStream engine parity work:
-  the DDoS-Guard bypass engine (DdosGuardKiller) included.
-- **v2.5.2** — CloudStream DNS over HTTPS categories and
-  GitHub Proxy in the same Settings UI; custom DNS fallback
-  removed, posters honour the selected DNS.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
