@@ -89,12 +89,12 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
         .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
-        // (combined fix) OkHttp's default Dispatcher caps 5 requests per
-        // host — the real bottleneck behind the JS enrichment concurrency
-        // of 8: 32 cards took ~7 sequential waves natively, not 4. 16
-        // covers the JS 8 plus the type-correction pass and other
-        // traffic on the same host. Total cap stays the 64 default.
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
+        // (v2.5.8 audit) OkHttp/CloudStream default: 5 requests
+        // per host. The raised 16 let feed/enrichment floods
+        // saturate one host (and the shared connection pool)
+        // against resolve/playback traffic to the same host.
+        // Total cap stays the 64 default.
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 5 })
         .apply {
             if (ignoreSSL) {
                 ignoreAllSSLErrors()
