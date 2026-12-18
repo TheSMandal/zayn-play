@@ -1709,6 +1709,7 @@ class BrowseViewModel(
      * deliberately untouched.
      */
     fun onProfileSwitched() {
+        titleEnricher.clearPending()
         searchDebounceJob?.cancel()
         psearchDebounceJob?.cancel()
         searchJob?.cancel()
