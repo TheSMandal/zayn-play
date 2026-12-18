@@ -1458,6 +1458,41 @@ async function handleAdminUserBan(request, env) {
   return jsonResponse(200, { ok: true, email: user.email, banned });
 }
 
+// POST /admin/user/delete { email, confirm_email } — owner-only,
+// PERMANENT account delete (owner order 2026-12-19): removes the user
+// row plus every related row (sessions, sync backup incl. profile
+// photo, pending OTP) from the database in one D1 batch. Irreversible;
+// the email must be typed again in confirm_email (must match exactly,
+// case-insensitive) so a stray tap can never delete anyone. The owner
+// account itself can never be deleted. Unknown email -> 404.
+async function handleAdminUserDelete(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const body = await readJsonBody(request);
+  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const confirm = body && typeof body.confirm_email === "string" ? body.confirm_email.trim().toLowerCase() : "";
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  if (confirm !== email) {
+    return errorResponse(400, "confirm_mismatch", "Type the user's email exactly to confirm permanent deletion.");
+  }
+  if (OWNER_EMAILS.has(email)) {
+    return errorResponse(403, "owner_protected", "The owner account cannot be deleted.");
+  }
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM backups WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("DELETE FROM otp_codes WHERE email = ?").bind(email),
+    env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
+  ]);
+  return jsonResponse(200, { ok: true, email: user.email, deleted: true });
+}
+
 // GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
 // snapshot as a file download. Honest 404 when the owner has no backup.
 async function handleAdminMyBackup(request, env) {
@@ -1561,6 +1596,7 @@ td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;
 .actions{display:flex;gap:8px;margin-top:12px}
 .actions button{flex:1;padding:12px;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer}
 .btn-unban{background:#14532d;color:#fff;border:0}
+.btn-delete{background:transparent;color:#ff6b61;border:2px solid #b3000c}
 @media(max-width:640px){.stat-charts{grid-template-columns:repeat(2,1fr)}.wrap{padding:10px 8px 40px}.dash-body{padding:10px}.stat-num{font-size:24px}}
 </style>
 </head>
@@ -1710,7 +1746,8 @@ function renderUsers(){
     +'<div class="detail"><b>যোগ দিয়েছেন:</b> '+fmt(u.created_at)+'</div>'
     +'<div class="detail"><b>শেষ লগইন:</b> '+(u.last_login?fmt(u.last_login):'কখনো নয়')+'</div>'
     +'<div class="detail"><b>শেষ Sync:</b> '+(u.last_sync?fmt(u.last_sync):'হয়নি')+'</div>'
-    +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button></div></div>';
+    +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button>'
+    +'<button class="btn-delete" data-delete-email="'+esc(u.email)+'" data-delete-name="'+esc(u.name||u.email)+'">স্থায়ীভাবে ডিলিট</button></div></div>';
   });
   $('usersBody').innerHTML=rows||'<p class="muted">কোনো ইউজার পাওয়া যায়নি।</p>';
   document.querySelectorAll('img.user-photo').forEach(function(img){
@@ -1733,7 +1770,20 @@ async function authedPost(path, body){
   return {ok: r.ok, status: r.status, data: d};
 }
 $('usersBody').addEventListener('click', async function(ev){
-  var b = ev.target.closest('button'); if(!b || !b.hasAttribute('data-ban-email')) return;
+  var b = ev.target.closest('button'); if(!b) return;
+  if(b.hasAttribute('data-delete-email')){
+    var dem = b.getAttribute('data-delete-email');
+    var dname = b.getAttribute('data-delete-name');
+    var typed = window.prompt('সতর্কতা: '+dname+'-এর অ্যাকাউন্ট স্থায়ীভাবে ডিলিট হয়ে যাবে।\\nডাটাবেস থেকে সব তথ্য (লগইন, সিঙ্ক, ছবি) মুছে যাবে — এটা আর ফেরানো যাবে না!\\n\\nনিশ্চিত করতে ইউজারের ইমেইলটি হুবহু লিখুন:\\n'+dem);
+    if(typed === null) return;
+    if(typed.trim().toLowerCase() !== dem.toLowerCase()){ msg('statsMsg','ইমেইল মেলেনি — ডিলিট হয়নি।', true); return; }
+    if(!window.confirm('শেষ সতর্কতা: '+dem+' স্থায়ীভাবে ডিলিট করবেন? এটা ফেরানো যাবে না।')) return;
+    var dres = await authedPost('/admin/user/delete', {email: dem, confirm_email: typed.trim()});
+    if(!dres.ok) msg('statsMsg', dres.data.message || dres.data.error || 'ডিলিট হয়নি।', true);
+    else { msg('statsMsg', dem+' স্থায়ীভাবে ডিলিট হয়েছে।'); loadStats(); }
+    return;
+  }
+  if(!b.hasAttribute('data-ban-email')) return;
   var em = b.getAttribute('data-ban-email');
   var to = Number(b.getAttribute('data-ban-to'));
   if(!window.confirm(to===1?('Ban করবেন '+em+' ?\nতিনি সব জায়গা থেকে logout হয়ে যাবেন এবং Unban না করা পর্যন্ত আর login করতে পারবেন না।'):('Unban করবেন '+em+' ?\nতিনি আবার login করতে পারবেন।'))) return;
@@ -1793,6 +1843,7 @@ export default {
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
       if (method === "GET" && path === "/admin/user/photo") return await handleAdminUserPhoto(request, env);
       if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
+      if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
