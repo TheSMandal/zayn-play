@@ -6,6 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -58,11 +60,14 @@ import kotlin.math.roundToInt
  *
  * The percentage is REAL: [progress] is mapped by the runtime
  * from engine signals (player open 1% -> buffering -> tracks ->
- * buffered-ahead continuously -> playing -> first frame = 100%).
+ * buffered-ahead continuously -> first frame / playing 99% ->
+ * first frame AND actually playing = 100%).
  * The ring travels evenly toward that value but never past it,
  * so it never claims loading that has not happened. At 100% the
- * first frame has rendered and this overlay fades out, opening
- * the player.
+ * video is directly playing and this overlay fades out, opening
+ * the player interface on playing video — server loading
+ * finishes entirely on this screen, with no second loading
+ * spinner on the player (owner order, v2.2.1).
  *
  * Artwork quality: PosterImage is asked for 1920px here (its card
  * default is 512px, which looked blurred stretched full-screen);
@@ -147,7 +152,16 @@ internal fun OpeningOverlay(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            // (v2.2.1) Consume every touch while server loading
+            // owns the screen: taps/double-taps/drags must not
+            // reach the player gestures underneath (the player
+            // interface is not open yet). The back button above
+            // stays tappable.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {},
     ) {
         if (!artwork.isNullOrBlank()) {
             PosterImage(
