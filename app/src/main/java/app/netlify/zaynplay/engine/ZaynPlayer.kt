@@ -1289,8 +1289,21 @@ class ZaynPlayer(
      * instead of restarting it; the stall watchdog still bounds a
      * truly dead stream.
      */
+    // (v2.3.6 Netflix buffering audit) Dedicated connection pool
+    // for playback. playerHttpClient clones baseClient, which
+    // SHARED its pool (OkHttp default: 5 idle) with all feed /
+    // plugin / poster traffic — background requests could evict
+    // the segment connection between HLS segment loads, forcing
+    // a fresh TCP+TLS handshake per segment on the mirror edge.
+    // CloudStream's Cronet engine is fully separate from its
+    // baseClient; this pool gives playback the same isolation
+    // (10 idle, 5 min keep-alive) without new dependencies.
+    private val playerConnectionPool =
+        okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES)
+
     private fun playerHttpClient(link: PlayLink? = null) =
         app.baseClient.newBuilder()
+            .connectionPool(playerConnectionPool)
             .apply { interceptors().removeAll { it is com.lagradost.cloudstream3.network.CloudflareKiller } }
             // (v2.3.0 CNC root fix) NEVER share the plugin/feed
             // OkHttp http_cache with playback. NiceHttp rewrites
@@ -1899,9 +1912,27 @@ class ZaynPlayer(
         // thrashes the cache, serves stale ranges after a mirror
         // switch, and CloudStream's default cache size is 0 for
         // exactly this path. Manifest segments (HLS/DASH) keep it.
+        // (v2.3.6 Netflix buffering audit) Mirror/signed segment
+        // URLs carry a per-resolve token in the query and the
+        // cache key is the full URL, so every cached segment is a
+        // guaranteed miss: the disk cache bought nothing on these
+        // links while every segment was written to flash and,
+        // once the 64 MB cap filled (~1 min at Netflix bitrates),
+        // every write also evicted/deleted old spans and updated
+        // the cache index in the loader thread, synchronously
+        // with the network read. CloudStream's default retained
+        // cache size is 0 on this path. Mirror/signed manifests
+        // now play straight from the network (back-buffer in RAM
+        // still covers short seek-back); unsigned HLS/DASH keeps
+        // the disk cache exactly as before.
+        val bypassCacheForLink = link.bypassDiskCache ||
+            ZaynHeaderManager.needsParityNetwork(link.source, link.url)
+        if (bypassCacheForLink && link.type != ExtractorLinkType.VIDEO) {
+            EngineLogger.log("player", "disk cache bypass (mirror/signed) source=${link.source}")
+        }
         val cachedFactory: DataSource.Factory =
             if (cache != null && link.type != ExtractorLinkType.VIDEO &&
-                !link.bypassDiskCache
+                !bypassCacheForLink
             ) {
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(cache!!)
@@ -2150,7 +2181,19 @@ class ZaynPlayer(
                     )
                     .build(),
             )
-            tspBuilder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+            // (v2.3.6 Netflix buffering audit) The H.264 preference
+            // is dropped for mirror links: where the mirror offers
+            // HEVC at the same height, HEVC is the lower-bitrate
+            // encode, and forcing H.264 made adaptive selection
+            // demand more throughput from the mirror edge than
+            // CloudStream (which sets no mime preference) — on a
+            // throttled edge that is sustained buffering on a fast
+            // line. Non-mirror links keep the preference (frozen
+            // HEVC hardware path on marginal decoders); an
+            // explicit quality pin still wins everywhere.
+            if (!ZaynHeaderManager.isMirrorSource(link.source)) {
+                tspBuilder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+            }
             tspBuilder.setPreferredAudioLanguage(preferredAudioLang)
             tspBuilder.setPreferredTextLanguage(subtitleLang)
             if (capH > 0) tspBuilder.setMaxVideoSize(Int.MAX_VALUE, capH)
