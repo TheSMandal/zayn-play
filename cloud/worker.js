@@ -636,7 +636,13 @@ async function readJsonBody(request) {
 // ---------------------------------------------------------------------------
 // Auth helper — verifies a Bearer token and its sessions row.
 // Returns { userId, sessionId, expiresAt } or null when invalid/revoked.
-// Single D1 query: SELECT revoked FROM sessions WHERE id = ?.
+// (v2.7.1 ban popup) A banned account is rejected here too, not only
+// via the session revocation the ban handler performs: if a session
+// row ever survives a ban (or a ban lands between issuance and use),
+// no authed route may serve that account. The one exception is
+// GET /me/status below, which is signature-only on purpose so the
+// app can learn it is banned and show the ban popup.
+// Single D1 query: session row joined with the owner's banned flag.
 // ---------------------------------------------------------------------------
 async function verifySession(request, env) {
   const auth = request.headers.get("Authorization") || "";
@@ -648,12 +654,15 @@ async function verifySession(request, env) {
   if (!parsed) return null;
   // Session id is the SHA-256 of the token — the plain token is never stored.
   const sessionId = await sha256Hex(token);
+  await ensureBannedColumn(env);
   const row = await env.DB.prepare(
-    "SELECT revoked FROM sessions WHERE id = ?",
+    `SELECT s.revoked AS revoked, u.banned AS banned
+       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+      WHERE s.id = ?`,
   )
     .bind(sessionId)
     .first();
-  if (!row || row.revoked) return null;
+  if (!row || row.revoked || row.banned) return null;
   return { userId: parsed.userId, sessionId, expiresAt: parsed.expiresAt };
 }
 
@@ -997,6 +1006,53 @@ async function handleMe(request, env) {
   });
 }
 
+// GET /me/status — (v2.7.1 ban popup) account status for the app's
+// ban poll. SIGNATURE-ONLY auth, deliberately unlike every other
+// authed route: banning revokes all sessions, so a revoked-session
+// check here would make the ban unlearnable — the app would only
+// ever see 401 and sign out instead of showing the ban popup. A
+// token whose signature verifies and which has not expired gets
+// { banned: 0|1, name, session_active: 0|1 } even when its session
+// row is revoked; a forged or expired token gets 401, exactly like
+// any other route. session_active tells the app what an unban
+// means: banned 0 + session_active 0 (the normal post-unban state,
+// since unban does not un-revoke) -> clear the token and log in
+// again; banned 0 + session_active 1 -> carry on as normal. This
+// route returns no profile data beyond the display name the popup
+// greets, and it changes nothing.
+async function handleMeStatus(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  const match = /^Bearer\s+(.+)$/.exec(auth);
+  if (!match || !env.SESSION_SECRET) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  const token = match[1].trim();
+  const parsed = await verifySessionTokenSignature(token, env.SESSION_SECRET);
+  if (!parsed) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  await ensureBannedColumn(env);
+  const user = await env.DB.prepare(
+    "SELECT name, banned FROM users WHERE id = ?",
+  )
+    .bind(parsed.userId)
+    .first();
+  if (!user) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  const sessionId = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT revoked FROM sessions WHERE id = ?",
+  )
+    .bind(sessionId)
+    .first();
+  return jsonResponse(200, {
+    banned: user.banned ? 1 : 0,
+    name: user.name || "",
+    session_active: row && !row.revoked ? 1 : 0,
+  });
+}
+
 // PATCH /me — update profile fields.
 // Exactly five profile fields exist (user decision 2026-11-29): name,
 // mobile_number, sex, birth_date — collected at sign-up (form first,
@@ -1169,7 +1225,7 @@ async function handleAdminStats(request, env) {
      )`,
     since, since,
   );
-  const [totalUsers, signups24h, logins24h, syncedUsers, activeToday, active7d, active30d] = await Promise.all([
+  const [totalUsers, signups24h, logins24h, syncedUsers, activeToday, active7d, active30d, bannedUsers] = await Promise.all([
     count("SELECT COUNT(*) AS c FROM users"),
     count("SELECT COUNT(*) AS c FROM users WHERE created_at >= ?", day),
     count("SELECT COUNT(*) AS c FROM sessions WHERE created_at >= ?", day),
@@ -1177,13 +1233,14 @@ async function handleAdminStats(request, env) {
     activeCount(day),
     activeCount(week),
     activeCount(month),
+    count("SELECT COUNT(*) AS c FROM users WHERE banned = 1"),
   ]);
   const latest = await env.DB.prepare(
     `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
             u.banned, b.updated_at AS last_sync,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
-     ORDER BY u.created_at DESC LIMIT 50`,
+     ORDER BY u.created_at DESC LIMIT 1000`,
   ).all();
   const recentLogins = await env.DB.prepare(
     `SELECT s.created_at, u.email, u.name FROM sessions s
@@ -1202,6 +1259,7 @@ async function handleAdminStats(request, env) {
     active_today: activeToday,
     active_users_7d: active7d,
     active_users_30d: active30d,
+    banned_users: bannedUsers,
     latest_users: (latest.results || []).map((r) => ({
       email: r.email,
       name: r.name,
@@ -1360,7 +1418,7 @@ body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe 
 .login-card input{width:100%;box-sizing:border-box;padding:10px 12px;background:#0A0A0F;border:1px solid #333;border-radius:8px;font-size:14px;color:#fff}
 .btn-primary{display:block;width:100%;margin-top:12px;padding:11px;border:0;border-radius:8px;background:linear-gradient(135deg,#ff5147,#b3000c);color:#fff;font-weight:700;font-size:14px;cursor:pointer}
 /* --- dashboard shell --- */
-.dash-shell{background:linear-gradient(160deg,#14161D,#0A0A0F);border:1px solid rgba(255,255,255,.14);border-radius:50%;overflow:hidden}
+.dash-shell{background:linear-gradient(160deg,#14161D,#0A0A0F);border:1px solid rgba(255,255,255,.14);border-radius:18px;overflow:hidden}
 .dash-header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.14)}
 .dash-header img.logo-img{width:36px;height:36px;border-radius:30%}
 .brand{font-weight:800;font-size:16px}
@@ -1374,15 +1432,15 @@ body{margin:0;background:#0A0A0F;color:#F4F6F9;font-family:-apple-system,'Segoe 
 .chip{display:inline-block;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 12px;font-size:13px;margin:0 8px 8px 0}
 /* --- stats: chart cards --- */
 .stat-charts{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-.chart-card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:50%;padding:14px}
+.chart-card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px}
 .chart-card svg{display:block;margin-top:8px;width:100%;height:36px}
 .stat-num{font-size:28px;font-weight:800}
 .stat-label{font-size:13px;color:#9AA5B5;margin-top:2px}
 /* --- panels --- */
-.panel{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:50%;padding:14px 16px;margin-top:14px}
+.panel{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px 16px;margin-top:14px}
 .panel h3{margin:0 0 10px;font-size:15px}
 .panel h2{margin:0 0 8px;font-size:15px}
-.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:50%;padding:14px 16px}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px 16px}
 /* --- users: compact rows with avatars --- */
 .user-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.08)}
 .user-row:last-child{border-bottom:0}
@@ -1403,6 +1461,18 @@ th:nth-child(3),td:nth-child(3){width:32%}
 th{text-align:left;color:#9AA5B5;font-weight:600;padding:6px 8px;border-bottom:1px solid rgba(255,255,255,.14)}
 td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;word-break:break-word}
 
+.search{width:100%;padding:13px 14px;background:#0A0A0F;border:1px solid rgba(255,255,255,.25);border-radius:12px;color:#fff;font-size:16px;margin:4px 0 10px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.fbtn{padding:9px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.06);color:#fff;font-weight:700;cursor:pointer}
+.fbtn.on{background:#0ea5b7;border-color:#0ea5b7}
+.user-card{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:14px;margin:10px 0}
+.detail{font-size:14px;margin-top:5px;overflow-wrap:anywhere}
+.detail b{color:#9AA5B5;font-weight:600}
+.detail a{color:#2dd4ee;text-decoration:none;font-weight:700}
+.actions{display:flex;gap:8px;margin-top:12px}
+.actions button{flex:1;padding:12px;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer}
+.btn-unban{background:#14532d;color:#fff;border:0}
+@media(max-width:640px){.stat-charts{grid-template-columns:repeat(2,1fr)}.wrap{padding:10px 8px 40px}.dash-body{padding:10px}.stat-num{font-size:24px}}
 </style>
 </head>
 <body>
@@ -1434,27 +1504,29 @@ td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;
 </header>
 <div class="dash-body">
 <div class="stat-charts">
-<div class="chart-card"><div class="stat-num" id="totalUsers">—</div><div class="stat-label">Total Users</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="23" width="9" height="11" rx="2" fill="#E8261C"/><rect x="14" y="15" width="9" height="19" rx="2" fill="#E8261C"/><rect x="28" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="42" y="8" width="9" height="26" rx="2" fill="#E8261C"/><rect x="56" y="12" width="9" height="22" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="8" width="9" height="26" rx="2" fill="#E8261C"/></svg></div>
-<div class="chart-card"><div class="stat-num" id="signups24">—</div><div class="stat-label">New Signups (24h)</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="22" width="9" height="12" rx="2" fill="#E8261C"/><rect x="14" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="28" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="42" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="56" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="10" width="9" height="24" rx="2" fill="#E8261C"/></svg></div>
-<div class="chart-card"><div class="stat-num" id="logins24">—</div><div class="stat-label">Logins (24h)</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="14" y="16" width="9" height="18" rx="2" fill="#E8261C"/><rect x="28" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="42" y="13" width="9" height="21" rx="2" fill="#E8261C"/><rect x="56" y="7" width="9" height="27" rx="2" fill="#E8261C"/><rect x="70" y="10" width="9" height="24" rx="2" fill="#E8261C"/><rect x="84" y="4" width="9" height="30" rx="2" fill="#E8261C"/></svg></div>
-<div class="chart-card"><div class="stat-num" id="syncedUsers">—</div><div class="stat-label">Synced Users</div><svg viewBox="0 0 100 36" aria-hidden="true"><rect x="0" y="32" width="9" height="2" rx="2" fill="#E8261C"/><rect x="14" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="28" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="42" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="56" y="19" width="9" height="15" rx="2" fill="#E8261C"/><rect x="70" y="4" width="9" height="30" rx="2" fill="#E8261C"/><rect x="84" y="19" width="9" height="15" rx="2" fill="#E8261C"/></svg></div>
+<div class="chart-card"><div class="stat-num" id="totalUsers">—</div><div class="stat-label">মোট ইউজার</div></div>
+<div class="chart-card"><div class="stat-num" id="signups24">—</div><div class="stat-label">নতুন ইউজার (২৪ ঘণ্টা)</div></div>
+<div class="chart-card"><div class="stat-num" id="logins24">—</div><div class="stat-label">লগইন (২৪ ঘণ্টা)</div></div>
+<div class="chart-card"><div class="stat-num" id="syncedUsers">—</div><div class="stat-label">Sync করা ইউজার</div></div>
 </div>
 <div class="panel">
-<h3>My Backup</h3>
+<h3>আমার Backup</h3>
 <p class="muted" id="backupInfo">Loading…</p>
-<button class="btn" id="backupDownloadBtn" style="display:none">Download My Backup</button>
+<button class="btn" id="backupDownloadBtn" style="display:none">Download আমার Backup</button>
 </div>
 <div class="panel">
-<h3>Active Users</h3>
+<h3>সক্রিয় ইউজার</h3>
 <div id="activeCounts"></div>
 <div id="activeBody"></div>
 </div>
 <div class="panel users-list">
-<h3>Registered Users</h3>
-<div id="usersBody"></div>
+<h3>সব ইউজার</h3>
+<input class="search" id="userSearch" type="search" placeholder="নাম / ইমেইল / মোবাইল নম্বর দিয়ে খুঁজুন">
+<div class="filters"><button class="fbtn on" data-f="all">সব</button><button class="fbtn" data-f="active">চালু</button><button class="fbtn" data-f="banned">Ban করা</button></div>
+<p class="muted small" id="userCount"></p><div id="usersBody"></div>
 </div>
 <div class="panel logins-table">
-<h3>Recent Logins</h3>
+<h3>সাম্প্রতিক লগইন</h3>
 <table><thead><tr><th>Name</th><th>Email</th><th>Time</th></tr></thead><tbody id="loginsList"></tbody></table>
 </div>
 <p id="statsMsg" class="muted"></p>
@@ -1463,6 +1535,7 @@ td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;
 </div>
 <script>
 var token = sessionStorage.getItem('zp_admin_token') || '';
+var allUsers=[]; var userFilter='all';
 var email = '';
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -1519,21 +1592,41 @@ async function loadStats(){
     arows += '<div class="user-row"><div class="avatar">' + esc(initial(a.u)) + '</div><div class="grow"><b>' + esc(a.u.name) + '</b><div class="muted user-email">' + escEmail(a.u.email) + '</div><div class="muted small">Last active ' + fmt(a.last) + '</div></div></div>';
   });
   $('activeBody').innerHTML = arows || '<p class="muted">No active users yet.</p>';
-  var rows = '';
-  d.latest_users.forEach(function(u){
-    rows += '<div class="user-row"><div class="avatar">' + esc(initial(u)) + '</div>'
-      + '<div class="grow"><b>' + esc(u.name) + '</b>' + (u.banned ? ' <span class="badge-banned">Banned</span>' : '') + '<div class="muted user-email">' + escEmail(u.email) + '</div>'
-      + '<div class="muted small">' + esc(u.mobile_number) + ' &middot; ' + esc(u.sex) + ' &middot; Born ' + esc(u.birth_date) + '</div>'
-      + '<div class="muted small">Signed up ' + fmt(u.created_at) + ' &middot; ' + (u.last_login ? 'Last login ' + fmt(u.last_login) : 'Never logged in') + ' &middot; ' + (u.last_sync ? 'Last sync ' + fmt(u.last_sync) : 'Not synced yet') + '</div></div>'
-      + '<button class="' + (u.banned ? 'btn2' : 'btn-danger') + '" data-ban-email="' + esc(u.email) + '" data-ban-to="' + (u.banned ? 0 : 1) + '">' + (u.banned ? 'Unban' : 'Ban') + '</button></div>';
-  });
-  $('usersBody').innerHTML = rows || '<p class="muted">No users yet.</p>';
+  allUsers = d.latest_users;
+  renderUsers();
   var logs = '';
   d.recent_logins.forEach(function(l){ logs += '<tr><td>' + esc(l.name) + '</td><td class="user-email">' + escEmail(l.email) + '</td><td>' + fmt(l.created_at) + '</td></tr>'; });
   $('loginsList').innerHTML = logs || '<tr><td colspan="3">No logins yet.</td></tr>';
   showStats(true);
   msg('statsMsg','', false);
 }
+
+function ageOf(bd){ if(!bd) return ''; var t=new Date(bd+'T00:00:00'); if(isNaN(t)) return ''; var n=new Date(); var a=n.getFullYear()-t.getFullYear(); var m=n.getMonth()-t.getMonth(); if(m<0||(m===0&&n.getDate()<t.getDate())) a--; return a>=0?(' · বয়স '+a):''; }
+function renderUsers(){
+  var q=($('userSearch').value||'').trim().toLowerCase();
+  var list=allUsers.filter(function(u){
+    if(userFilter==='banned'&&!u.banned) return false;
+    if(userFilter==='active'&&u.banned) return false;
+    if(!q) return true;
+    return [u.name,u.email,u.mobile_number].join(' ').toLowerCase().indexOf(q)>=0;
+  });
+  $('userCount').textContent='দেখানো হচ্ছে '+list.length+' / '+allUsers.length+' জন';
+  var rows='';
+  list.forEach(function(u){
+    var phone=u.mobile_number||'';
+    rows+='<div class="user-card"><div class="user-row" style="border:0;padding:0"><div class="avatar">'+esc(initial(u))+'</div><div class="grow"><b style="font-size:17px">'+esc(u.name||'—')+'</b>'+(u.banned?' <span class="badge-banned">BAN করা</span>':'')+'</div></div>'
+    +'<div class="detail"><b>ইমেইল:</b> <a href="mailto:'+esc(u.email)+'">'+escEmail(u.email)+'</a></div>'
+    +'<div class="detail"><b>মোবাইল:</b> '+(phone?'<a href="tel:'+esc(phone)+'">'+esc(phone)+'</a>':'—')+'</div>'
+    +'<div class="detail"><b>লিঙ্গ / জন্ম:</b> '+esc(u.sex||'—')+' · '+esc(u.birth_date||'—')+esc(ageOf(u.birth_date))+'</div>'
+    +'<div class="detail"><b>যোগ দিয়েছেন:</b> '+fmt(u.created_at)+'</div>'
+    +'<div class="detail"><b>শেষ লগইন:</b> '+(u.last_login?fmt(u.last_login):'কখনো নয়')+'</div>'
+    +'<div class="detail"><b>শেষ Sync:</b> '+(u.last_sync?fmt(u.last_sync):'হয়নি')+'</div>'
+    +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button></div></div>';
+  });
+  $('usersBody').innerHTML=rows||'<p class="muted">কোনো ইউজার পাওয়া যায়নি।</p>';
+}
+$('userSearch').addEventListener('input',renderUsers);
+document.querySelectorAll('.fbtn').forEach(function(b){ b.onclick=function(){ userFilter=b.getAttribute('data-f'); document.querySelectorAll('.fbtn').forEach(function(x){x.classList.toggle('on',x===b);}); renderUsers(); }; });
 $('refreshBtn').onclick = loadStats;
 $('signoutBtn').onclick = async function(){
   await post('/auth/signout', {}, true);
@@ -1550,7 +1643,7 @@ $('usersBody').addEventListener('click', async function(ev){
   var b = ev.target.closest('button'); if(!b || !b.hasAttribute('data-ban-email')) return;
   var em = b.getAttribute('data-ban-email');
   var to = Number(b.getAttribute('data-ban-to'));
-  if(to === 1 && !window.confirm('Ban ' + em + '? They will be signed out everywhere and cannot log in again until unbanned.')) return;
+  if(!window.confirm(to===1?('Ban করবেন '+em+' ?\nতিনি সব জায়গা থেকে logout হয়ে যাবেন এবং Unban না করা পর্যন্ত আর login করতে পারবেন না।'):('Unban করবেন '+em+' ?\nতিনি আবার login করতে পারবেন।'))) return;
   var res = await authedPost('/admin/user/ban', {email: em, banned: to});
   if(!res.ok) msg('statsMsg', res.data.message || res.data.error || 'Could not change it.', true);
   else loadStats();
@@ -1596,6 +1689,7 @@ export default {
       if (method === "GET" && path === "/sync") return await handleSyncGet(request, env);
       if (method === "POST" && path === "/sync") return await handleSyncPost(request, env);
       if (method === "GET" && path === "/me") return await handleMe(request, env);
+      if (method === "GET" && path === "/me/status") return await handleMeStatus(request, env);
       if (method === "PATCH" && path === "/me") return await handleMePatch(request, env);
       if (method === "POST" && path === "/photo") return await handlePhoto(request, env);
       if (method === "GET" && path === "/admin") {
