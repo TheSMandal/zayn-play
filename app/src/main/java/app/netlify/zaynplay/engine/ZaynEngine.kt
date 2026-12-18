@@ -2770,8 +2770,12 @@ class ZaynEngine(
                 // unresolvable name is shown, never hidden — the
                 // background refresh corrects it.
                 val local = localPluginData(repo, pairName)
+                // (v2.6.2) Expected-API zero-API keeps its tab
+                // (feed repairs / fails honestly); only a true
+                // plugin-only plugin stays hidden.
                 val noApi = local?.let { (data, apis) ->
-                    apis.isEmpty() && PluginManager.plugins.containsKey(data.filePath)
+                    apis.isEmpty() && PluginManager.plugins.containsKey(data.filePath) &&
+                        !providerExpectedApis(repo, pairName, data.internalName)
                 } ?: false
                 if (noApi) continue
                 // (v2.1.28 Fix 1) An ON pair stored under a PLUGIN name
@@ -3067,16 +3071,95 @@ class ZaynEngine(
             .put("noApi", false)
     }
 
+    /**
+     * (v2.6.2 StreamPlay) Does this plugin EXPECT MainAPIs?
+     * Remembered API names (it registered before) or manifest /
+     * snapshot tvTypes (a content provider declares types; a
+     * plugin-only plugin like Mega declares none and registers
+     * none). Zero-API + expected = broken load (deferred
+     * registration never fired / partial load), repaired and
+     * failed honestly; zero-API + not expected = plugin-only,
+     * stays hidden (noApi), never an error.
+     */
+    private fun providerExpectedApis(
+        repo: RepositoryData,
+        providerName: String,
+        internalName: String?,
+        plugin: SitePlugin? = null,
+    ): Boolean {
+        if (!plugin?.tvTypes.isNullOrEmpty()) return true
+        if (!internalName.isNullOrBlank() &&
+            store.providerApiNames(repoId(repo.url), internalName).isNotEmpty()
+        ) return true
+        val row = snapshotRowFor(repo, providerName)
+            ?: internalName?.let { snapshotRowFor(repo, it) }
+        val types = row?.optJSONArray("types")
+        if (types != null && types.length() > 0) return true
+        if (!internalName.isNullOrBlank()) {
+            val wrapper = RepositoryManager.lastGoodWrappers(repo.url)
+                ?.firstOrNull { it.plugin.internalName == internalName }
+            if (!wrapper?.plugin?.tvTypes.isNullOrEmpty()) return true
+        }
+        return false
+    }
+
+    /**
+     * (v2.6.2) provider_not_found forensics in one log fragment:
+     * internalName, stored .cs3, loaded-map hit, registered API
+     * names, remembered names, cached wrapper, and the per-file
+     * load failure code/detail — the old bare
+     * "homeFeed provider_not_found" line could not distinguish
+     * never-downloaded / load-failed / zero-API-deferred, so
+     * StreamPlay's cause stayed invisible. No network: the
+     * wrapper comes from the last-good cache / snapshot only.
+     */
+    private fun providerNotFoundDiag(repoId: String?, providerName: String): String {
+        val repo = repoId?.takeIf { it.isNotBlank() }?.let { findRepo(it) }
+            ?: return "diag=no-repo"
+        val local = localPluginData(repo, providerName)
+        val snapshot = snapshotRowFor(repo, providerName)
+        val internalName = local?.first?.internalName
+            ?: snapshot?.str("internalName", "")?.takeIf { it.isNotBlank() }
+        val data = local?.first
+            ?: internalName?.let { storedPluginData(repo, it) }
+        val apiNames = data?.let { d ->
+            APIHolder.allProviders.filter { it.sourcePlugin == d.filePath }
+                .map { it.name }
+        } ?: emptyList()
+        val remembered = internalName?.let {
+            store.providerApiNames(repoId(repo.url), it)
+        } ?: emptyList()
+        val wrapper = internalName?.let { internal ->
+            RepositoryManager.lastGoodWrappers(repo.url)
+                ?.firstOrNull { it.plugin.internalName == internal }
+        }
+        val loadFailure = data?.let {
+            PluginManager.lastLoadFailureFor(it.filePath)
+        }
+        val expected = providerExpectedApis(repo, providerName, internalName, wrapper?.plugin)
+        return "internalName=${internalName ?: "-"} stored=${data != null} " +
+            "fileExists=${data?.let { File(it.filePath).exists() } ?: false} " +
+            "containsKey=${data?.let { PluginManager.plugins.containsKey(it.filePath) } ?: false} " +
+            "apiNames=$apiNames remembered=$remembered expectedApis=$expected " +
+            "wrapper=${wrapper?.let { "${it.plugin.name}/${it.plugin.internalName} tvTypes=${it.plugin.tvTypes}" } ?: "none-cached"} " +
+            "snapshotPlugin=${snapshot?.str("pluginName", "")?.takeIf { it.isNotBlank() } ?: "-"} " +
+            "loadFailure=${loadFailure?.let { "${it.first} detail=${it.second}" } ?: "-"}"
+    }
+
     /** Live noApi check from a stored internalName (local arm): true
      * only when the plugin is loaded in-memory right now yet
      * registers no MainAPI — a Plugin-only plugin. A stored-but-
      * not-loaded plugin is NOT noApi (mirrors pluginHasNoApi, which
-     * needs a SitePlugin; this takes the internalName directly). */
+     * needs a SitePlugin; this takes the internalName directly).
+     * (v2.6.2) Zero-API where APIs are EXPECTED is not noApi:
+     * hiding that tab/row made StreamPlay vanish instead of
+     * repairing / failing honestly. */
     private fun pluginHasNoApiByInternalName(repo: RepositoryData, internalName: String): Boolean {
         if (internalName.isBlank()) return false
         val data = storedPluginData(repo, internalName) ?: return false
         if (APIHolder.allProviders.any { it.sourcePlugin == data.filePath }) return false
-        return PluginManager.plugins.containsKey(data.filePath)
+        if (!PluginManager.plugins.containsKey(data.filePath)) return false
+        return !providerExpectedApis(repo, internalName, internalName)
     }
 
     /**
@@ -3093,7 +3176,10 @@ class ZaynEngine(
     private fun pluginHasNoApi(repo: RepositoryData, p: SitePlugin): Boolean {
         if (apisForPlugin(repo, p).isNotEmpty()) return false
         val data = storedPluginData(repo, p.internalName) ?: return false
-        return PluginManager.plugins.containsKey(data.filePath)
+        if (!PluginManager.plugins.containsKey(data.filePath)) return false
+        // (v2.6.2) Expected-API zero-API is a broken load, not
+        // plugin-only: keep the row visible/retryable.
+        return !providerExpectedApis(repo, p.name, p.internalName, p)
     }
 
     private fun providerEntries(repo: RepositoryData, wrappers: List<PluginWrapper>): JSONArray {
@@ -3719,7 +3805,18 @@ class ZaynEngine(
         val localFirst = localPluginData(repo, providerName)
         if (localFirst != null) {
             val (data, apis) = localFirst
-            if (apis.isNotEmpty() || PluginManager.plugins.containsKey(data.filePath)) {
+            val expectApis = providerExpectedApis(
+                repo, providerName, data.internalName,
+            )
+            // (v2.6.2 StreamPlay) Loaded-but-zero-API where APIs
+            // are expected is NOT done (the old containsKey arm
+            // made it sticky): repair via loadStoredPlugin
+            // (deferred-registration event, then unload+reload
+            // once), and fall through to the download repair if
+            // still zero. Plugin-only zero-API stays done/hidden.
+            if (apis.isNotEmpty() ||
+                (PluginManager.plugins.containsKey(data.filePath) && !expectApis)
+            ) {
                 if (!loadJobMayWrite(key, gen, repoId)) return
                 if (apis.isNotEmpty()) {
                     store.rememberProviderApiNames(repoId, data.internalName, apis.map { it.name })
@@ -3729,19 +3826,30 @@ class ZaynEngine(
                 setLoadStateIfCurrent(key, info, "done", null, null, null)
                 return
             }
-            if (loadStoredPlugin(data)) {
+            if (loadStoredPlugin(data, expectApis)) {
                 val loadedApis = APIHolder.allProviders.filter { it.sourcePlugin == data.filePath }
-                if (!loadJobMayWrite(key, gen, repoId)) return
-                if (loadedApis.isNotEmpty()) {
-                    store.rememberProviderApiNames(repoId, data.internalName, loadedApis.map { it.name })
-                    expandLoadedApisCore(repoId, providerName, data.internalName, loadedApis)
+                if (loadedApis.isEmpty() && expectApis) {
+                    // Repair could not register an API: download
+                    // repair below, never "done".
+                    EngineLogger.log(
+                        "bridge",
+                        "providerSetOn $providerName zero-API after stored repair — download repair " +
+                            providerNotFoundDiag(repoId, providerName),
+                    )
+                } else {
+                    if (!loadJobMayWrite(key, gen, repoId)) return
+                    if (loadedApis.isNotEmpty()) {
+                        store.rememberProviderApiNames(repoId, data.internalName, loadedApis.map { it.name })
+                        expandLoadedApisCore(repoId, providerName, data.internalName, loadedApis)
+                    }
+                    if (!loadJobMayWrite(key, gen, repoId)) return
+                    setLoadStateIfCurrent(key, info, "done", null, null, null)
+                    return
                 }
-                if (!loadJobMayWrite(key, gen, repoId)) return
-                setLoadStateIfCurrent(key, info, "done", null, null, null)
-                return
             }
-            // Stored .cs3 would not load: fall through to the
-            // manifest download below, which repairs it.
+            // Stored .cs3 would not load (or loaded zero-API):
+            // fall through to the manifest download below,
+            // which repairs it.
         }
         // Resolve the wrapper (manifest; cache usually warm from the
         // fast path). On failure, fall back to what is on disk: an
@@ -3757,7 +3865,13 @@ class ZaynEngine(
         if (wrapper == null) {
             val local = localPluginData(repo, providerName)
             val data = local?.first
-            if (data != null && PluginManager.plugins.containsKey(data.filePath)) {
+            val localApis = local?.second ?: emptyList()
+            val expectApis = data?.let {
+                providerExpectedApis(repo, providerName, it.internalName)
+            } ?: false
+            if (data != null && PluginManager.plugins.containsKey(data.filePath) &&
+                (localApis.isNotEmpty() || !expectApis)
+            ) {
                 // (repo-fix-2 §3) Generation-guarded like the failure
                 // path: a superseded job must not mark itself done.
                 if (!loadJobMayWrite(key, gen, repoId)) return
@@ -3768,7 +3882,21 @@ class ZaynEngine(
                 loadFromStoredUrl(repo, repoId, providerName, key, gen, writtenKeys, info, data)
                 return
             }
-            failProviderLoad(key, gen, writtenKeys, info, "provider_not_found", null)
+            // (v2.6.2) Name the load failure behind the
+            // provider_not_found instead of swallowing it.
+            val loadFailure = data?.let {
+                PluginManager.lastLoadFailureFor(it.filePath)
+            }
+            EngineLogger.log(
+                "bridge",
+                "providerSetOn $providerName provider_not_found (no wrapper) " +
+                    providerNotFoundDiag(repoId, providerName),
+            )
+            failProviderLoad(
+                key, gen, writtenKeys, info,
+                loadFailure?.first ?: "provider_not_found",
+                loadFailure?.second,
+            )
             return
         }
         val p = wrapper.plugin
@@ -3776,11 +3904,26 @@ class ZaynEngine(
             failProviderLoad(key, gen, writtenKeys, info, "provider_down", null)
             return
         }
-        if (alreadyCurrent(repo, p)) {
+        val wrapperExpectApis = providerExpectedApis(
+            repo, providerName, p.internalName, p,
+        )
+        if (alreadyCurrent(repo, p) &&
+            (apisForPlugin(repo, p).isNotEmpty() || !wrapperExpectApis)
+        ) {
             EngineLogger.log("bridge", "providerSetOn $providerName already current (hash match) — skipping download")
             if (!loadJobMayWrite(key, gen, repoId)) return
             setLoadStateIfCurrent(key, info, "done", null, null, null)
             return
+        }
+        if (alreadyCurrent(repo, p)) {
+            // (v2.6.2) Hash-current but zero-API where APIs are
+            // expected: re-download+reload repairs it; skipping
+            // kept the sticky zero-API state forever.
+            EngineLogger.log(
+                "bridge",
+                "providerSetOn $providerName already current but zero-API — reloading " +
+                    providerNotFoundDiag(repoId, providerName),
+            )
         }
         val (loaded, failureCode, failureDetail) = try {
             PluginManager.downloadPluginDetailed(
@@ -3817,6 +3960,22 @@ class ZaynEngine(
             failProviderLoad(key, gen, writtenKeys, info, code, failureDetail)
             return
         }
+        // (v2.6.2) Download+load succeeded but registered no
+        // API where APIs are expected: honest load_no_api
+        // failure (ON kept, retryable), never "done" behind a
+        // provider_not_found feed. Plugin-only stays done.
+        if (apisForPlugin(repo, p).isEmpty() && wrapperExpectApis) {
+            EngineLogger.log(
+                "bridge",
+                "providerSetOn $providerName load_no_api after download " +
+                    providerNotFoundDiag(repoId, providerName),
+            )
+            failProviderLoad(
+                key, gen, writtenKeys, info, "load_no_api",
+                "loaded with no provider API",
+            )
+            return
+        }
         // (repo-fix-2 §3) OFF-1 / DEL-2: guard the success writes the
         // same way failProviderLoad guards the revert.
         if (!loadJobMayWrite(key, gen, repoId)) return
@@ -3842,7 +4001,17 @@ class ZaynEngine(
     ) {
         val pluginUrl = data.url
         if (pluginUrl == null) {
-            failProviderLoad(key, gen, writtenKeys, info, "provider_not_found", null)
+            val loadFailure = PluginManager.lastLoadFailureFor(data.filePath)
+            EngineLogger.log(
+                "bridge",
+                "providerSetOn $providerName provider_not_found (no stored url) " +
+                    providerNotFoundDiag(repoId, providerName),
+            )
+            failProviderLoad(
+                key, gen, writtenKeys, info,
+                loadFailure?.first ?: "provider_not_found",
+                loadFailure?.second,
+            )
             return
         }
         val (loaded, failureCode, failureDetail) = try {
@@ -3865,6 +4034,32 @@ class ZaynEngine(
             }
             failProviderLoad(key, gen, writtenKeys, info, failureCode ?: "network_error", failureDetail)
             return
+        }
+        // (v2.6.2) Zero-API where APIs are expected is not done.
+        val loadedApis = APIHolder.allProviders.filter {
+            it.sourcePlugin == data.filePath
+        }
+        if (loadedApis.isEmpty() &&
+            providerExpectedApis(repo, providerName, data.internalName)
+        ) {
+            EngineLogger.log(
+                "bridge",
+                "providerSetOn $providerName load_no_api after stored-url download " +
+                    providerNotFoundDiag(repoId, providerName),
+            )
+            failProviderLoad(
+                key, gen, writtenKeys, info, "load_no_api",
+                "loaded with no provider API",
+            )
+            return
+        }
+        if (loadedApis.isNotEmpty()) {
+            store.rememberProviderApiNames(
+                repoId, data.internalName, loadedApis.map { it.name },
+            )
+            expandLoadedApisCore(
+                repoId, providerName, data.internalName, loadedApis,
+            )
         }
         if (!loadJobMayWrite(key, gen, repoId)) return
         setLoadStateIfCurrent(key, info, "done", null, null, null)
@@ -4061,6 +4256,9 @@ class ZaynEngine(
         // (v0.2.11) Mega: loaded fine, registers no MainAPI — it adds
         // repositories instead of streaming video.
         code == "plugin_only" -> "$providerName: loaded — adds repositories, no video provider"
+        // (v2.6.2) Loaded but registered no API where the
+        // manifest/remembered names prove one is expected.
+        code == "load_no_api" -> "$providerName: loaded but registered no provider — try again"
         else -> "Could not download $providerName"
     }
 
@@ -4219,10 +4417,21 @@ class ZaynEngine(
                 // no API. That is not a load failure: report load=true
                 // with the distinct plugin_only code so the row shows
                 // "loads, adds repos" instead of three red crosses.
-                if (downloaded && downloadCode == null) {
+                if (downloaded && downloadCode == null &&
+                    !providerExpectedApis(repo, providerName, p.internalName, p)
+                ) {
                     load = true
                     error = "plugin_only"
                     EngineLogger.log("bridge", "providerTest $providerName: plugin-only (no MainAPI) — loaded OK")
+                } else if (downloaded && downloadCode == null) {
+                    // (v2.6.2) Zero-API where APIs are expected
+                    // is a load failure, not plugin-only.
+                    error = "load_no_api"
+                    EngineLogger.log(
+                        "bridge",
+                        "providerTest $providerName load_no_api " +
+                            providerNotFoundDiag(repoId, providerName),
+                    )
                 } else {
                     error = downloadCode ?: "load_failed"
                     EngineLogger.log("bridge", "providerTest $providerName failed: $error (downloaded=$downloaded)")
@@ -4814,7 +5023,7 @@ class ZaynEngine(
         // was dead for every Home feed.
         val api = resolveApiWithLoad(repoId, providerName)
             ?: run {
-                EngineLogger.log("bridge", "homeFeed provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()}")
+                EngineLogger.log("bridge", "homeFeed provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} " + providerNotFoundDiag(repoId, providerName))
                 return err("provider_not_found", "Provider not found")
             }
         val feed = try {
@@ -4907,7 +5116,7 @@ class ZaynEngine(
         // plugin-name fallback as homeFeed).
         val api = resolveApiWithLoad(repoId, providerName)
             ?: run {
-                EngineLogger.log("bridge", "homeFeedSection provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} sectionIndex=$sectionIndex")
+                EngineLogger.log("bridge", "homeFeedSection provider_not_found provider=$providerName repo=${repoId ?: "-"} ms=${hfMs()} sectionIndex=$sectionIndex " + providerNotFoundDiag(repoId, providerName))
                 return err("provider_not_found", "Provider not found")
             }
         if (sectionIndex !in api.mainPage.indices) {
@@ -4917,6 +5126,17 @@ class ZaynEngine(
         val sectionCount = api.mainPage.size
         val feed = try {
             APIRepository(api).getMainPage(page.coerceAtLeast(1), sectionIndex)
+        } catch (e: TimeoutCancellationException) {
+            // (v2.6.2 MLSBD/CineFreak) This section's own
+            // getMainPage budget expired: a terminal SECTION
+            // failure (UI marks it missing, retry/background
+            // merge), not a cancellation that kills every other
+            // section with it. Only when the OUTER dispatch
+            // budget / caller cancelled (context inactive) does
+            // the cancellation propagate.
+            if (!currentCoroutineContext().isActive) throw e
+            EngineLogger.log("bridge", "homeFeedSection timeout provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex")
+            return err("timeout", "Section timed out")
         } catch (e: CancellationException) {
             // (v2.6.1) Terminal cancellation line per section: the
             // owner log showed section starts with no ok/error
@@ -6076,11 +6296,23 @@ class ZaynEngine(
                     // mislabelled M3U8 (extensionless) collapsed
                     // the mirror-collection window to 700 ms and
                     // truncated the working mirrors behind it.
-                    val hasManifest = playable.any {
+                    val manifestCount = playable.count {
                         val path = it.url.substringBefore('?')
                             .substringBefore('#').lowercase()
                         path.endsWith(".m3u8") || path.endsWith(".mpd")
                     }
+                    val hasManifest = manifestCount > 0
+                    val directCount = playableCount - manifestCount
+                    // (v2.6.2 4K) ONE manifest link must not flip
+                    // a direct-file provider onto the 8 s
+                    // manifest rule: 4K HDHUB-style providers
+                    // emit direct mirrors quality by quality
+                    // (working ones seconds after the dead first
+                    // burst) plus an occasional manifest, and
+                    // the manifest hard cap truncated collection
+                    // before the working mirrors arrived.
+                    val directCollection =
+                        directCount > 0 && manifestCount <= 1
                     val elapsed = now - firstPlayableAtMs
                     // (v2.5.8 audit) graceMs is a FLOOR for the
                     // long-grace callers (manual server list /
@@ -6103,16 +6335,18 @@ class ZaynEngine(
                     // a minimum elapsed collection window AND a
                     // quiet period (mirror already did); the pure
                     // 8-distinct-count cancel and the pure elapsed
-                    // caps are gone. The first burst of a direct-
-                    // file provider is often only dead mirrors
-                    // while working ones arrive seconds later (see
-                    // HDHub4U note above), and a manifest burst can
-                    // likewise precede the working rendition — a
-                    // count/elapsed-only cancel truncated exactly
-                    // those. Hard caps stay bounded (manifest 8 s,
-                    // direct 12 s, long-grace grace+4 s) so a
-                    // trickling provider cannot hold the play, and
-                    // a provider that finishes exits at once.
+                    // caps are gone.
+                    // (v2.6.2 4K) Direct-file collection is
+                    // mirror-parity: collect to COMPLETION
+                    // (CloudStream never cancels loadLinks),
+                    // early-exit only with 2+ distinct links AND
+                    // an 8 s quiet period. The v2.6.1 direct
+                    // rules (3+ after 4 s + 1.5 s quiet, 12 s
+                    // hard cap) still truncated working mirrors
+                    // arriving after the dead first burst. The
+                    // outer resolve leg budget still bounds a
+                    // provider that never finishes. Manifest-
+                    // dominant providers keep the manifest rule.
                     var cancelRule = ""
                     val graceDone = if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
@@ -6134,6 +6368,15 @@ class ZaynEngine(
                         (playableCount >= 2 && quietMs >= 8_000L).also {
                             if (it) cancelRule = "mirror-quiet"
                         }
+                    } else if (directCollection) {
+                        // (v2.6.2) Mirror-parity direct collect:
+                        // completion, or 2+ links + 8 s quiet.
+                        // No elapsed hard cap, no count-only
+                        // cancel, long grace included (a server
+                        // list wants every mirror anyway).
+                        (playableCount >= 2 && quietMs >= 8_000L).also {
+                            if (it) cancelRule = "direct-quiet-8s"
+                        }
                     } else if (hasManifest) {
                         if (longGrace) {
                             ((elapsed >= graceMs && quietMs >= 900L).also {
@@ -6149,28 +6392,12 @@ class ZaynEngine(
                             }
                         }
                     } else {
-                        // Direct-file: no count-only cancel. 3+
-                        // mirrors after a 4 s window + 1.5 s quiet,
-                        // or any count after 6 s + 2.5 s quiet, or
-                        // the 12 s hard cap. A long grace (manual
-                        // server list / download / recovery) is a
-                        // floor under the quiet rule.
-                        if (longGrace) {
-                            ((elapsed >= maxOf(graceMs, 4_000L) &&
-                                quietMs >= 1_500L).also {
-                                if (it) cancelRule = "direct-long-grace-quiet"
-                            }) || (elapsed >= maxOf(graceMs + 4_000L, 12_000L)).also {
-                                if (it && cancelRule.isEmpty()) cancelRule = "direct-long-grace-hard-cap"
-                            }
-                        } else {
-                            ((playableCount >= 3 && elapsed >= 4_000L &&
-                                quietMs >= 1_500L).also {
-                                if (it) cancelRule = "direct-quiet-3plus"
-                            }) || ((elapsed >= 6_000L && quietMs >= 2_500L).also {
-                                if (it && cancelRule.isEmpty()) cancelRule = "direct-quiet"
-                            }) || (elapsed >= 12_000L).also {
-                                if (it && cancelRule.isEmpty()) cancelRule = "direct-hard-cap"
-                            }
+                        // No playable classification left (cannot
+                        // happen: playableCount > 0 here and every
+                        // playable link is manifest or direct):
+                        // mirror-parity collect as the safe rule.
+                        (playableCount >= 2 && quietMs >= 8_000L).also {
+                            if (it) cancelRule = "direct-quiet-8s"
                         }
                     }
                     if (graceDone) {
@@ -6182,7 +6409,7 @@ class ZaynEngine(
                         // a blocking call — the gate already makes its
                         // late callbacks harmless.
                         val joined = withTimeoutOrNull(700L) { job.join() } != null
-                        EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined count=$playableCount elapsedMs=$elapsed quietMs=$quietMs rule=$cancelRule mirror=$mirror manifest=$hasManifest")
+                        EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined count=$playableCount elapsedMs=$elapsed quietMs=$quietMs rule=$cancelRule mirror=$mirror manifest=$hasManifest manifestCount=$manifestCount directCount=$directCount")
                         return EarlyLoadLinksResult(
                             APIRepository.LoadLinksResult(true, null),
                             earlyPartial = true,
@@ -7739,7 +7966,17 @@ class ZaynEngine(
                     val magic = videoMagicName(head, headLen)
                     // (v2.2.7) Transient/auth HTTP = UNPROVEN
                     // (see validateManifestLink), never DEAD.
+                    // (v2.6.2 4K) 416/404-on-probe likewise:
+                    // the ranged probe itself earns them from
+                    // direct-file hosts (range refused / token
+                    // spent by the TTFB+probe fetches) while the
+                    // player's own GET succeeds in CloudStream,
+                    // which never probes. A DEAD verdict here
+                    // discarded every working mirror. UNPROVEN
+                    // keeps the link playable behind proven ones;
+                    // other probe verdicts are unchanged.
                     if (resp.code == 401 || resp.code == 403 ||
+                        resp.code == 404 || resp.code == 416 ||
                         resp.code == 429 || resp.code >= 500
                     ) {
                         EngineLogger.log("player", "probe unproven HTTP ${resp.code} ${link.source} url=${redactUrlForLog(link.url)}")
@@ -7874,7 +8111,7 @@ class ZaynEngine(
             // (v2.2.7) A transient-HTTP failure cached by an
             // older path is never served as DEAD.
             if (!cached.ok && cached.reason?.let {
-                    Regex("HTTP (401|403|429|5\\d\\d)\\b").containsMatchIn(it)
+                    Regex("HTTP (401|403|404|416|429|5\\d\\d)\\b").containsMatchIn(it)
                 } == true
             ) {
                 manifestValidationCache.remove(cacheKey)
@@ -7917,12 +8154,16 @@ class ZaynEngine(
         // (v2.2.7) 401/403/429/5xx is UNPROVEN, not DEAD: those
         // are token/hotlink/rate-limit/transient answers a probe
         // (different headers, no cookies) can earn while the
-        // player itself would succeed. Caching them as a 60 s
+        // player itself would succeed. (v2.6.2) 404/416-on-probe
+        // joins them: the probe fetch itself can earn both from
+        // a host the player plays fine (CloudStream never
+        // probes), so neither is a verdict. See probeVerdict.
+        // Caching them as a 60 s
         // DEAD verdict rejected every candidate and failed the
         // play. Return null (fail-open) and cache nothing.
         if (result != null && !result.ok &&
             result.reason?.let {
-                Regex("HTTP (401|403|429|5\\d\\d)\\b").containsMatchIn(it)
+                Regex("HTTP (401|403|404|416|429|5\\d\\d)\\b").containsMatchIn(it)
             } == true
         ) {
             EngineLogger.log("player", "manifest probe unproven (transient HTTP) source=${link.source} reason=${result.reason}")
@@ -8285,8 +8526,13 @@ class ZaynEngine(
                         // by itself — see the fatal selection
                         // below. Top level already treats these
                         // as UNPROVEN, never DEAD.
+                        // (v2.6.2) 404/416 child answers are
+                        // probe-earned too — transient, and
+                        // validateManifestLink converts a
+                        // no-variant-ok outcome to UNPROVEN.
                         val transientChild = fetch.status == 401 ||
-                            fetch.status == 403 || fetch.status == 429 ||
+                            fetch.status == 403 || fetch.status == 404 ||
+                            fetch.status == 416 || fetch.status == 429 ||
                             fetch.status >= 500
                         return@async basicFailure to transientChild
                     }
@@ -11060,8 +11306,11 @@ class ZaynEngine(
      * after a true return.
      */
     // (v2.1.29 E-26) In-flight ensure downloads, joined not duplicated.
+    // (v2.6.2) Triple, not Boolean: the download/load failure
+    // code+detail must reach the log instead of collapsing to
+    // provider_not_found.
     private val ensureDownloads =
-        ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Boolean>>()
+        ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Triple<Boolean, String?, String?>>>()
 
     private suspend fun ensureProviderPluginLoaded(repoId: String?, providerName: String): Boolean {
         if (repoId.isNullOrBlank()) return false
@@ -11075,13 +11324,27 @@ class ZaynEngine(
         val local = localPluginData(repo, providerName)
         if (local != null) {
             if (local.second.isNotEmpty()) return true
-            if (loadStoredPlugin(local.first)) return true
-            // Stored .cs3 would not load: fall through to the
-            // manifest download repair below instead of failing
-            // every feed until a re-toggle.
+            // (v2.6.2) Zero-API where APIs are expected is not
+            // loaded: loadStoredPlugin fires the deferred-
+            // registration event / unload+reloads once, and
+            // returns false if still zero so the download
+            // repair below runs.
+            val expectApis = providerExpectedApis(
+                repo, providerName, local.first.internalName,
+            )
+            if (loadStoredPlugin(local.first, expectApis)) {
+                return APIHolder.allProviders.any {
+                    it.sourcePlugin == local.first.filePath
+                } || !expectApis
+            }
+            // Stored .cs3 would not load (or loaded zero-API):
+            // fall through to the manifest download repair
+            // below instead of failing every feed until a
+            // re-toggle.
         } else {
             storedPluginDataForApiName(repo, providerName)?.let {
-                if (loadStoredPlugin(it)) return true
+                // Remembered API names prove APIs are expected.
+                if (loadStoredPlugin(it, expectApis = true)) return true
             }
         }
         val wrapper = try {
@@ -11093,7 +11356,13 @@ class ZaynEngine(
         }
         if (wrapper != null) {
             val data = storedPluginData(repo, wrapper.plugin.internalName)
-            if (data != null && loadStoredPlugin(data)) return true
+            val wrapperExpectApis = providerExpectedApis(
+                repo, providerName, wrapper.plugin.internalName, wrapper.plugin,
+            )
+            if (data != null && loadStoredPlugin(data, wrapperExpectApis)) {
+                return apisForPlugin(repo, wrapper.plugin).isNotEmpty() ||
+                    !wrapperExpectApis
+            }
             // (v2.1.28 Fix 1) ON means loadable: a provider whose
             // .cs3 was never downloaded (or would not load from
             // disk) used to fail every feed with provider_not_found
@@ -11112,36 +11381,66 @@ class ZaynEngine(
                         PluginManager.downloadPluginDetailed(
                             activity, plugin.url, plugin.fileHash, plugin.internalName,
                             repo.url, true, plugin.fileSize,
-                        ).first
+                        )
                     } catch (t: Throwable) {
-                        false
+                        Triple(false, "download_failed", t.javaClass.simpleName)
                     } finally {
                         ensureDownloads.remove(dlKey)
                     }
                 }
             }
-            val downloaded = try {
-                withTimeoutOrNull(50_000) { job.await() } ?: false
+            val downloadResult = try {
+                withTimeoutOrNull(50_000) { job.await() }
             } catch (e: CancellationException) {
                 throw e
+            }
+            val downloaded = downloadResult?.first == true
+            if (!downloaded) {
+                EngineLogger.log(
+                    "bridge",
+                    "ensure download failed provider=$providerName " +
+                        "code=${downloadResult?.second ?: "timeout"} " +
+                        "detail=${downloadResult?.third} " +
+                        providerNotFoundDiag(repoId, providerName),
+                )
             }
             if (downloaded) {
                 val apis = apisForPlugin(repo, plugin)
                 if (apis.isNotEmpty()) {
                     store.rememberProviderApiNames(repoId(repo.url), plugin.internalName, apis.map { it.name })
+                    return true
                 }
-                return true
+                // (v2.6.2) Download+load "succeeded" with zero
+                // APIs where APIs are expected: not done. The
+                // caller reports provider_not_found with the
+                // enriched diag instead of resolving nothing
+                // behind a success.
+                if (!wrapperExpectApis) return true // plugin-only
+                EngineLogger.log(
+                    "bridge",
+                    "ensure download zero-API provider=$providerName " +
+                        "expectedApis=$wrapperExpectApis " +
+                        providerNotFoundDiag(repoId, providerName),
+                )
+                return false
             }
             return resolveApi(providerName, plugin.internalName, repoId) != null
         }
         return false
     }
 
-    /** Bounded disk load of one stored .cs3 (see ensureProviderPluginLoaded). */
-    private suspend fun loadStoredPlugin(data: PluginData): Boolean {
+    /** Bounded disk load of one stored .cs3 (see ensureProviderPluginLoaded).
+     * (v2.6.2) [expectApis] threads the zero-API repair: a
+     * loaded/stored plugin that registers no API where APIs are
+     * expected returns false here so the caller repairs via
+     * download instead of treating zero-API as done. */
+    private suspend fun loadStoredPlugin(
+        data: PluginData,
+        expectApis: Boolean = false,
+    ): Boolean {
         return try {
             withTimeoutOrNull(30_000) {
-                PluginManager.loadStoredPluginIfNeeded(activity, data)
+                PluginManager.loadStoredPluginIfNeeded(activity, data, expectApis)
             } ?: false
         } catch (e: CancellationException) {
             throw e
