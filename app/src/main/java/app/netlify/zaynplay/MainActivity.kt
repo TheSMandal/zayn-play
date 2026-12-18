@@ -2036,6 +2036,7 @@ class MainActivity : AppCompatActivity() {
                     url = row.str("url", ""),
                     qualityLabel = row.str("qualityLabel", ""),
                     type = row.str("type", ""),
+                    quality = row.optInt("quality", 0),
                 ),
             )
         }
@@ -2061,6 +2062,12 @@ class MainActivity : AppCompatActivity() {
             val pos = if (::zaynPlayer.isInitialized) zaynPlayer.stateSnapshot().optInt("posSec", 0) else 0
             if (pos > 0) params.put("startAtSec", pos)
             params.put("linkIndex", link.index)
+            // (v2.2.7) Explicit pick by identity, not index
+            // alone: the engine validates url/source/quality
+            // against the stashed list the user actually saw.
+            if (link.url.isNotBlank()) params.put("linkUrl", link.url)
+            if (link.source.isNotBlank()) params.put("linkSource", link.source)
+            params.put("linkQuality", link.quality)
             val d = runCatching { zaynEngine.call("play", params, null) }.getOrNull()
             if (token != starterToken) {
                 // (v2.1.24 B1) Stale success: the engine started this server's
