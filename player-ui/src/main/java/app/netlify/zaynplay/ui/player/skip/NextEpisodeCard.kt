@@ -92,7 +92,7 @@ internal fun NextEpisodeCard(
                         imageVector = PlayerIcons.close,
                         contentDescription = PlayerStrings.DISMISS,
                         tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
+                        modifier = Modifier.size(32.dp).clickable(onClick = onDismiss).padding(5.dp),
                     )
                 }
                 if (nextEpisode != null) {
@@ -123,17 +123,17 @@ internal fun NextEpisodeCard(
                         Spacer(Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(20.dp))
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(26.dp))
                                 .background(ZaynPlayerTokens.glassBrush())
-                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp)),
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(26.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = PlayerIcons.play,
                                 contentDescription = PlayerStrings.PLAY_NEXT_EPISODE,
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(28.dp),
                             )
                         }
                     }
