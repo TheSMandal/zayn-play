@@ -90,6 +90,7 @@ dependencies {
     implementation(files("../libs/kotlinx-coroutines-core-1.8.1-patched.jar"))
     // OkHttp 4.12.0 for the poster loader (PosterImage.kt builds its own
     // client with its own disk cache; no shared cache, no engine type).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20251224")
 }
 
