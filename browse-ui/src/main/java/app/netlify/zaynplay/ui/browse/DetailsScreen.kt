@@ -67,6 +67,7 @@ import app.netlify.zaynplay.ui.home.ZaynIconTile
 import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
+import kotlinx.coroutines.async
 
 /**
  * (Phase 2 native Browse) Details — movie + series in ONE screen (audit §4).
@@ -272,7 +273,7 @@ fun DetailsScreen(
         }
         kotlinx.coroutines.coroutineScope {
             firstThumbUrls.map { url ->
-                kotlinx.coroutines.async {
+                async {
                     PosterLoader.load(appContext, url, 384, item.posterHeaders)
                 }
             }.forEach { it.await() }
