@@ -2846,6 +2846,10 @@ class HomeViewModel(
      * first (a zero-provider profile is a real empty state, not a
      * flicker to confirm away), then reload from live ON state. */
     fun onProfileSwitched() {
+        // (v2.2.0) Cancel every pre-switch job + title queue.
+        feedJob?.cancel(); providerJob?.cancel()
+        bywLibraryJob?.cancel(); collapsedWatchJob?.cancel()
+        titleEnricher.clearPending()
         emptyConfirmPending = false
         savedProviderKey = null
         userSelectedProvider = false
