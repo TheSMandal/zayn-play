@@ -82,7 +82,12 @@ class ZaynPictureInPictureManager(
     /** Call from Activity.onUserLeaveHint. */
     fun onUserLeaveHint(isPlaying: Boolean, videoWidth: Int, videoHeight: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return // API 31+ auto-enters
+        // (v2.5.1) Enter manually on every API level: the old
+        // API 31+ early-return assumed setAutoEnterEnabled had
+        // been armed, but nothing ever called
+        // setPictureInPictureParams before leaving, so PiP never
+        // entered on Android 12+. Manual entry from
+        // onUserLeaveHint works there too.
         if (isPlaying) enterPictureInPicture(videoWidth, videoHeight, isPlaying)
     }
 
