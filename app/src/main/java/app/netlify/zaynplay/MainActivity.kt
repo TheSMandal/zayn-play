@@ -332,11 +332,16 @@ class MainActivity : AppCompatActivity() {
     // engine's playerVideoSize event; phone form only (a TV or
     // tablet never rotates for a portrait video).
     private var playerPortraitVideo = false
-    // (v2.1.33 System theme) Night state at create; a live flip
-    // (phone Dark/Light changed while theme=System) recreates so
-    // night resources reload — never mid-playback.
-    private var createdNight: Boolean? = null
-    private var pendingNightRecreate = false
+    // (v2.4.0 owner) No night-flip recreate: the System theme was
+    // removed in v2.1.39 — the app theme is an explicit Dark/Light
+    // choice forced via AppCompatDelegate, so a phone Dark/Light
+    // flip can never change the app's night mode. The old
+    // createdNight/pendingNightRecreate check compared the forced
+    // app mode against the RAW phone uiMode in onConfigurationChanged,
+    // so in White mode on a Dark-mode phone every player rotation
+    // armed a recreate that fired on player exit — and a recreate
+    // re-inflates the splash overlay, which is the splash flash the
+    // owner saw for a few seconds after Back from the player.
     private lateinit var restoreFileLauncher: ActivityResultLauncher<String>
     private lateinit var profilePhotoLauncher: ActivityResultLauncher<String>
 
@@ -367,8 +372,6 @@ class MainActivity : AppCompatActivity() {
         // the resolved mode.
         ThemePrefs.applyStoredNightMode(this)
         super.onCreate(savedInstanceState)
-        createdNight = (resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         // (Phase 3 native Account & Settings) Restore file picker + profile
         // photo picker for the Compose Account screens (same
         // register-before-STARTED rule).
@@ -486,7 +489,7 @@ class MainActivity : AppCompatActivity() {
         // flag defensively; the splash overlay hides the bar only
         // while it shows and restores it when it fades.
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-        setupSplashOverlay()
+        setupSplashOverlay(restored = savedInstanceState != null)
 
         // (v2.1.31) Re-assert the transparent nav bar after the content
         // view is set: nothing may repaint it opaque, or the strip below
@@ -1024,8 +1027,11 @@ class MainActivity : AppCompatActivity() {
         // (v2.1.33) Update popup check also deferred to splash end.
 
         // (v2.1.33) Splash hide check: providers have been loading
-        // behind the splash since onCreate began.
-        splashHandler.postDelayed(splashHideCheck, 50)
+        // behind the splash since onCreate began. (v2.4.0) Cold
+        // start only — a recreate/restore shows no splash at all.
+        if (savedInstanceState == null) {
+            splashHandler.postDelayed(splashHideCheck, 50)
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -1179,7 +1185,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupSplashOverlay() {
+    private fun setupSplashOverlay(restored: Boolean) {
+        // (v2.4.0 owner) The splash is a cold-start screen only.
+        // On a recreate/restore (theme or layout pick, process-death
+        // restore) the previous screen returns instantly — never
+        // the splash again, and the status bar is never hidden.
+        if (restored) {
+            val overlay = findViewById<View>(R.id.splash_overlay)
+            splashOverlay = overlay
+            overlay.visibility = View.GONE
+            return
+        }
         // Clean splash: hide ONLY the status bar while it shows
         // (restored in hideSplashOverlay). The navigation bar is
         // untouched, so the bottom stays full-screen with no strip.
@@ -1320,24 +1336,14 @@ class MainActivity : AppCompatActivity() {
             "player",
             "config changed orientation=${newConfig.orientation} fullscreen=$isPlayerFullscreen",
         )
-        // Night mode changed (theme switch): the bars stay transparent
-        // (content runs full-bleed under them); only the system icon
-        // contrast flips with the mode.
-        // (v2.1.33 System theme) uiMode is handled in-app, so a live
-        // phone Dark/Light flip does not recreate by itself and
-        // night resources (splash/logo artwork) would stay stale:
-        // recreate on a real night flip — deferred while the player
-        // is fullscreen so playback is never interrupted.
-        val nightNow = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        if (createdNight != null && nightNow != createdNight) {
-            if (isPlayerFullscreen) {
-                pendingNightRecreate = true
-            } else {
-                recreate()
-                return
-            }
-        }
+        // (v2.4.0 owner) No recreate on a uiMode difference: the app
+        // theme is explicit Dark/Light (System removed v2.1.39) and
+        // forced via AppCompatDelegate, so newConfig.uiMode here is
+        // the PHONE's mode, not the app's — comparing the two armed
+        // a spurious recreate on every player rotation in White mode
+        // on a Dark-mode phone, and the exit recreate flashed the
+        // splash. The bars stay transparent; icon contrast follows
+        // the app mode in applySystemBarAppearance below.
         if (isPlayerFullscreen) {
             reassertNativeStage()
         } else {
@@ -1721,12 +1727,9 @@ class MainActivity : AppCompatActivity() {
         // (v2.3.9) Portrait-mode play ends with the player; the
         // form orientation below restores the normal screen.
         playerPortraitVideo = false
-        // (v2.1.33 System theme) Phone mode flipped during playback:
-        // apply the deferred re-theme now that playback has ended.
-        if (pendingNightRecreate) {
-            pendingNightRecreate = false
-            window.decorView.post { recreate() }
-        }
+        // (v2.4.0 owner) No deferred re-theme on exit: explicit
+        // Dark/Light cannot flip with the phone (see above), so
+        // Back from the player returns straight to the page.
         requestedOrientation = formOrientation(formFactor())
         setImmersiveMode(false)
         if (!inPip) stopFrameProbe()
