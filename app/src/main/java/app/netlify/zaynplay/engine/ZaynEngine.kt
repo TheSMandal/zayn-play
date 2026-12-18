@@ -239,6 +239,16 @@ class ZaynEngine(
         try {
             val email = cloudEmail().lowercase()
             if (email.isBlank() || cloudBannedRecord() != null) return
+            // (v2.7.5 admin lock) Reconcile the providersLocked
+            // setting (Settings UI + sync mirror) from the
+            // per-account lock map: after an account switch the
+            // setting was wiped/restored, but the one-time lock
+            // command will not fire again for this account.
+            store.providersLockedFor(email)?.let { locked ->
+                if (store.getSettingBoolean("providersLocked", false) != locked) {
+                    store.setSetting("providersLocked", locked)
+                }
+            }
             // A previous ack that never landed is retried first,
             // even when no new commands are waiting — otherwise
             // the admin panel shows pending forever while this
@@ -268,7 +278,7 @@ class ZaynEngine(
                 val version = cmd.optLong("version", 0L)
                 if (version <= applied) continue
                 if (!cloudEmail().equals(email, ignoreCase = true)) return
-                val note = applyControlCommand(cmd)
+                val note = applyControlCommand(cmd, email)
                 if (note != null) notes.add("v$version $note")
                 if (!store.setControlVersion(email, version, acked = false)) {
                     // Applied but not persisted: do not ack, the
@@ -305,7 +315,7 @@ class ZaynEngine(
      * the ack, or null when it applied cleanly. Never throws
      * (except cancellation): a bad command must not block the
      * versions behind it. */
-    private suspend fun applyControlCommand(cmd: JSONObject): String? {
+    private suspend fun applyControlCommand(cmd: JSONObject, email: String): String? {
         return try {
             when (cmd.str("type", "")) {
                 "add_repo" -> {
@@ -319,7 +329,16 @@ class ZaynEngine(
                         val result = withTimeoutOrNull(120_000) { repoAdd(url) }
                         when {
                             result == null -> "add_repo:timeout"
-                            result.optBoolean("ok", false) -> null
+                            result.optBoolean("ok", false) -> {
+                                // (v2.7.5 admin lock) Remember the
+                                // repo as admin-added: while locked,
+                                // its providers are the ones Home
+                                // may show.
+                                val rid = result.optJSONObject("data")
+                                    ?.optJSONObject("repo")?.str("id", "") ?: ""
+                                if (rid.isNotBlank()) store.recordAdminRepo(email, rid)
+                                null
+                            }
                             else -> "add_repo:${result.str("code", "failed")}"
                         }
                     }
@@ -353,6 +372,9 @@ class ZaynEngine(
                             val atSec = cmd.optLong("at", 0L)
                             val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
                             store.setProviderOnAt(rid, name, on, atMs)
+                            // (v2.7.5 admin lock) Admin-added set:
+                            // ON records it, OFF removes it.
+                            store.recordAdminProvider(email, rid, name, on)
                             if (on) {
                                 store.setProviderAutoOff(rid, name, false)
                                 // Turning ON implies visible here,
@@ -390,6 +412,20 @@ class ZaynEngine(
                             val code = store.validateSetting(key, cmd.opt("value"))
                             if (code != null) {
                                 "set_setting:$code"
+                            } else if (key == "providersLocked") {
+                                // (v2.7.5 admin lock) Write the
+                                // per-account lock map (enforcement
+                                // truth, survives account switch)
+                                // plus the setting mirror (Settings
+                                // UI hides Providers, sync carries
+                                // it). Direct store write: the
+                                // bridge settingsSet refuses this
+                                // key, so the user can never unlock
+                                // themselves. Admin false restores.
+                                val locked = cmd.optBoolean("value", false)
+                                store.setProvidersLockedFor(email, locked)
+                                val err = store.setSetting(key, locked)
+                                if (err == null) null else "set_setting:$err"
                             } else {
                                 // settingsSet (not the raw store)
                                 // so dns/jsdelivr rebuild, backup
@@ -1957,8 +1993,20 @@ class ZaynEngine(
                 // must fail honestly before the UI gives up (repoAdd 120 s,
                 // repoRemove 60 s, providerSetOn 120 s). MainActivity maps
                 // the TimeoutCancellationException to a "timeout" reply.
-                "repoAdd" -> withTimeout(120_000) { repoAdd(params.str("input", "")) }
-                "repoRemove" -> withTimeout(60_000) { repoRemove(params.str("repoId", "")) }
+                // (v2.7.5 admin lock) User-initiated provider
+                // management is refused while locked; admin
+                // control commands call repoAdd/provider restore
+                // internally and never pass through this dispatch.
+                "repoAdd" -> if (store.providersLocked()) {
+                    err("providers_locked", "Providers are locked for this account")
+                } else {
+                    withTimeout(120_000) { repoAdd(params.str("input", "")) }
+                }
+                "repoRemove" -> if (store.providersLocked()) {
+                    err("providers_locked", "Providers are locked for this account")
+                } else {
+                    withTimeout(60_000) { repoRemove(params.str("repoId", "")) }
+                }
                 // (repo-fix-3 A5) Bound to the longest JS cap
                 // (firstRead 120 s; rebuild uses 30 s): a hung
                 // manifest fetch now ENDS natively instead of
@@ -1979,12 +2027,16 @@ class ZaynEngine(
                 // live Room ON state, no network — the screen paints
                 // instantly and the manifest refresh follows.
                 "repoProvidersLocal" -> ok(repoProvidersLocal(params.str("repoId", "")))
-                "providerSetOn" -> withTimeout(120_000) {
-                    providerSetOn(
-                        params.str("repoId", ""),
-                        params.str("providerName", ""),
-                        params.optBoolean("on", false),
-                    )
+                "providerSetOn" -> if (store.providersLocked()) {
+                    err("providers_locked", "Providers are locked for this account")
+                } else {
+                    withTimeout(120_000) {
+                        providerSetOn(
+                            params.str("repoId", ""),
+                            params.str("providerName", ""),
+                            params.optBoolean("on", false),
+                        )
+                    }
                 }
                 // (repo fix §2) Background load state: polled by the UI
                 // (~500 ms) while a provider loads. providerLoadCancel
@@ -3082,6 +3134,9 @@ class ZaynEngine(
         val onPairs = rowsByKey.values
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
+            // (v2.7.5 admin lock) Locked: Home tabs only for
+            // admin-added providers.
+            .filter { store.adminProviderVisible(it.first, it.second) }
         val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
         val seen = mutableSetOf<String>()
         // (v2.1.44 profile isolation) repos() already hid these;
@@ -3583,6 +3638,11 @@ class ZaynEngine(
                         store.setProviderOnAt(rid, api.name, true, pluginRow.updatedAt)
                     }
                     store.deleteProviderRow(rid, p.name)
+                    // (v2.7.5 admin lock) Admin-added plugin: its
+                    // APIs are admin-added under their real names.
+                    if (store.isAdminProviderRecorded(rid, p.name)) {
+                        for (api in apis) store.recordAdminProviderCurrent(rid, api.name)
+                    }
                 } else if (pluginRow != null && !pluginRow.on) {
                     // (v2.1.29 E-11) An API explicitly turned ON after
                     // the plugin OFF row was written wins: delete the
@@ -3679,7 +3739,11 @@ class ZaynEngine(
             .put("lang", api?.lang ?: p.language ?: JSONObject.NULL)
             .put("version", p.version)
             .put("status", p.status)
-            .put("on", row?.on ?: false)
+            // (v2.7.5 admin lock) Locked: non-admin providers
+            // report OFF so Home's network refresh never tabs
+            // them; the stored ON row itself is untouched and
+            // returns when the admin unlocks.
+            .put("on", (row?.on ?: false) && store.adminProviderVisible(id, name))
             .put("autoOff", row?.autoOff ?: false)
             .put("loadState", loadInfo?.state ?: "idle")
             .put("loadError", loadInfo?.error ?: JSONObject.NULL)
@@ -4496,6 +4560,11 @@ class ZaynEngine(
             // providerEntries).
             store.deleteProviderRow(repoId, providerName)
             store.rememberProviderApiNames(repoId, internalName, apis.map { it.name })
+            // (v2.7.5 admin lock) An admin-added plugin's APIs are
+            // admin-added too, under their real API names.
+            if (store.isAdminProviderRecorded(repoId, providerName)) {
+                for (api in apis) store.recordAdminProviderCurrent(repoId, api.name)
+            }
             EngineLogger.log("bridge", "providerSetOn ON $providerName expanded to ${apis.map { it.name }}")
         }
     }
@@ -5984,6 +6053,15 @@ class ZaynEngine(
         val key = params.str("key", "")
         if (!params.has("value")) {
             return err("invalid_input", "Missing value")
+        }
+        // (v2.7.5 admin lock) The lock key itself is admin-only:
+        // only a control command writes it (direct store write in
+        // applyControlCommand). Provider reorder is provider
+        // management too — refused while locked.
+        if (key == "providersLocked" ||
+            (key == "providerOrder" && store.providersLocked())
+        ) {
+            return err("providers_locked", "Providers are locked for this account")
         }
         val value = params.opt("value")
         return when (val code = store.setSetting(key, value)) {
@@ -10729,6 +10807,11 @@ class ZaynEngine(
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
                 if (skipProfileData && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
+                // (v2.7.5 admin lock) A backup/cloud snapshot never
+                // writes the lock: an old backup must not unlock a
+                // locked account, and the admin command (re-fired
+                // on a fresh device, version 0) is the authority.
+                if (k == "providersLocked") continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
