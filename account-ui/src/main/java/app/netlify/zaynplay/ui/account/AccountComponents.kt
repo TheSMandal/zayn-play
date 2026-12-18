@@ -219,7 +219,7 @@ fun AccountGradientToggle(
     onChange: (Boolean) -> Unit,
 ) {
     Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+        modifier = Modifier.size(width = 56.dp, height = 34.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (checked && enabled) Brush.linearGradient(listOf(Color(0xFF30D158), Color(0xFF30D158))) else pal.gradientTrackBrush(),
@@ -231,7 +231,7 @@ fun AccountGradientToggle(
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Box(
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(28.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(
                     Brush.linearGradient(
@@ -333,7 +333,10 @@ fun AccountHeader(
     onBack: (() -> Unit)? = null, subtitle: String? = null,
 ) {
     // (Settings redesign preview) Circular back button, centred
-    // title + muted subtitle, balanced 42dp side slots.
+    // title + muted subtitle, balanced side slots.
+    // (owner: bigger back/arrow everywhere) 42dp circle + 19sp
+    // arrow -> 52dp circle + 26sp bold arrow; side slots match
+    // so the title stays centred.
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
@@ -341,15 +344,15 @@ fun AccountHeader(
     ) {
         if (onBack != null) {
             Box(
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier.size(52.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(pal.gradientChipBrush(), androidx.compose.foundation.shape.CircleShape)
                     .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
-            ) { Text("\u2190", color = pal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("\u2190", color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold) }
         } else {
-            Spacer(Modifier.width(42.dp))
+            Spacer(Modifier.width(52.dp))
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -364,7 +367,7 @@ fun AccountHeader(
                 )
             }
         }
-        Spacer(Modifier.width(42.dp))
+        Spacer(Modifier.width(52.dp))
     }
 }
 
@@ -536,8 +539,8 @@ fun AccountRow(
         } else if (onClick != null) {
             Spacer(Modifier.width(6.dp))
             Text(
-                "\u203a", color = pal.faint, fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
+                "\u203a", color = pal.faint, fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
             )
         }
     }
