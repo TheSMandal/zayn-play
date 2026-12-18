@@ -94,8 +94,9 @@ import app.netlify.zaynplay.ui.home.ZaynTiles
  * Behaviour is UNCHANGED: same auth flow, same OTP logic, same bridge
  * calls, same boot routing, same double-back-to-exit (system Back).
  * Only the visuals of the 4 login screens (Welcome/Login/Signup/OTP)
- * are restyled. The logo is ic_logo_mark (icon preview design 9
- * "Dark Gradient Z", owner pick 2026-12-17, same in Dark/Light).
+ * are restyled. The logo is ic_logo_mark (logo preview design 28
+ * "White Teal TV", owner pick 2026-12-18, transparent inside
+ * the app, same in Dark/Light).
  *
  * Deliberate, owner-visible deviations from the static gallery mock
  * (the mock is a fixed-height card; a real phone is not):
@@ -198,7 +199,7 @@ private fun HeroPalette.accountPal(): AccountPalette =
  * mode keeps the gallery's red poster gradient. */
 @Composable
 private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) {
-    // (Design 18 Editorial Lines) Flat bg, centred design-9 "Dark Gradient Z" icon with
+    // (Design 18 Editorial Lines) Flat bg, centred design-28 "White Teal TV" mark with
     // faint halo ring + animated expanding ring, tagline, thin rule.
     val logoSize = if (compact) 36.dp else 83.dp
     val faint = if (pal.dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.13f)
