@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.5.5-00C2A8.svg" alt="Version 2.5.5" />
+  <img src="https://img.shields.io/badge/version-2.5.8-00C2A8.svg" alt="Version 2.5.8" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,28 +89,35 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.7
+## What's new in v2.5.8
 
-- Networking now works exactly like CloudStream: IPv6 and
-  IPv4 dual-stack with the system resolver order — the
-  IPv4-only filtering, IPv6-first sorting and fastest-family
-  learning are all removed. DNS over HTTPS categories,
-  GitHub Proxy and your saved DNS choice are kept, and the
-  Zayn Play UI, theme, login and profiles are unchanged.
+- Playback recovery fixed: a stalled video now moves straight
+  to the next server instead of re-preparing the same stalled
+  link, and slow-but-alive buffering gets its full window
+  before recovery steps in.
+- Server lists are no longer cut short: the manual server
+  list, downloads and recovery collect for their full grace,
+  and auto play waits for the provider's burst to finish.
+- CloudStream parity: no Cronet disk cache, fragmented-MP4
+  seek map, system DNS (None) as the fresh-install default
+  (your saved DNS choice is kept), and calmer per-host
+  request limits so feeds cannot starve playback.
+- Cloudflare bypass fixes: no duplicate clearance cookies,
+  and a stale clearance is re-solved for the same request.
+- The Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.5.7** — Networking exactly like CloudStream: IPv6 and
+  IPv4 dual-stack with the system resolver order; DNS over
+  HTTPS categories, GitHub Proxy and saved DNS choice kept.
 - **v2.5.6** — All 112 CloudStream extractor engines
   re-installed fresh from the original CloudStream source,
   plus the real NewPipe-based YouTube extractor.
 - **v2.5.5** — Step 3 of the CloudStream engine parity work:
   Media3 1.9.3 player engine with the nextlib software
   decoder; Software decoding option in Settings → Playback.
-- **v2.5.4** — Step 2 of the CloudStream engine parity work:
-  the video-skip engine (AniSkip, TheIntroDB and IntroDb)
-  feeds the player's Skip Intro button; Skip intro toggle in
-  Settings → Playback (on by default).
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
