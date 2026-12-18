@@ -82,7 +82,7 @@ data class ProvidersPalette(
     val onAccent: Color = Color(0xFF0A0A0A),
     // (Gradient look) Which preview token set the brushes use.
     val dark: Boolean = true,
-    val faint: Color(0xFF9A9A9A),
+    val faint: Color = Color(0xFF9A9A9A),
 )
 
 // (v2.6.8 grey theme) Flat mid tones of Dark #333333 -> #0A0A0A /
