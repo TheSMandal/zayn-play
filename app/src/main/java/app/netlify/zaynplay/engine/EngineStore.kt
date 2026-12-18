@@ -516,6 +516,21 @@ class EngineStore(context: Context) : HomeSettings {
         for ((key, def) in SETTING_DEFAULTS) {
             if (key == "healedTitles") continue
             if (!includeHeavy && key == "profilePhoto") continue
+            // (v2.6.1) Backup snapshot (includeHeavy=false) must
+            // not persist the DEFAULT dns as if it were a saved
+            // choice: merging defaults wrote dns=<default> into
+            // every backup, and restoring it stored that value
+            // explicitly — a backup taken while the default was
+            // system DNS silently defeated the Cloudflare
+            // default after restore. When no dns key is stored
+            // (never chosen), omit it from the backup; restore
+            // then leaves the install's own state/default alone.
+            // An explicitly stored choice (system included) is
+            // always carried. The UI snapshot (includeHeavy=true)
+            // still reports the effective value for the row.
+            if (!includeHeavy && key == "dns" &&
+                prefs.getWrapper(SETTINGS_PREFIX + key) == null
+            ) continue
             out.put(key, storedOrDefault(key, def))
         }
         return out
