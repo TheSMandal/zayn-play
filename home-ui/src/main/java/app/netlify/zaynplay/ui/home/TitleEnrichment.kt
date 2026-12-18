@@ -248,6 +248,12 @@ class TitleEnricher(
         if (added) kick()
     }
 
+    /** (v2.2.0 profile isolation) Drop queued blanks on switch. */
+    fun clearPending() {
+        synchronized(lock) { pending.clear(); inFlight.clear() }
+        worker?.cancel(); worker = null
+    }
+
     /** User-initiated refresh: resting blanks may be tried again at once. */
     fun clearAttempts() {
         lastAttemptAt.clear()
