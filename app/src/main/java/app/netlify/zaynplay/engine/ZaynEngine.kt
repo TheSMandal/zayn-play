@@ -434,6 +434,17 @@ class ZaynEngine(
     fun cloudEmail(): String =
         try { cloud.status().str("email", "") } catch (e: Exception) { "" }
 
+    /** (v2.7.5) Unread admin messages {ok,messages:[...]} or null.
+     * Blocking HTTP — MainActivity's watcher runs it on IO. */
+    fun cloudAdminMessages(): JSONObject? =
+        try { cloud.adminMessages() } catch (e: Exception) { null }
+
+    fun cloudAdminMessageRead(id: String): Boolean =
+        try { cloud.adminMessageRead(id) } catch (e: Exception) { false }
+
+    fun cloudAdminMessageReply(replyTo: String, text: String): Boolean =
+        try { cloud.adminMessageReply(replyTo, text) } catch (e: Exception) { false }
+
     /** (v2.7.1) Real sign-out for the unban path (record already
      * cleared by the caller, so ZaynCloud's banned guard passes). */
     fun cloudSignOutNow() {
