@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.0-00C2A8.svg" alt="Version 2.6.0" />
+  <img src="https://img.shields.io/badge/version-2.6.1-00C2A8.svg" alt="Version 2.6.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,32 +89,40 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.0
+## What's new in v2.6.1
 
-- Direct-file providers (HDHub4U, 4K HDHUB, MultiMovies,
-  CineFreak) play again: the default DNS over HTTPS is
-  Cloudflare once more. A recent build silently switched
-  installs without a saved DNS choice to system DNS, and
-  the download hosts those providers use are blocked on
-  some networks, so server search returned nothing while
-  other providers kept playing. Your saved DNS choice is
-  never changed.
-- Server-search failures now log their real reason, so a
-  provider that returns no servers can be diagnosed from
-  the log instead of guessing.
+- Slow providers are no longer cut off early: Home/Browse
+  feeds, search, details and server search now get the full
+  provider time budget instead of shorter app-side caps that
+  cancelled slow-but-valid answers.
+- Server collection waits for the working mirrors: the first
+  burst of a direct-file provider is often only dead servers,
+  so collection now needs a quiet period before stopping
+  instead of stopping at a fixed server count.
+- SonyLIV/DRM playback follows the upstream shape exactly:
+  no pre-play probe, no child-token rewriting, no disk cache,
+  and secure audio decoders are never forced to software.
+- Signed stream links are never fetched before play, so a
+  one-time token cannot be spent by a probe.
+- Playback recovery is strictly bounded: progress can only
+  refill the recovery budget a limited number of times, and
+  an audio-only stream no longer opens the player on a black
+  screen.
+- A backup no longer turns the default DNS into a saved
+  choice; your explicit DNS choice is always kept.
 - The Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.6.0** — Direct-file providers play again: Cloudflare
+  is the default DNS over HTTPS once more; saved DNS choices
+  are never changed.
 - **v2.5.9** — Endless loading fixed: playback recovery is
   strictly bounded and failures show the real error.
 - **v2.5.8** — Stalled playback moves straight to the next
   server; full server-list collection; CloudStream parity
   networking and Cloudflare bypass fixes.
-- **v2.5.7** — Networking exactly like CloudStream: IPv6 and
-  IPv4 dual-stack; DNS over HTTPS categories and GitHub
-  Proxy kept.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
