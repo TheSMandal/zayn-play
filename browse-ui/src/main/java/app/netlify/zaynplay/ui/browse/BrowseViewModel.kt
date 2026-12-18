@@ -316,12 +316,14 @@ class BrowseViewModel(
         } catch (e: Exception) {
             return item
         }
+        val backdrop = cleanNull(d.str("backgroundPosterUrl", "")).trim()
         val poster = cleanNull(d.str("poster", "")).trim()
-            .ifBlank { cleanNull(d.str("backgroundPosterUrl", "")).trim() }
+            .ifBlank { backdrop }
         val headers = parsePosterHeaders(d)
         return item.copy(
             title = titleFromDetailsJson(d),
             poster = poster,
+            backgroundPoster = backdrop.ifBlank { item.backgroundPoster },
             posterHeaders = if (headers.isNotEmpty()) headers else item.posterHeaders,
         )
     }
@@ -329,6 +331,7 @@ class BrowseViewModel(
     private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
         title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
         poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
+        backgroundPoster = if (base.backgroundPoster.isBlank() && healed.backgroundPoster.isNotBlank()) healed.backgroundPoster else base.backgroundPoster,
         posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
             healed.posterHeaders.isNotEmpty()
         ) healed.posterHeaders else base.posterHeaders,
@@ -1196,6 +1199,7 @@ class BrowseViewModel(
             providerPluginName = cleanNull(o.str("providerPluginName", ""))
                 .ifBlank { provider.pluginName }
                 .ifBlank { registryIcon(provider.name, apiName).second },
+            backgroundPoster = if (o.isNull("backgroundPoster")) "" else cleanNull(o.str("backgroundPoster", "")),
         )
         return applyHealed(item)
     }
@@ -1235,7 +1239,8 @@ class BrowseViewModel(
                     // A stored literal "Untitled" is not a heal.
                     if (cleanNull(v.str("t", "")).isBlank() &&
                         v.str("s", "").isBlank() && v.str("ty", "").isBlank() &&
-                        cleanNull(v.str("p", "")).isBlank()
+                        cleanNull(v.str("p", "")).isBlank() &&
+                        cleanNull(v.str("b", "")).isBlank()
                     ) continue
                     val entry = HealedEntry(
                         cleanNull(v.str("t", "")),
@@ -1243,6 +1248,7 @@ class BrowseViewModel(
                         v.str("ty", ""),
                         v.optLong("at", 0),
                         cleanNull(v.str("p", "")),
+                        cleanNull(v.str("b", "")),
                     )
                     // Merge (same store format): never clobber a
                     // fresher in-memory heal with an older row.
@@ -1363,6 +1369,7 @@ class BrowseViewModel(
         var out = item
         if (out.title.isBlank() && h.title.isNotBlank()) out = out.copy(title = h.title)
         if (out.poster.isBlank() && h.poster.isNotBlank()) out = out.copy(poster = h.poster)
+        if (out.backgroundPoster.isBlank() && h.backdrop.isNotBlank()) out = out.copy(backgroundPoster = h.backdrop)
         if (h.type.isNotBlank() && (h.type == "series" || h.type == "movie")) out = out.copy(type = h.type)
         return out
     }
@@ -1380,17 +1387,21 @@ class BrowseViewModel(
         val newSyn = syn.ifBlank { prev?.syn ?: "" }
         val newType = type.ifBlank { prev?.type ?: "" }
         val poster = item.poster.ifBlank { prev?.poster ?: "" }
-        if (title.isBlank() && newSyn.isBlank() && newType.isBlank() && poster.isBlank()) return
-        if (prev != null && prev.title == title && prev.syn == newSyn &&
-            prev.type == newType && prev.poster == poster
+        val backdrop = item.backgroundPoster.ifBlank { prev?.backdrop ?: "" }
+        if (title.isBlank() && newSyn.isBlank() && newType.isBlank() &&
+            poster.isBlank() && backdrop.isBlank()
         ) return
-        healed[key] = HealedEntry(title, newSyn, newType, System.currentTimeMillis(), poster)
+        if (prev != null && prev.title == title && prev.syn == newSyn &&
+            prev.type == newType && prev.poster == poster &&
+            prev.backdrop == backdrop
+        ) return
+        healed[key] = HealedEntry(title, newSyn, newType, System.currentTimeMillis(), poster, backdrop)
         if (healed.size > HEALED_MAX) {
             healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
                 .forEach { healed.remove(it.key) }
         }
         try {
-            healedBridge?.write(item.providerName, item.url, title, newSyn, newType, poster)
+            healedBridge?.write(item.providerName, item.url, title, newSyn, newType, poster, backdrop)
         } catch (e: Exception) {
         }
     }
@@ -2930,6 +2941,10 @@ class BrowseViewModel(
             trailer = null,
             data = "",
             loading = healedItem.url.isNotBlank(),
+            // (v2.2.6) Backdrop already known (feed/healed store):
+            // hero loads from the first frame, in parallel with
+            // the details fetch — not only after the reply.
+            backgroundPoster = healedItem.backgroundPoster,
             fingerprint = fingerprintFor(
                 healedItem, "", emptyList(), emptyList(), null,
                 healedItem.url.isNotBlank(),
@@ -3157,6 +3172,10 @@ class BrowseViewModel(
         }
         val backgroundPoster = cleanField(d, "backgroundPosterUrl")
             .ifBlank { cleanField(d, "backgroundPoster") }
+            .ifBlank { base.backgroundPoster }
+        if (backgroundPoster.isNotBlank() && item.backgroundPoster != backgroundPoster) {
+            item = item.copy(backgroundPoster = backgroundPoster)
+        }
         val logoUrl = cleanField(d, "logoUrl")
         val synonyms = mutableListOf<String>()
         fun addSynonym(v: String) {
