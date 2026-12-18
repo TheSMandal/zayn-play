@@ -46,7 +46,7 @@ private fun sharedHttpCacheFor(context: Context): Cache =
     sharedHttpCache ?: synchronized(RequestsHelperLock) {
         sharedHttpCache ?: Cache(
             directory = File(context.applicationContext.cacheDir, "http_cache"),
-            maxSize = 20L * 1024L * 1024L, // (v2.1.90) 20 MiB, was 50
+            maxSize = 50L * 1024L * 1024L, // (v2.6.3) 50 MiB, upstream CloudStream parity (was 20 since v2.1.90)
         ).also {
             sharedHttpCache = it
             try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { }
@@ -116,9 +116,12 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 7 -> addDnsSbDns()
                 8 -> addCanadianShieldDns()
                 // 0/None = system DNS exactly as CloudStream:
-                // no dns() override, resolver order untouched
-                // (IPv6 + IPv4 dual-stack, v2.5.7 owner order).
-                else -> Unit
+                // resolver order untouched (IPv6 + IPv4
+                // dual-stack, v2.5.7 owner order). (v2.6.3)
+                // Only a 5-minute answer cache wraps it, like
+                // PosterImage's: OkHttp keeps no DNS cache, so
+                // every request otherwise paid a fresh lookup.
+                else -> dns(CachedDns(okhttp3.Dns.SYSTEM))
             }
         }
         // Needs to be build as otherwise the other builders will change this object
