@@ -37,7 +37,6 @@ object BrowseStrings {
     const val READ_LESS = "Read less"
     const val ALL_SEASONS = "All seasons"
     const val OTHER_EPISODES = "Other episodes"
-    const val MORE_LIKE_THIS = "More Like This"
     const val EPISODES = "Episodes"
     const val TRAILER_FAILED = "Trailer couldn't be loaded"
     const val DOWNLOAD_STARTED = "Download started"
