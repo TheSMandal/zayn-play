@@ -108,7 +108,7 @@ fun smokyHomeTokens(): SmokyHomeTokens = SmokyHomeTokens(
     amber = Color(0xFFFFFFFF),
     redOrange1 = Color(0xFFFFFFFF),
     redOrange2 = Color(0xFFFFFFFF),
-    avatarFrom = Color(0xFFC9C9CF),
+    avatarFrom = Color(0xFFECECF1),
     avatarTo = Color(0xFF55555C),
 )
 
@@ -171,8 +171,8 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
         // Light = black gradient, white text.
         "heroWatch" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFF4F4F7), 1f to c(0xFFD9D9E0))
             else arrayOf(0f to c(0xFF232329), 0.55f to c(0xFF0A0A0C), 1f to c(0xFF000000))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF1E1E22).copy(alpha = 0.55f), 1f to Color(0xFF1E1E22).copy(alpha = 0.55f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.55f), 1f to Color.White.copy(alpha = 0.55f))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF17171B).copy(alpha = 0.88f), 1f to Color(0xFF17171B).copy(alpha = 0.88f))
+            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.92f))
         "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
             else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
         "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
@@ -216,7 +216,7 @@ fun gradSheetBrush(pal: HomePalette, forceDark: Boolean = false): Brush {
 /** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
 fun gradAvatarRingBrush(pal: HomePalette): Brush = Brush.sweepGradient(
     if (pal.isDarkGrad) listOf(
-        Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF),
+        Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1),
     ) else listOf(
         Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C),
     ),
@@ -418,8 +418,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF1E1E22).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.22f)
+    val dockBg = if (dark) Color(0xFF17171B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
     val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
         else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
@@ -445,7 +445,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 run {
                     val fg by animateColorAsState(
                         if ("home" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("home" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -467,7 +467,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 run {
                     val fg by animateColorAsState(
                         if ("search" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("search" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -489,7 +489,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 run {
                     val fg by animateColorAsState(
                         if ("downloads" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("downloads" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -511,7 +511,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 run {
                     val fg by animateColorAsState(
                         if ("library" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("library" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -533,7 +533,7 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
                 run {
                     val fg by animateColorAsState(
                         if ("settings" == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if ("settings" == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
