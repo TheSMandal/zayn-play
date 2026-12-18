@@ -201,7 +201,7 @@ data class HomeFilter(
 /** Navigation out of Compose Home into the other native screens. */
 sealed class HomeNav {
     data class Details(val item: HomeItem) : HomeNav()
-    data class Play(val item: HomeItem, val resumeSec: Int) : HomeNav()
+    data class Play(val item: HomeItem, val resumeSec: Int, val forceExternal: Boolean = false) : HomeNav()
     data class PlayCw(val entry: CwEntry) : HomeNav()
     // (v2.1.33) No CwMenu nav: Home long-press opens the popup ON
     // Home (HomeUiState.lpItem) — it must never navigate away.
@@ -274,6 +274,8 @@ data class HomeUiState(
     /** L13: avatar photo (base64 data URL) or first-letter fallback. */
     val avatarPhoto: String? = null,
     val avatarLetter: String = "Z",
+    /** (v2.2.4 owner) Active profile name under the wordmark. */
+    val profileName: String = "Zayn",
 )
 
 /** (v2.1.27 Fix 6) "Title max length" for poster cards, shared by
@@ -855,6 +857,7 @@ class HomeViewModel(
             it.copy(
                 avatarPhoto = photo.ifBlank { null },
                 avatarLetter = pname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
+                profileName = pname.trim().ifBlank { "Zayn" },
             )
         }
         loadProvidersLocal()
@@ -2469,6 +2472,14 @@ class HomeViewModel(
         if (cw != null) playCw(cw) else onNavigate(HomeNav.Play(item, resumeSecFor(item)))
     }
 
+    /** (v2.2.4) Popup: Play in external player (was missing on
+     * Home content long-press; only Details had it). */
+    fun lpPlayExternal(item: HomeItem, cw: CwEntry?) {
+        TitleEnricher.noteForegroundActivity()
+        dismissItemMenu()
+        onNavigate(HomeNav.Play(item, if (cw != null) cw.posSec else resumeSecFor(item), forceExternal = true))
+    }
+
     /** Popup: Start from beginning — clears progress first, then plays at 0. */
     fun lpPlayFromBeginning(item: HomeItem, cw: CwEntry) {
         TitleEnricher.noteForegroundActivity()
@@ -2836,6 +2847,7 @@ class HomeViewModel(
                 titleMaxChars = titleMax,
                 avatarPhoto = photo.ifBlank { null },
                 avatarLetter = pname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
+                profileName = pname.trim().ifBlank { "Zayn" },
             )
         }
     }
