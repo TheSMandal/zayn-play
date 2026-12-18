@@ -660,10 +660,12 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-                        // (2026-12-18 owner pick) Design-28 logo mark first
-            // in the Home corner, TRANSPARENT so it matches the
-            // Dark/Light theme colour. Its 50dp box matches the
-            // profile-picture size on the right; ZAYN PLAY stays
+            // (2026-12-18 owner pick) Design-28 logo mark first
+            // in the Home corner. Outside stays transparent so it
+            // matches the Dark/Light theme colour, but the play
+            // triangle in the middle is opaque white like the
+            // approved preview (v2.4.5) — it was transparent, so
+            // on Dark Home it showed black. ZAYN PLAY stays
             // beside it.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
