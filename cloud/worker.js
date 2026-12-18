@@ -1485,35 +1485,72 @@ function detailHistory(map) {
   items.sort((a, b) => b.updated_at - a.updated_at);
   return { total: items.length, items: items.slice(0, 200) };
 }
-function detailProvidersOn(map, atMap) {
-  const on = [];
-  let off = 0;
-  for (const [key, value] of Object.entries(detailObj(map))) {
-    const idx = key.indexOf("|");
-    const repoId = idx >= 0 ? key.slice(0, idx) : "";
-    const name = idx >= 0 ? key.slice(idx + 1) : key;
-    if (value === true) on.push({ repo_id: detailStr(repoId, 200), name: detailStr(name, 200), toggled_at: detailNum(detailObj(atMap)[key]) });
-    else off++;
+// Provider identity for the admin view is the provider NAME, not
+// (repo, name): a user who added two repos that both carry e.g.
+// Castle TV has two provOn keys ("repo-<hashA>|Castle TV" and
+// "repo-<hashB>|Castle TV"), and listing both showed every provider
+// twice with raw repo hashes (owner report 2026-12-19, ON 46 /
+// OFF 103 for ~75 real providers). Entries are therefore merged by
+// normalized name: on = ON in ANY repo, repo_ids keeps every copy
+// so an admin toggle can be applied to all of them, and repo_names
+// carries the human repo names for display.
+async function detailRepoNameMap(repos) {
+  const map = {};
+  for (const r of detailArr(repos)) {
+    const repo = detailObj(r);
+    const url = detailStr(repo.url, 500);
+    const name = detailStr(repo.name, 200);
+    if (!url || !name) continue;
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      map[`repo-${hex.slice(0, 16)}`] = name;
+    } catch { /* name resolution is display-only; never fail detail */ }
   }
-  on.sort((a, b) => a.name.localeCompare(b.name));
-  return { on: on.slice(0, 300), off_count: off };
+  return map;
 }
-// All providers (ON and OFF) so the admin control tab can toggle any
-// of them: [{repo_id, name, on, toggled_at}], ON first then by name.
-function detailProvidersAll(map, atMap) {
-  const all = [];
+function detailProvidersMerged(map, atMap, repoNames = {}) {
+  const byName = new Map();
   for (const [key, value] of Object.entries(detailObj(map))) {
     const idx = key.indexOf("|");
-    const repoId = idx >= 0 ? key.slice(0, idx) : "";
-    const name = idx >= 0 ? key.slice(idx + 1) : key;
+    const repoId = detailStr(idx >= 0 ? key.slice(0, idx) : "", 200);
+    const name = detailStr(idx >= 0 ? key.slice(idx + 1) : key, 200).trim();
     if (!name) continue;
-    all.push({
-      repo_id: detailStr(repoId, 200),
-      name: detailStr(name, 200),
-      on: value === true ? 1 : 0,
-      toggled_at: detailNum(detailObj(atMap)[key]),
-    });
+    const id = name.toLowerCase();
+    let entry = byName.get(id);
+    if (!entry) {
+      entry = {
+        repo_id: repoId,
+        repo_ids: [],
+        repo_names: [],
+        name,
+        on: 0,
+        toggled_at: 0,
+      };
+      byName.set(id, entry);
+    }
+    if (repoId && !entry.repo_ids.includes(repoId)) entry.repo_ids.push(repoId);
+    const repoName = repoNames[repoId];
+    if (repoName && !entry.repo_names.includes(repoName)) entry.repo_names.push(repoName);
+    if (value === true) {
+      entry.on = 1;
+      entry.name = name; // prefer the ON copy's casing
+      if (!entry.repo_id) entry.repo_id = repoId;
+    }
+    entry.toggled_at = Math.max(entry.toggled_at, detailNum(detailObj(atMap)[key]));
   }
+  return [...byName.values()];
+}
+function detailProvidersOn(map, atMap, repoNames = {}) {
+  const all = detailProvidersMerged(map, atMap, repoNames);
+  const on = all.filter((p) => p.on === 1);
+  on.sort((a, b) => a.name.localeCompare(b.name));
+  return { on: on.slice(0, 300), off_count: all.length - on.length };
+}
+// All providers (ON and OFF, deduped by name) so the admin control
+// tab can toggle any of them: ON first then by name.
+function detailProvidersAll(map, atMap, repoNames = {}) {
+  const all = detailProvidersMerged(map, atMap, repoNames);
   all.sort((a, b) => (b.on - a.on) || a.name.localeCompare(b.name));
   return all.slice(0, 500);
 }
@@ -1575,7 +1612,8 @@ async function handleAdminUserDetail(request, env) {
     }
   }
   const settings = detailObj(snap.settings);
-  const providers = detailProvidersOn(snap.provOn, snap.provOnAt);
+  const repoNames = await detailRepoNameMap(snap.repos);
+  const providers = detailProvidersOn(snap.provOn, snap.provOnAt, repoNames);
   const profilesDoc = detailObj(snap.profiles);
   const activeId = detailStr(profilesDoc.activeId, 100);
   const defaultId = detailStr(profilesDoc.defaultId, 100);
@@ -1584,7 +1622,7 @@ async function handleAdminUserDetail(request, env) {
     const bundle = detailObj(prof.bundle);
     const lib = detailLibrary(bundle.library);
     const hist = detailHistory(bundle.progress);
-    const prov = detailProvidersOn(bundle.provOn, bundle.provOnAt);
+    const prov = detailProvidersOn(bundle.provOn, bundle.provOnAt, repoNames);
     return {
       name: detailStr(prof.name, 120),
       is_active: detailStr(prof.id, 100) === activeId && activeId !== "",
@@ -1643,9 +1681,11 @@ async function handleAdminUserDetail(request, env) {
         url: detailStr(repo.url, 500),
         description: detailStr(repo.description, 300),
       };
-    }).filter((r) => r.name || r.url),
+    }).filter((r, i, arr) => (r.name || r.url) &&
+      arr.findIndex((x) => x.url.trim().toLowerCase().replace(/\/+$/, "") ===
+        r.url.trim().toLowerCase().replace(/\/+$/, "")) === i),
     providers_on: providers.on,
-    providers_all: detailProvidersAll(snap.provOn, snap.provOnAt),
+    providers_all: detailProvidersAll(snap.provOn, snap.provOnAt, repoNames),
     providers_off_count: providers.off_count,
     library: detailLibrary(snap.library),
     history: detailHistory(snap.progress),
