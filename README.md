@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.5.2-00C2A8.svg" alt="Version 2.5.2" />
+  <img src="https://img.shields.io/badge/version-2.5.5-00C2A8.svg" alt="Version 2.5.5" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,25 +89,29 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.2
+## What's new in v2.5.5
 
-- CloudStream DNS over HTTPS categories (None, Google,
-  Cloudflare, AdGuard, DNS.WATCH, Quad9, DNS.SB, Canadian
-  Shield) and GitHub Proxy, in the same Zayn Play Settings
-  UI. The custom DNS fallback is removed, and posters now
-  honour the selected DNS instead of always using Cloudflare.
-  IPv4-only loading and the saved DNS choice are kept.
+- Step 3 of the CloudStream engine parity work: the player
+  engine is now Media3 1.9.3 (CloudStream's exact version) with
+  the nextlib software decoder (FFmpeg video + audio), replacing
+  the old custom FFmpeg audio extension. New Settings →
+  Playback → Software decoding option with CloudStream's modes
+  (Automatic by default: hardware first, software fallback).
+  The Zayn Play UI, theme, login, profiles and IPv4-only
+  loading are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
-- **v2.5.1** — CloudStream engine settings in the same Zayn
-  UI: GitHub Proxy, picture-in-picture on/off, autoplay next
-  episode, and parallel downloads (1–4).
-- **v2.5.0** — IPv4 only: IPv6 removed completely, so
-  content, posters and servers load over IPv4 only.
-- **v2.4.9** — Smart fastest-connection ordering
-  (superseded by IPv4 only in v2.5.0).
+- **v2.5.4** — Step 2 of the CloudStream engine parity work:
+  the video-skip engine (AniSkip, TheIntroDB and IntroDb)
+  feeds the player's Skip Intro button; Skip intro toggle in
+  Settings → Playback (on by default).
+- **v2.5.3** — Step 1 of the CloudStream engine parity work:
+  the DDoS-Guard bypass engine (DdosGuardKiller) included.
+- **v2.5.2** — CloudStream DNS over HTTPS categories and
+  GitHub Proxy in the same Settings UI; custom DNS fallback
+  removed, posters honour the selected DNS.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
