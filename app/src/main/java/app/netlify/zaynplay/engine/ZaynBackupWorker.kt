@@ -57,9 +57,14 @@ class ZaynBackupWorker(
 object ZaynBackupScheduler {
     const val UNIQUE_NAME = "zayn-auto-backup"
 
-    fun schedule(context: Context) {
+    // (v2.6.5 perf) Callers that already hold the app EngineStore
+    // pass it in: constructing a second EngineStore on every launch
+    // (and every backupFreq/folder change) re-opened Room/DataStore
+    // for one settings read. Null keeps the old behaviour for any
+    // caller without a store.
+    fun schedule(context: Context, existingStore: EngineStore? = null) {
         try {
-            val store = EngineStore(context)
+            val store = existingStore ?: EngineStore(context)
             val freq = store.getSettingString("backupFreq", "weekly")
             val wm = WorkManager.getInstance(context.applicationContext)
             if (freq == "never") {
