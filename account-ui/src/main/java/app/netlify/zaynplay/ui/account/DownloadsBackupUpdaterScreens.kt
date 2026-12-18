@@ -248,7 +248,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         }
                     }
                 }
-                val doneCount = dl.items.count { it.status == "done" }
+                val doneCount = remember(dl.items) { dl.items.count { it.status == "done" } }
                 if (doneCount >= 1) {
                     Spacer(Modifier.height(6.dp))
                     AccountDangerButton(
@@ -288,7 +288,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 // how many wait in queue, done/failed counts — then
                 // rows sorted downloading → waiting (queue order) →
                 // paused → failed → done, so the queue reads clearly.
-                val sortedItems = dl.items.sortedWith(
+                // (v2.6.5 perf) Sort + counts remembered on the items
+                // list: the 2 s progress poll recomposed this screen
+                // and re-sorted/re-counted every time. LazyColumn
+                // conversion skipped — the screen is one grouped card
+                // in a scrolling column; converting risks visual drift.
+                val sortedItems = remember(dl.items) { dl.items.sortedWith(
                     compareBy(
                         { row ->
                             when (row.status) {
@@ -302,13 +307,15 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                         },
                         { it.queueSeq },
                     ),
-                )
-                val queuedIds = sortedItems.filter { it.status == "queued" }.map { it.id }
+                ) }
+                val queuedIds = remember(sortedItems) {
+                    sortedItems.filter { it.status == "queued" }.map { it.id }
+                }
                 if (dl.items.isNotEmpty()) {
-                    val dlNow = dl.items.filter { it.status == "downloading" }
-                    val waitN = dl.items.count { it.status == "queued" }
-                    val doneN = dl.items.count { it.status == "done" }
-                    val failN = dl.items.count { it.status == "failed" }
+                    val dlNow = remember(dl.items) { dl.items.filter { it.status == "downloading" } }
+                    val waitN = remember(dl.items) { dl.items.count { it.status == "queued" } }
+                    val doneN = remember(dl.items) { dl.items.count { it.status == "done" } }
+                    val failN = remember(dl.items) { dl.items.count { it.status == "failed" } }
                     SmokySettingsCard(spal, modifier = Modifier.padding(vertical = 5.dp), sideMargin = 0.dp) {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Text(
@@ -355,6 +362,9 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                     modifier = Modifier.size(width = 56.dp, height = 84.dp)
                                         .clip(RoundedCornerShape(10.dp)),
                                     fallbackTitle = row.title,
+                                    // (v2.6.5 perf) 56x84dp thumb needs no
+                                    // 512px card decode.
+                                    targetMaxPx = 256,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
