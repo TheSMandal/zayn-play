@@ -8693,7 +8693,10 @@ class ZaynEngine(
     // frame, so the view and the player agree on the target aspect.
     private fun playerAspect(params: JSONObject): JSONObject {
         val ratio = params.str("ratio", "fit").ifBlank { "fit" }
-        val ok = player.setAspectRatio(ratio)
+        // (v2.3.5) explicit=true only from the resize button; the
+        // saved-mode restore omits it, so it cannot cancel the
+        // portrait-only horizontal fill.
+        val ok = player.setAspectRatio(ratio, params.optBoolean("explicit", false))
         return if (ok) ok(JSONObject().put("ratio", ratio))
         else err("invalid_input", "Unknown aspect ratio")
     }
