@@ -1667,6 +1667,7 @@ class MainActivity : AppCompatActivity() {
             episodeTitle = currentRow?.name?.takeIf { it.isNotBlank() },
             artworkUrl = play.poster.takeIf { it.isNotBlank() },
             isSeries = play.isSeries,
+            playUrl = play.url,
         )
         playerViewModel?.setEpisodes(
             play.episodes.mapIndexed { index, row ->
