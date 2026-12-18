@@ -23,8 +23,8 @@ internal const val PlayerSeekProgressSyncDebounceMs = 700L
 
 /** Auto-hide delay for the controls while playing (Nuvio PlayerScreenRuntimeEffects.kt:523). */
 internal const val PlayerControlsAutoHideMs = 3_500L
-/** Pause-metadata overlay delay after pausing (Nuvio PlayerScreenRuntimeEffects.kt:544). */
-internal const val PlayerPausedOverlayDelayMs = 5_000L
+/** Pause-metadata overlay delay after pausing (owner order 2026-12-18: 30 s, was 5 s). */
+internal const val PlayerPausedOverlayDelayMs = 30_000L
 /** Gesture-feedback pill lifetime (Nuvio PlayerScreenRuntimeGestureActions.kt: showGestureFeedback). */
 internal const val PlayerGestureFeedbackMs = 900L
 
