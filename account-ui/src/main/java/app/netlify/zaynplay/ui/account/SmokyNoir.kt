@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.shadow
@@ -619,7 +618,7 @@ fun SmokyDock(
             val slot = (maxWidth) / 5
             Box(
                 modifier = Modifier.width(slot).height(50.dp)
-                    .offset(x = slot * slide.value)
+                    .graphicsLayer { translationX = slot.toPx() * slide.value } // (v2.6.5 perf) layer phase, not layout
                     .shadow(4.dp, RoundedCornerShape(999.dp))
                     .clip(RoundedCornerShape(999.dp))
                     .background(pillBrush, RoundedCornerShape(999.dp)),
@@ -638,8 +637,8 @@ fun SmokyDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onHome() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("home", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("home") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "হোম" else "Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -660,8 +659,8 @@ fun SmokyDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSearch() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("search", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("search") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -682,8 +681,8 @@ fun SmokyDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onDownloads() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("downloads", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("downloads") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -704,8 +703,8 @@ fun SmokyDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onLibrary() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("library", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("library") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
@@ -726,8 +725,8 @@ fun SmokyDock(
                         modifier = Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(999.dp))
                             .clickable { onSettings() },
                     ) {
-                        Box(modifier = Modifier.graphicsLayer(scaleX = scale, scaleY = scale)) {
-                            ZaynNavbarIcon("settings", fg)
+                        Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                            ZaynNavbarIcon("settings") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
