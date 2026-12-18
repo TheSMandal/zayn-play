@@ -78,16 +78,18 @@ internal data class PlayerTokens(
 
 internal val ZaynPlayerTokens = PlayerTokens(
     accent = ZaynPlayerRed,
-    onAccent = Color(0xFF000000),
+    onAccent = Color(0xFF0A0A0A),
     textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFD9D9DE),
-    textMuted = Color(0xFFD9D9DE),
+    textSecondary = Color(0xFFD9D9D9),
+    textMuted = Color(0xFFD9D9D9),
     // (v2.1.42 owner pick, preview Design 3 "Smoked Black") Deep
     // smoked-black glass: black 48% fill, white 24% hairline border,
     // white icons/text. Strict black-and-white, no colour anywhere.
-    surfaceElevated = Color.Black.copy(alpha = 0.48f),
-    surfaceCard = Color.Black.copy(alpha = 0.48f),
-    surfacePopover = Color.Black.copy(alpha = 0.48f),
+    // (v2.6.8 grey theme) Smoked-grey glass over the (still
+    // black) video area; white text/icons unchanged.
+    surfaceElevated = Color(0xFF2B2B2B).copy(alpha = 0.55f),
+    surfaceCard = Color(0xFF2B2B2B).copy(alpha = 0.55f),
+    surfacePopover = Color(0xFF2B2B2B).copy(alpha = 0.55f),
     borderDefault = Color.White.copy(alpha = 0.24f),
     danger = Color(0xFFFFFFFF),
     focusRing = ZaynPlayerRed,
@@ -106,9 +108,9 @@ internal fun PlayerTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = ZaynPlayerRed,
-            onPrimary = Color(0xFF000000),
+            onPrimary = Color(0xFF0A0A0A),
             background = Color(0xFF000000),
-            surface = Color.Black.copy(alpha = 0.48f),
+            surface = Color(0xFF2B2B2B).copy(alpha = 0.55f),
             onSurface = Color(0xFFFFFFFF),
         ),
         content = content,
@@ -132,8 +134,8 @@ internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush =
     panelBrushCache.getOrPut(alpha) {
         Brush.linearGradient(
             colors = listOf(
-                Color(0xFF141414).copy(alpha = alpha),
-                Color(0xFF000000).copy(alpha = alpha),
+                Color(0xFF333333).copy(alpha = alpha),
+                Color(0xFF1A1A1A).copy(alpha = alpha),
             ),
         )
     }
@@ -141,7 +143,7 @@ internal fun PlayerTokens.panelBrush(alpha: Float = 1f): Brush =
 /** (v2.1.42 Smoked Black) Button/chip/HUD glass: the preview's
  *  black 48% smoked fill. */
 private val glassBrushCached: Brush = Brush.linearGradient(
-    colors = listOf(Color.Black.copy(alpha = 0.48f), Color.Black.copy(alpha = 0.42f)),
+    colors = listOf(Color(0xFF2B2B2B).copy(alpha = 0.55f), Color(0xFF2B2B2B).copy(alpha = 0.48f)),
 )
 internal fun PlayerTokens.glassBrush(): Brush = glassBrushCached
 
