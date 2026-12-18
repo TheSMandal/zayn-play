@@ -58,7 +58,23 @@ object EngineApp {
     fun syncFlagsFromStore() {
         val s = store ?: return
         jsdelivrProxy = s.getSettingBoolean("jsdelivrProxy", false)
-        dnsMode = dnsStringToInt(s.getSettingString("dns", "cloudflare"))
+        // (v2.6.0) Fallback matches the fresh-install
+        // default: Cloudflare DoH (owner order, see
+        // EngineStore).
+        // (v2.6.2 MLSBD/CineFreak) Log effective vs stored DNS
+        // at startup (init) and on every change (settingsSet /
+        // reset both land here): feed failures on DNS-blocked
+        // hosts were undiagnosable because no log line ever
+        // named the resolver actually in use, nor whether it
+        // was the user's saved choice or the default.
+        val storedDns = s.getSettingString("dns", "")
+        val effectiveDns = storedDns.ifBlank { "cloudflare" }
+        dnsMode = dnsStringToInt(effectiveDns)
+        EngineLogger.log(
+            "engine",
+            "dns effective=$effectiveDns mode=$dnsMode " +
+                "stored=${storedDns.ifBlank { "none(default)" }}",
+        )
     }
 
     /** jsDelivr proxy flag, read by RepositoryManager.convertRawGitUrl. */
@@ -66,7 +82,7 @@ object EngineApp {
         private set
 
     /** DNS mode int, read by RequestsHelper.buildDefaultClient (0 = system). */
-    var dnsMode: Int = 0
+    var dnsMode: Int = 2 // Cloudflare until store sync (v2.6.0)
         private set
 
     fun dnsStringToInt(dns: String): Int = when (dns) {
