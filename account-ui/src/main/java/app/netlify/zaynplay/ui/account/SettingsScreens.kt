@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -413,7 +414,7 @@ private val OPTION_SPEC_BY_KEY = listOf(
 @Composable
 private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
     Box(
-        modifier = Modifier.size(24.dp)
+        modifier = Modifier.size(28.dp)
             .background(
                 if (selected) pal.gradientSelectedBrush() else pal.gradientChipBrush(),
                 CircleShape,
@@ -422,7 +423,7 @@ private fun SelectionIndicator(pal: AccountPalette, selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            Text("✓", color = pal.onAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("✓", color = pal.onAccent, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }
@@ -492,17 +493,17 @@ private fun PickRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec)
                 modifier = Modifier.clip(RoundedCornerShape(999.dp))
                     .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
                     .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    spec.displayLabel(current, bn), color = pal.text, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold,
+                    spec.displayLabel(current, bn), color = pal.text, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 130.dp),
                 )
                 Text(
                     if (expanded) " \u25b4" else " \u25be",
-                    color = pal.muted, fontSize = 14.sp,
+                    color = pal.muted, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                 )
             }
         }
@@ -528,7 +529,7 @@ private fun MultiRow(pal: AccountPalette, vm: AccountViewModel, spec: OptionSpec
         ) {
             Text(
                 if (expanded) "\u25b4" else "\u25be",
-                color = pal.muted, fontSize = 14.sp,
+                color = pal.muted, fontSize = 20.sp, fontWeight = FontWeight.Bold,
             )
         }
         if (expanded) {
@@ -582,25 +583,25 @@ private fun OptionListContent(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "\u2191", color = if (pos > 0) pal.accentText else pal.muted,
-                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                                     if (pos > 0) {
                                         val next = current.toMutableList()
                                         next.removeAt(pos); next.add(pos - 1, opt)
                                         vm.setSetting(spec.key, JSONArray(next))
                                     }
-                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                }.padding(horizontal = 10.dp, vertical = 8.dp),
                             )
                             Text(
                                 "\u2193", color = if (pos < current.lastIndex) pal.accentText else pal.muted,
-                                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                                     if (pos < current.lastIndex) {
                                         val next = current.toMutableList()
                                         next.removeAt(pos); next.add(pos + 1, opt)
                                         vm.setSetting(spec.key, JSONArray(next))
                                     }
-                                }.padding(horizontal = 8.dp, vertical = 4.dp),
+                                }.padding(horizontal = 10.dp, vertical = 8.dp),
                             )
                             Spacer(Modifier.width(4.dp))
                             SelectionIndicator(pal, true)
@@ -649,7 +650,7 @@ private fun SettingsPreviewChip(
 ) {
     val selected = tab.page == current
     Row(
-        modifier = Modifier.defaultMinSize(minHeight = 42.dp)
+        modifier = Modifier.defaultMinSize(minHeight = 50.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(chipBg, RoundedCornerShape(999.dp))
             .border(if (selected) 2.dp else 1.dp, if (selected) chipText else chipBorder, RoundedCornerShape(999.dp))
@@ -663,14 +664,14 @@ private fun SettingsPreviewChip(
                     }
                 }
             }
-            .padding(start = 8.dp, end = 15.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 9.dp, end = 17.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SettingsIconTile(tab.icon, tab.tile, size = 27.dp)
+        SettingsIconTile(tab.icon, tab.tile, size = 32.dp)
         Spacer(Modifier.width(8.dp))
         Text(
             if (bn) tab.bnLabel else tab.en,
-            color = chipText, fontSize = 13.5.sp, fontWeight = FontWeight.Bold,
+            color = chipText, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
     }
@@ -790,9 +791,9 @@ fun SettingsScaffold(
 private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
     val mode = vm.settingString("theme", "system")
     val dark = isSmokyDark()
-    // (v2.1.53 preview exact) Same 44dp circle, same place/size.
+    // (owner: all buttons big) 44dp circle -> 52dp, glyph 21 -> 26dp.
     Box(
-        modifier = Modifier.padding(top = 2.dp).size(44.dp)
+        modifier = Modifier.padding(top = 2.dp).size(52.dp)
             .clip(CircleShape)
             .background(if (dark) Color(0xFF333333) else Color(0xFFFFFFFF), CircleShape)
             .border(
@@ -819,7 +820,7 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
                 else -> ZaynGlyph.AUTO
             },
             if (dark) Color(0xFFFFD60A) else Color(0xFF1A1A1A),
-            size = 21.dp,
+            size = 26.dp,
         )
     }
 }
@@ -1068,7 +1069,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
+ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 3.2f)
                 }
                 // (S14) Search pill = SearchScreen geometry: BasicTextField,
                 // pad h14/v11, 14sp input, 13.5sp muted placeholder.
@@ -1080,7 +1081,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                         .padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SettingsGlyph(SmokyIconKind.SEARCH, pvSecondary, size = 19.dp)
+                    SettingsGlyph(SmokyIconKind.SEARCH, pvSecondary, size = 22.dp)
                     Spacer(Modifier.width(10.dp))
                     BasicTextField(
                         value = query,
@@ -1160,7 +1161,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                                         )
                                     }
                                     Spacer(Modifier.width(6.dp))
-ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
+ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 3.2f)
                                 }
                             }
                         }
@@ -1211,7 +1212,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                                     )
                                 }
                                 Spacer(Modifier.width(6.dp))
-ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
+ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 3.2f)
                             }
                         }
                     }
@@ -1495,7 +1496,7 @@ private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
                     }
                 }
             } else {
-                TextButton(onClick = { vm.loadCacheInfo() }, modifier = Modifier.padding(start = 8.dp)) {
+                TextButton(onClick = { vm.loadCacheInfo() }, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp)) {
                     Text(if (bn) "ক্যাশের আকার দেখুন" else "Show cache sizes", color = pal.accentText, fontSize = 14.sp)
                 }
             }
@@ -1631,7 +1632,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
                 pal, if (bn) "অ্যাপ লগ" else "App log",
                 onClick = { logExpanded = !logExpanded },
             ) {
-                Text(if (logExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+                Text(if (logExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
             if (logExpanded) LogcatContent(pal, vm)
         }
@@ -1879,13 +1880,13 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                                 app.netlify.zaynplay.ui.home.ZaynLetterTile(
                                     info.first,
                                     ZaynTiles.forIndex(chunkIndex * 2 + itemIndex),
-                                    size = 40.dp,
+                                    size = 46.dp,
                                 ) {
                                     Image(
                                         painter = painterResource(iconRes),
                                         contentDescription = info.first,
                                         colorFilter = ColorFilter.tint(Color.White),
-                                        modifier = Modifier.size(21.dp),
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 }
                                 Text(
@@ -1912,7 +1913,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                 pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
                 onClick = { disclaimerExpanded = !disclaimerExpanded },
             ) {
-                Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 14.sp)
+                Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
             if (disclaimerExpanded) DisclaimerContent(pal, vm)
         }
@@ -1953,10 +1954,10 @@ private fun LogcatContent(pal: AccountPalette, vm: AccountViewModel) {
     val context = LocalContext.current
     Column {
             Row(modifier = Modifier.padding(start = 8.dp)) {
-                TextButton(onClick = { vm.loadLogcat(200) }) {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.loadLogcat(200) }) {
                     Text(if (bn) "লগ রিফ্রেশ" else "Refresh log", color = pal.accentText, fontSize = 14.sp)
                 }
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     try {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
