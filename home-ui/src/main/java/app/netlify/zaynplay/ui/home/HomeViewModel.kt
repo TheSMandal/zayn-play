@@ -328,7 +328,7 @@ class HomeViewModel(
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
         /** (v2.6.2 MLSBD/CineFreak) NO whole-feed UI cap. The
          *  150 s cap (v2.6.1) was still the binding constraint:
-         *  sections run through the 5-permit FeedSectionGate in
+         *  sections run through the 10-permit FeedSectionGate in
          *  waves, so a many-section slow provider needs
          *  waves x per-section budget, and the all-missing
          *  inline retry then had no budget left at all — the
