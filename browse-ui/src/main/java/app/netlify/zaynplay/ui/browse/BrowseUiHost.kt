@@ -77,7 +77,6 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SmokyBrowseMeshBackground(dark)
         // (v2.1.30) Reference floating pill nav (owner, 2026-12-16):
         // content fills the WHOLE screen behind/under the floating
         // glass pill — no black band; each screen's scroll bottom
