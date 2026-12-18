@@ -125,6 +125,12 @@ class ZaynPlayer(
         // validated variant proved that shape works.
         val bypassDiskCache: Boolean = false,
         val disableTokenReattach: Boolean = false,
+        // (v2.3.7 buffering audit) The user's resolution
+        // setting as a height cap (0 = Auto/unset). Adaptive
+        // selection is capped at min(link, setting) like
+        // CloudStream — before, a 720p setting never stopped
+        // ABR climbing to 1080p inside the manifest.
+        val maxHeightCap: Int = 0,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -2148,7 +2154,7 @@ class ZaynPlayer(
             // (v1.0.4) NO-SWITCH rule: pin ExoPlayer's audio-track selector to the picked link's language, so a multi-audio manifest cannot silently switch to another language (e.g. Tamil) mid-play while the player shows the picked language.
             // (v1.0.22 ITEM 6) Pin adaptive track selection to the picked link's own resolution: an HLS/DASH manifest must not drift above the resolution the user chose. Height comes from the link's qualityLabel ("1080p" -> 1080, "4K" -> 2160, "2K" -> 1440); unknown ("") leaves the selector untouched.
             // (v1.0.28 E-F4) ONE assignment: clear-overrides + preferred audio + resolution cap in a single buildUpon() chain (was three assignments = three reselection passes). Same final parameter set.
-            val capH = resolutionHeightFor(link.qualityLabel)
+            val capH = effectiveCapH(link)
             val tspBuilder = p.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2556,7 +2562,7 @@ class ZaynPlayer(
         mainHandler.post {
             val p = player ?: return@post
             if (wantId == null) {
-                val capH = currentLink?.let { resolutionHeightFor(it.qualityLabel) } ?: 0
+                val capH = currentLink?.let { effectiveCapH(it) } ?: 0
                 val builder = p.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                 if (capH > 0) builder.setMaxVideoSize(Int.MAX_VALUE, capH)
@@ -2714,6 +2720,20 @@ class ZaynPlayer(
         "4K" -> 2160
         "2K" -> 1440
         else -> label.removeSuffix("p").toIntOrNull() ?: 0
+    }
+
+    /** (v2.3.7) Effective ABR height cap: the lower of the
+     *  link's own quality and the user's resolution setting;
+     *  0 only when both are unknown/Auto. An explicit
+     *  rendition pick in the Quality panel still wins (it
+     *  re-sets max size to that rendition's height). */
+    private fun effectiveCapH(link: PlayLink): Int {
+        val linkCap = resolutionHeightFor(link.qualityLabel)
+        val settingCap = link.maxHeightCap
+        return when {
+            linkCap > 0 && settingCap > 0 -> minOf(linkCap, settingCap)
+            else -> maxOf(linkCap, settingCap)
+        }
     }
 
     // (v2.1.87 playback audit) VIDEO links carried a null mime, so
