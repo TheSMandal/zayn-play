@@ -384,7 +384,7 @@ fun WhoIsWatchingScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(24.dp))
-            // Icon preview design 9 "Dark Gradient Z" (owner pick 2026-12-17).
+            // Icon preview design 28 "White Teal TV" (owner pick 2026-12-17).
             AccountGradientLogo(pal, 96.dp)
             Spacer(Modifier.height(20.dp))
             Text(
