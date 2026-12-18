@@ -268,9 +268,13 @@ class BrowseViewModel(
     // dedupes, and retries failures with backoff.
     private val titleEnricher = TitleEnricher(
         scope = viewModelScope,
-        fetchTitle = { item ->
-            val fromStore = applyHealed(item).title
-            if (fromStore.isNotBlank()) fromStore else fetchDetailsTitle(item)
+        fetchHeal = { item ->
+            val fromStore = applyHealed(item)
+            if (fromStore.title.isNotBlank() && fromStore.poster.isNotBlank()) {
+                fromStore
+            } else {
+                mergeHeal(fromStore, fetchDetailsHeal(item))
+            }
         },
         onHealed = { healedItem ->
             saveHealed(healedItem)
@@ -298,7 +302,11 @@ class BrowseViewModel(
         return ""
     }
 
-    private suspend fun detailsTitleFor(item: HomeItem, providerName: String): String {
+    /** (v2.1.96) One `details` reply -> real title + poster +
+     * poster headers (the poster used to be discarded, so a
+     * photoless card could never heal). Blank fields stay blank;
+     * nothing is invented. Returns [item] unchanged on failure. */
+    private suspend fun detailsHealFor(item: HomeItem, providerName: String): HomeItem {
         val d = try {
             val params = JSONObject().put("url", item.url).put("providerName", providerName)
             if (item.repoId.isNotBlank()) params.put("repoId", item.repoId)
@@ -306,25 +314,41 @@ class BrowseViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return ""
+            return item
         }
-        return titleFromDetailsJson(d)
+        val poster = cleanNull(d.str("poster", "")).trim()
+            .ifBlank { cleanNull(d.str("backgroundPosterUrl", "")).trim() }
+        val headers = parsePosterHeaders(d)
+        return item.copy(
+            title = titleFromDetailsJson(d),
+            poster = poster,
+            posterHeaders = if (headers.isNotEmpty()) headers else item.posterHeaders,
+        )
     }
+
+    private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
+        title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
+        poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
+        posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
+            healed.posterHeaders.isNotEmpty()
+        ) healed.posterHeaders else base.posterHeaders,
+    )
 
     /**
      * (v2.1.34) Enrichment fetch: `details` under the tab/provider
-     * name first; when that fails or returns a blank title and the
+     * name first; when a needed field is still blank and the
      * item's apiName differs (multi-API plugin: tab name ≠ the
      * MainAPI name the engine resolves/loads under), retry ONCE
      * under apiName before giving the queue a blank to retry.
      */
-    private suspend fun fetchDetailsTitle(item: HomeItem): String {
-        val first = detailsTitleFor(item, item.providerName)
-        if (first.isNotBlank()) return first
+    private suspend fun fetchDetailsHeal(item: HomeItem): HomeItem {
+        val first = detailsHealFor(item, item.providerName)
+        val merged = mergeHeal(item, first)
+        if (merged.title.isNotBlank() && merged.poster.isNotBlank()) return merged
         if (item.apiName.isNotBlank() && item.apiName != item.providerName) {
-            return detailsTitleFor(item, item.apiName)
+            return mergeHeal(merged, detailsHealFor(item, item.apiName))
         }
-        return ""
+        return merged
     }
 
     /** In-memory title store (JS TITLES equivalent), fed by feeds + search results. */
@@ -366,12 +390,6 @@ class BrowseViewModel(
     private var detailsPrefetchJob: Job? = null
     private var feedRetryJob: Job? = null
 
-    /** (v2.1.74) Details ids whose reveal gate already opened this
-     * session, so returning from the player / a recommendation
-     * does not re-shimmer a page the user already saw. */
-    val detailsRevealedIds: MutableSet<String> =
-        Collections.synchronizedSet(mutableSetOf<String>())
-
     /** Shared details fetch (see detailsInFlight). Throws on
      * engine error/timeout exactly like the direct call did. */
     private suspend fun fetchDetailsShared(item: HomeItem): JSONObject {
@@ -403,6 +421,8 @@ class BrowseViewModel(
      * and a new batch supersedes the old. Failures are silent —
      * the tap path fetches for real and reports honestly. */
     fun prefetchDetails(items: List<HomeItem>) {
+        // (v2.1.95) Owner order: background content download OFF.
+        detailsPrefetchJob?.cancel(); return
         val targets = items.filter { it.url.isNotBlank() }.distinctBy { it.id }.take(6) // (v2.1.90) smart: hero only
         if (targets.isEmpty()) return
         detailsPrefetchJob?.cancel()
@@ -433,15 +453,9 @@ class BrowseViewModel(
                                     TitleEnricher.playbackActive
                                 ) return@withPermit // (v2.1.92) never fall through into foreground
                                 val data = fetchDetailsShared(item)
-                                var parsed = parseDetails(
-                                    applyHealed(item), data, enrichRecs = false,
+                                val parsed = parseDetails(
+                                    applyHealed(item), data,
                                 )
-                                if (parsed.recommendations.isEmpty()) {
-                                    val similar = similarFallback(parsed, allowNetwork = false)
-                                    if (similar.isNotEmpty()) {
-                                        parsed = parsed.copy(recommendations = similar)
-                                    }
-                                }
                                 cacheDetails(item.id, parsed)
                             } catch (e: CancellationException) {
                                 throw e
@@ -1220,13 +1234,15 @@ class BrowseViewModel(
                     val v = all.optJSONObject(k) ?: continue
                     // A stored literal "Untitled" is not a heal.
                     if (cleanNull(v.str("t", "")).isBlank() &&
-                        v.str("s", "").isBlank() && v.str("ty", "").isBlank()
+                        v.str("s", "").isBlank() && v.str("ty", "").isBlank() &&
+                        cleanNull(v.str("p", "")).isBlank()
                     ) continue
                     val entry = HealedEntry(
                         cleanNull(v.str("t", "")),
                         v.str("s", ""),
                         v.str("ty", ""),
                         v.optLong("at", 0),
+                        cleanNull(v.str("p", "")),
                     )
                     // Merge (same store format): never clobber a
                     // fresher in-memory heal with an older row.
@@ -1280,15 +1296,21 @@ class BrowseViewModel(
                 ),
                 library = cur.library.copy(
                     entries = cur.library.entries.map { e ->
-                        if (e.title.isBlank()) {
+                        if (e.title.isBlank() || e.poster.isBlank()) {
                             val h = healed["${e.providerName}|${e.url}"]
-                            if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                            if (h != null) e.copy(
+                                title = if (e.title.isBlank() && h.title.isNotBlank()) h.title else e.title,
+                                poster = if (e.poster.isBlank() && h.poster.isNotBlank()) h.poster else e.poster,
+                            ) else e
                         } else e
                     },
                     history = cur.library.history.map { e ->
-                        if (e.title.isBlank()) {
+                        if (e.title.isBlank() || e.poster.isBlank()) {
                             val h = healed["${e.providerName}|${e.url}"]
-                            if (h != null && h.title.isNotBlank()) e.copy(title = h.title) else e
+                            if (h != null) e.copy(
+                                title = if (e.title.isBlank() && h.title.isNotBlank()) h.title else e.title,
+                                poster = if (e.poster.isBlank() && h.poster.isNotBlank()) h.poster else e.poster,
+                            ) else e
                         } else e
                     },
                 ),
@@ -1307,20 +1329,26 @@ class BrowseViewModel(
      * lacks, and that copy sat on "Untitled" until a full
      * details enrichment round-trip. Real known values only. */
     fun applyHealed(item: HomeItem): HomeItem {
-        if (item.title.isBlank() && item.url.isNotBlank()) {
+        if ((item.title.isBlank() || item.poster.isBlank()) && item.url.isNotBlank()) {
             val known = synchronized(titles) {
                 titles.values.firstOrNull {
-                    it.title.isNotBlank() && it.url == item.url &&
+                    (it.title.isNotBlank() || it.poster.isNotBlank()) && it.url == item.url &&
                         (it.providerName == item.providerName ||
                             it.apiName == item.providerName ||
                             it.providerName == item.apiName)
-                }?.title
+                }
             } ?: detailsCache.values.firstOrNull {
-                it.item.title.isNotBlank() && it.item.url == item.url &&
+                (it.item.title.isNotBlank() || it.item.poster.isNotBlank()) &&
+                    it.item.url == item.url &&
                     (it.item.providerName == item.providerName ||
                         it.item.apiName == item.providerName)
-            }?.item?.title
-            if (!known.isNullOrBlank()) return applyHealed(item.copy(title = known))
+            }?.item
+            if (known != null) {
+                val filled = mergeHeal(item, known)
+                if (filled.title != item.title || filled.poster != item.poster) {
+                    return applyHealed(filled)
+                }
+            }
         }
         loadHealedIfNeeded()
         // (v2.1.30) Check the apiName key too: the same item can be
@@ -1334,6 +1362,7 @@ class BrowseViewModel(
             ?: return item
         var out = item
         if (out.title.isBlank() && h.title.isNotBlank()) out = out.copy(title = h.title)
+        if (out.poster.isBlank() && h.poster.isNotBlank()) out = out.copy(poster = h.poster)
         if (h.type.isNotBlank() && (h.type == "series" || h.type == "movie")) out = out.copy(type = h.type)
         return out
     }
@@ -1350,15 +1379,18 @@ class BrowseViewModel(
         val title = item.title.ifBlank { prev?.title ?: "" }
         val newSyn = syn.ifBlank { prev?.syn ?: "" }
         val newType = type.ifBlank { prev?.type ?: "" }
-        if (title.isBlank() && newSyn.isBlank() && newType.isBlank()) return
-        if (prev != null && prev.title == title && prev.syn == newSyn && prev.type == newType) return
-        healed[key] = HealedEntry(title, newSyn, newType, System.currentTimeMillis())
+        val poster = item.poster.ifBlank { prev?.poster ?: "" }
+        if (title.isBlank() && newSyn.isBlank() && newType.isBlank() && poster.isBlank()) return
+        if (prev != null && prev.title == title && prev.syn == newSyn &&
+            prev.type == newType && prev.poster == poster
+        ) return
+        healed[key] = HealedEntry(title, newSyn, newType, System.currentTimeMillis(), poster)
         if (healed.size > HEALED_MAX) {
             healed.entries.sortedBy { it.value.at }.take(healed.size - HEALED_MAX)
                 .forEach { healed.remove(it.key) }
         }
         try {
-            healedBridge?.write(item.providerName, item.url, title, newSyn, newType)
+            healedBridge?.write(item.providerName, item.url, title, newSyn, newType, poster)
         } catch (e: Exception) {
         }
     }
@@ -1375,7 +1407,7 @@ class BrowseViewModel(
      */
     private fun scheduleTitleEnrichment(candidates: List<HomeItem>) {
         // Enqueue re-read trigger (stale >30 s): pull in heals the
-        // other VM wrote before probing blanks. Async — fetchTitle
+        // other VM wrote before probing blanks. Async — fetchHeal
         // re-checks the store at attempt time, and the re-read's
         // healStateFromStore repaints what it healed.
         loadHealedIfNeeded()
@@ -1405,25 +1437,30 @@ class BrowseViewModel(
             // (v2.1.34) Every id form of the item in the title
             // store, not only titles[item.id].
             for ((k, cur) in titles.entries.toList()) {
-                if (cur.title.isBlank() && sameItem(cur, item)) {
-                    titles[k] = cur.copy(title = item.title)
+                if ((cur.title.isBlank() || cur.poster.isBlank()) && sameItem(cur, item)) {
+                    titles[k] = mergeHeal(cur, item)
                 }
             }
         }
         for ((k, v) in detailsCache) {
-            val healedItem = if (sameItem(v.item, item) && v.item.title.isBlank()) {
-                v.item.copy(title = item.title)
+            val healedItem = if (sameItem(v.item, item) &&
+                (v.item.title.isBlank() || v.item.poster.isBlank())
+            ) {
+                mergeHeal(v.item, item)
             } else {
                 v.item
             }
             // (v2.1.38 perf) Reference-preserving, as in Home: an
             // unchanged recommendations list stays the same object
             // instead of a fresh equal copy per heal.
-            val healedRecs = if (v.recommendations.none { sameItem(it, item) && it.title.isBlank() }) {
+            val healedRecs = if (v.recommendations.none {
+                    sameItem(it, item) && (it.title.isBlank() || it.poster.isBlank())
+                }
+            ) {
                 v.recommendations
             } else {
                 v.recommendations.map {
-                    if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it
+                    if (sameItem(it, item)) mergeHeal(it, item) else it
                 }
             }
             if (healedItem !== v.item || healedRecs !== v.recommendations) {
@@ -1432,8 +1469,13 @@ class BrowseViewModel(
         }
         _uiState.update { s ->
             fun healList(list: List<HomeItem>): List<HomeItem> {
-                if (list.none { sameItem(it, item) && it.title.isBlank() }) return list
-                return list.map { if (sameItem(it, item) && it.title.isBlank()) it.copy(title = item.title) else it }
+                if (list.none {
+                        sameItem(it, item) &&
+                            ((it.title.isBlank() && item.title.isNotBlank()) ||
+                                (it.poster.isBlank() && item.poster.isNotBlank()))
+                    }
+                ) return list
+                return list.map { if (sameItem(it, item)) mergeHeal(it, item) else it }
             }
             // Library/history rows carry only providerName, which
             // may hold either name form of the healed item.
@@ -1451,8 +1493,8 @@ class BrowseViewModel(
                 ),
                 list = s.list?.let { it.copy(items = healList(it.items)) },
                 details = det?.copy(
-                    item = if (sameItem(det.item, item) && det.item.title.isBlank()) {
-                        det.item.copy(title = item.title)
+                    item = if (sameItem(det.item, item)) {
+                        mergeHeal(det.item, item)
                     } else {
                         det.item
                     },
@@ -1460,34 +1502,42 @@ class BrowseViewModel(
                 ),
                 library = s.library.copy(
                     entries = if (s.library.entries.none {
-                            it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            (it.title.isBlank() || it.poster.isBlank()) &&
+                                it.url.isNotBlank() && it.url == item.url &&
                                 providerMatches(it.providerName)
                         }
                     ) {
                         s.library.entries
                     } else {
                         s.library.entries.map {
-                            if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            if (it.url.isNotBlank() && it.url == item.url &&
                                 providerMatches(it.providerName)
                             ) {
-                                it.copy(title = item.title)
+                                it.copy(
+                                    title = if (it.title.isBlank() && item.title.isNotBlank()) item.title else it.title,
+                                    poster = if (it.poster.isBlank() && item.poster.isNotBlank()) item.poster else it.poster,
+                                )
                             } else {
                                 it
                             }
                         }
                     },
                     history = if (s.library.history.none {
-                            it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            (it.title.isBlank() || it.poster.isBlank()) &&
+                                it.url.isNotBlank() && it.url == item.url &&
                                 providerMatches(it.providerName)
                         }
                     ) {
                         s.library.history
                     } else {
                         s.library.history.map {
-                            if (it.title.isBlank() && it.url.isNotBlank() && it.url == item.url &&
+                            if (it.url.isNotBlank() && it.url == item.url &&
                                 providerMatches(it.providerName)
                             ) {
-                                it.copy(title = item.title)
+                                it.copy(
+                                    title = if (it.title.isBlank() && item.title.isNotBlank()) item.title else it.title,
+                                    poster = if (it.poster.isBlank() && item.poster.isNotBlank()) item.poster else it.poster,
+                                )
                             } else {
                                 it
                             }
@@ -2692,89 +2742,14 @@ class BrowseViewModel(
 
     // ---- details (movie + series in one screen) ----
 
-    /** (v2.1.74) Similar-row fallback: provider recommendations
-     * first (parseDetails); when the provider gives none, same-
-     * provider feed titles of the same type and/or from a section
-     * named for one of this title's genres, excluding self and
-     * duplicates, max 20. Honest empty when the feed has none —
-     * never invented titles. [allowNetwork]=false (prefetch) uses
-     * only the memory/disk feed; the open path fills it after the
-     * main reveal, below the fold. */
-    private suspend fun similarFallback(
-        parsed: DetailsData,
-        allowNetwork: Boolean,
-    ): List<HomeItem> {
-        val item = parsed.item
-        val provider = _uiState.value.providers.firstOrNull {
-            (item.repoId.isBlank() || it.repoId == item.repoId) &&
-                (it.name == item.providerName || it.name == item.apiName ||
-                    it.pluginName == item.providerName)
-        } ?: HomeProvider(
-            key = if (item.repoId.isNotBlank()) "${item.repoId}|${item.providerName}"
-                else item.providerName,
-            repoId = item.repoId,
-            name = item.providerName,
-            parent = "",
-            mainUrl = item.mainUrl,
-            lang = "",
-            healthBad = false,
-        )
-        val sections = try {
-            if (allowNetwork) {
-                withTimeoutOrNull(2_500L) { ensureFeed(provider) }
-            } else {
-                feedMem[provider.key]?.sections
-                    ?: FeedCacheCodec.decode(
-                        try { store.readFeedCache(provider.key) }
-                        catch (e: Exception) { null },
-                        provider.key,
-                    )?.first
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        } ?: return emptyList()
-        val genres = parsed.genres.map { it.trim().lowercase() }
-            .filter { it.length >= 3 }
-        val scored = mutableListOf<Pair<Int, HomeItem>>()
-        for (sec in sections) {
-            val secName = sec.name.trim().lowercase()
-            val genreMatch = secName.length >= 3 && genres.any { g ->
-                secName.contains(g) || g.contains(secName)
-            }
-            for (candidate in sec.items) {
-                if (candidate.url.isBlank()) continue
-                if (candidate.id == item.id) continue
-                if (candidate.url == item.url &&
-                    (candidate.providerName == item.providerName ||
-                        candidate.apiName == item.apiName)
-                ) continue
-                val typeMatch = candidate.type == item.type ||
-                    (candidate.rawType.isNotBlank() &&
-                        candidate.rawType.equals(item.rawType, ignoreCase = true))
-                if (!typeMatch && !genreMatch) continue
-                val score = (if (genreMatch) 2 else 0) + (if (typeMatch) 1 else 0)
-                scored.add(score to candidate)
-            }
-        }
-        val out = scored.sortedByDescending { it.first }
-            .map { it.second }
-            .distinctBy { "${it.providerName}|${it.url}" }
-            .take(20)
-        if (out.isNotEmpty()) {
-            registerItems(out)
-            scheduleTitleEnrichment(out)
-        }
-        return out
-    }
-
     /** (v2.1.74) Details link prefetch: resolve the Play target's
      * links in the engine's background slot (TTL ~2.5 min, consumed
      * on play) while the user reads the page. Target = the episode
      * Play actually plays (resume episode, else first visible),
      * never a guessed episode. Fire-and-forget. */
     private fun warmLinkPrefetch(parsed: DetailsData) {
+        // (v2.1.95) Owner order: background link prefetch OFF; play resolves on tap.
+        return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 loadProgressRows()
@@ -2807,28 +2782,6 @@ class BrowseViewModel(
         }
     }
 
-    /** Suggestions load AFTER the main reveal (below the fold):
-     * fill the Similar row behind the published details. */
-    private fun fillSimilarAfterReveal(parsed: DetailsData) {
-        if (parsed.recommendations.isNotEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val similar = similarFallback(parsed, allowNetwork = true)
-                if (similar.isNotEmpty() &&
-                    _uiState.value.details?.item?.id == parsed.item.id
-                ) {
-                    val cur = _uiState.value.details ?: return@launch
-                    val shown = cur.copy(recommendations = similar)
-                    cacheDetails(parsed.item.id, shown)
-                    _uiState.update { it.copy(details = shown) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-            }
-        }
-    }
-
     private fun openDetailsData(item: HomeItem) {
         // Foreground priority: title enrichment + background
         // prefetch park while this details fetch (or the play that
@@ -2853,28 +2806,6 @@ class BrowseViewModel(
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
             warmLinkPrefetch(cached)
             prefetchTopicSearches(cached)
-            if (cached.recommendations.isEmpty()) {
-                // Similar fallback for a cache entry parsed before
-                // it existed / without feed access: fill behind the
-                // instant paint (the row sits below the fold).
-                viewModelScope.launch(Dispatchers.IO) {
-                    try {
-                        val similar = similarFallback(cached, allowNetwork = true)
-                        if (similar.isNotEmpty() &&
-                            _uiState.value.details?.item?.id == item.id
-                        ) {
-                            val shown = cached.copy(recommendations = similar)
-                            cacheDetails(item.id, shown)
-                            _uiState.update {
-                                it.copy(details = shown, detailsLoading = false)
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                    }
-                }
-            }
             val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
             if (age < 10 * 60_000L || item.url.isBlank()) {
                 // (v2.1.92) Keep gate while on details: clearing here
@@ -2896,7 +2827,6 @@ class BrowseViewModel(
                     _uiState.update { it.copy(details = shown, detailsLoading = false) }
                     warmLinkPrefetch(shown)
                     prefetchTopicSearches(shown)
-                    fillSimilarAfterReveal(shown)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2923,7 +2853,7 @@ class BrowseViewModel(
             data = "",
             loading = healedItem.url.isNotBlank(),
             fingerprint = fingerprintFor(
-                healedItem, "", emptyList(), emptyList(), emptyList(), null,
+                healedItem, "", emptyList(), emptyList(), null,
                 healedItem.url.isNotBlank(),
             ),
         )
@@ -2947,8 +2877,6 @@ class BrowseViewModel(
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
                 warmLinkPrefetch(parsed)
                 prefetchTopicSearches(parsed)
-                // Suggestions after the main reveal, below the fold.
-                fillSimilarAfterReveal(parsed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2984,7 +2912,7 @@ class BrowseViewModel(
 
     private fun fingerprintFor(
         item: HomeItem, syn: String, cast: List<CastMember>, episodes: List<EpisodeRow>,
-        recs: List<HomeItem>, trailer: String?, loading: Boolean,
+        trailer: String?, loading: Boolean,
         // (v2.1.34) Metadata tail (duration/rating/status/next-airing/
         // backdrop/synonyms/episode runtime+date) so a metadata-only
         // refresh is not fingerprint-skipped away.
@@ -2992,7 +2920,7 @@ class BrowseViewModel(
     ): String = listOf(
         item.title, syn, item.rating?.toString() ?: "", item.year, item.type.uppercase(),
         item.poster, item.mainUrl, if (trailer != null) "1" else "0",
-        cast.size.toString(), episodes.size.toString(), recs.size.toString(), loading.toString(),
+        cast.size.toString(), episodes.size.toString(), loading.toString(),
         meta,
     ).joinToString("|")
 
@@ -3031,20 +2959,11 @@ class BrowseViewModel(
     private fun parseDetails(
         base: HomeItem,
         d: JSONObject,
-        enrichRecs: Boolean = true,
     ): DetailsData {
-        // (v2.1.74) Repo-scoped provider match: a same-named
-        // provider in another repo must not claim these
-        // recommendations (their repoId rides into Details/play).
-        val provider = _uiState.value.providers.firstOrNull {
-            (base.repoId.isBlank() || it.repoId == base.repoId) &&
-                (it.name == base.providerName || it.name == base.apiName ||
-                    it.pluginName == base.providerName)
-        } ?: HomeProvider(
-            if (base.repoId.isNotBlank()) "${base.repoId}|${base.providerName}"
-                else base.providerName,
-            base.repoId, base.providerName, "", base.mainUrl, "", false,
-        )
+        // (v2.1.96) "More Like This" removed (owner order, faster
+        // Details): recommendations are no longer parsed, enriched
+        // or shown. DetailsData.recommendations stays as an
+        // always-empty field so heal paths need no churn.
         var item = base
         val plot = cleanNull(d.str("plot", ""))
         val rating = if (d.isNull("rating")) base.rating else d.optDouble("rating").takeIf { !it.isNaN() }
@@ -3127,16 +3046,6 @@ class BrowseViewModel(
                 )
             }
         }
-        val recs = mutableListOf<HomeItem>()
-        val recArr = d.optJSONArray("recommendations")
-        if (recArr != null) {
-            for (i in 0 until recArr.length()) {
-                parseItem(recArr.optJSONObject(i), provider)?.let { recs.add(it) }
-            }
-        }
-        // (v2.1.29 Bug 1) Duplicate recommendation ids crash Lazy keys.
-        val dedupedRecs = recs.distinctBy { it.id }
-        registerItems(dedupedRecs)
         val genres = mutableListOf<String>()
         val tagArr = d.optJSONArray("tags")
         if (tagArr != null) {
@@ -3216,12 +3125,6 @@ class BrowseViewModel(
         if (correctedType != base.type || title != base.title) {
             titles[item.id] = item
         }
-        // (v2.1.30) More Like This cards with blank provider titles get
-        // their real names enriched (Home's Fix 11, now in Browse too).
-        // (v2.1.74) Prefetch parses skip this: 12 prefetched titles'
-        // recommendation blanks would flood the enrichment queue
-        // for pages the user may never open.
-        if (enrichRecs) scheduleTitleEnrichment(dedupedRecs)
         val meta = listOf(
             durationMin?.toString() ?: "", contentRating, comingSoon.toString(),
             showStatus, nextAiringText, backgroundPoster, logoUrl,
@@ -3230,10 +3133,10 @@ class BrowseViewModel(
             episodes.count { it.dateMs != null }.toString(),
             episodes.count { it.score != null }.toString(),
         ).joinToString("|")
-        val fp = fingerprintFor(item, plot, cast, episodes, dedupedRecs, trailer, false, meta)
+        val fp = fingerprintFor(item, plot, cast, episodes, trailer, false, meta)
         return DetailsData(
             item = item, syn = plot, cast = cast, episodes = episodes,
-            seasonNames = seasonNames, recommendations = dedupedRecs, genres = genres,
+            seasonNames = seasonNames, recommendations = emptyList(), genres = genres,
             trailer = trailer, data = data, loading = false, fingerprint = fp,
             durationMin = durationMin,
             contentRating = contentRating,
@@ -4717,59 +4620,16 @@ class BrowseViewModel(
      * next Details open) so it never competes with Play. Also
      * seeds this title's proven meta for cast/genre scans. */
     private fun prefetchTopicSearches(parsed: DetailsData) {
+        // (v2.1.96) In-memory filter-meta seed only: it helps a
+        // genre/cast tap prove matches instantly. The background
+        // topic-search network prefetch stays OFF (v2.1.95 owner
+        // order) — its dead body is removed, nothing downloads.
         filterMetaCache[filterMetaKey(parsed.item)] = FilterMeta(
             year = parsed.item.year, rating = parsed.item.rating,
             tags = parsed.genres, cast = parsed.cast.map { it.name },
             synonyms = parsed.synonyms,
         )
-        val item = parsed.item
-        val provider = _uiState.value.providers.firstOrNull {
-            (item.repoId.isBlank() || it.repoId == item.repoId) &&
-                (it.name == item.apiName || it.name == item.providerName ||
-                    it.pluginName == item.providerName)
-        } ?: run {
-            val name = item.apiName.ifBlank { item.providerName }
-            if (name.isBlank()) return
-            HomeProvider(
-                if (item.repoId.isNotBlank()) "${item.repoId}|$name" else name,
-                item.repoId, name, "", item.mainUrl, "", false,
-                pluginName = item.providerPluginName,
-                iconUrl = item.providerIconUrl,
-            )
-        }
-        val terms = buildList {
-            parsed.genres.firstOrNull { it.isNotBlank() }?.let { add(it.trim()) }
-            parsed.cast.take(0).forEach { // (v2.1.90) genre only
-                if (it.name.isNotBlank()) add(it.name.trim())
-            }
-        }.distinctBy { it.lowercase() }
-        if (terms.isEmpty()) return
         topicPrefetchJob?.cancel()
-        topicPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
-            try {
-                delay(3_000L)
-                for (term in terms) {
-                    val hit = searchCache[searchCacheKey(provider, term, 1)]
-                    if (hit != null &&
-                        System.currentTimeMillis() - hit.first < 300_000L
-                    ) continue
-                    var parkedMs = 0L
-                    while (parkedMs < 60_000L &&
-                        TitleEnricher.foregroundBusyUntilMs >
-                            System.currentTimeMillis()
-                    ) {
-                        delay(400L)
-                        parkedMs += 400L
-                    }
-                    fetchProviderSearch(provider, term)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Prefetch only; the tap scans for real.
-            }
-        }
     }
 
     /** Pull matches from one provider's exhaustive scan until
