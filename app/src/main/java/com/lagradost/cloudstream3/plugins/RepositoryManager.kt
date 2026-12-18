@@ -547,6 +547,13 @@ object RepositoryManager {
         }
         return try {
             val repo = fetchRepository(repositoryData.url, forceRefresh)
+            // (v2.6.7 repo icon) A manifest refresh must also refresh
+            // the STORED repo record (name/iconUrl/description): it was
+            // only filled at repoAdd time, so an icon added to the
+            // manifest later never reached the Added Repos card (ZP
+            // letter tile forever). Only an already-stored repo is
+            // updated — a deleted repo is never resurrected here.
+            syncStoredRepoMetadata(repositoryData.url, repo)
             val list = repo.pluginLists.amap { url ->
                 parsePlugins(url).map {
                     PluginWrapper(repo, repositoryData, it)
@@ -927,6 +934,29 @@ object RepositoryManager {
             val repos = getKey<Array<RepositoryData>>(REPOSITORIES_KEY) ?: emptyArray()
             reposMemo = repos
             return repos
+        }
+    }
+
+    /** (v2.6.7) Replace a stored repo's name/icon/description from a
+     * fresh manifest, in place, without invalidating the manifest
+     * cache just fetched. No-op when the repo is not stored or the
+     * metadata is already current. */
+    suspend fun syncStoredRepoMetadata(url: String, manifest: Repository) {
+        repoLock.withLock {
+            val current = getRepositories()
+            val index = current.indexOfFirst { canonicalRepoUrl(it.url) == canonicalRepoUrl(url) }
+            if (index == -1) return
+            val stored = current[index]
+            val updated = stored.copy(
+                iconUrl = manifest.iconUrl,
+                name = manifest.name.ifBlank { stored.name },
+                description = manifest.description,
+            )
+            if (updated == stored) return
+            current[index] = updated
+            setKey(REPOSITORIES_KEY, current)
+            reposMemo = null
+            EngineLogger.log("repo", "repo metadata synced icon=${!manifest.iconUrl.isNullOrBlank()}")
         }
     }
 
