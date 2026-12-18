@@ -4241,8 +4241,8 @@ class BrowseViewModel(
      * the exhaustive filter scan over the provider's ENTIRE
      * catalogue (all sections, genre-matching first, + provider
      * search as an extra source, paging until truly exhausted,
-     * include-unknown for genre; year is exact-only since
-     * v2.1.40). Cast/title include only
+     * include-unknown for genre/year; a proven other
+     * year is excluded and proven selected-year titles rank first). Cast/title include only
      * proven matches (details cast/synonyms enrichment, or engine
      * search hits) — unknown cast never floods the list. */
     private suspend fun fetchTopicPage(
@@ -4289,8 +4289,9 @@ class BrowseViewModel(
     // item when the provider's real metadata DISPROVES it: missing
     // year/rating/genre is first enriched from `details` (bounded,
     // cached); still-unknown stays included for genre/rating
-    // (never invented, never silently dropped). Year is the
-    // exception since v2.1.40: exact proven year only.
+    // (never invented, never silently dropped). Year follows the
+    // same rule since v2.4.1: proven other year out, unknown in
+    // the lower tier, proven selected year ranked first.
     // Type stays strict for Video/Anime/Live/18+
     // (identity facets; unknown raw type is not evidence).
 
@@ -4298,7 +4299,7 @@ class BrowseViewModel(
         if (filter.type.isBlank()) return true
         val raw = item.rawType
         return when (filter.type) {
-            "Movie" -> raw in setOf("Movie", "Torrent", "Documentary") ||
+            "Movie" -> raw in setOf("Movie", "AnimeMovie", "Torrent", "Documentary") ||
                 (raw.isBlank() && item.type == "movie")
             "Web Series" -> raw in setOf("TvSeries", "AsianDrama", "Cartoon") ||
                 (raw.isBlank() && item.type == "series")
@@ -4334,6 +4335,90 @@ class BrowseViewModel(
         else y == filter.year.toIntOrNull()
     }
 
+    /** (v2.4.1 filter-empty fix) Genre names as providers really
+     * spell them. The panel chip is "Sci-Fi" but provider details
+     * tags say "Science Fiction" — the old plain contains() check
+     * read that as a PROVEN mismatch and dropped every enriched
+     * Sci-Fi title (same family: Sport/Sports, Suspense/Thriller,
+     * Animation/Cartoon). Compare on normalised text (lowercase,
+     * alphanumerics only, so "Sci-Fi & Fantasy" -> "scififantasy")
+     * against the chip's alias set. A genre with NO alias evidence
+     * in the tags (e.g. tags are categories/languages like
+     * "Movies"/"Hindi", carrying no known genre word at all) is
+     * unknown, never a disproof. */
+    private fun normFacet(s: String): String =
+        s.lowercase().filter { it.isLetterOrDigit() }
+
+    private val genreAliases: Map<String, Set<String>> = mapOf(
+        "action" to setOf("action"),
+        "adventure" to setOf("adventure"),
+        "animation" to setOf("animation", "animated", "cartoon", "anime"),
+        "biography" to setOf("biography", "biographical", "biopic"),
+        "comedy" to setOf("comedy", "comic"),
+        "crime" to setOf("crime", "gangster", "mafia"),
+        "documentary" to setOf("documentary", "docuseries"),
+        "drama" to setOf("drama"),
+        "family" to setOf("family", "kids", "children"),
+        "fantasy" to setOf("fantasy"),
+        "history" to setOf("history", "historical", "period"),
+        "horror" to setOf("horror", "scary"),
+        // "International" is not a genre providers tag; it can
+        // never be disproven from tags, so it never empties.
+        "international" to emptySet(),
+        "music" to setOf("music", "musical"),
+        "mystery" to setOf("mystery"),
+        "romance" to setOf("romance", "romantic", "love"),
+        "scifi" to setOf("scifi", "sciencefiction", "sci-fi"),
+        "sport" to setOf("sport", "sports"),
+        "suspense" to setOf("suspense", "thriller"),
+        "thriller" to setOf("thriller", "suspense"),
+        "war" to setOf("war", "military"),
+        "western" to setOf("western"),
+    ).mapValues { (_, v) -> v.map { normFacet(it) }.toSet() }
+
+    private val knownGenreWords: Set<String> =
+        genreAliases.values.flatten().toSet() + genreAliases.keys
+
+    /** True when [text] (a tag or a section name) names [genre].
+     * Word-window match, never raw substring: "Award" must not
+     * prove War and "Satisfaction" must not prove Action, while
+     * "Science Fiction", "Sci-Fi" and "Thriller Movies" must. */
+    private fun facetAliasMatches(alias: String, text: String): Boolean {
+        if (alias.isBlank()) return false
+        val words = text.lowercase().split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
+        for (i in words.indices) {
+            var joined = ""
+            for (j in i until minOf(words.size, i + 3)) {
+                joined += words[j]
+                if (joined == alias || joined == alias + "s") return true
+                if (joined.length > alias.length + 1) break
+            }
+        }
+        return false
+    }
+
+    private fun genreTextMatches(genre: String, text: String): Boolean {
+        val aliases = genreAliases[normFacet(genre)] ?: setOf(normFacet(genre))
+        return aliases.any { facetAliasMatches(it, text) }
+    }
+
+    private fun tagsProveGenre(genre: String, tags: List<String>): Boolean =
+        tags.any { genreTextMatches(genre, it) }
+
+    /** Tags carry at least one recognisable genre word, so the
+     * absence of the selected genre is real evidence. */
+    private fun tagsCarryGenre(tags: List<String>): Boolean =
+        tags.any { tag -> knownGenreWords.any { facetAliasMatches(it, tag) } }
+
+    private val knownLanguages = listOf(
+        "Hindi", "Bengali", "English", "Tamil", "Telugu", "Malayalam",
+        "Kannada", "Punjabi", "Korean", "Japanese", "Urdu", "Marathi",
+        "Gujarati", "Odia", "Assamese", "Bhojpuri", "Chinese", "Spanish",
+        "French", "German", "Russian", "Arabic", "Turkish", "Thai",
+        "Indonesian", "Vietnamese", "Portuguese", "Italian", "Persian",
+    )
+
     /** Known-metadata verdict: false only on a proven mismatch.
      * [genreProven] = item came from a genre-matching section. */
     private fun filterKnownMismatch(
@@ -4345,8 +4430,25 @@ class BrowseViewModel(
         if (!filterTypeMatches(filter, item)) return true
         if (filter.genre.isNotBlank() && !genreProven) {
             val tags = enriched?.tags
-            if (!tags.isNullOrEmpty() &&
-                tags.none { it.contains(filter.genre, true) || filter.genre.contains(it, true) }
+            // (v2.4.1) Only a tag list that actually carries genre
+            // words can disprove the genre (alias-aware); category
+            // or language tags prove nothing either way.
+            if (!tags.isNullOrEmpty() && tagsCarryGenre(tags) &&
+                !tagsProveGenre(filter.genre, tags)
+            ) return true
+        }
+        if (filter.language.isNotBlank()) {
+            // (v2.4.1) Language was never checked at all — it only
+            // polluted the provider-search phrase (below). Disprove
+            // only when the details tags explicitly list language(s)
+            // and the selected one is not among them; no language
+            // evidence = unknown = included, never invented.
+            val tags = enriched?.tags.orEmpty()
+            val listed = knownLanguages.filter { lang ->
+                tags.any { it.trim().equals(lang, true) }
+            }
+            if (listed.isNotEmpty() &&
+                listed.none { it.equals(filter.language, true) }
             ) return true
         }
         if (yearVerdict(filter, item, enriched) == false) return true
@@ -4373,6 +4475,7 @@ class BrowseViewModel(
         if (filter.genre.isNotBlank() && !genreProven) return true
         if (filter.year.isNotBlank() && itemYear(item, null) == null) return true
         if (filter.ratingMin.isNotBlank() && item.rating == null) return true
+        if (filter.language.isNotBlank()) return true
         return false
     }
 
@@ -4420,11 +4523,18 @@ class BrowseViewModel(
         /** Search source with a text query: engine already matched
          * the title, so the client text check is skipped. */
         val textProven: Boolean = false,
+        /** (v2.4.1) This source's OWN provider-search term. Facets
+         * used to be AND-joined into one title search
+         * ("Sci-Fi Hindi 2026"), which providers answer with
+         * nothing; each facet now searches separately and the
+         * client facet checks combine the real hits. */
+        val searchQuery: String = "",
     ) {
         var page = 1
         var done = false
         var emptyStreak = 0
         var timeouts = 0
+        var failures = 0
     }
 
     private class FilterScan(val key: String) {
@@ -4433,7 +4543,6 @@ class BrowseViewModel(
         var delayMs = 0L
         var scans = 0
         val seen = mutableSetOf<String>()
-        var searchTerms = ""
         val done: Boolean get() = sources?.all { it.done } == true
     }
 
@@ -4525,7 +4634,7 @@ class BrowseViewModel(
             val rest = mutableListOf<FilterSource>()
             for ((idx, name) in meta.sections) {
                 val isGenre = filter.genre.isNotBlank() && name.isNotBlank() &&
-                    (name.equals(filter.genre, true) || name.contains(filter.genre, true))
+                    genreTextMatches(filter.genre, name)
                 // A section NAMED for the selected year/language/
                 // type is also proven-order first (still scanned
                 // fully either way — order only).
@@ -4547,11 +4656,18 @@ class BrowseViewModel(
             // No section list: whole-feed source below covers it.
         }
         if (sources.isEmpty()) sources.add(FilterSource(-2, false))
-        // Provider search as an EXTRA source (never the only one):
-        // it reaches titles the sections may not list.
+        // Provider search as EXTRA sources (never the only ones):
+        // they reach titles the sections may not list.
         // With a text query the search source searches the TEXT
         // only (facets are matched client-side over the whole
         // catalogue); facet terms would narrow engine hits wrongly.
+        // (v2.4.1 filter-empty fix) Without a text query each facet
+        // gets its OWN search source — the old shape AND-joined
+        // them into one title search ("Sci-Fi Hindi 2026"), a
+        // phrase no provider title matches, so the fastest source
+        // always came back empty. Genre first (strongest signal),
+        // then language, then year/type; bounded to 3 sources and
+        // every hit still passes the client facet checks.
         val terms = if (query.isNotBlank()) listOf(query.trim()) else buildList {
             if (filter.genre.isNotBlank()) add(filter.genre)
             if (filter.language.isNotBlank()) add(filter.language)
@@ -4563,16 +4679,18 @@ class BrowseViewModel(
                 "18+" -> add("18+")
             }
             if (filter.quality.isNotBlank()) add(filter.quality)
-        }
+        }.distinct().take(3)
         if (terms.isNotEmpty()) {
             // Search right after genre-proven sections: its hits
             // are fast + proven, so first results paint in
             // seconds while the catalogue scan appends behind.
             val at = sources.indexOfFirst { !it.genreProven }
-            val src = FilterSource(-3, false, textProven = query.isNotBlank())
-            if (at < 0) sources.add(src) else sources.add(at, src)
+            val searchSources = terms.map {
+                FilterSource(-3, false, textProven = query.isNotBlank(), searchQuery = it)
+            }
+            if (at < 0) sources.addAll(searchSources)
+            else sources.addAll(at, searchSources)
         }
-        scan.searchTerms = terms.joinToString(" ")
         return sources
     }
 
@@ -4610,7 +4728,7 @@ class BrowseViewModel(
                 // repeat filter) paints its search hits instantly
                 // instead of re-searching the provider.
                 val result = fetchProviderSearch(
-                    provider, scan.searchTerms, page = source.page,
+                    provider, source.searchQuery, page = source.page,
                 )
                 if (!result.ok) throw EngineError("search_failed", "Search failed")
                 result.items to result.hasNext
@@ -4621,7 +4739,11 @@ class BrowseViewModel(
     /** Bounded details enrichment (year/rating/tags), cached
      * across scans in filterMetaCache (successes only). */
     private suspend fun enrichFilterMeta(items: List<HomeItem>, deadlineMs: Long = 3_000) {
-        if (TitleEnricher.isForegroundBusy()) return
+        // (v2.4.1) The filter scan IS the foreground work the user
+        // is waiting on: the 45 s details/play foreground timer
+        // must not starve its proof (it silently dropped every
+        // year-filter candidate). Playback still parks it whole.
+        if (TitleEnricher.playbackActive) return
         val todo = items.filter { it.url.isNotBlank() && filterMetaOf(it) == null }
         if (todo.isEmpty()) return
         if (filterMetaCache.size > 6000) filterMetaCache.clear()
@@ -4713,11 +4835,11 @@ class BrowseViewModel(
         var score = 0
         if (filter.genre.isNotBlank()) {
             val tags = meta?.tags ?: emptyList()
-            if (genreProven || tags.any {
-                    it.contains(filter.genre, true) || filter.genre.contains(it, true)
-                }
-            ) score += 3
+            if (genreProven || tagsProveGenre(filter.genre, tags)) score += 3
         }
+        if (filter.language.isNotBlank() &&
+            meta?.tags?.any { it.trim().equals(filter.language, true) } == true
+        ) score += 2
         if (yearVerdict(filter, item, meta) == true && filter.year.isNotBlank()) score += 6
         if (filter.ratingMin.isNotBlank() && (meta?.rating ?: item.rating) != null) score += 1
         if (filter.quality.isNotBlank() && item.quality.isNotBlank()) score += 1
@@ -4755,8 +4877,7 @@ class BrowseViewModel(
         val pool = LinkedHashMap<String, HomeItem>()
         for (sec in sections) {
             val genreProven = filter.genre.isNotBlank() && sec.name.isNotBlank() &&
-                (sec.name.equals(filter.genre, true) ||
-                    sec.name.contains(filter.genre, true))
+                genreTextMatches(filter.genre, sec.name)
             for (item in sec.items) {
                 if (pool.putIfAbsent(item.id, item) == null || genreProven) {
                     provenById[item.id] = genreProven || provenById[item.id] == true
@@ -4769,8 +4890,10 @@ class BrowseViewModel(
             val meta = filterMetaOf(item)
             when {
                 filterKnownMismatch(filter, item, genreProven, meta) -> false
-                filter.year.isNotBlank() &&
-                    yearVerdict(filter, item, meta) != true -> false
+                // (v2.4.1) Proven other year is out (known-mismatch
+                // above); unknown year paints in the lower tier,
+                // exactly like the scan — never a guaranteed-empty
+                // list when the catalogue has matching titles.
                 topicKind == "cast" -> meta?.cast?.any {
                     it.contains(topicQuery, true) || topicQuery.contains(it, true)
                 } == true
@@ -4782,10 +4905,7 @@ class BrowseViewModel(
                 // needs no proof, so the first paint never shows
                 // a title the scan would later drop as disproven.
                 filter.genre.isNotBlank() && !genreProven &&
-                    meta?.tags?.none {
-                        it.contains(filter.genre, true) ||
-                            filter.genre.contains(it, true)
-                    } != false -> false
+                    meta?.tags?.let { tagsProveGenre(filter.genre, it) } != true -> false
                 else -> true
             }
         }
@@ -4809,13 +4929,9 @@ class BrowseViewModel(
             val meta = filterMetaOf(item)
             when {
                 filterKnownMismatch(filter, item, false, meta) -> null
-                filter.year.isNotBlank() &&
-                    yearVerdict(filter, item, meta) != true -> null
                 query.isNotBlank() && !searchMatch(query, item.title) -> null
-                filter.genre.isNotBlank() && meta?.tags?.none {
-                    it.contains(filter.genre, true) ||
-                        filter.genre.contains(it, true)
-                } != false -> null
+                filter.genre.isNotBlank() &&
+                    meta?.tags?.let { tagsProveGenre(filter.genre, it) } != true -> null
                 else -> item to filterMatchScore(filter, item, false, meta, query, false)
             }
         }
@@ -4881,15 +4997,19 @@ class BrowseViewModel(
         val sources = scan.sources!!
         val collected = Collections.synchronizedList(mutableListOf<Pair<HomeItem, Int>>())
         var sourcePages = 0
-        // (v2.1.40) A year filter is exact-only (below), so
-        // unknown-year items need details proof to appear at
-        // all — give that proof a bigger budget.
+        // Unknown-year items rank below proven ones, so year
+        // proof still gets the bigger budget.
+        // (v2.4.1) Budgets widened: the old 80/240 caps starved
+        // proof on the first pages, and un-proven candidates were
+        // dropped + marked seen, so later pages never recovered
+        // them. Unknowns are included in the lower tier now, and
+        // proof still gets a real chance to rank/exclude honestly.
         var metaBudget = if (topicKind == "cast" || topicKind == "title") {
             Int.MAX_VALUE
-        } else if (filter.year.isNotBlank()) {
-            240
+        } else if (filter.year.isNotBlank() || filter.language.isNotBlank()) {
+            960
         } else {
-            80
+            320
         }
         // Enrichment pipeline: at most 3 batches proving in the
         // background while fetching continues (backpressure).
@@ -4902,19 +5022,21 @@ class BrowseViewModel(
             for (item in list) {
                 val meta = filterMetaOf(item)
                 if (filterKnownMismatch(filter, item, source.genreProven, meta)) continue
-                // (v2.1.40 owner report) Year filter is EXACT:
-                // 2026 selected means only proven-2026 content.
-                // Unknown-year items used to be included
-                // (include-unknown) and painted first while the
-                // scan was still running, so 2025/2024/2023
-                // content appeared before/instead of 2026.
-                // Unknowns get details enrichment above; still
-                // unproven after that = not shown for this year.
-                // Applies to Home Filter, Search Filter and the
-                // details year page (all share this scan).
-                if (filter.year.isNotBlank() &&
-                    yearVerdict(filter, item, meta) != true
-                ) continue
+                // (v2.4.1 filter-empty fix) Year: a PROVEN other
+                // year is excluded by filterKnownMismatch above;
+                // an UNKNOWN year is included in the lower tier
+                // (sortFiltered/sortGlobalFiltered rank proven
+                // selected-year titles first, so the v2.1.40
+                // complaint — other years painting above the
+                // selected year — cannot recur). The v2.1.40
+                // exact-only drop AND-combined with the enrichment
+                // caps: candidates past the per-page cap, past the
+                // budget, past the 3 s deadline, or behind the
+                // foreground gate were dropped un-proven and marked
+                // seen, so Movie + genre + year + language scans
+                // routinely ended "0 items" over catalogues full
+                // of matching titles. Same include-unknown rule
+                // as genre/rating; nothing is invented.
                 if (topicKind == "cast" && !source.textProven) {
                     val cast = meta?.cast ?: emptyList()
                     val hit = cast.any {
@@ -4969,9 +5091,16 @@ class BrowseViewModel(
                             try {
                                 Triple(
                                     source,
-                                    withTimeoutOrNull(
-                                        if (collected.isEmpty()) 10_000 else 20_000,
-                                    ) { fetchFilterSourcePage(scan, source, provider) },
+                                    // (v2.4.1) 25 s even while empty:
+                                    // the 10 s empty-list cap killed
+                                    // slow genre sections and the
+                                    // provider search (its own
+                                    // deadline is 35 s) before they
+                                    // could answer — two timeouts
+                                    // marked the source done forever.
+                                    withTimeoutOrNull(25_000) {
+                                        fetchFilterSourcePage(scan, source, provider)
+                                    },
                                     false,
                                 )
                             } catch (e: CancellationException) {
@@ -4989,13 +5118,24 @@ class BrowseViewModel(
                         scan.scans++
                         sourcePages++
                         if (failed) {
-                            // One failing source must not kill the scan.
-                            source.done = true
+                            // One failing source must not kill the
+                            // scan — but (v2.4.1) one transient
+                            // failure must not kill the SOURCE
+                            // either: rotate it to the end and retry
+                            // once; a second failure ends it.
+                            source.failures++
+                            if (source.failures >= 2 ||
+                                sources.count { !it.done } <= 1
+                            ) {
+                                source.done = true
+                            } else {
+                                sources.remove(source); sources.add(source)
+                            }
                             continue
                         }
                         if (fetched == null) {
                             source.timeouts++
-                            if (source.timeouts >= 2 ||
+                            if (source.timeouts >= 3 ||
                                 sources.count { !it.done } <= 1
                             ) {
                                 source.done = true
@@ -5046,10 +5186,12 @@ class BrowseViewModel(
                         }
                         val pageMetaCap = if (topicKind == "cast" || topicKind == "title") {
                             metaBudget
-                        } else if (filter.year.isNotBlank()) {
-                            minOf(metaBudget, 24)
+                        } else if (filter.year.isNotBlank() ||
+                            filter.language.isNotBlank()
+                        ) {
+                            minOf(metaBudget, 48)
                         } else {
-                            minOf(metaBudget, 16)
+                            minOf(metaBudget, 32)
                         }
                         // Cast/title search hits are already proven by
                         // the engine search — they never needed
@@ -5080,7 +5222,12 @@ class BrowseViewModel(
                                 deadlineMs = if (topicKind == "cast" || topicKind == "title") {
                                     12_000
                                 } else {
-                                    3_000
+                                    // (v2.4.1) 3 s starved proof:
+                                    // up to 48 details calls cannot
+                                    // finish in 3 s on a slow
+                                    // provider. 6 s, pipelined
+                                    // behind fetching as before.
+                                    6_000
                                 },
                             )
                             for ((source, _, needMeta) in work) {
