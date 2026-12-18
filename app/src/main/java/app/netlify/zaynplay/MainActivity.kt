@@ -84,6 +84,8 @@ import app.netlify.zaynplay.ui.account.AccountDestination
 import app.netlify.zaynplay.ui.account.AccountNav
 import app.netlify.zaynplay.ui.account.AccountUiHost
 import app.netlify.zaynplay.ui.account.AccountViewModel
+import app.netlify.zaynplay.ui.account.AdminMessageUiHost
+import app.netlify.zaynplay.ui.account.AdminMessageUiState
 import app.netlify.zaynplay.ui.account.BannedUiHost
 import app.netlify.zaynplay.ui.account.BannedUiState
 import app.netlify.zaynplay.ui.providers.ProvidersDestination
@@ -272,6 +274,17 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var bannedShowing = false
     private var banPollJob: Job? = null
     private val banPollInFlight = AtomicBoolean(false)
+
+    // (v2.7.5 admin messages) Popup host + queue. The same 15 s
+    // watcher that polls /me/status also polls /me/messages;
+    // unread admin messages show one at a time (oldest first),
+    // OK marks read, reply sends back to the admin. The banned
+    // overlay always wins over this popup.
+    private lateinit var composeMessageView: ComposeView
+    private val adminMessageUiState = MutableStateFlow(AdminMessageUiState())
+    @Volatile private var adminMessageShowing = false
+    private val pendingAdminMessages = java.util.ArrayDeque<JSONObject>()
+    private val seenAdminMessageIds = mutableSetOf<String>()
 
     // (v1.0.22 C ITEM 8) System-volume observer: watches Settings.System
     // for STREAM_MUSIC changes (hardware buttons / system UI) so the
@@ -1085,6 +1098,14 @@ class MainActivity : AppCompatActivity() {
             onRequestUnban = { requestUnbanByEmail() },
         )
         applyPersistedBannedState()
+        // (v2.7.5) Admin-message popup host (below banned overlay).
+        composeMessageView = findViewById(R.id.compose_message)
+        AdminMessageUiHost.attach(
+            composeMessageView,
+            adminMessageUiState,
+            onOk = { dismissAdminMessage() },
+            onReply = { text -> replyAdminMessage(text) },
+        )
 
         // Home is the default screen. A restored stack above already made
         // its view visible; otherwise show Home — unless the boot login
@@ -1131,6 +1152,9 @@ class MainActivity : AppCompatActivity() {
                 // (v2.7.1 ban popup) Back is swallowed while the
                 // banned overlay shows — it is non-dismissible.
                 if (bannedShowing) return
+                // (v2.7.5) Back is swallowed while an admin
+                // message popup shows — OK/reply closes it.
+                if (adminMessageShowing) return
                 // (v2.1.33) Back does nothing while the splash shows.
                 if (splashOverlay?.visibility == View.VISIBLE) return
                 // (v2.1.74) Pending-navigation settle: a posted
@@ -3157,6 +3181,7 @@ class MainActivity : AppCompatActivity() {
         banPollJob = engineScope.launch {
             while (true) {
                 pollBanStatusOnce()
+                pollAdminMessagesOnce()
                 delay(15_000L)
             }
         }
@@ -3294,6 +3319,93 @@ class MainActivity : AppCompatActivity() {
         bannedUiState.value = BannedUiState()
         if (::composeBannedView.isInitialized) {
             composeBannedView.visibility = View.GONE
+        }
+    }
+
+    // ---- (v2.7.5) Admin messages ----
+
+    /** One /me/messages poll (same watcher cadence as ban).
+     * Signed-out or banned: no popup (ban overlay owns screen). */
+    private suspend fun pollAdminMessagesOnce() {
+        if (!::zaynEngine.isInitialized) return
+        if (bannedShowing) return
+        if (!zaynEngine.cloudSignedIn()) {
+            withContext(Dispatchers.Main) { hideAdminMessage() }
+            return
+        }
+        val reply = zaynEngine.cloudAdminMessages() ?: return
+        val arr = reply.optJSONArray("messages") ?: return
+        withContext(Dispatchers.Main) {
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val id = m.str("id", "")
+                if (id.isBlank() || id in seenAdminMessageIds) continue
+                seenAdminMessageIds.add(id)
+                pendingAdminMessages.addLast(m)
+            }
+            showNextAdminMessage()
+        }
+    }
+
+    private fun showNextAdminMessage() {
+        if (adminMessageShowing || bannedShowing) return
+        val next = pendingAdminMessages.pollFirst() ?: return
+        adminMessageShowing = true
+        adminMessageUiState.value = AdminMessageUiState(
+            visible = true,
+            id = next.str("id", ""),
+            title = next.str("title", ""),
+            body = next.str("body", ""),
+        )
+        if (::composeMessageView.isInitialized) {
+            composeMessageView.visibility = View.VISIBLE
+            composeMessageView.bringToFront()
+        }
+        try { playerViewModel?.pausePlayback() } catch (e: Exception) { }
+    }
+
+    private fun hideAdminMessage() {
+        adminMessageShowing = false
+        adminMessageUiState.value = AdminMessageUiState()
+        if (::composeMessageView.isInitialized) {
+            composeMessageView.visibility = View.GONE
+        }
+    }
+
+    /** OK button: mark read server-side, show the next queued. */
+    private fun dismissAdminMessage() {
+        val id = adminMessageUiState.value.id
+        hideAdminMessage()
+        if (id.isNotBlank()) {
+            engineScope.launch { zaynEngine.cloudAdminMessageRead(id) }
+        }
+        showNextAdminMessage()
+    }
+
+    /** Reply button: send to admin; popup stays with a sent note
+     * so the user sees it went, OK then closes (reply already
+     * marked the admin message read server-side). */
+    private fun replyAdminMessage(text: String) {
+        val state = adminMessageUiState.value
+        if (text.isBlank() || state.sending) return
+        adminMessageUiState.value = state.copy(sending = true, sentNote = false)
+        engineScope.launch {
+            val ok = zaynEngine.cloudAdminMessageReply(state.id, text)
+            withContext(Dispatchers.Main) {
+                if (adminMessageUiState.value.id == state.id) {
+                    adminMessageUiState.value = adminMessageUiState.value.copy(
+                        sending = false,
+                        sentNote = ok,
+                    )
+                    if (!ok) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Reply পাঠানো যায়নি — আবার চেষ্টা করুন / Could not send reply",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
         }
     }
 
