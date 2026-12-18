@@ -99,7 +99,8 @@ internal fun OpeningOverlay(
     // steadily while resolving (never past 90% before the real
     // ready signal), catches up smoothly when real milestones
     // land, and once ready sweeps the rest to 100% within
-    // ~700 ms. The overlay stays up until the displayed value
+    // ~300 ms (v2.6.3; gate itself unchanged). The overlay
+    // stays up until the displayed value
     // actually reaches 100% (onAnimationComplete), so the count
     // is always seen finishing before the video is revealed;
     // playback itself is never paused behind it.
@@ -135,8 +136,10 @@ internal fun OpeningOverlay(
                     // (owner: "direct 90%"), then sat at the cap
                     // until first frame. 0.14/s counts visibly
                     // 1 -> 50 in ~3.5 s; once ready, fast enough
-                    // to finish in ~700 ms.
-                    val speed = if (ready) maxOf(0.85f, (1f - shown) / 0.70f) else 0.14f
+                    // to finish in ~300 ms (v2.6.3: the 700 ms
+                    // sweep was pure added wait after the first
+                    // frame was already ready).
+                    val speed = if (ready) maxOf(0.85f, (1f - shown) / 0.30f) else 0.14f
                     shownState.floatValue = minOf(ceiling, shown + speed * dtSec)
                 }
                 if (ready && shownState.floatValue >= 0.999f) {
