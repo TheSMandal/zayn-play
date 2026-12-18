@@ -89,12 +89,15 @@ internal class ZaynPlayerRuntime(
     // either (audio pipeline running, no frame yet). Both real
     // signals are required; see completeInitialLoadIfReady().
     private var firstFrameReceived = false
-    // (v2.2.7) Advancing-position fallback for a missed
-    // first-frame event: two consecutive playing snapshots
-    // whose position actually advanced. The old fallback also
-    // demanded buffered-ahead + known size/duration, so a
-    // stream that WAS playing could stay hidden behind the
-    // opening screen (gate hiding a playing stream).
+    // (v2.2.7, removed v2.6.1) Advancing-position tracking.
+    // It used to set firstFrameReceived after two advancing
+    // snapshots as a missed-event fallback — but an audio-only
+    // stream (position advancing, no video frame ever) lifted
+    // the opening gate onto a black screen and hid the failure
+    // the audio-no-video recovery exists to fix. The gate now
+    // lifts only on the real playerFirstFrame event; a stream
+    // that never renders a frame stays on the opening screen
+    // until the bounded engine recovery/error surfaces.
     private var advancingSnapshots = 0
     private var lastPlayingPosMs = -1L
     // (v2.1.41 Glass Ring loading) Real opening progress 0f..1f for
@@ -461,16 +464,16 @@ internal class ZaynPlayerRuntime(
             // must not leave a full-screen error over playing video.
             errorMessage = null
             deadSessionLatched = false
-            // (v2.2.1) Playing alone no longer lifts the opening
+            // (v2.2.1) Playing alone never lifts the opening
             // screen: the first frame must also have rendered, so
             // the player interface opens on directly-playing
-            // video, never on a second loading spinner. A missed
-            // first-frame event (audio-only/black case) is covered
-            // by the consecutive-playing-snapshots fallback: the
-            // engine ticker pushes state every second while
-            // playing, so two in a row with a known stream and
-            // data buffered ahead prove playback is really
-            // running even if the event never arrived.
+            // video, never on a second loading spinner.
+            // (v2.6.1) Advancing position no longer counts as a
+            // frame: audio-only playback advances the position
+            // with no video at all, and lifting the gate on it
+            // showed a black player instead of the opening
+            // screen + bounded recovery. Only the real
+            // playerFirstFrame event sets firstFrameReceived.
             if (!initialLoadCompleted) {
                 if (lastPlayingPosMs >= 0L && posMs > lastPlayingPosMs) {
                     advancingSnapshots++
@@ -478,7 +481,6 @@ internal class ZaynPlayerRuntime(
                     advancingSnapshots = 0
                 }
                 lastPlayingPosMs = posMs
-                if (advancingSnapshots >= 2) firstFrameReceived = true
             }
             completeInitialLoadIfReady()
         } else {
@@ -532,10 +534,9 @@ internal class ZaynPlayerRuntime(
      *  when the interface appears, the video is already playing
      *  and snapshot.isLoading is false. */
     private fun completeInitialLoadIfReady() {
-        // (v2.2.7) Lift on first frame OR advancing playing
-        // position (advancingSnapshots sets firstFrameReceived):
-        // requiring BOTH hid already-playing streams behind
-        // the opening screen when one signal was missed.
+        // (v2.6.1) Lift only on a real rendered first frame
+        // (playerFirstFrame). Advancing audio position is not a
+        // frame and must never open the player interface.
         if (initialLoadCompleted || !firstFrameReceived) return
         initialLoadCompleted = true
         openingProgress = 1f
