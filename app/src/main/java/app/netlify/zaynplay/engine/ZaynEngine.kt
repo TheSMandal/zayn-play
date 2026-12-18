@@ -214,6 +214,207 @@ class ZaynEngine(
             JSONObject().put("outcome", "unreachable")
         }
 
+    // ---- (v2.7.4 admin remote control) ----
+
+    private val controlPollInFlight = AtomicBoolean(false)
+
+    /**
+     * One admin-control poll, driven by MainActivity's 15 s ban
+     * watcher on its "active" outcome (never while banned — the
+     * session is revoked then and /me/control would 401 anyway).
+     * Commands are one-time and version-ordered: fetch
+     * GET /me/control?since=<this account's last applied>, apply
+     * each newer command exactly once in version order, persist
+     * the applied version PER ACCOUNT (EngineStore
+     * "zayn/controlApplied", survives sign-out/account switch)
+     * after each command, then ack. A later manual change by the
+     * user is never overwritten — the version has moved past the
+     * command, so it can never fire again. A command that fails
+     * (repo add unreachable, invalid setting, unknown type) is
+     * still marked applied and acked with a note: retrying it
+     * forever would block every later command behind it.
+     */
+    suspend fun pollAdminControl() {
+        if (!controlPollInFlight.compareAndSet(false, true)) return
+        try {
+            val email = cloudEmail().lowercase()
+            if (email.isBlank() || cloudBannedRecord() != null) return
+            // A previous ack that never landed is retried first,
+            // even when no new commands are waiting — otherwise
+            // the admin panel shows pending forever while this
+            // device (correctly) never re-applies.
+            val appliedBefore = store.controlAppliedVersion(email)
+            if (appliedBefore > store.controlAckedVersion(email)) {
+                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cloud.controlAck(appliedBefore, "", email)
+                }
+                if (acked) store.setControlVersion(email, appliedBefore, acked = true)
+            }
+            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                cloud.controlCommands(appliedBefore, email)
+            } ?: return
+            if (!reply.optBoolean("ok", false)) return
+            // Account switched while fetching: these commands are
+            // not for whoever is signed in now. Drop them; the
+            // next poll fetches with the new account's version.
+            if (!cloudEmail().equals(email, ignoreCase = true)) return
+            val arr = reply.optJSONArray("commands") ?: return
+            val commands = (0 until arr.length())
+                .mapNotNull { arr.optJSONObject(it) }
+                .sortedBy { it.optLong("version", 0L) }
+            var applied = appliedBefore
+            val notes = mutableListOf<String>()
+            for (cmd in commands) {
+                val version = cmd.optLong("version", 0L)
+                if (version <= applied) continue
+                if (!cloudEmail().equals(email, ignoreCase = true)) return
+                val note = applyControlCommand(cmd)
+                if (note != null) notes.add("v$version $note")
+                if (!store.setControlVersion(email, version, acked = false)) {
+                    // Applied but not persisted: do not ack, the
+                    // next poll re-fetches and re-applies (every
+                    // command type is idempotent) instead of the
+                    // server believing a version this device
+                    // would forget on restart.
+                    EngineLogger.log("cloud", "control v$version applied but version persist failed")
+                    return
+                }
+                applied = version
+                EngineLogger.log("cloud", "control applied v$version ${cmd.str("type", "?")}")
+            }
+            if (applied > appliedBefore) {
+                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cloud.controlAck(applied, notes.joinToString("; "), email)
+                }
+                if (acked) {
+                    store.setControlVersion(email, applied, acked = true)
+                } else {
+                    EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
+        } finally {
+            controlPollInFlight.set(false)
+        }
+    }
+
+    /** Apply ONE admin command. @return a short failure note for
+     * the ack, or null when it applied cleanly. Never throws
+     * (except cancellation): a bad command must not block the
+     * versions behind it. */
+    private suspend fun applyControlCommand(cmd: JSONObject): String? {
+        return try {
+            when (cmd.str("type", "")) {
+                "add_repo" -> {
+                    val url = cmd.str("url", "").trim()
+                    if (url.isBlank()) {
+                        "add_repo:missing_url"
+                    } else {
+                        // The exact user path: shortcode/URL parse,
+                        // dedupe, tombstone clear, profile isolation,
+                        // background manifest fill.
+                        val result = withTimeoutOrNull(120_000) { repoAdd(url) }
+                        when {
+                            result == null -> "add_repo:timeout"
+                            result.optBoolean("ok", false) -> null
+                            else -> "add_repo:${result.str("code", "failed")}"
+                        }
+                    }
+                }
+                "set_provider" -> {
+                    val name = cmd.str("name", "").trim()
+                    if (name.isBlank() || !cmd.has("on")) {
+                        "set_provider:invalid"
+                    } else {
+                        val on = cmd.optBoolean("on", false)
+                        // repo_id may be any id form the app emits
+                        // (hash / catalogue / URL) or blank, in
+                        // which case resolve by provider name.
+                        val rawRepoId = cmd.str("repo_id", "").trim()
+                        val rid = canonicalRepoId(rawRepoId).ifBlank {
+                            repoIdForProviderName(name)
+                                ?: store.providerDecisionMap().keys().asSequence()
+                                    .firstOrNull { it.substringAfter("|", "") == name }
+                                    ?.substringBefore("|")
+                                ?: ""
+                        }
+                        if (rid.isBlank()) {
+                            "set_provider:repo_not_found"
+                        } else {
+                            // Server `at` is epoch SECONDS; the
+                            // decision row carries epoch ms. The
+                            // command's own time (not apply time)
+                            // is the decision time, so a newer
+                            // manual toggle on another device
+                            // still wins the sync merge.
+                            val atSec = cmd.optLong("at", 0L)
+                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
+                            store.setProviderOnAt(rid, name, on, atMs)
+                            if (on) {
+                                store.setProviderAutoOff(rid, name, false)
+                                // Turning ON implies visible here,
+                                // same as re-adding the repo.
+                                if (findRepo(rid) != null) unhideRepo(rid)
+                            }
+                            // Same load/unload job a manual toggle
+                            // or a cloud restore starts, without
+                            // rewriting the decision row above.
+                            // If the repo was only just added by
+                            // the previous command its manifest
+                            // may still be filling — the ON row
+                            // stands regardless and the provider
+                            // loads on next use / restore.
+                            restoreProviderPlugins(listOf("$rid|$name"))
+                            null
+                        }
+                    }
+                }
+                "set_setting" -> {
+                    val key = cmd.str("key", "").trim()
+                    // Identity/session bookkeeping is not a user
+                    // setting — never remotely writable. Every
+                    // other key goes through the EngineStore
+                    // whitelist validators (validateSetting is
+                    // the same check setSetting runs).
+                    val blocked = key in setOf(
+                        "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+                        "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
+                    )
+                    when {
+                        key.isBlank() || !cmd.has("value") -> "set_setting:invalid"
+                        blocked -> "set_setting:blocked_key"
+                        else -> {
+                            val code = store.validateSetting(key, cmd.opt("value"))
+                            if (code != null) {
+                                "set_setting:$code"
+                            } else {
+                                // settingsSet (not the raw store)
+                                // so dns/jsdelivr rebuild, backup
+                                // reschedule and providerOrderAt
+                                // stamping behave exactly as a
+                                // manual Settings change.
+                                val result = settingsSet(
+                                    JSONObject().put("key", key).put("value", cmd.opt("value")),
+                                )
+                                if (result.optBoolean("ok", false)) null
+                                else "set_setting:${result.str("code", "failed")}"
+                            }
+                        }
+                    }
+                }
+                else -> "unknown_type:${cmd.str("type", "")}"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control command failed: ${e.javaClass.simpleName}")
+            "error:${e.javaClass.simpleName}"
+        }
+    }
+
     /** (v2.7.1) Persisted banned record {name,email,at} or null —
      * synchronous, no HTTP: the popup shows instantly on reopen. */
     fun cloudBannedRecord(): JSONObject? =
