@@ -100,6 +100,16 @@ class CloudflareKiller : Interceptor {
             }
         }
 
+        /** (v2.2.9) WebView clearance cookies for a stream
+         * host, for malformed-manifest variant recovery. The
+         * plugin's own bypass stores cf_clearance here; the
+         * player path never read it before. */
+        fun webViewCookiesFor(url: String): String? = try {
+            CookieManager.getInstance()?.getCookie(url)
+        } catch (e: Exception) {
+            null
+        }
+
         fun parseCookieMap(cookie: String): Map<String, String> {
             return cookie.split(";").associate {
                 val split = it.split("=")
