@@ -365,12 +365,19 @@ data class HistoryEntry(
 
 // ---- search matcher (JS searchMatch, HTML :7791-7819) ----
 
+// (v2.6.5 perf) Precompiled once: normSearchWords/searchMatch run
+// per title per keystroke and per streamed search publish, and
+// each call used to compile this Regex again.
+private val SEARCH_WHITESPACE_REGEX = Regex("\\s+")
+
 /** Lowercase, strip punctuation incl. the Bengali range U+0980–U+09FF. */
 fun normSearchWords(s: String): List<String> {
-    val cleaned = s.lowercase()
-        .map { c -> if (c.isLetterOrDigit() || c in '\u0980'..'\u09ff') c else ' ' }
-        .joinToString("")
-    return cleaned.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val cleaned = buildString(s.length) {
+        for (c in s.lowercase()) {
+            append(if (c.isLetterOrDigit() || c in '\u0980'..'\u09ff') c else ' ')
+        }
+    }
+    return cleaned.trim().split(SEARCH_WHITESPACE_REGEX).filter { it.isNotEmpty() }
 }
 
 fun searchLev(a: String, b: String): Int {
@@ -400,7 +407,9 @@ fun searchMatch(query: String, title: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isEmpty()) return true
     val t = title.lowercase()
-    if (t.replace(Regex("\\s+"), "").contains(q.replace(Regex("\\s+"), ""))) return true
+    if (t.replace(SEARCH_WHITESPACE_REGEX, "")
+            .contains(q.replace(SEARCH_WHITESPACE_REGEX, ""))
+    ) return true
     val qWords = normSearchWords(q)
     val tWords = normSearchWords(t)
     if (qWords.isEmpty()) return true
