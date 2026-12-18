@@ -351,7 +351,7 @@ private fun NowPlayingTile(
             }
             if (onNextEpisodeClick != null) {
                 Box(
-                    modifier = Modifier.size(48.dp).clip(TileShape).clickable(onClick = onNextEpisodeClick),
+                    modifier = Modifier.size(56.dp).clip(TileShape).clickable(onClick = onNextEpisodeClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
