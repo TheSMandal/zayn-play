@@ -5,9 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -27,6 +29,14 @@ import java.util.concurrent.atomic.AtomicLong
  * per section, never held across a whole feed.
  */
 object FeedSectionGate {
+    // (v2.5.8 audit) 10 -> 5, matching the OkHttp per-host
+    // default restored in RequestsHelper.
+    // (v2.6.3 audit) 5 -> 10: sections of one feed span
+    // several hosts (API + image/CDN hosts), so a 5-permit
+    // section gate serialised rails well below what the
+    // network could run; the per-host HTTP cap stays 5
+    // (RequestsHelper maxRequestsPerHost), which is the
+    // bound that protects any single host / resolve traffic.
     val semaphore = Semaphore(10)
 }
 
@@ -144,12 +154,74 @@ class TitleEnricher(
         // (owner log titleProbe flood). Park for the whole play.
         @Volatile var playbackActive: Boolean = false
             private set
-        fun setPlaybackActive(active: Boolean) { playbackActive = active }
+        fun setPlaybackActive(active: Boolean) {
+            playbackActive = active
+            // (v2.6.3) Play starting cancels in-flight
+            // enrichment, not only parks the next attempt.
+            if (active) cancelInFlightEnrichment()
+        }
+
+        // (v2.6.3) In-flight enrichment cancellation: attempts
+        // already fetching when foreground play/feed started
+        // used to run to their 20 s timeout against the same
+        // host/per-host budget the user is waiting on (the
+        // park gate only stopped the NEXT attempt). Attempt
+        // jobs register here; foreground entry points cancel
+        // them and bump the generation so a cancelled attempt
+        // knows to re-queue its card (never strand it blank /
+        // resting) instead of propagating as a real cancel
+        // (profile switch / worker teardown still propagates).
+        private val inFlightAttemptJobs =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<Job, Boolean>(),
+            )
+        private val enrichmentCancelSeq = AtomicLong(0)
+
+        fun cancelInFlightEnrichment() {
+            enrichmentCancelSeq.incrementAndGet()
+            inFlightAttemptJobs.forEach { it.cancel() }
+        }
         fun isForegroundBusy(): Boolean = playbackActive || System.currentTimeMillis() < foregroundBusyUntilMs
+
+        // (v2.6.2 MLSBD/CineFreak) Foreground feed gate:
+        // enrichment was never parked during a foreground feed
+        // load, so blank-title details probes (full provider
+        // load() calls against the same host / per-host budget)
+        // competed with the section fan-out of a slow provider
+        // and pushed sections past their budgets. Home/Browse
+        // hold a token for the whole feed fetch (including the
+        // background section retry); attempts park before
+        // starting while any token is held. Token-set, not a
+        // counter: a leaked/stale end can never drive it
+        // negative or lift another feed's gate.
+        private val foregroundFeedTokens =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<Long, Boolean>(),
+            )
+        private val foregroundFeedSeq = AtomicLong(0)
+
+        fun beginForegroundFeed(): Long {
+            val token = foregroundFeedSeq.incrementAndGet()
+            foregroundFeedTokens.add(token)
+            // (v2.6.3) Feed starting cancels in-flight
+            // enrichment probes competing for the same host.
+            cancelInFlightEnrichment()
+            return token
+        }
+
+        fun endForegroundFeed(token: Long) {
+            foregroundFeedTokens.remove(token)
+        }
+
+        fun isForegroundFeedActive(): Boolean =
+            foregroundFeedTokens.isNotEmpty()
         fun renewForegroundActivity(durationMs: Long = 45_000L) { val until = System.currentTimeMillis() + durationMs; if (until > foregroundBusyUntilMs) foregroundBusyUntilMs = until }
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
             backgroundJobs.forEach { it.cancel() }
+            // (v2.6.3) Details/play tap cancels in-flight
+            // enrichment, same as feed/playback entry above.
+            cancelInFlightEnrichment()
             val token = foregroundSeq.incrementAndGet()
             foregroundOwner = token
             val until = System.currentTimeMillis() + durationMs
@@ -227,7 +299,18 @@ class TitleEnricher(
             // visible-first (enqueue order = paint priority). The
             // old candidates.take(96) before filtering stranded
             // blanks past #96 forever on mostly-titled feeds.
-            val needsHeal = candidates.filter { item ->
+            // (v2.6.5 perf) Same filter -> distinct -> take(96)
+            // selection, but stop scanning once 96 distinct blanks
+            // are collected: scheduleEnrichment re-presents the
+            // WHOLE feed on every partial-section paint, and the
+            // old shape filtered + deduped every card each time
+            // only to keep the first 96 blanks. Candidates past
+            // the 96th blank were never considered by this pass
+            // before either (later derives re-present them).
+            val needsHeal = mutableListOf<HomeItem>()
+            val seenBlank = HashSet<String>()
+            for (item in candidates) {
+                if (needsHeal.size >= 96) break
                 // A literal "Untitled"/"null" from a provider is
                 // blank, not real — it must enrich too.
                 val blankTitle = item.title.isBlank() ||
@@ -235,10 +318,14 @@ class TitleEnricher(
                     item.title.trim().equals("null", ignoreCase = true)
                 val blankPoster = item.poster.isBlank() ||
                     item.poster.trim().equals("null", ignoreCase = true)
-                (blankTitle || blankPoster) &&
-                    item.url.isNotBlank() && item.providerName.isNotBlank()
-            }.distinctBy { it.id.ifBlank { "${it.providerName}|${it.url}" } }
-            for (item in needsHeal.take(96)) {
+                if ((blankTitle || blankPoster) &&
+                    item.url.isNotBlank() && item.providerName.isNotBlank() &&
+                    seenBlank.add(item.id.ifBlank { "${item.providerName}|${item.url}" })
+                ) {
+                    needsHeal.add(item)
+                }
+            }
+            for (item in needsHeal) {
                 if (pending.containsKey(item.id) || item.id in inFlight) continue
                 val last = lastAttemptAt[item.id]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
@@ -334,19 +421,61 @@ class TitleEnricher(
     private suspend fun attempt(item: HomeItem) {
         // Foreground pause gate: park (holding the shared permit,
         // so no other enrichment attempt starts either) while a
-        // details/play the user tapped is in flight. Attempts
-        // already fetching when the note landed run to their
-        // timeout — a provider load() cannot be safely recalled —
-        // but at total concurrency 4 they no longer flood it.
+        // details/play the user tapped is in flight. (v2.6.3)
+        // Attempts already fetching when the note landed are
+        // cancelled via cancelInFlightEnrichment and re-queued.
         while (true) {
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
-            if (remaining <= 0L && !playbackActive) break
+            // (v2.6.2) Park during a foreground feed load too:
+            // the feed the user is waiting on owns the host
+            // budget; healing resumes the moment it settles.
+            if (remaining <= 0L && !playbackActive &&
+                !isForegroundFeedActive()
+            ) break
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[item.id] = System.currentTimeMillis()
+        var seqAtFetch = enrichmentCancelSeq.get()
         val healed = try {
-            withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
+            // (v2.6.3) Fetch under a child Job handle that
+            // foreground entry can cancel WITHOUT cancelling
+            // this attempt's own async job (cancelling that
+            // would make drain()'s await throw and strand the
+            // rest of the batch). Parent cancellation still
+            // propagates into the child.
+            seqAtFetch = enrichmentCancelSeq.get()
+            val fetchHandle = Job(currentCoroutineContext()[Job])
+            inFlightAttemptJobs.add(fetchHandle)
+            try {
+                withContext(fetchHandle) {
+                    withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
+                }
+            } finally {
+                inFlightAttemptJobs.remove(fetchHandle)
+            }
         } catch (e: CancellationException) {
+            // (v2.6.3) Foreground-cancelled fetch: re-queue
+            // the card at the front (never strand it blank /
+            // resting) and return normally — batch and worker
+            // survive, next attempts park behind the
+            // foreground gate. Real teardown (own job
+            // cancelled: profile switch / worker cancel)
+            // still propagates and never re-queues.
+            if (enrichmentCancelSeq.get() != seqAtFetch &&
+                currentCoroutineContext()[Job]?.isCancelled != true
+            ) {
+                lastAttemptAt.remove(item.id)
+                synchronized(lock) {
+                    if (!pending.containsKey(item.id)) {
+                        val merged = LinkedHashMap<String, HomeItem>()
+                        merged[item.id] = item
+                        merged.putAll(pending)
+                        pending.clear()
+                        pending.putAll(merged)
+                    }
+                }
+                return
+            }
             throw e
         } catch (e: Exception) {
             null
