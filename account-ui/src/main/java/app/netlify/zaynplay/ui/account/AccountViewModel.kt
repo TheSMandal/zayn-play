@@ -241,10 +241,17 @@ class AccountViewModel(
      * snapshot was pushed only on sign-out / manual sync, so toggles
      * never reached the account). No-op signed out; respects the
      * restore-failed upload block inside cloudBackupNow. */
-    fun scheduleCloudBackup() {
+    fun scheduleCloudBackup(immediate: Boolean = false) {
         cloudPushJob?.cancel()
         cloudPushJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(8_000L)
+            // (v2.2.8 sync) Persisted dirty flag: process death
+            // inside the debounce no longer loses the change.
+            // Cleared only on a confirmed push (cloudBackupNow).
+            writeSetting(
+                "cloudSyncDirtyAt",
+                System.currentTimeMillis().toString(),
+            )
+            delay(if (immediate) 500L else 8_000L)
             // (v2.1.39 sync audit) Never push while a login restore
             // is still landing: the local state is still the
             // pre-restore (possibly wiped) one, and POSTing it
@@ -1398,6 +1405,7 @@ class AccountViewModel(
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
                     .format(java.util.Date())
                 writeSetting("cloudLastBackup", now)
+                writeSetting("cloudSyncDirtyAt", "")
                 _uiState.update { it.copy(backup = it.backup.copy(syncedAt = now, lastSyncError = null)) }
                 true
             } else if (status == 401) {
