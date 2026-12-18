@@ -2014,6 +2014,13 @@ class ZaynEngine(
                 }
                 "cloudStatus" -> ok(cloud.status())
                 "cloudSignOut" -> ok(cloud.signOut())
+                // (v2.7.3 account isolation) Called right after OTP
+                // verify, BEFORE applyUser/restore/upload.
+                "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", "")))
+                "accountMarkOwner" -> {
+                    store.setDataOwner(params.str("id", ""), params.str("email", ""))
+                    ok(JSONObject().put("marked", true))
+                }
                 // ---- (v2.1.36) Sub-profiles ----
                 // Replies carry {ok, state} (public state only — PIN
                 // hashes and bundles never cross into Compose). A
@@ -10199,7 +10206,45 @@ class ZaynEngine(
     // (v1.0.18 P16-04) Format 0.3.0 adds provHealthDetail; tokens are
     // still never exported. The JSON is built by ZaynBackup so the
     // manual save and the scheduled worker write the identical file.
+    /** (v2.7.3) Same account: keep local data. Different account
+     * (or legacy local data with no owner): wipe local account data
+     * first, so restore merges only the new account's snapshot and
+     * a 404 upload can never send the previous account's photo /
+     * providers / library into the new account. */
+    private suspend fun accountIsolate(id: String, email: String): JSONObject {
+        val owner = store.dataOwner()
+        val ownerId = owner?.str("id", "") ?: ""
+        val ownerEmail = owner?.str("email", "") ?: ""
+        val same = owner != null &&
+            ((id.isNotBlank() && id == ownerId) ||
+                (email.isNotBlank() && email.lowercase() == ownerEmail))
+        if (same) {
+            store.setDataOwner(id, email)
+            return JSONObject().put("wiped", false)
+        }
+        val hadData = store.hasLocalAccountData() ||
+            RepositoryManager.getRepositories().isNotEmpty()
+        if (owner != null || hadData) {
+            for (repo in RepositoryManager.getRepositories().toList()) {
+                try { RepositoryManager.removeRepository(activity, repo) } catch (e: Exception) {}
+            }
+            store.wipeAccountData()
+        }
+        store.setDataOwner(id, email)
+        return JSONObject().put("wiped", owner != null || hadData)
+    }
+
     private fun backupExport(): JSONObject {
+        // (v2.7.3) Never upload local data under a different account.
+        val owner = store.dataOwner()
+        val tokenEmail = store.accountEntry("cloud")?.str("email", "") ?: ""
+        if (owner != null && tokenEmail.isNotBlank() &&
+            owner.str("email", "").isNotBlank() &&
+            owner.str("email", "") != tokenEmail.lowercase()
+        ) {
+            EngineLogger.log("backup", "export refused: local data owner != signed-in account")
+            return JSONObject().put("json", "").put("fileName", ZaynBackup.backupFileName())
+        }
         // Cloud-sync snapshot only (sole caller: AccountViewModel
         // cloudBackupNow) — account-private, so the profile photo
         // rides along and survives reinstall+login. The shareable
