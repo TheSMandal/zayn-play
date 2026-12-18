@@ -119,6 +119,16 @@ object ZaynBackup {
             // silently lost on restore.
             .put("customSites", store.customSitesMap())
             .put("providerApiNames", store.providerApiNamesMap())
+            // (v2.1.36 sub-profiles) All profiles ride the snapshot.
+            // Cloud (includeProfilePhoto=true, account-private) keeps
+            // PIN hashes + photos so reinstall+login restores locks
+            // and pictures; the shareable file backup strips both.
+            .put(
+                "profiles",
+                ZaynProfiles(context, store).exportDoc(
+                    includeSecrets = includeProfilePhoto,
+                ),
+            )
             .put("savedAt", System.currentTimeMillis())
         // NOTE: account tokens are deliberately NOT exported — a backup
         // file can be shared, and tokens are secrets.
