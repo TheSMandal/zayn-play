@@ -527,6 +527,7 @@ fun EpisodeRowView(
             ) {
                 PosterImage(
                     url = ep.posterUrl.ifBlank { titlePoster },
+                    targetMaxPx = 384,
                     headers = posterHeaders,
                     contentDescription = ep.name.ifBlank { "Episode" },
                     modifier = Modifier.fillMaxSize(),
@@ -794,6 +795,7 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
         if (imageUrl != null && !imgFailed) {
             PosterImage(
                 url = imageUrl,
+                targetMaxPx = 256,
                 contentDescription = cast.name,
                 modifier = Modifier
                     .size(56.dp)
