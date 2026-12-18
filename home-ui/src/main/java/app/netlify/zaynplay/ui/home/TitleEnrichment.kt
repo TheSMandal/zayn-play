@@ -5,9 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -28,10 +30,14 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object FeedSectionGate {
     // (v2.5.8 audit) 10 -> 5, matching the OkHttp per-host
-    // default restored in RequestsHelper: section fan-out
-    // beyond the per-host cap only queued inside OkHttp while
-    // holding permits and competing with resolve/playback.
-    val semaphore = Semaphore(5)
+    // default restored in RequestsHelper.
+    // (v2.6.3 audit) 5 -> 10: sections of one feed span
+    // several hosts (API + image/CDN hosts), so a 5-permit
+    // section gate serialised rails well below what the
+    // network could run; the per-host HTTP cap stays 5
+    // (RequestsHelper maxRequestsPerHost), which is the
+    // bound that protects any single host / resolve traffic.
+    val semaphore = Semaphore(10)
 }
 
 /**
@@ -148,7 +154,33 @@ class TitleEnricher(
         // (owner log titleProbe flood). Park for the whole play.
         @Volatile var playbackActive: Boolean = false
             private set
-        fun setPlaybackActive(active: Boolean) { playbackActive = active }
+        fun setPlaybackActive(active: Boolean) {
+            playbackActive = active
+            // (v2.6.3) Play starting cancels in-flight
+            // enrichment, not only parks the next attempt.
+            if (active) cancelInFlightEnrichment()
+        }
+
+        // (v2.6.3) In-flight enrichment cancellation: attempts
+        // already fetching when foreground play/feed started
+        // used to run to their 20 s timeout against the same
+        // host/per-host budget the user is waiting on (the
+        // park gate only stopped the NEXT attempt). Attempt
+        // jobs register here; foreground entry points cancel
+        // them and bump the generation so a cancelled attempt
+        // knows to re-queue its card (never strand it blank /
+        // resting) instead of propagating as a real cancel
+        // (profile switch / worker teardown still propagates).
+        private val inFlightAttemptJobs =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<Job, Boolean>(),
+            )
+        private val enrichmentCancelSeq = AtomicLong(0)
+
+        fun cancelInFlightEnrichment() {
+            enrichmentCancelSeq.incrementAndGet()
+            inFlightAttemptJobs.forEach { it.cancel() }
+        }
         fun isForegroundBusy(): Boolean = playbackActive || System.currentTimeMillis() < foregroundBusyUntilMs
 
         // (v2.6.2 MLSBD/CineFreak) Foreground feed gate:
@@ -171,6 +203,9 @@ class TitleEnricher(
         fun beginForegroundFeed(): Long {
             val token = foregroundFeedSeq.incrementAndGet()
             foregroundFeedTokens.add(token)
+            // (v2.6.3) Feed starting cancels in-flight
+            // enrichment probes competing for the same host.
+            cancelInFlightEnrichment()
             return token
         }
 
@@ -184,6 +219,9 @@ class TitleEnricher(
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
             backgroundJobs.forEach { it.cancel() }
+            // (v2.6.3) Details/play tap cancels in-flight
+            // enrichment, same as feed/playback entry above.
+            cancelInFlightEnrichment()
             val token = foregroundSeq.incrementAndGet()
             foregroundOwner = token
             val until = System.currentTimeMillis() + durationMs
@@ -368,10 +406,9 @@ class TitleEnricher(
     private suspend fun attempt(item: HomeItem) {
         // Foreground pause gate: park (holding the shared permit,
         // so no other enrichment attempt starts either) while a
-        // details/play the user tapped is in flight. Attempts
-        // already fetching when the note landed run to their
-        // timeout — a provider load() cannot be safely recalled —
-        // but at total concurrency 4 they no longer flood it.
+        // details/play the user tapped is in flight. (v2.6.3)
+        // Attempts already fetching when the note landed are
+        // cancelled via cancelInFlightEnrichment and re-queued.
         while (true) {
             val remaining = foregroundBusyUntilMs - System.currentTimeMillis()
             // (v2.6.2) Park during a foreground feed load too:
@@ -383,9 +420,47 @@ class TitleEnricher(
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[item.id] = System.currentTimeMillis()
+        var seqAtFetch = enrichmentCancelSeq.get()
         val healed = try {
-            withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
+            // (v2.6.3) Fetch under a child Job handle that
+            // foreground entry can cancel WITHOUT cancelling
+            // this attempt's own async job (cancelling that
+            // would make drain()'s await throw and strand the
+            // rest of the batch). Parent cancellation still
+            // propagates into the child.
+            seqAtFetch = enrichmentCancelSeq.get()
+            val fetchHandle = Job(currentCoroutineContext()[Job])
+            inFlightAttemptJobs.add(fetchHandle)
+            try {
+                withContext(fetchHandle) {
+                    withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
+                }
+            } finally {
+                inFlightAttemptJobs.remove(fetchHandle)
+            }
         } catch (e: CancellationException) {
+            // (v2.6.3) Foreground-cancelled fetch: re-queue
+            // the card at the front (never strand it blank /
+            // resting) and return normally — batch and worker
+            // survive, next attempts park behind the
+            // foreground gate. Real teardown (own job
+            // cancelled: profile switch / worker cancel)
+            // still propagates and never re-queues.
+            if (enrichmentCancelSeq.get() != seqAtFetch &&
+                currentCoroutineContext()[Job]?.isCancelled != true
+            ) {
+                lastAttemptAt.remove(item.id)
+                synchronized(lock) {
+                    if (!pending.containsKey(item.id)) {
+                        val merged = LinkedHashMap<String, HomeItem>()
+                        merged[item.id] = item
+                        merged.putAll(pending)
+                        pending.clear()
+                        pending.putAll(merged)
+                    }
+                }
+                return
+            }
             throw e
         } catch (e: Exception) {
             null
