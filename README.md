@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.3.7-00C2A8.svg" alt="Version 2.3.7" />
+  <img src="https://img.shields.io/badge/version-2.3.8-00C2A8.svg" alt="Version 2.3.8" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,23 +89,26 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.3.7
+## What's new in v2.3.8
 
-- Smoother playback: background feed retries no longer wake up
-  mid-video and compete with the stream, and your resolution
-  setting now truly caps adaptive quality (720p stays 720p).
+- Playback restored: Netflix, Prime Video, Disney, Hotstar,
+  MovieBox and other providers play again as they did before
+  v2.3.6 (that build's player changes are reverted).
+- Smoother playback kept: background feed retries no longer
+  wake up mid-video, and your resolution setting truly caps
+  adaptive quality (720p stays 720p).
 - Home header spacing refined: a light gap under the ZAYN PLAY
-  wordmark, and the logo sits closer to the name.
-- Player watermark sits a little lower and reads clearer.
+  wordmark, logo closer to the name; player watermark a
+  little lower and clearer.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
-- **v2.3.6** — Netflix/CNC Verse buffering reduced; this README
-  made short and organised.
+- **v2.3.7** — Feed retries parked during playback; resolution
+  setting caps adaptive quality; header/watermark spacing.
+- **v2.3.6** — README made short and organised.
 - **v2.3.5** — Provider name close under the wordmark; portrait
   videos fill the screen horizontally.
-- **v2.3.4** — README redesigned: much shorter and organised.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
