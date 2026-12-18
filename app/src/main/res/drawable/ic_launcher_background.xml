@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher background: logo preview design 28 "White Teal TV"
+<!-- Launcher background: preview TV icon (exact preview artwork)
      (owner pick 2026-12-18) white tile #FFFFFF -> #ECEEF4,
      full bleed. The foreground carries the same design-28 tile at
-     ~72% of the 108dp canvas, inside the safe zone so no launcher
-     mask crops the TV glyph; the white background blends with the
-     tile wherever a mask cuts. -->
+     ~92% of the 108dp canvas (bigger glyph, 2026-12-18; was ~72%):
+     the TV glyph is ~60% of the visible 72dp viewport and its
+     farthest point (~27dp from centre) stays inside the 66dp
+     safe zone, so no launcher mask crops it; the white background
+     blends with the tile wherever a mask cuts. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <gradient
         android:type="radial"
