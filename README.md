@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.5.9-00C2A8.svg" alt="Version 2.5.9" />
+  <img src="https://img.shields.io/badge/version-2.6.0-00C2A8.svg" alt="Version 2.6.0" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,36 +89,32 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.9
+## What's new in v2.6.0
 
-- Endless loading fixed: playback recovery is now strictly
-  bounded. Retry attempts can no longer refill their own
-  recovery budget, so a video whose servers all fail now
-  shows the real error with Retry instead of loading forever
-  behind the opening screen.
-- A recovery that cannot start, or that finishes without
-  starting playback, now fails honestly with the error
-  instead of leaving silent loading.
-- The first-frame deadline now applies in every player state
-  (except when you pause), so a stuck opening always moves
-  to the next server or the error — never an endless spinner.
-- Only your own seek during playback refreshes the recovery
-  budget, exactly as intended; resume and server retries no
-  longer do.
+- Direct-file providers (HDHub4U, 4K HDHUB, MultiMovies,
+  CineFreak) play again: the default DNS over HTTPS is
+  Cloudflare once more. A recent build silently switched
+  installs without a saved DNS choice to system DNS, and
+  the download hosts those providers use are blocked on
+  some networks, so server search returned nothing while
+  other providers kept playing. Your saved DNS choice is
+  never changed.
+- Server-search failures now log their real reason, so a
+  provider that returns no servers can be diagnosed from
+  the log instead of guessing.
 - The Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.5.9** — Endless loading fixed: playback recovery is
+  strictly bounded and failures show the real error.
 - **v2.5.8** — Stalled playback moves straight to the next
   server; full server-list collection; CloudStream parity
   networking and Cloudflare bypass fixes.
 - **v2.5.7** — Networking exactly like CloudStream: IPv6 and
-  IPv4 dual-stack with the system resolver order; DNS over
-  HTTPS categories, GitHub Proxy and saved DNS choice kept.
-- **v2.5.6** — All 112 CloudStream extractor engines
-  re-installed fresh from the original CloudStream source,
-  plus the real NewPipe-based YouTube extractor.
+  IPv4 dual-stack; DNS over HTTPS categories and GitHub
+  Proxy kept.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
