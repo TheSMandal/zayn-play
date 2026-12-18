@@ -77,44 +77,46 @@ data class AccountPalette(
     val border: Color,
     // (v2.1.30 B&W) Text/icon colour ON the accent (white pill in
     // dark -> black; black pill in light -> white).
-    val onAccent: Color = Color(0xFF000000),
+    val onAccent: Color = Color(0xFF0A0A0A),
     // (Settings redesign preview) card2 = icon-tile/chip surface,
     // faint = section titles/chevrons.
-    val card2: Color = Color(0xFF26262C),
-    val faint: Color = Color(0xFF6E6E76),
+    val card2: Color = Color(0xFF383838),
+    val faint: Color = Color(0xFF9A9A9A),
     // (Gradient look) Which preview token set the brushes below use.
     val dark: Boolean = true,
 )
 
+// (v2.6.8 grey theme) Flat mid tones of Dark #333333 -> #0A0A0A /
+// Light #FFFFFF -> #E2E2E2; screen backgrounds use gradientBgBrush.
 val AccountLightPalette = AccountPalette(
-    bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF5F5F7),
-    text = Color(0xFF0A0A0C),
-    muted = Color(0xFF55555F),
-    accent = Color(0xFF0A0A0C),
-    accentText = Color(0xFF0A0A0C),
-    danger = Color(0xFF0A0A0C),
+    bg = Color(0xFFF2F2F2),
+    card = Color(0xFFFFFFFF),
+    text = Color(0xFF1A1A1A),
+    muted = Color(0xFF555555),
+    accent = Color(0xFF262626),
+    accentText = Color(0xFF262626),
+    danger = Color(0xFF262626),
     green = Color(0xFF30D158),
-    border = Color(0xFFE2E2E8),
+    border = Color(0xFFCFCFCF),
     onAccent = Color(0xFFFFFFFF),
-    card2 = Color(0xFFECECF0),
-    faint = Color(0xFF8A8A94),
+    card2 = Color(0xFFEDEDED),
+    faint = Color(0xFF767676),
     dark = false,
 )
 
 val AccountDarkPalette = AccountPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF0B0B0D),
+    bg = Color(0xFF1F1F1F),
+    card = Color(0xFF2E2E2E),
     text = Color.White,
-    muted = Color(0xFFA7A7B0),
+    muted = Color(0xFFB8B8B8),
     accent = Color.White,
     accentText = Color(0xFFFFFFFF),
     danger = Color.White,
     green = Color(0xFF30D158),
-    border = Color(0xFF222228),
-    onAccent = Color(0xFF000000),
-    card2 = Color(0xFF151519),
-    faint = Color(0xFF76767F),
+    border = Color(0xFF4A4A4A),
+    onAccent = Color(0xFF0A0A0A),
+    card2 = Color(0xFF383838),
+    faint = Color(0xFF9A9A9A),
     dark = true,
 )
 
@@ -130,36 +132,41 @@ private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, 
 private fun AccountPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
     gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
 
-fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
-    1.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
-    start = Offset.Zero, end = Offset.Infinite,
+// (v2.6.8 owner-approved grey theme, preview
+// zayn-play-home-grey-preview) Dark bg gradient #333333 -> #0A0A0A,
+// Light bg gradient #FFFFFF -> #E2E2E2; cards/chips/nav/sheets in
+// matching neutral-grey tones, subtle grey borders, white text on
+// Dark / near-black text on Light. Brand accents (PLAY teal-blue
+// gradient, green dot, provider icons, hero tag) unchanged.
+fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.verticalGradient(
+    0.0f to if (dark) Color(0xFF333333) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF0A0A0A) else Color(0xFFE2E2E2),
 ) }
 
 fun AccountPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
-    1.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
+    0.0f to if (dark) Color(0xFF3A3A3A) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF262626) else Color(0xFFEDEDED),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
-        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
+        if (dark) Color(0xFF454545) else Color(0xFFF2F2F2),
+        if (dark) Color(0xFF333333) else Color(0xFFE2E2E2),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
-    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    0.0f to if (dark) Color.White else Color(0xFF333333),
+    1.0f to if (dark) Color(0xFFE2E2E2) else Color(0xFF1A1A1A),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
-        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
+        if (dark) Color(0xFFA6A6A6).copy(alpha = 0.40f) else Color(0xFF787878).copy(alpha = 0.32f),
+        if (dark) Color(0xFFA6A6A6).copy(alpha = 0.40f) else Color(0xFF787878).copy(alpha = 0.32f),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
@@ -167,21 +174,21 @@ fun AccountPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush
 /** Conic profile-picture ring (preview .ava). */
 fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush") { Brush.sweepGradient(
     if (dark) {
-        listOf(Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF))
+        listOf(Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2))
     } else {
-        listOf(Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C))
+        listOf(Color(0xFF555555), Color(0xFF555555), Color(0xFF555555), Color(0xFF555555), Color(0xFF555555))
     },
 ) }
 
 fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
-    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
-    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    0.0f to if (dark) Color.White else Color(0xFF1A1A1A),
+    1.0f to if (dark) Color.White else Color(0xFF1A1A1A),
 ) }
 
 fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
     listOf(
-        if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F),
-        if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F),
+        if (dark) Color(0xFFB8B8B8) else Color(0xFF555555),
+        if (dark) Color(0xFFB8B8B8) else Color(0xFF555555),
     ),
 ) }
 
@@ -212,7 +219,7 @@ fun AccountGradientToggle(
     onChange: (Boolean) -> Unit,
 ) {
     Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+        modifier = Modifier.size(width = 56.dp, height = 34.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (checked && enabled) Brush.linearGradient(listOf(Color(0xFF30D158), Color(0xFF30D158))) else pal.gradientTrackBrush(),
@@ -224,15 +231,15 @@ fun AccountGradientToggle(
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Box(
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(28.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(
                     Brush.linearGradient(
                         when {
-                            checked && pal.dark -> listOf(Color(0xFF4A4A53), Color(0xFF141417), Color(0xFF000000))
-                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
-                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                            checked && pal.dark -> listOf(Color(0xFF4A4A4A), Color(0xFF262626), Color(0xFF1A1A1A))
+                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFB8B8B8))
+                            pal.dark -> listOf(Color(0xFF9A9A9A), Color(0xFF555555), Color(0xFF3D3D3D))
+                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFB8B8B8))
                         },
                         start = Offset.Zero, end = Offset.Infinite,
                     ),
@@ -277,14 +284,22 @@ fun AccountGradientDialog(
     }
 }
 
-/** Logo preview design 28 "White Teal TV" (owner pick
- * 2026-12-18): teal -> blue gradient TV glyph (#00D6A4 ->
- * #00C2A8 -> #0A5CFF) with a cut-out play triangle, on a
+/** Preview TV icon (owner pick 2026-12-18, exact preview
+ * artwork everywhere): separate antenna strokes #00C9B7,
+ * teal -> blue gradient TV (#00D6C0 -> #0A8FD6) with a sharp
+ * white play triangle, on a
  * TRANSPARENT background inside the app so it matches the Dark
  * and Light theme colours (owner order). Same artwork in Dark
  * and Light, on login/signup/OTP, profiles and update. The
  * exact white-tile version is the launcher icon / email /
- * website / README logo. */
+ * website / README logo.
+ * (v2.7.0) Unique resource name ic_preview_tv_logo in
+ * drawable-nodpi: the old name ic_logo_mark collided with a
+ * library vector of the same name whose default/night configs
+ * outranked our xxxhdpi PNG in Dark mode, so Settings ->
+ * Update (and every AccountGradientLogo surface in Dark)
+ * showed the library's white spotlight artwork instead of
+ * the preview TV icon. A unique nodpi name cannot collide. */
 @Composable
 fun AccountGradientLogo(
     pal: AccountPalette,
@@ -293,7 +308,7 @@ fun AccountGradientLogo(
 ) {
     androidx.compose.foundation.Image(
         painter = androidx.compose.ui.res.painterResource(
-            app.netlify.zaynplay.accountui.R.drawable.ic_logo_mark,
+            app.netlify.zaynplay.accountui.R.drawable.ic_preview_tv_logo,
         ),
         contentDescription = "Zayn Play logo",
         contentScale = androidx.compose.ui.layout.ContentScale.Fit,
@@ -326,7 +341,10 @@ fun AccountHeader(
     onBack: (() -> Unit)? = null, subtitle: String? = null,
 ) {
     // (Settings redesign preview) Circular back button, centred
-    // title + muted subtitle, balanced 42dp side slots.
+    // title + muted subtitle, balanced side slots.
+    // (owner: bigger back/arrow everywhere) 42dp circle + 19sp
+    // arrow -> 52dp circle + 26sp bold arrow; side slots match
+    // so the title stays centred.
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
@@ -334,15 +352,15 @@ fun AccountHeader(
     ) {
         if (onBack != null) {
             Box(
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier.size(52.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(pal.gradientChipBrush(), androidx.compose.foundation.shape.CircleShape)
                     .border(1.dp, pal.border, androidx.compose.foundation.shape.CircleShape)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
-            ) { Text("\u2190", color = pal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("\u2190", color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold) }
         } else {
-            Spacer(Modifier.width(42.dp))
+            Spacer(Modifier.width(52.dp))
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -357,7 +375,7 @@ fun AccountHeader(
                 )
             }
         }
-        Spacer(Modifier.width(42.dp))
+        Spacer(Modifier.width(52.dp))
     }
 }
 
@@ -529,8 +547,8 @@ fun AccountRow(
         } else if (onClick != null) {
             Spacer(Modifier.width(6.dp))
             Text(
-                "\u203a", color = pal.faint, fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
+                "\u203a", color = pal.faint, fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
             )
         }
     }
