@@ -696,9 +696,9 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     // first four 2+2 into two lines, which the owner rejected.
     // Same chip material: 27dp gradient mini-tile, 2dp ring on
     // the selected chip, fill unchanged.
-    val chipBg = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7)
+    val chipBg = if (dark) Color(0xFF333333) else Color(0xFFFFFFFF)
     val chipBorder = if (dark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.80f)
-    val chipText = if (dark) Color.White else Color(0xFF111114)
+    val chipText = if (dark) Color.White else Color(0xFF1A1A1A)
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(
@@ -763,8 +763,8 @@ fun SettingsScaffold(
                     muted = pal.muted,
                     glassCard = pal.card,
                     line = pal.border,
-                    gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
-                    gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
+                    gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF333333),
+                    gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF1A1A1A),
                     bn = vm.uiState.value.isBengali,
                 )
             }
@@ -794,10 +794,10 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
     Box(
         modifier = Modifier.padding(top = 2.dp).size(44.dp)
             .clip(CircleShape)
-            .background(if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7), CircleShape)
+            .background(if (dark) Color(0xFF333333) else Color(0xFFFFFFFF), CircleShape)
             .border(
                 1.dp,
-                if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f),
+                if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF1A1A1A).copy(alpha = 0.10f),
                 CircleShape,
             )
             .clickable {
@@ -818,7 +818,7 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
                 "light" -> ZaynGlyph.SUN
                 else -> ZaynGlyph.AUTO
             },
-            if (dark) Color(0xFFFFD60A) else Color(0xFF101014),
+            if (dark) Color(0xFFFFD60A) else Color(0xFF1A1A1A),
             size = 21.dp,
         )
     }
@@ -973,10 +973,10 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // (v2.1.53 preview exact tokens) Pure black/white bg, solid
     // cards, no card borders, soft shadow only.
     val pvBg = pal.gradientBgBrush()
-    val pvCard = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7)
-    val pvText = if (dark) Color.White else Color(0xFF111114)
-    val pvSecondary = if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F)
-    val pvDivider = if (dark) Color(0xFF222228) else Color(0xFFE2E2E8)
+    val pvCard = if (dark) Color(0xFF2E2E2E) else Color(0xFFFFFFFF)
+    val pvText = if (dark) Color.White else Color(0xFF1A1A1A)
+    val pvSecondary = if (dark) Color(0xFFB8B8B8) else Color(0xFF555555)
+    val pvDivider = if (dark) Color(0xFF4A4A4A) else Color(0xFFCFCFCF)
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
@@ -1061,7 +1061,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                             } else {
                                 if (bn) "অ্যাকাউন্ট" else "Account"
                             },
-                            color = if (dark) Color(0xFF111114) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                            color = if (dark) Color(0xFF1A1A1A) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .background(pvText, RoundedCornerShape(999.dp))
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1235,8 +1235,8 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                 muted = spal.muted,
                 glassCard = cardBg,
                 line = cardBorder,
-                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
-                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF333333),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF1A1A1A),
                 bn = bn,
             )
         }
