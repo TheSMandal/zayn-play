@@ -59,7 +59,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         val PROFILE_SETTING_KEYS = listOf(
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "providerOrder", "providerOrderAt", "savedProvider",
-            "searchHistory", "media", "hiddenRepos",
+            "searchHistory", "media", "hiddenRepos", "hiddenReposAt",
         )
 
         const val MAX_NAME = 40
@@ -115,6 +115,30 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         EngineLogger.log("profiles", "first profile created from existing data")
         return doc
     }
+
+    fun activeProfileId(): String = synchronized(LOCK) {
+        docLocked().str("activeId", "")
+    }
+
+    /** (v2.7.7 admin) Edit a NON-active profile's bundle in place
+     * (owner remote control; PIN never blocks the owner). The edit
+     * receives the bundle {settings, library, progress, provOn,
+     * provOnAt}; returning false / unknown id = no change. The
+     * active profile is refused here — its live stores are the
+     * truth and the normal command path handles it. */
+    fun adminEditProfile(profileId: String, edit: (JSONObject) -> Unit): Boolean =
+        synchronized(LOCK) {
+            val doc = docLocked()
+            if (profileId.isBlank() || profileId == doc.str("activeId", "")) {
+                return@synchronized false
+            }
+            val profile = find(doc, profileId) ?: return@synchronized false
+            val bundle = profile.optJSONObject("bundle") ?: JSONObject()
+                .also { profile.put("bundle", it) }
+            edit(bundle)
+            profile.put("updatedAt", System.currentTimeMillis())
+            saveDoc(doc)
+        }
 
     private fun profilesOf(doc: JSONObject): JSONArray =
         doc.optJSONArray("profiles") ?: JSONArray().also { doc.put("profiles", it) }
@@ -182,7 +206,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 when (k) {
                     "providerOrder", "searchHistory", "media", "hiddenRepos" ->
                         store.setSetting(k, JSONArray())
-                    "providerOrderAt" -> store.setSetting(k, 0L)
+                    "providerOrderAt", "hiddenReposAt" -> store.setSetting(k, 0L)
                     "profileName", "profilePhoto" -> Unit // set below
                     else -> store.setSetting(k, "")
                 }
@@ -194,6 +218,13 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             if (k == "profilePhoto") continue
             store.setSetting(k, settings.opt(k))
         }
+        // The bundle's own hiddenRepos change stamp stands:
+        // applying the bundle is not a new hiddenRepos change
+        // (setSetting stamped import/switch time above).
+        store.setSetting(
+            "hiddenReposAt",
+            (settings.opt("hiddenReposAt") as? Number)?.toLong() ?: 0L,
+        )
         store.setSetting("profileName", profile.str("name", "Zayn").ifBlank { "Zayn" })
         store.setSetting("profilePhoto", profile.str("photo", ""))
         store.writeJsonMap(
@@ -742,6 +773,59 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
      * restore. Returns changed provider keys when the active bundle
      * was (re)applied.
      */
+    /** (v2.8.0 sync desired-state) Merge one incoming bundle's
+     * provider decisions into the local bundle BY DECISION TIME
+     * (provOnAt), and its hiddenRepos by hiddenReposAt. The
+     * wholesale newer-updatedAt bundle adoption below must not
+     * lose a synced provider change that landed in the account
+     * snapshot while this device had newer local library /
+     * progress in the same profile (captureActiveLocked bumps
+     * the local updatedAt at pull time), nor revert a newer
+     * local manual toggle. Returns true when the local bundle
+     * changed. */
+    private fun mergeBundleDecisions(local: JSONObject, incoming: JSONObject): Boolean {
+        val localBundle = local.optJSONObject("bundle") ?: JSONObject()
+            .also { local.put("bundle", it) }
+        val incBundle = incoming.optJSONObject("bundle") ?: return false
+        var changed = false
+        val localOn = localBundle.optJSONObject("provOn") ?: JSONObject()
+            .also { localBundle.put("provOn", it) }
+        val localAt = localBundle.optJSONObject("provOnAt") ?: JSONObject()
+            .also { localBundle.put("provOnAt", it) }
+        val incOn = incBundle.optJSONObject("provOn")
+        val incAt = incBundle.optJSONObject("provOnAt")
+        if (incOn != null) {
+            val keys = incOn.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (!k.contains("|")) continue
+                val incomingAt = incAt?.optLong(k, 0L) ?: 0L
+                val localDecisionAt = localAt.optLong(k, 0L)
+                if (!localOn.has(k) || incomingAt > localDecisionAt) {
+                    if (!localOn.has(k) ||
+                        localOn.optBoolean(k, false) != incOn.optBoolean(k, false) ||
+                        localDecisionAt != incomingAt
+                    ) changed = true
+                    localOn.put(k, incOn.optBoolean(k, false))
+                    localAt.put(k, incomingAt)
+                }
+            }
+        }
+        val incSettings = incBundle.optJSONObject("settings")
+        val localSettings = localBundle.optJSONObject("settings") ?: JSONObject()
+            .also { localBundle.put("settings", it) }
+        val incHiddenAt = (incSettings?.opt("hiddenReposAt") as? Number)?.toLong() ?: 0L
+        val localHiddenAt = (localSettings.opt("hiddenReposAt") as? Number)?.toLong() ?: 0L
+        if (incSettings != null && incHiddenAt > 0L && incHiddenAt > localHiddenAt &&
+            incSettings.has("hiddenRepos")
+        ) {
+            localSettings.put("hiddenRepos", JSONArray(incSettings.optJSONArray("hiddenRepos")?.toString() ?: "[]"))
+            localSettings.put("hiddenReposAt", incHiddenAt)
+            changed = true
+        }
+        return changed
+    }
+
     fun mergeImported(incoming: JSONObject?): List<String> = synchronized(LOCK) {
         if (incoming == null) return emptyList()
         val incomingProfiles = incoming.optJSONArray("profiles") ?: return emptyList()
@@ -796,6 +880,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
 
         val activeId = doc.str("activeId", "")
         var activeBundleToApply: JSONObject? = null
+        var activeDecisionsChanged = false
         for (i in 0 until incomingProfiles.length()) {
             val inc = incomingProfiles.optJSONObject(i) ?: continue
             val id = inc.str("id", "")
@@ -803,6 +888,12 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
             val deletedAt = tombById[id] ?: 0L
             if (deletedAt > inc.optLong("updatedAt", 0L)) continue
             val local = localById[id]
+            // (v2.8.0) Provider decisions + hiddenRepos merge by
+            // their own stamps first, whatever the wholesale
+            // bundle comparison below decides.
+            if (local != null && mergeBundleDecisions(local, inc) && id == activeId) {
+                activeDecisionsChanged = true
+            }
             when {
                 local == null -> localById[id] = JSONObject(inc.toString())
                 inc.optLong("updatedAt", 0L) > local.optLong("updatedAt", 0L) -> {
@@ -826,6 +917,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                         ) {
                             adopted.put("photo", local.str("photo", ""))
                         }
+                        mergeBundleDecisions(adopted, local)
                         localById[id] = adopted
                         activeBundleToApply = adopted
                     } else {
@@ -844,6 +936,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                         ) {
                             adopted.put("photo", local.str("photo", ""))
                         }
+                        mergeBundleDecisions(adopted, local)
                         localById[id] = adopted
                     }
                 }
@@ -878,6 +971,7 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         // otherwise re-capture active so its bundle matches live.
         var changed = emptyList<String>()
         val toApply = activeBundleToApply
+            ?: if (activeDecisionsChanged) find(doc, activeId) else null
         if (toApply != null && find(doc, activeId) === toApply) {
             changed = applyBundleLocked(toApply)
         }
