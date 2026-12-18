@@ -332,10 +332,12 @@ class MainActivity : AppCompatActivity() {
     // engine's playerVideoSize event; phone form only (a TV or
     // tablet never rotates for a portrait video).
     private var playerPortraitVideo = false
-    // (v2.4.0 owner) No night-flip recreate: the System theme was
-    // removed in v2.1.39 — the app theme is an explicit Dark/Light
-    // choice forced via AppCompatDelegate, so a phone Dark/Light
-    // flip can never change the app's night mode. The old
+    // (v2.4.0 owner; v2.4.1 System theme restored) No night-flip
+    // recreate: the theme is System (follow the phone, the
+    // default) or an explicit Dark/Light choice, applied via
+    // AppCompatDelegate; uiMode is in configChanges, so a phone
+    // Dark/White flip re-themes Compose in place and must never
+    // recreate. The old
     // createdNight/pendingNightRecreate check compared the forced
     // app mode against the RAW phone uiMode in onConfigurationChanged,
     // so in White mode on a Dark-mode phone every player rotation
@@ -1336,14 +1338,15 @@ class MainActivity : AppCompatActivity() {
             "player",
             "config changed orientation=${newConfig.orientation} fullscreen=$isPlayerFullscreen",
         )
-        // (v2.4.0 owner) No recreate on a uiMode difference: the app
-        // theme is explicit Dark/Light (System removed v2.1.39) and
-        // forced via AppCompatDelegate, so newConfig.uiMode here is
-        // the PHONE's mode, not the app's — comparing the two armed
-        // a spurious recreate on every player rotation in White mode
-        // on a Dark-mode phone, and the exit recreate flashed the
-        // splash. The bars stay transparent; icon contrast follows
-        // the app mode in applySystemBarAppearance below.
+        // (v2.4.0 owner; v2.4.1 System theme restored) No recreate
+        // on a uiMode difference: in explicit Dark/Light newConfig
+        // carries the PHONE's mode, not the app's, and in System
+        // mode Compose re-themes from the new configuration in
+        // place — comparing modes armed a spurious recreate on
+        // every player rotation in White mode on a Dark-mode
+        // phone, and the exit recreate flashed the splash. The
+        // bars stay transparent; icon contrast follows the
+        // effective mode in applySystemBarAppearance below.
         if (isPlayerFullscreen) {
             reassertNativeStage()
         } else {
@@ -1727,11 +1730,14 @@ class MainActivity : AppCompatActivity() {
         // (v2.3.9) Portrait-mode play ends with the player; the
         // form orientation below restores the normal screen.
         playerPortraitVideo = false
-        // (v2.4.0 owner) No deferred re-theme on exit: explicit
-        // Dark/Light cannot flip with the phone (see above), so
-        // Back from the player returns straight to the page.
+        // (v2.4.0 owner) No deferred re-theme on exit and no
+        // recreate: Back from the player returns straight to the
+        // page. (v2.4.1) In System mode the phone may have flipped
+        // Dark/White while the player hid the bars, so re-apply
+        // the bar-icon contrast for the effective mode on exit.
         requestedOrientation = formOrientation(formFactor())
         setImmersiveMode(false)
+        applySystemBarAppearance()
         if (!inPip) stopFrameProbe()
         playerSurface.visibility = View.GONE
         playerViewModel?.setSourcesAvailable(false)
@@ -2669,7 +2675,8 @@ class MainActivity : AppCompatActivity() {
      * in Light mode, white icons in Dark mode — for BOTH the status bar
      * and the (transparent) navigation bar, so the gesture pill / nav
      * buttons stay readable over the full-bleed content. The app theme
-     * (Dark / Light) is applied as the night mode, so uiMode carries it.
+     * (System / Dark / Light) is applied as the night mode, so uiMode
+     * carries the effective mode.
      */
     /**
      * (v2.1.87 owner order) Request the display's highest refresh
