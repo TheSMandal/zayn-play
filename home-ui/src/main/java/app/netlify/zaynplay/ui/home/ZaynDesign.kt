@@ -385,17 +385,18 @@ fun ZaynNavbarIcon(route: String, color: Color, modifier: Modifier = Modifier) {
 /**
  * (v2.1.63 owner correction) The one PLAY gradient, shared by
  * the Home wordmark and the player watermark so the two can
- * never drift: pink -> red -> orange.
+ * never drift: logo design 28 teal -> blue (owner pick
+ * 2026-12-18, matches the new logo mark).
  */
 val ZaynPlayGradientColors = listOf(
-    Color(0xFFFF4D8D), Color(0xFFFF2D55), Color(0xFFFF7A00),
+    Color(0xFF00D6A4), Color(0xFF00C2A8), Color(0xFF0A5CFF),
 )
 
 /**
  * (v2.1.58 owner pick from preview) Home wordmark with NO
  * background tile: ZAYN in white (near-black on the Light
- * background so it stays readable), PLAY in the selected
- * pink -> red -> orange gradient, both CAPITAL.
+ * background so it stays readable), PLAY in the logo design 28
+ * teal -> blue gradient, both CAPITAL.
  */
 @Composable
 fun ZaynWordmark(
@@ -497,8 +498,8 @@ fun ZaynVerifiedBadge(size: Dp = 18.dp, modifier: Modifier = Modifier) {
 /**
  * Player watermark wordmark. (v2.1.63 owner correction) Same
  * colours as the Home header wordmark: "ZAYN" solid white
- * #FFFFFF, "PLAY" in the shared pink -> red -> orange gradient
- * [ZaynPlayGradientColors] (#FF4D8D -> #FF2D55 -> #FF7A00),
+ * #FFFFFF, "PLAY" in the shared logo design 28 teal -> blue gradient
+ * [ZaynPlayGradientColors] (#00D6A4 -> #00C2A8 -> #0A5CFF),
  * both CAPITAL, weight 900, letter-spacing .015em, .34em gap
  * between the words. The optional badge (unused by the
  * watermark since v2.1.55) keeps its design-14 colours.
