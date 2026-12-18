@@ -415,6 +415,14 @@ class ProvidersViewModel(
         }
     }
 
+    /** (v2.7.6 instant apply) Admin change landed in the store
+     * while the app is open: reload settings + catalog at once,
+     * navigation stack untouched. */
+    fun refreshFromStore() {
+        loadSettings()
+        loadCatalog()
+    }
+
     fun loadCatalog() {
         catalogJob?.cancel()
         val seq = catalogSeq.incrementAndGet()
