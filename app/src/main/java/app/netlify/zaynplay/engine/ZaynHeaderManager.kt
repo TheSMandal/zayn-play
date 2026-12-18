@@ -56,11 +56,33 @@ object ZaynHeaderManager {
         }
     }
 
-    /** Request Cache-Control for a manifest fetch: "no-store" for signed
-     * URLs (never serve from cache, never store — a cacheable error
-     * response must not be replayed to the player), null otherwise. */
+    /** Request Cache-Control for a manifest fetch: signed URLs get
+     * "no-cache, no-store", null otherwise. (v2.3.0) Plain
+     * "no-store" was not enough: in OkHttp it prevents STORING a
+     * response but does NOT prevent SERVING a cached one, so a
+     * poisoned error page already in the shared http_cache was
+     * replayed on every Retry. "no-cache" forces the network. */
     fun cacheControlFor(url: String?): String? =
-        if (isSignedUrl(url)) "no-store" else null
+        if (isSignedUrl(url)) "no-cache, no-store" else null
+
+    /** (v2.3.0) CNC Verse inner (mirror) provider names — the
+     * same set ZaynEngine.MIRROR_PROVIDER_NAMES uses. The player
+     * path needs it to apply CloudStream parity for these links:
+     * system DNS (Cronet in CloudStream never uses the app DoH),
+     * no child-token re-attach (CloudStream resolves children
+     * untouched), no stale cross-play cookies. */
+    private val mirrorSourceNames = setOf(
+        "Netflix", "Prime Video", "Hotstar", "Disney",
+        "Marvel", "Star Wars", "Pixar",
+    )
+
+    fun isMirrorSource(source: String?): Boolean =
+        source != null && source in mirrorSourceNames
+
+    /** True when this link must play with the CloudStream-parity
+     * network identity: mirror provider or signed URL. */
+    fun needsParityNetwork(source: String?, url: String?): Boolean =
+        isMirrorSource(source) || isSignedUrl(url)
 
     /** Headers for one provider link: its Referer + link headers via
      * getAllHeaders(), copied into a fresh map. The copy matters: the
@@ -70,16 +92,26 @@ object ZaynHeaderManager {
     fun headersFor(link: ExtractorLink): Map<String, String> =
         LinkedHashMap(link.getAllHeaders())
 
-    /** Headers for a PlayLink (the snapshot ExoPlayer plays): the
-     * link's Referer first, then the snapshot headers, deduped
-     * case-insensitively on "referer" (the snapshot already contains the
-     * Referer via getAllHeaders(), so a naive merge would send it twice). */
+    /** Headers for a PlayLink (the snapshot ExoPlayer plays).
+     * (v2.3.0) CloudStream semantics (CS3IPlayer createVideoSource:
+     * refererMap + link.headers): a referer inside the headers map
+     * WINS over the referer field, and a blank field must never
+     * drop the map's referer. The old merge did the opposite —
+     * field first, map referer skipped — so a link whose real
+     * referer lived only in the map played with NO referer. */
     fun headersForPlayLink(link: ZaynPlayer.PlayLink): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        if (link.referer.isNotBlank()) out["referer"] = link.referer
         for ((k, v) in link.headers) {
-            if (k.equals("referer", ignoreCase = true)) continue
+            // First referer key wins; never send it twice.
+            if (k.equals("referer", ignoreCase = true) &&
+                out.keys.any { it.equals("referer", ignoreCase = true) }
+            ) continue
             out[k] = v
+        }
+        if (link.referer.isNotBlank() &&
+            out.keys.none { it.equals("referer", ignoreCase = true) }
+        ) {
+            out["referer"] = link.referer
         }
         return out
     }
@@ -129,6 +161,23 @@ object ZaynHeaderManager {
      * (domain/path/secure/expiry), kept in memory only, capped.
      */
     private val storedCookies = ConcurrentHashMap<String, Cookie>()
+
+    /** (v2.3.0) Drop stored cookies for one host at play start.
+     * The store is process-wide and captures Set-Cookie from ANY
+     * probe/player response — including WAF error pages — so a
+     * bad session cookie set by a failed attempt was replayed on
+     * every retry, a self-sustaining block loop CloudStream
+     * (Cronet-scoped cookies) never has. Clearing per play keeps
+     * the within-play manifest→segment session flow and removes
+     * the cross-play poison. */
+    fun clearCookiesForHost(host: String?) {
+        if (host.isNullOrBlank()) return
+        val h = host.lowercase()
+        storedCookies.keys.removeAll { key ->
+            val domain = key.substringBefore('|').lowercase()
+            domain == h || h.endsWith(".$domain") || domain.endsWith(".$h")
+        }
+    }
 
     val cookieInterceptor: Interceptor = Interceptor { chain ->
         val request = chain.request()
