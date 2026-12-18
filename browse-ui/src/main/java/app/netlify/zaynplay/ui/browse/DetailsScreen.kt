@@ -411,14 +411,14 @@ fun DetailsScreen(
                     modifier = Modifier
                         .statusBarsPadding()
                         .padding(top = 10.dp, start = 14.dp)
-                        .size(38.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(Color(0x993A3A3A), Color(0x99000000))))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "‹", color = Color.White, fontSize = 20.sp)
+                    Text(text = "\u2190", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Column(
                     modifier = Modifier.align(Alignment.BottomStart)
@@ -615,13 +615,13 @@ fun DetailsScreen(
                                     ),
                                 )
                                 .clickable { viewModel.openTypeList(item.type) }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
-                            ZaynGlyphIcon(ZaynGlyph.FILM, Color.White, size = 13.dp)
+                            ZaynGlyphIcon(ZaynGlyph.FILM, Color.White, size = 16.dp)
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = item.type.uppercase(),
-                                color = Color.White, fontSize = 11.sp,
+                                color = Color.White, fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 1.2.sp,
                             )
@@ -663,7 +663,7 @@ fun DetailsScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { viewModel.openYearSearch(displayYear) }
-                                        .padding(vertical = 2.dp),
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
                                 )
                                 needSep = true
                             }
@@ -745,14 +745,14 @@ fun DetailsScreen(
                     modifier = Modifier
                         .statusBarsPadding()
                         .padding(top = 10.dp, start = 14.dp)
-                        .size(38.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(Color(0x993A3A3A), Color(0x99000000))))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "‹", color = Color.White, fontSize = 20.sp)
+                    Text(text = "\u2190", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
         }
@@ -776,7 +776,7 @@ fun DetailsScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        ZaynGlyphIcon(ZaynGlyph.PLAY, pal.onGradient, size = 22.dp)
+                        ZaynGlyphIcon(ZaynGlyph.PLAY, pal.onGradient, size = 24.dp)
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
                             text = when {
@@ -859,7 +859,7 @@ fun DetailsScreen(
                                 if (isPtw) Modifier.background(gradSelectedBrush(pal))
                                 else Modifier.background(gradCardBrush(pal)).border(1.dp, pal.line, RoundedCornerShape(15.dp)),
                             )
-                            .height(50.dp)
+                            .height(54.dp)
                             .clickable { viewModel.togglePlanToWatch(item) }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
@@ -868,13 +868,13 @@ fun DetailsScreen(
                             ZaynIconTile(
                                 if (isPtw) ZaynGlyph.CHECK else ZaynGlyph.LIBRARY,
                                 if (isPtw) ZaynTiles.update else ZaynTiles.profiles,
-                                size = 26.dp,
+                                size = 28.dp,
                             )
                             Spacer(modifier = Modifier.width(7.dp))
                             Text(
                                 text = "Plan to Watch",
                                 color = if (isPtw) pal.onGradient else pal.ink,
-                                fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -888,13 +888,13 @@ fun DetailsScreen(
                             .clip(RoundedCornerShape(15.dp))
                             .background(gradCardBrush(pal))
                             .border(1.dp, pal.line, RoundedCornerShape(15.dp))
-                            .height(50.dp)
+                            .height(54.dp)
                             .clickable { viewModel.downloadDetails() }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update, size = 26.dp)
+                            ZaynIconTile(ZaynGlyph.DOWNLOAD, ZaynTiles.update, size = 28.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             // (v2.1.38) Series = whole visible season;
                             // movie = server/quality sheet + live state.
@@ -915,7 +915,7 @@ fun DetailsScreen(
                                 else -> BrowseStrings.downloadMovie(bnDl)
                             }
                             Text(
-                                text = dlLabel, color = pal.ink, fontSize = 14.5.sp,
+                                text = dlLabel, color = pal.ink, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1041,14 +1041,14 @@ fun DetailsScreen(
                             if (seasonUi?.active == true) {
                                 Text(
                                     text = if (bnDl) "থামান" else "Stop",
-                                    color = pal.ink, fontSize = 13.sp,
+                                    color = pal.ink, fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(99.dp))
                                         .background(gradChipBrush(pal))
                                         .border(1.dp, pal.line, RoundedCornerShape(99.dp))
                                         .clickable { viewModel.cancelSeasonDownload() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
                                 )
                             } else if (doneN < visibleEpisodes.size) {
                                 Row(
@@ -1057,9 +1057,9 @@ fun DetailsScreen(
                                         .clip(RoundedCornerShape(99.dp))
                                         .background(gradSelectedBrush(pal))
                                         .clickable { viewModel.downloadSeason() }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
                                 ) {
-                                    ZaynGlyphIcon(ZaynGlyph.DOWNLOAD, pal.onGradient, size = 15.dp)
+                                    ZaynGlyphIcon(ZaynGlyph.DOWNLOAD, pal.onGradient, size = 18.dp)
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = if (details.seasonSel == "all") {
@@ -1067,7 +1067,7 @@ fun DetailsScreen(
                                         } else {
                                             BrowseStrings.downloadSeason(bnDl)
                                         },
-                                        color = pal.onGradient, fontSize = 13.sp,
+                                        color = pal.onGradient, fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
@@ -1186,7 +1186,7 @@ fun DetailsScreen(
                         .background(gradCardBrush(pal))
                         .border(1.dp, pal.line, RoundedCornerShape(26.dp))
                         .clickable { viewModel.openProviderList() }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                 ) {
                     // (v2.1.67) Real provider icon + name.
                     // (v2.1.75) Pass the stamped/registry icon —
@@ -1197,13 +1197,13 @@ fun DetailsScreen(
                                 (it.pluginName.isNotBlank() && it.pluginName == item.providerName))
                     }
                     ProviderIcon(
-                        name = item.providerName, size = 32.dp,
+                        name = item.providerName, size = 38.dp,
                         pluginName = item.providerPluginName.ifBlank { regProv?.pluginName ?: "" },
                         iconUrl = item.providerIconUrl.ifBlank { regProv?.iconUrl ?: "" },
                     )
                     Spacer(modifier = Modifier.width(9.dp))
                     Text(
-                        text = item.providerName, color = pal.ink, fontSize = 13.5.sp,
+                        text = item.providerName, color = pal.ink, fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -1289,7 +1289,7 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable { viewModel.openAltTitleSearch(alt) }
-                                    .padding(vertical = 2.dp),
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
                             )
                         }
                     }
@@ -1341,13 +1341,13 @@ fun DetailsScreen(
                                 .background(gradChipBrush(pal))
                                 .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                                 .clickable { viewModel.retryDetails() }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                         ) {
-                            ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 15.dp)
+                            ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 18.dp)
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = BrowseStrings.retry(viewModel.isBengali()),
-                                color = pal.ink, fontSize = 14.sp,
+                                color = pal.ink, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
@@ -1390,10 +1390,11 @@ fun DetailsScreen(
                         // dark (was the off-token red #FF5347); light
                         // keeps its existing red.
                         color = if (dark) tokens!!.amber else pal.ink,
-                        fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .padding(top = 8.dp)
-                            .clickable { synExpanded = !synExpanded },
+                            .clickable { synExpanded = !synExpanded }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -1512,24 +1513,24 @@ fun DetailsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 text = BrowseStrings.retry(bnDl),
-                                color = pal.onGradient, fontSize = 14.sp,
+                                color = pal.onGradient, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(gradSelectedBrush(pal))
                                     .clickable { viewModel.openMovieDownloadSheet() }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
                             )
                             Text(
                                 text = if (bnDl) "বন্ধ করুন" else "Close",
-                                color = pal.ink, fontSize = 14.sp,
+                                color = pal.ink, fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(gradChipBrush(pal))
                                     .border(1.dp, pal.line, RoundedCornerShape(99.dp))
                                     .clickable { viewModel.closeMovieDownloadSheet() }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
                             )
                         }
                     }
@@ -1568,20 +1569,20 @@ fun DetailsScreen(
                                             )
                                             .border(1.dp, pal.line, RoundedCornerShape(16.dp))
                                             .clickable { viewModel.selectMovieDownloadSource(src) }
-                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                     ) {
-                                        ZaynIconTile(ZaynGlyph.SERVER, ZaynTiles.forName(src), size = 26.dp)
+                                        ZaynIconTile(ZaynGlyph.SERVER, ZaynTiles.forName(src), size = 30.dp)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = src,
                                             color = if (sel) pal.onGradient else pal.ink,
-                                            fontSize = 13.5.sp,
+                                            fontSize = 14.5.sp,
                                             fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (sel) {
-                                            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 14.dp)
+                                            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 17.dp)
                                         }
                                     }
                                 }
@@ -1611,20 +1612,20 @@ fun DetailsScreen(
                                             )
                                             .border(1.dp, pal.line, RoundedCornerShape(16.dp))
                                             .clickable { viewModel.selectMovieDownloadQuality(q.quality) }
-                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                     ) {
-                                        ZaynIconTile(ZaynGlyph.EYE, ZaynTiles.forName(q.qualityLabel), size = 26.dp)
+                                        ZaynIconTile(ZaynGlyph.EYE, ZaynTiles.forName(q.qualityLabel), size = 30.dp)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = q.qualityLabel,
                                             color = if (sel) pal.onGradient else pal.ink,
-                                            fontSize = 13.5.sp,
+                                            fontSize = 14.5.sp,
                                             fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (sel) {
-                                            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 14.dp)
+                                            ZaynGlyphIcon(ZaynGlyph.CHECK, pal.onGradient, size = 17.dp)
                                         }
                                     }
                                 }
@@ -1646,14 +1647,14 @@ fun DetailsScreen(
                                 .clickable(enabled = !sheet.starting) {
                                     viewModel.confirmMovieDownload()
                                 }
-                                .padding(vertical = 14.dp),
+                                .padding(vertical = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 10.dp),
                             ) {
-                                ZaynGlyphIcon(ZaynGlyph.DOWNLOAD, pal.onGradient, size = 18.dp)
+                                ZaynGlyphIcon(ZaynGlyph.DOWNLOAD, pal.onGradient, size = 20.dp)
                                 Spacer(modifier = Modifier.width(7.dp))
                                 Text(
                                     text = if (sheet.starting) {
@@ -1665,7 +1666,7 @@ fun DetailsScreen(
                                                 it.quality == sheet.selectedQuality
                                             }?.let { " • ${it.qualityLabel}" } ?: "")
                                     },
-                                    color = pal.onGradient, fontSize = 14.5.sp,
+                                    color = pal.onGradient, fontSize = 15.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
