@@ -623,7 +623,7 @@ class MainActivity : AppCompatActivity() {
         zaynEngine = ZaynEngine(this, engineStore, zaynPlayer, zaynDownloads, engineScope, { type, data -> pushEngineEvent(type, data) })
         // (v1.0.18 P17-20) (Re-)schedule the auto-backup once per
         // launch from the stored backupFreq/backupFolder.
-        ZaynBackupScheduler.schedule(this)
+        ZaynBackupScheduler.schedule(this, engineStore)
         engineScope.launch {
             // (repo-fix-2, shape 10 / D2) Boot plugin-load timing: this
             // phase (migration + .cs3 load + initAll) gates the first
@@ -662,11 +662,50 @@ class MainActivity : AppCompatActivity() {
             // per file internally). Errors are redacted before they
             // can reach the UI/log surfaces.
             try {
-                val online = PluginManager.getPluginsOnline().toList()
+                // (v2.6.5 perf) Boot load order: the SELECTED provider's
+                // plugin first, then ON providers, then the rest — the
+                // 4-permit semaphore below means list order decides who
+                // loads first, and the first feed only needs the
+                // selected provider. Same set, same guards, same
+                // markReady timing; only the order changes. Matching is
+                // by internalName + remembered API names (PluginData
+                // carries no repoId); any failure falls back to the
+                // stored order.
+                val online = try {
+                    val stored = PluginManager.getPluginsOnline().toList()
+                    val onNames = engineStore.providerOnNames()
+                    val selectedName = (savedProviderMemory
+                        ?: engineStore.getSettingString("savedProvider", ""))
+                        .substringAfter("|", "")
+                    val apiNamesByInternal = mutableMapOf<String, MutableSet<String>>()
+                    val remembered = engineStore.providerApiNamesMap()
+                    val keys = remembered.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val internal = k.substringAfter("|", "")
+                        val arr = remembered.optJSONArray(k) ?: continue
+                        val set = apiNamesByInternal.getOrPut(internal) { mutableSetOf() }
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).takeIf { it.isNotBlank() }?.let { set.add(it) }
+                        }
+                    }
+                    fun rank(data: com.lagradost.cloudstream3.plugins.PluginData): Int {
+                        val names = apiNamesByInternal[data.internalName].orEmpty()
+                        return when {
+                            selectedName.isNotBlank() &&
+                                (selectedName == data.internalName || selectedName in names) -> 0
+                            data.internalName in onNames || names.any { it in onNames } -> 1
+                            else -> 2
+                        }
+                    }
+                    stored.sortedBy { rank(it) } // stable: stored order kept within a rank
+                } catch (t: Throwable) {
+                    PluginManager.getPluginsOnline().toList()
+                }
                 val bootSem = kotlinx.coroutines.sync.Semaphore(4) // (v2.1.92) unbounded amap saturated cold start
                 val failed = online.amap { data -> bootSem.withPermit {
                     try {
-                        if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data)) {
+                        if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data, fireEvent = false)) {
                             0
                         } else {
                             1
@@ -716,6 +755,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(t.message)}")
             }
+            // (v2.6.2 StreamPlay) Fire the upstream
+            // afterPluginsLoadedEvent shim ONCE after the boot
+            // online+local load, before markReady: plugins that
+            // defer MainAPI registration to this callback
+            // (StreamPlay) loaded with zero APIs when nothing
+            // ever fired it, and every feed failed
+            // provider_not_found. Observer-isolated; initAll
+            // re-runs inside for callback-registered APIs.
+            PluginManager.fireAfterPluginsLoadedEvent("boot")
             // (v2.1.29 E-27) Always markReady: whatever loaded is
             // usable, and a partial failure must not leave the
             // engine "not ready" forever. The error detail rides
@@ -1555,6 +1603,19 @@ class MainActivity : AppCompatActivity() {
                     else -> updatePopupProgressText?.text
                 }
             }
+            // (v2.6.4 fast-play) Background servers appended
+            // during playback update the Sources list live —
+            // same panel, same look, only more rows arrive.
+            if (name == "sourcesUpdated") {
+                val lp = lastPlayParams
+                if (lp != null &&
+                    data.optString("url") == lp.optString("url") &&
+                    data.optString("providerName") == lp.optString("providerName") &&
+                    data.optString("ep") == lp.optString("ep")
+                ) {
+                    playerViewModel?.setSources(parseLinks(data.optJSONArray("links")))
+                }
+            }
             playerViewModel?.onEngineEvent(name, data)
         }
     }
@@ -1667,6 +1728,7 @@ class MainActivity : AppCompatActivity() {
             episodeTitle = currentRow?.name?.takeIf { it.isNotBlank() },
             artworkUrl = play.poster.takeIf { it.isNotBlank() },
             isSeries = play.isSeries,
+            playUrl = play.url,
         )
         playerViewModel?.setEpisodes(
             play.episodes.mapIndexed { index, row ->
@@ -1729,6 +1791,9 @@ class MainActivity : AppCompatActivity() {
         val attrs = window.attributes
         attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = attrs
+        // (v2.6.5 playback) Exit ends any volume boost too
+        // (PiP keeps playing, so it keeps its level).
+        if (!inPip) playerViewModel?.resetVolumeBoost()
         isPlayerFullscreen = false
         // (v2.3.9) Portrait-mode play ends with the player; the
         // form orientation below restores the normal screen.
@@ -2397,6 +2462,10 @@ class MainActivity : AppCompatActivity() {
     private fun saveCurrentProgress() {
         val play = currentPlay ?: return
         val snapshot = if (::zaynPlayer.isInitialized) zaynPlayer.stateSnapshot() else return
+        // (v2.6.5 playback) Live streams save no resume
+        // progress: the position is a moving window, and
+        // resuming it next time lands behind the live edge.
+        if (snapshot.optBoolean("live", false)) return
         val pos = snapshot.optInt("posSec", 0)
         val dur = snapshot.optInt("durSec", 0)
         if (pos <= 0) return
