@@ -83,16 +83,16 @@ internal fun PlayerToolbar(
             description = if (isLocked) PlayerStrings.UNLOCK_CONTROLS else PlayerStrings.LOCK_CONTROLS,
             icon = if (isLocked) PlayerIcons.unlock else PlayerIcons.lock,
             onClick = onLockToggle,
-            iconSize = 25.dp,
-            buttonSize = 46.dp,
+            iconSize = 26.dp,
+            buttonSize = 52.dp,
             glassCircle = true,
         )
         PlayerBackButton(
             onClick = onBack,
             containerColor = Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
-            buttonSize = 46.dp,
-            iconSize = 25.dp,
+            buttonSize = 52.dp,
+            iconSize = 26.dp,
             contentDescription = PlayerStrings.CLOSE_PLAYER,
         )
     }
@@ -171,10 +171,10 @@ internal fun PlayerControlActions(
             val buttonGap = if (narrow) 6.dp else 9.dp
             val availableForRow = (maxWidth - timeReserve * 2).coerceAtLeast(0.dp)
             val buttonSize = if (actions.isEmpty()) {
-                44.dp
+                48.dp
             } else {
                 ((availableForRow - buttonGap * (actions.size - 1)) / actions.size)
-                    .coerceIn(if (narrow) 24.dp else 36.dp, 44.dp)
+                    .coerceIn(if (narrow) 24.dp else 36.dp, 48.dp)
             }
             val actionsRow: @Composable () -> Unit = {
                 Row(
@@ -252,8 +252,8 @@ private fun PlayerAction(
     onClick: () -> Unit,
     icon: ImageVector? = null,
     painter: Painter? = null,
-    iconSize: Dp = 24.dp,
-    buttonSize: Dp = 48.dp,
+    iconSize: Dp = 26.dp,
+    buttonSize: Dp = 52.dp,
     tint: Color = Color.White,
     // glassCircle = circular smoked-glass button (options row +
     // toolbar lock). (v2.1.43 owner order) There is no white
