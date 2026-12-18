@@ -91,24 +91,21 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
 ## What's new in v2.7.0
 
-- The preview TV logo now shows on the Settings Update
-  page and every account screen in Dark mode too (a library
-  logo of the same name was covering it there).
-- Balanced spacing between the ZAYN PLAY wordmark and the
-  provider name under it on Home.
-
-### v2.6.9
-
-- Grey theme refined across the whole app, with a new
-  Cinzel wordmark for ZAYN PLAY (the old Baloo font is
-  removed).
-- Bigger app icon and bigger buttons, including a larger
-  logo in the update popup.
-
-- New grey theme across the whole app: Dark mode is now a
+- New grey theme across the whole app: Dark mode is a
   grey-to-black gradient and Light mode a white-to-grey
-  gradient, on every screen. Layout and features are
-  unchanged.
+  gradient, on every screen.
+- New Cinzel wordmark for ZAYN PLAY on Home and as the
+  player watermark (the old Baloo font is removed).
+- Bigger preview TV logo everywhere — app icon, Home,
+  splash, login, signup, update screens and this README —
+  and bigger buttons across the app.
+- Balanced spacing between the wordmark and the provider
+  name under it on Home.
+
+### v2.6.7
+
+- Provider repository name and icon now refresh in the app
+  when they change, without re-adding the repository.
 
 
 <details>
