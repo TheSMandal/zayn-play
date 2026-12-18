@@ -121,7 +121,8 @@ class ZaynCloud(
      *   {outcome:"banned", name, email}        — show the popup, keep token
      *   {outcome:"active", name, email}        — not banned, session alive
      *   {outcome:"revoked", name, email}       — not banned, session dead
-     *                                            (the post-unban state)
+     *                                            for real (expired/sign-out;
+     *                                            ban/unban restores, v2.7.2)
      *   {outcome:"unauthorized", email}        — token forged/expired (401)
      *   {outcome:"unreachable", email}         — transport/other failure;
      *                                            caller keeps its state
