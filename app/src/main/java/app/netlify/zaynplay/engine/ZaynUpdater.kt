@@ -601,52 +601,7 @@ class ZaynUpdater(
      * (MainActivity.maybeShowUpdatePopup reads the same setting). A
      * manual check (Settings → Update) still shows everything
      * in-app, and the Home banner still shows. */
-    private fun notifyUpdateFound(version: String) {
-        if (!updateNotificationsEnabled()) return
-        try {
-            val prefs = context.getSharedPreferences("zayn_updater", Context.MODE_PRIVATE)
-            if (prefs.getString("notified_version", "") == version) return
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    UPDATE_CHANNEL_ID,
-                    "Zayn Play updates",
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply { description = "New Zayn Play versions" }
-                manager.createNotificationChannel(channel)
-            }
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            val pending = launch?.let {
-                PendingIntent.getActivity(
-                    context, 0, it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            // (v1.0.27 item 2, M6) Notification in the selected app language:
-            // appLang is stored via settingsSet (native)
-            // as the language NAME ("English"/"Bengali"/...) in the
-            // DataStore settings wrapper "zayn/settings/appLang". Bengali
-            // is the only non-English translation that exists in the app
-            // for this text, so every other language falls back to English
-            // (the app's own forward-fallback rule) -- never invent one.
-            val appLangName = try {
-                ZaynPrefsStore.get(context).getWrapper("zayn/settings/appLang")
-                    ?.let { JSONObject(it).str("v", "English") } ?: "English"
-            } catch (e: Exception) { "English" }
-            val isBn = appLangName == "Bengali"
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "Zayn Play v$version এসেছে" else "Zayn Play v$version is here")
-                .setContentText(if (isBn) "নতুন ভার্সন ডাউনলোড করতে অ্যাপটি খুলুন" else "Open the app to download the new version")
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setAutoCancel(true)
-            if (pending != null) builder.setContentIntent(pending)
-            manager.notify(UPDATE_NOTIF_ID, builder.build())
-            prefs.edit().putString("notified_version", version).apply()
-        } catch (e: Exception) {
-            // Notifications are best-effort (e.g. POST_NOTIFICATIONS denied).
-        }
-    }
+    private fun notifyUpdateFound(version: String) { /* (v2.7.9) no notifications; in-app popup/banner only. */ }
 
     /** (v2.1.27 Fix 6) Read the `updNotify` setting the way the
      *  appLang read below does: the DataStore settings wrapper
@@ -709,57 +664,13 @@ class ZaynUpdater(
      * no POST_NOTIFICATIONS grant = silently skipped, never a crash,
      * and the download itself is unaffected.
      */
-    private fun notifyDownloadProgress(written: Long, total: Long) {
-        try {
-            val isBn = appLangIsBn()
-            val pct = if (total > 0) ((written * 100) / total).toInt().coerceIn(0, 100) else -1
-            fun mb(bytes: Long) = String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "আপডেট ডাউনলোড হচ্ছে" else "Downloading update")
-                .setContentText(
-                    if (pct >= 0) "$pct% • ${mb(written)} / ${mb(total)}"
-                    else mb(written),
-                )
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-            if (pct >= 0) builder.setProgress(100, pct, false)
-            else builder.setProgress(0, 0, true)
-            updateNotificationManager().notify(DOWNLOAD_NOTIF_ID, builder.build())
-        } catch (e: Exception) {
-            // Progress notification is best-effort.
-        }
-    }
+    private fun notifyDownloadProgress(written: Long, total: Long) { /* (v2.7.9) no notifications; in-app progress only. */ }
 
     /** (v2.1.28) Download finished + verified, waiting for the user
      *  to tap Install in the app (autoInstall=false): replace the
      *  progress notification with a tappable "downloaded" one so the
      *  install step is discoverable even outside the Update screen. */
-    private fun notifyDownloadDone() {
-        try {
-            val isBn = appLangIsBn()
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            val pending = launch?.let {
-                PendingIntent.getActivity(
-                    context, 1, it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            }
-            val builder = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setContentTitle(if (isBn) "আপডেট ডাউনলোড হয়েছে" else "Update downloaded")
-                .setContentText(
-                    if (isBn) "ইনস্টল করতে Zayn Play খুলুন — Settings → Update → এখন ইনস্টল করুন"
-                    else "Open Zayn Play to install — Settings → Update → Install now",
-                )
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setAutoCancel(true)
-            if (pending != null) builder.setContentIntent(pending)
-            updateNotificationManager().notify(DOWNLOAD_NOTIF_ID, builder.build())
-        } catch (e: Exception) {
-            // Best-effort, like notifyUpdateFound.
-        }
-    }
+    private fun notifyDownloadDone() { /* (v2.7.9) no notifications; in-app install step only. */ }
 
     /** (v2.1.28) Clear the progress notification on failure/cancel/
      *  installer-fire so a stale "downloading" bar never sticks. */
