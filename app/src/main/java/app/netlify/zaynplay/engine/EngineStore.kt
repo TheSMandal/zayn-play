@@ -1670,4 +1670,45 @@ class EngineStore(context: Context) : HomeSettings {
     fun customSitesMap(): JSONObject = room.customSitesMap()
 
     fun setCustomSites(map: JSONObject) = room.setCustomSites(map)
+
+    // ---- (v2.7.4 admin remote control) applied-command versions ----
+
+    /** Per-account admin-control bookkeeping, one JSON map
+     * { "<email>": appliedVersion, "<email>#ack": ackedVersion }
+     * under "zayn/controlApplied". Deliberately NOT a setting: it
+     * must never ride backup/cloud sync, settings reset or the
+     * profile bundle, and wipeAccountData must NOT clear it — the
+     * whole point is that account A's applied version survives a
+     * sign-out / account switch, so A's commands are never
+     * re-applied (overwriting A's later manual changes) and B's
+     * commands are fetched with B's own version, never skipped
+     * by A's. Versions only move forward. */
+    private fun controlAppliedMap(): JSONObject = try {
+        prefs.getWrapper("zayn/controlApplied")?.let { JSONObject(it) } ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun controlAppliedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase(), 0L).coerceAtLeast(0L)
+    }
+
+    fun controlAckedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase() + "#ack", 0L).coerceAtLeast(0L)
+    }
+
+    /** Persist [version] as applied (or acked) for [email].
+     * @return true when the write landed (or was already >=). */
+    fun setControlVersion(email: String, version: Long, acked: Boolean): Boolean {
+        if (email.isBlank() || version <= 0L) return false
+        val key = email.lowercase() + (if (acked) "#ack" else "")
+        synchronized(sharedMapLock) {
+            val map = controlAppliedMap()
+            if (map.optLong(key, 0L) >= version) return true
+            map.put(key, version)
+            return prefs.setWrapper("zayn/controlApplied", map.toString())
+        }
+    }
 }
