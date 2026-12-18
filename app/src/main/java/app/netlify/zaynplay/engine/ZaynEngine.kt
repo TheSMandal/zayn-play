@@ -7218,7 +7218,7 @@ class ZaynEngine(
             // Cronet parity; default DoH can pick a blocked
             // edge). See ZaynPlayer.playerHttpClient.
             .cache(null)
-            .apply { if (parityNetwork) dns(okhttp3.Dns.SYSTEM) }
+            .apply { if (parityNetwork) dns(com.lagradost.nicehttp.Ipv6PreferredDns()) }
             .connectTimeout(minOf(timeoutMs, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
