@@ -1177,6 +1177,7 @@ private fun Hero(
                 contentDescription = h.title.ifBlank { "Hero image" },
                 modifier = Modifier.fillMaxSize(),
                 targetMaxPx = 1200,
+                fallbackProvider = h.providerName,
             )
             Box(
                 modifier = Modifier
@@ -1222,8 +1223,15 @@ private fun Hero(
                 // (v2.1.22) Preview h-compact title: 21px, line-height 1.15.
                 // The hero HEIGHT stays 238dp (the preview's 165px clips
                 // its own content stack — see REPORT.md).
-                Text(
-                    text = h.title.ifBlank { "Untitled" },
+                if (h.title.isBlank()) {
+                    // (v2.1.96) Blank title = reserved-height
+                    // skeleton bar, never the word "Untitled".
+                    BlankTitleSkeleton(
+                        Color.White.copy(alpha = 0.30f),
+                        Modifier.fillMaxWidth(0.72f).height(24.dp),
+                    )
+                } else Text(
+                    text = h.title,
                     color = Color.White,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
@@ -1454,11 +1462,18 @@ private fun ContentCard(
                 .size(width = sizes.cardW, height = sizes.posterH)
                 .clip(RoundedCornerShape(13.dp))
                 .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+            fallbackTitle = item.title,
+            fallbackProvider = item.providerName,
         )
         if (showTitle) {
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
+            if (item.title.isBlank()) {
+                BlankTitleSkeleton(
+                    pal.ink2.copy(alpha = 0.28f),
+                    Modifier.fillMaxWidth(0.82f).height(15.dp),
+                )
+            } else Text(
+                text = limitTitleChars(item.title, titleMaxChars),
                 color = pal.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1514,6 +1529,8 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                         url = entry.poster,
                         contentDescription = entry.title,
                         modifier = Modifier.fillMaxSize(),
+                        fallbackTitle = entry.title,
+                        fallbackProvider = entry.providerName,
                     )
                     // Progress bar overlay (JS .cw-thumb .bar).
                     val frac = if (entry.durSec > 0) (entry.posSec.toFloat() / entry.durSec.toFloat()).coerceIn(0f, 1f) else 0f
@@ -2004,11 +2021,17 @@ private fun HomeLongPressPopup(
                         modifier = Modifier
                             .size(width = 44.dp, height = 62.dp)
                             .clip(RoundedCornerShape(8.dp)),
+                        fallbackProvider = item.providerName,
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title.ifBlank { "Untitled" },
+                        if (item.title.isBlank()) {
+                            BlankTitleSkeleton(
+                                pal.ink2.copy(alpha = 0.28f),
+                                Modifier.fillMaxWidth(0.70f).height(18.dp),
+                            )
+                        } else Text(
+                            text = item.title,
                             style = gradHeadingStyle(pal, 15.sp, FontWeight.Bold),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
