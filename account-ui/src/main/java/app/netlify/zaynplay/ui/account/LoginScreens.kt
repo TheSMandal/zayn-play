@@ -158,11 +158,11 @@ private fun heroPalette(dark: Boolean): HeroPalette =
     // painted surfaces use the AccountPalette gradient brushes.
     if (dark) {
         HeroPalette(
-            pageBg = Color(0xFF0C0C0E),
+            pageBg = Color(0xFF000000),
             field = Color.White.copy(alpha = 0.07f),
             fieldBd = Color.White.copy(alpha = 0.20f),
             text = Color.White,
-            muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+            muted = Color(0xFFA7A7B0),
             redText = Color.White,
             accent = Color(0xFFFFFFFF),
             ok = Color(0xFF30D158),
@@ -172,15 +172,15 @@ private fun heroPalette(dark: Boolean): HeroPalette =
         )
     } else {
         HeroPalette(
-            pageBg = Color(0xFFF5F5F9),
+            pageBg = Color(0xFFFFFFFF),
             field = Color.White.copy(alpha = 0.62f),
             fieldBd = Color.White.copy(alpha = 0.80f),
             text = Color(0xFF111114),
-            muted = Color(0xFF6B6B76),
+            muted = Color(0xFF55555F),
             redText = Color(0xFF111114),
-            accent = Color(0xFF121016),
+            accent = Color(0xFF0A0A0C),
             ok = Color(0xFF30D158),
-            cta = Color(0xFF121016),
+            cta = Color(0xFF0A0A0C),
             onCta = Color(0xFFFFFFFF),
             dark = false,
         )
