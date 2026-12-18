@@ -289,13 +289,6 @@ class ZaynEngine(
                 if (cmd.str("type", "") == "set_setting") {
                     appliedKeys.add(cmd.str("key", ""))
                 }
-                if (cmd.str("type", "") == "app_action" &&
-                    cmd.str("action", "") == "reset_settings"
-                ) {
-                    // Reset returns layout to auto: same recreate
-                    // a manual layout pick does.
-                    appliedKeys.add("layout")
-                }
                 if (note != null) notes.add("v$version $note")
                 if (!store.setControlVersion(email, version, acked = false)) {
                     // Applied but not persisted: do not ack, the
@@ -441,20 +434,6 @@ class ZaynEngine(
                             }
                         }
                     }
-                    "set_setting" -> {
-                        if (cmd.str("key", "") != "media") false
-                        else profiles.adminEditProfile(targetProfile) { bundle ->
-                            val settings = bundle.optJSONObject("settings")
-                                ?: JSONObject().also { bundle.put("settings", it) }
-                            settings.put("media", cmd.opt("value"))
-                        }
-                    }
-                    "app_action" -> {
-                        if (cmd.str("action", "") != "clear_history") false
-                        else profiles.adminEditProfile(targetProfile) { bundle ->
-                            bundle.put("progress", JSONObject())
-                        }
-                    }
                     else -> false
                 }
                 if (handled) return null
@@ -462,8 +441,7 @@ class ZaynEngine(
                 // only for account-level settings; provider and
                 // history commands must not hit the wrong profile.
                 val t = cmd.str("type", "")
-                if (t == "set_provider" || t == "set_all_providers" || t == "delete_repo" ||
-                    (t == "app_action" && cmd.str("action", "") == "clear_history")
+                if (t == "set_provider" || t == "set_all_providers" || t == "delete_repo"
                 ) return "profile_not_found"
             }
             when (cmd.str("type", "")) {
@@ -624,10 +602,7 @@ class ZaynEngine(
                     // other key goes through the EngineStore
                     // whitelist validators (validateSetting is
                     // the same check setSetting runs).
-                    val blocked = key in setOf(
-                        "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
-                        "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
-                    )
+                    val blocked = key != "providersLocked"
                     when {
                         key.isBlank() || !cmd.has("value") -> "set_setting:invalid"
                         blocked -> "set_setting:blocked_key"
@@ -664,26 +639,6 @@ class ZaynEngine(
                         }
                     }
                 }
-                "app_action" -> {
-                    // (v2.7.7) Settings action rows the admin can
-                    // run for the user, same engine paths as the
-                    // in-app rows.
-                    when (cmd.str("action", "")) {
-                        "clear_history" -> {
-                            library.clearAllProgress()
-                            null
-                        }
-                        "clear_cache" -> {
-                            cacheClear()
-                            null
-                        }
-                        "reset_settings" -> {
-                            settingsReset()
-                            null
-                        }
-                        else -> "app_action:unknown"
-                    }
-                }
                 else -> "unknown_type:${cmd.str("type", "")}"
             }
         } catch (e: CancellationException) {
@@ -712,17 +667,6 @@ class ZaynEngine(
      * cleared by a reactive 401 path under the ban popup. */
     fun cloudEmail(): String =
         try { cloud.status().str("email", "") } catch (e: Exception) { "" }
-
-    /** (v2.7.5) Unread admin messages {ok,messages:[...]} or null.
-     * Blocking HTTP — MainActivity's watcher runs it on IO. */
-    fun cloudAdminMessages(): JSONObject? =
-        try { cloud.adminMessages() } catch (e: Exception) { null }
-
-    fun cloudAdminMessageRead(id: String): Boolean =
-        try { cloud.adminMessageRead(id) } catch (e: Exception) { false }
-
-    fun cloudAdminMessageReply(replyTo: String, text: String): Boolean =
-        try { cloud.adminMessageReply(replyTo, text) } catch (e: Exception) { false }
 
     /** (v2.7.1) Real sign-out for the unban path (record already
      * cleared by the caller, so ZaynCloud's banned guard passes). */
