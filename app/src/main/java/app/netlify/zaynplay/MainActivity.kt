@@ -3945,6 +3945,14 @@ class MainActivity : AppCompatActivity() {
      * Back. */
     private fun showProvidersView(dest: ProvidersDestination) {
         if (!::composeProvidersView.isInitialized) return
+        // (v2.7.5 admin lock) Every Providers entry point lands
+        // here: while locked for this account, Providers cannot
+        // be entered at all — back to the Settings hub, where
+        // the Providers option is hidden.
+        if (::engineStore.isInitialized && engineStore.providersLocked()) {
+            showAccountView(AccountDestination.SettingsHub)
+            return
+        }
         showOnly(composeProvidersView)
         providersViewModel?.navigateAsRoot(dest)
     }
