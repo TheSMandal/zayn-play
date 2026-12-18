@@ -268,7 +268,7 @@ internal fun ErrorModal(
             ) {
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 140.dp, max = 200.dp)
+                        .widthIn(min = 160.dp, max = 220.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(ZaynPlayerTokens.glassBrush())
                         .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
@@ -278,7 +278,7 @@ internal fun ErrorModal(
                         text = PlayerStrings.RETRY,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 15.dp),
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                         textAlign = TextAlign.Center,
@@ -286,7 +286,7 @@ internal fun ErrorModal(
                 }
                 Box(
                     modifier = Modifier
-                        .widthIn(min = 140.dp, max = 200.dp)
+                        .widthIn(min = 160.dp, max = 220.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(ZaynPlayerTokens.glassBrush())
                         .clickable(onClick = onDismiss),
@@ -295,7 +295,7 @@ internal fun ErrorModal(
                         text = PlayerStrings.GO_BACK,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 15.dp),
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                         textAlign = TextAlign.Center,
