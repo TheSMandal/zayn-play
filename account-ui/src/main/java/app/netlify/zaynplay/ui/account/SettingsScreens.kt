@@ -40,7 +40,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -155,7 +154,6 @@ private val TILE_LANGUAGE = ZaynTiles.language
 private val TILE_UPDATE = ZaynTiles.update
 private val TILE_BACKUP = ZaynTiles.backup
 private val TILE_ABOUT = ZaynTiles.about
-private val TILE_NETWORK = ZaynTiles.network
 
 /** (v2.1.52) Category tile for an option spec / search target —
  * the same nine hub colours, by the page the row belongs to. */
@@ -170,7 +168,7 @@ private fun specTile(key: String): Pair<ZaynGlyph, Pair<Color, Color>> = when (k
     "posterUI" -> ZaynGlyph.FILM to TILE_GENERAL
     "backupFreq", "backupFolder" -> ZaynGlyph.BACKUP to TILE_BACKUP
     "dlQuality" -> ZaynGlyph.DOWNLOAD to TILE_GENERAL
-    "dns" -> ZaynGlyph.GLOBE to TILE_NETWORK
+    "dns" -> ZaynGlyph.GLOBE to TILE_GENERAL
     "media" -> ZaynGlyph.FILM to TILE_MEDIA
     else -> ZaynGlyph.SLIDERS to TILE_GENERAL
 }
@@ -179,13 +177,12 @@ private fun searchTile(page: String): Pair<ZaynGlyph, Pair<Color, Color>> = when
     page.startsWith("opt:") -> specTile(page.removePrefix("opt:"))
     page == "g-play" -> ZaynGlyph.PLAY to TILE_PLAYBACK
     page == "g-gen" -> ZaynGlyph.SLIDERS to TILE_GENERAL
-    page == "g-net" -> ZaynGlyph.WIFI to TILE_NETWORK
     page == "g-media" -> ZaynGlyph.FILM to TILE_MEDIA
     page == "g-lang" -> ZaynGlyph.GLOBE to TILE_LANGUAGE
     page == "g-upd" -> ZaynGlyph.BACKUP to TILE_BACKUP
     page == "updater" -> ZaynGlyph.UPDATE to TILE_UPDATE
     page == "g-about" -> ZaynGlyph.INFO to TILE_ABOUT
-    page == "profile" -> ZaynGlyph.USERS to TILE_PROFILES
+    page == "profile" || page == "profiles" -> ZaynGlyph.USERS to TILE_PROFILES
     page == "providers" -> ZaynGlyph.GRID to TILE_PROVIDERS
     page == "logcat" -> ZaynGlyph.LIST to TILE_BACKUP
     else -> ZaynGlyph.SETTINGS to TILE_GENERAL
@@ -309,11 +306,11 @@ private val OPT_DL_QUALITY = OptionSpec(
     "dlQuality", "Download quality", "ডাউনলোডের মান",
     listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto",
 )
-// (v2.1.77 Network) The one and only DNS option — moved from
-// General to the Network menu as DNS over HTTPS, same "dns" key
-// and same real DoH resolvers (EngineApp.dnsMode). No duplicate.
+// (v2.1.99 owner) Network menu removed; Secure DNS is back in
+// General as before — same "dns" key and same real DoH resolvers
+// (EngineApp.dnsMode), so the saved choice carries over.
 private val OPT_DNS = OptionSpec(
-    "dns", "DNS over HTTPS", "DNS over HTTPS",
+    "dns", "Secure DNS", "নিরাপদ DNS",
     listOf("system", "cloudflare", "google", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
     listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
     listOf("System", "Cloudflare", "Google", "AdGuard", "DNSWatch", "Quad9", "DNS.SB", "Canadian Shield"),
@@ -620,6 +617,7 @@ private fun SettingsPreviewChip(
             .clickable {
                 if (preview || !selected) {
                     when (tab.page) {
+                        "profiles" -> vm.navigateTo(AccountDestination.Profiles)
                         "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
                         "updater" -> vm.navigateTo(AccountDestination.Updater)
                         else -> vm.navigateTo(AccountDestination.SettingsPage(tab.page))
@@ -645,7 +643,7 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     val dark = isSmokyDark()
     val allTabs = listOf(
         SettingsTabItem("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS, TILE_GENERAL),
-        SettingsTabItem("g-net", "Network", "নেটওয়ার্ক", SmokyIconKind.WIFI, TILE_NETWORK),
+        SettingsTabItem("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS, TILE_PROFILES),
         SettingsTabItem("providers", "Providers", "প্রোভাইডার", SmokyIconKind.GRID, TILE_PROVIDERS),
         SettingsTabItem("g-play", "Playback", "প্লেব্যাক", SmokyIconKind.PLAY_CIRCLE, TILE_PLAYBACK),
         SettingsTabItem("g-media", "Preferred Media", "পছন্দের মিডিয়া", SmokyIconKind.FILM, TILE_MEDIA),
@@ -791,8 +789,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         17
     }
     data class HubMenu(val title: String, val subtitle: String, val page: String, val icon: SmokyIconKind, val tile: Pair<Color, Color>, val badge: String? = null, val onClick: (() -> Unit)? = null)
-    // (v2.1.39 owner preview; v2.1.77 adds Network, v2.1.86
-    // removes Profiles) Exactly these 9 menus, in this
+    // (v2.1.39 owner preview; Network removed v2.1.99,
+    // Profiles restored v2.1.99) Exactly these 9 menus, in this
     // order, as single-column cards. Account is the card above;
     // Downloads/Cache live in General, Subtitles/Gestures in
     // Playback, and there is no Look menu (top-right toggle).
@@ -803,9 +801,10 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             "g-gen", SmokyIconKind.SLIDERS, TILE_GENERAL,
         ),
         HubMenu(
-            if (bn) "নেটওয়ার্ক" else "Network",
-            if (bn) "DNS over HTTPS, প্রক্সি" else "DNS over HTTPS, proxy",
-            "g-net", SmokyIconKind.WIFI, TILE_NETWORK,
+            if (bn) "প্রোফাইলসমূহ" else "Profiles",
+            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
+            "profiles", SmokyIconKind.USERS, TILE_PROFILES,
+            onClick = { vm.navigateTo(AccountDestination.Profiles) },
         ),
         HubMenu(
             if (bn) "প্রোভাইডার" else "Providers",
@@ -866,11 +865,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Downloads", "ডাউনলোড", "General", "সাধারণ", "downloads download offline ডাউনলোড", "g-gen"),
         entry("Download quality", "ডাউনলোডের মান", "General", "সাধারণ", "download quality ডাউনলোড মান", "opt:dlQuality"),
         entry("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড", "General", "সাধারণ", "wifi wi-fi only downloads", "g-gen"),
-        entry("DNS over HTTPS", "DNS over HTTPS", "Network", "নেটওয়ার্ক", "dns secure doh cloudflare google isp bypass", "opt:dns"),
-        entry("Network", "নেটওয়ার্ক", "Network", "নেটওয়ার্ক", "network dns proxy antidpi নেটওয়ার্ক প্রক্সি", "g-net"),
-        entry("External Player Proxy", "External Player Proxy", "Network", "নেটওয়ার্ক", "external player proxy relay vlc mx প্রক্সি", "g-net"),
-        entry("WebView Proxy", "WebView Proxy", "Network", "নেটওয়ার্ক", "webview proxy extractor প্রক্সি", "g-net"),
-        entry("AntiDPI Mode", "AntiDPI Mode", "Network", "নেটওয়ার্ক", "antidpi dpi bypass", "g-net"),
+        entry("Secure DNS", "নিরাপদ DNS", "General", "সাধারণ", "dns secure doh cloudflare google isp bypass", "opt:dns"),
         entry("Clear watch history", "দেখার ইতিহাস মুছুন", "General", "সাধারণ", "history clear continue watching resume ইতিহাস", "g-gen"),
         entry("Reset settings", "সেটিংস রিসেট", "General", "সাধারণ", "reset defaults রিসেট", "g-gen"),
         entry("Battery settings", "ব্যাটারি সেটিংস", "General", "সাধারণ", "battery ব্যাটারি", "g-gen"),
@@ -895,6 +890,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Update", "আপডেট", "Update", "আপডেট", "update version আপডেট", "updater"),
         entry("About", "সম্পর্কে", "About", "সম্পর্কে", "about version website developer", "g-about"),
         entry("Account", "অ্যাকাউন্ট", "Account", "অ্যাকাউন্ট", "account profile name photo email sign in অ্যাকাউন্ট প্রোফাইল", "profile"),
+        entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
     )
     val q = query.trim()
@@ -1040,7 +1036,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                         },
                     )
                 }
-                SettingsTabStrip(spal, vm, "", sidePadding = 0.dp, preview = true)
+                SettingsTabStrip(spal, vm, "profiles", sidePadding = 0.dp, preview = true)
                 if (q.isNotBlank()) {
                     if (searchResults.isEmpty()) {
                         Text(
@@ -1073,7 +1069,8 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 17.dp)
                                                     if (state.signedIn) AccountDestination.Profile else AccountDestination.Login,
                                                 )
                                                 "providers" -> vm.onNavigate(AccountNav.Go("providers-webview"))
-                                                                        else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
+                                                "profiles" -> vm.navigateTo(AccountDestination.Profiles)
+                                                else -> vm.navigateTo(AccountDestination.SettingsPage(result.page))
                                             }
                                         }
                                         .padding(horizontal = 2.dp, vertical = 12.dp),
@@ -1195,7 +1192,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "g-lang" -> if (bn) "ভাষা" else "Language"
         "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
         "g-gen" -> if (bn) "সাধারণ" else "General"
-        "g-net" -> if (bn) "নেটওয়ার্ক" else "Network"
         "g-media" -> if (bn) "পছন্দের মিডিয়া" else "Preferred Media"
         "g-about" -> if (bn) "সম্পর্কে" else "About"
         "disclaimer" -> if (bn) "দায় অস্বীকার" else "Disclaimer"
@@ -1210,7 +1206,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
         "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
         "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
         "g-gen" -> if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history"
-        "g-net" -> if (bn) "DNS over HTTPS, প্রক্সি" else "DNS over HTTPS, proxy"
         "g-media" -> if (bn) "অগ্রাধিকার ঠিক করুন" else "Set your priority order"
         "g-about" -> "Zayn Play"
         else -> null
@@ -1225,7 +1220,6 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
             "g-lang" -> LanguagePage(fpal, vm)
             "g-upd" -> UpdateBackupPage(fpal, vm)
             "g-gen" -> GeneralPage(fpal, vm)
-            "g-net" -> NetworkPage(fpal, vm)
             "g-media" -> PreferredMediaPage(fpal, vm)
             "g-about" -> AboutPage(fpal, vm)
             "disclaimer" -> DisclaimerPage(fpal, vm)
@@ -1566,134 +1560,17 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     }
 }
 
-
-/** Caption under a Network row — plain explanation, never a claim
- * the build cannot back up. */
-@Composable
-private fun NetworkCaption(pal: AccountPalette, text: String) {
-    Text(
-        text,
-        color = pal.muted, fontSize = 12.8.sp, lineHeight = 17.sp,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
-    )
-}
-
-/**
- * (v2.1.77) A Network feature this build honestly does not have:
- * dimmed row, plain explanation, "Not available" badge, and NO
- * toggle — nothing here pretends to switch anything on.
- */
-@Composable
-private fun UnavailableNetworkRow(
-    pal: AccountPalette, bn: Boolean, title: String, subtitle: String,
-    glyph: ZaynGlyph,
-) {
-    Box(modifier = Modifier.alpha(0.55f)) {
-        AccountRow(
-            pal, title, subtitle,
-            onClick = null, subtitleMaxLines = 3,
-            glyph = glyph, tile = TILE_NETWORK,
-        ) {
-            Row(
-                modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                    .background(pal.gradientChipBrush(), RoundedCornerShape(999.dp))
-                    .border(1.dp, pal.border, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (bn) "পাওয়া যাচ্ছে না" else "Not available",
-                    color = pal.muted, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-/**
- * (v2.1.77) Settings → Network. Real controls only:
- *  - DNS over HTTPS: the existing "dns" setting (real DoH in the
- *    app's HTTP client), moved here from General — the only DNS
- *    option in the app.
- *  - External Player Proxy: external-player streams relay through
- *    a local 127.0.0.1 proxy fetched with the app's DNS + the
- *    link's headers (ZaynLocalProxy).
- *  - WebView Proxy: extractor WebView traffic routes through the
- *    same local proxy; the engine refuses honestly (toggle stays
- *    off) when the device WebView has no proxy override.
- * AntiDPI fragments the app's own traffic (ZaynAntiDpi) so ISP
- * hostname matching fails, without a VPN.
- */
-@Composable
-private fun NetworkPage(pal: AccountPalette, vm: AccountViewModel) {
-    val bn = vm.uiState.value.isBengali
-    SmokySettingsCard(pal) {
-        Column {
-            SettingsSectionTitle(pal, "DNS")
-            PickRow(pal, vm, OPT_DNS)
-            NetworkCaption(
-                pal,
-                if (bn) {
-                    "অ্যাপের সব নেটওয়ার্ক অনুরোধে এই DNS ব্যবহার হবে। System বেছে নিলে ডিভাইস/ISP-এর DNS ব্যবহার হবে।"
-                } else {
-                    "Used for all of the app's network requests. Choose System to use your device/ISP DNS instead."
-                },
-            )
-            AccountDivider(pal)
-            SettingsSectionTitle(pal, if (bn) "প্রক্সি" else "Proxy")
-            AccountToggleRow(
-                pal,
-                "External Player Proxy",
-                if (bn) {
-                    "বাইরের প্লেয়ারে ভিডিও অ্যাপের ভিতর দিয়ে যাবে — অ্যাপের DNS ও লিংকের হেডারসহ"
-                } else {
-                    "External-player streams go through the app — with the app's DNS and the link's headers"
-                },
-                vm.settingBool("extPlayerProxy", false),
-                glyph = ZaynGlyph.PLAY, tile = TILE_NETWORK,
-                subtitleMaxLines = 3,
-            ) { vm.setSetting("extPlayerProxy", it) }
-            AccountDivider(pal)
-            AccountToggleRow(
-                pal,
-                "WebView Proxy",
-                if (bn) {
-                    "এক্সট্র্যাক্টর WebView-এর ট্র্যাফিক অ্যাপের লোকাল প্রক্সি দিয়ে যাবে — অ্যাপের DNSসহ"
-                } else {
-                    "Routes extractor WebView traffic through the app's local proxy — with the app's DNS"
-                },
-                vm.settingBool("webViewProxy", false),
-                glyph = ZaynGlyph.GLOBE, tile = TILE_NETWORK,
-                subtitleMaxLines = 3,
-            ) { vm.setSetting("webViewProxy", it) }
-            AccountDivider(pal)
-            SettingsSectionTitle(pal, if (bn) "উন্নত" else "Advanced")
-            AccountToggleRow(
-                pal,
-                "AntiDPI Mode",
-                if (bn) {
-                    "VPN ছাড়াই ISP ব্লক এড়ানো — অ্যাপের ট্র্যাফিক ছোট ছোট অংশে পাঠানো হবে"
-                } else {
-                    "Bypass ISP blocking without VPN — app traffic is sent in small fragments"
-                },
-                vm.settingBool("antiDpiMode", false),
-                glyph = ZaynGlyph.EYE, tile = TILE_NETWORK,
-                subtitleMaxLines = 3,
-            ) { vm.setSetting("antiDpiMode", it) }
-        }
-    }
-}
-
 @Composable
 private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     SmokySettingsCard(pal) {
         Column {
-            // (v2.1.40 owner; v2.1.77 DNS moved to Network)
-            // General order: Battery / Clear history / Reset,
-            // then the full Home & posters section, then
-            // Downloads, then Cache last.
+            // (v2.1.40 owner; v2.1.99 Secure DNS back here)
+            // General order: Secure DNS first, then Battery /
+            // Clear history / Reset, then the full Home &
+            // posters section, then Downloads, then Cache last.
+            PickRow(pal, vm, OPT_DNS)
+            AccountDivider(pal)
             AccountRow(
                 pal,
                 if (bn) "ব্যাটারি সেটিংস" else "Battery settings",
