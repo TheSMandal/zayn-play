@@ -7,9 +7,8 @@
          the UI falls back to system fonts when offline. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Phase C: wifiOnly download gate (ConnectivityManager) and
-         download notifications (best-effort; no runtime request in 0.2.0). -->
+         no notifications (owner order v2.7.9). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- (v1.0.2) In-app updater: Android refuses installs from apps that
          have not declared this (targetSdk 34); without it the system
          installer never opens after an update download. -->
