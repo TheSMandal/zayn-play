@@ -952,6 +952,11 @@ class MainActivity : AppCompatActivity() {
                 readSavedProvider(allowOverride = false)
             }
         }
+        // (v2.8.1 sync desired-state) A quiet sync pull imported a
+        // changed account snapshot: repaint live surfaces silently.
+        avm.onSyncStateChanged = {
+            runOnUiThread { refreshAdminAppliedUi(emptySet()) }
+        }
         avm.onProfileSwitched = {
             runOnUiThread {
                 homeViewModel?.onProfileSwitched()
@@ -3155,8 +3160,20 @@ class MainActivity : AppCompatActivity() {
     private fun startBanPolling() {
         if (banPollJob?.isActive == true) return
         banPollJob = engineScope.launch {
+            var tick = 0
             while (true) {
                 pollBanStatusOnce()
+                tick++
+                // (v2.8.1 sync desired-state) Quiet account-sync
+                // pull once a minute while open: a provider
+                // configuration applied+synced from another
+                // device (or while this one was offline) lands
+                // silently. Hash/ETag make an unchanged snapshot
+                // cheap; a pending local upload blocks the pull
+                // inside pullSync so local changes never revert.
+                if (tick % 4 == 0) {
+                    engineScope.launch { accountViewModel?.pullSync() }
+                }
                 delay(15_000L)
             }
         }
@@ -3208,6 +3225,25 @@ class MainActivity : AppCompatActivity() {
                     // Not banned, session alive: normal use.
                     zaynEngine.cloudClearBanned()
                     withContext(Dispatchers.Main) { hideBannedOverlay() }
+                    // (v2.7.4 admin Providers control) Same 15 s
+                    // cadence as the ban watcher, but launched
+                    // separately (single-flight inside the
+                    // engine) so a slow repo-add command can
+                    // never delay the next ban poll. Applied
+                    // silently: repaint only, no toast/notice.
+                    engineScope.launch {
+                        val appliedKeys = zaynEngine.pollAdminControl()
+                        if (appliedKeys.isNotEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                refreshAdminAppliedUi(appliedKeys)
+                            }
+                            // Carry the applied state into the
+                            // account snapshot so the admin view
+                            // and other devices see it as synced
+                            // (desired-state overlay then stops).
+                            accountViewModel?.scheduleCloudBackup()
+                        }
+                    }
                 }
                 "revoked", "unauthorized" -> {
                     // Not banned but the session is dead for real
@@ -3258,6 +3294,29 @@ class MainActivity : AppCompatActivity() {
                     bannedUiState.value = bannedUiState.value.copy(checking = false)
                 }
             }
+        }
+    }
+
+    /** (v2.7.6 instant apply) An admin Providers command (or a
+     * quiet sync pull) just landed in the store while the app is
+     * open: repaint every live surface NOW (Settings snapshot
+     * incl. the Providers menu hide/show, Home provider tabs,
+     * Browse provider list, Providers catalog) instead of
+     * waiting for a restart/navigation. Silent: no toast,
+     * notice or popup tells the user a change landed. */
+    private fun refreshAdminAppliedUi(appliedKeys: Set<String>) {
+        providersViewModel?.consumeToast()
+        accountViewModel?.loadSettings()
+        homeViewModel?.onReturnedToHome()
+        browseViewModel?.refreshFromStore()
+        providersViewModel?.refreshFromStore()
+        if (::engineStore.isInitialized && engineStore.providersLocked() &&
+            ::composeProvidersView.isInitialized &&
+            composeProvidersView.visibility == View.VISIBLE
+        ) {
+            // Locked while standing inside Providers: leave at
+            // once to the Settings hub (menu already hidden).
+            showAccountView(AccountDestination.SettingsHub)
         }
     }
 
@@ -3827,6 +3886,14 @@ class MainActivity : AppCompatActivity() {
      * Back. */
     private fun showProvidersView(dest: ProvidersDestination) {
         if (!::composeProvidersView.isInitialized) return
+        // (v2.7.5 admin lock) Every Providers entry point lands
+        // here: while locked for this account, Providers cannot
+        // be entered at all — back to the Settings hub, where
+        // the Providers option is hidden.
+        if (::engineStore.isInitialized && engineStore.providersLocked()) {
+            showAccountView(AccountDestination.SettingsHub)
+            return
+        }
         showOnly(composeProvidersView)
         providersViewModel?.navigateAsRoot(dest)
     }
