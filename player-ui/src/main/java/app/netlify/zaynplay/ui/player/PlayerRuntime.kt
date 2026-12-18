@@ -180,16 +180,10 @@ internal class ZaynPlayerRuntime(
     // ---- Resize / speed ----
     var resizeMode by mutableStateOf(PlayerResizeMode.Fit)
 
-    // (v2.3.5 owner: portrait video plays horizontal, ONLY such
-    // videos) The engine treats saved Fit as Fill for a portrait
-    // video; this mirrors that in the button label so it never
-    // lies about the picture. portraitAutoFillShown = the label
-    // was auto-moved Fit -> Fill for this play (a late saved-mode
-    // restore must not move it back); explicitResizeThisPlay =
-    // the user tapped resize, so their mode is exact and the
-    // auto label never re-applies. Both reset on a new play.
-    private var portraitAutoFillShown = false
-    private var explicitResizeThisPlay = false
+    // (v2.3.9 owner) Portrait videos play in portrait mode
+    // (the activity rotates; engine aspect modes stay exact),
+    // so the resize label is always the real saved/tapped mode
+    // — the v2.3.5 auto-fill label mirroring is gone.
 
     // (v2.1.53 pinch zoom) Two-finger pinch factor (1 = aspect mode
     // as-is, up to 3x). Proven missing before: no transform gesture
@@ -447,16 +441,6 @@ internal class ZaynPlayerRuntime(
         // automatically; the engine label is only the pre-first-
         // frame fallback.
         qualityLabel = if (videoH > 0) "${videoH}p" else json.str("qualityLabel", "")
-        // (v2.3.5) Portrait video only: the engine is filling the
-        // screen horizontally instead of pillarboxing the saved
-        // Fit — show Fill on the button to match. Landscape/square
-        // videos and an explicit user resize are never touched.
-        if (videoW > 0 && videoH > videoW && resizeMode == PlayerResizeMode.Fit &&
-            !explicitResizeThisPlay
-        ) {
-            resizeMode = PlayerResizeMode.Fill
-            portraitAutoFillShown = true
-        }
         sourceLabel = json.str("source", "")
         audioLang = json.str("audio", "").takeIf { it.isNotBlank() }
         if (playing) {
@@ -569,10 +553,6 @@ internal class ZaynPlayerRuntime(
      *  attempt (new play / retry / recovery before first play):
      *  both ready signals must be earned again. */
     private fun resetOpeningGate() {
-        // (v2.3.5) A new attempt re-arms the portrait-only
-        // horizontal fill label, matching the engine.
-        portraitAutoFillShown = false
-        explicitResizeThisPlay = false
         initialLoadCompleted = false
         firstFrameReceived = false
         advancingSnapshots = 0
@@ -777,10 +757,6 @@ internal class ZaynPlayerRuntime(
     fun cycleResizeMode() {
         val nextMode = resizeMode.next()
         resizeMode = nextMode
-        // (v2.3.5) Explicit tap: this mode is exact for the rest
-        // of the play, portrait auto-fill included.
-        explicitResizeThisPlay = true
-        portraitAutoFillShown = false
         // (v2.1.53 pinch zoom) The resize button resets the pinch
         // factor (the engine does the same in setAspectRatio).
         pinchZoom = 1f
@@ -1657,11 +1633,7 @@ internal class ZaynPlayerRuntime(
             "stretch" -> PlayerResizeMode.Stretch
             else -> null
         }
-        // (v2.3.5) A late restore landing after a portrait video
-        // already auto-filled must not move the label back to Fit:
-        // the engine is still filling horizontally (this restore
-        // is not explicit, so it does not cancel that).
-        if (mode != null && !(portraitAutoFillShown && mode == PlayerResizeMode.Fit)) {
+        if (mode != null) {
             resizeMode = mode
         }
         scope.launch {
