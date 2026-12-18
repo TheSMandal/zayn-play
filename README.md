@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.3-00C2A8.svg" alt="Version 2.6.3" />
+  <img src="https://img.shields.io/badge/version-2.6.4-00C2A8.svg" alt="Version 2.6.4" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,7 +89,26 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.3
+## What's new in v2.6.4
+
+- Fast play: playback now starts as soon as your selected
+  quality (for example 1080p) and a few servers at or below
+  it are ready — no skip button needed. The remaining
+  servers keep loading in the background while the video
+  plays and appear in the Sources list as they arrive; if
+  the playing server fails, recovery can use them too.
+- Manual server list, explicit server picks and downloads
+  still collect the full list exactly as before.
+- Providers removed from a repository now disappear from
+  the Providers list and Home after the repository refreshes,
+  and older account snapshots cannot bring them back.
+- The Zayn Play UI, theme, login and profiles are unchanged.
+
+<details>
+<summary><b>Recent highlights</b></summary>
+
+- **v2.6.3** — MLSBD captcha works; faster Home feed and
+  play start; DNS answers cached.
 
 - MLSBD works with its own captcha solver: its host now
   passes through untouched (like the mirror hosts), and
@@ -112,11 +131,6 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
   interceptor, and the HTTP cache returns to the
   upstream 50 MiB size. Your saved DNS choice is
   unchanged.
-- The Zayn Play UI, theme, login and profiles are unchanged.
-
-<details>
-<summary><b>Recent highlights</b></summary>
-
 - **v2.6.2** — StreamPlay and similar providers load
   again; slow providers such as MLSBD and CineFreak
   finish their Home feed; 4K / direct-file providers
