@@ -936,6 +936,16 @@ class AccountViewModel(
         }
     }
 
+    /** (v2.7.1 ban popup) MainActivity's ban watcher signed the
+     * account out itself (unbanned but session revoked, or token
+     * expired): mirror that in UI state so no screen still shows
+     * the old signed-in account. Navigation to Login is
+     * MainActivity's (showNativeLogin) — no toast, no re-entry. */
+    fun onExternalSignOut() {
+        _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData()) }
+        loadSettings()
+    }
+
     /** 401 expiry (zpCloudSessionExpired, HTML:6153-6159): clear the
      * keys, toast, show the welcome page. */
     private suspend fun sessionExpired() {
