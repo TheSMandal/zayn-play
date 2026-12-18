@@ -35,6 +35,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSession.DrmSessionException
@@ -283,6 +285,14 @@ class ZaynPlayer(
     // through the SAME engine recovery hook as a real error:
     // same-source recovery first, then next server / fresh links.
     private var stallWatchdogRunning = false
+    // (v2.4.3) First-frame deadline anchor. Proven hole: audio
+    // playing with no video frame (owner Prime log) advances the
+    // position, so the READY frozen check below resets every
+    // sample and the BUFFERING branch is unreachable in READY —
+    // awaitingFirstFrame had no deadline and recovery never
+    // fired. Armed with the watchdog at prepare; cleared on the
+    // first rendered frame.
+    private var firstFrameArmedAtMs = 0L
     private var stallLastProgressAtMs = 0L
     private var stallLastPosMs = -1L
     private var stallLastBufferedMs = -1L
@@ -311,6 +321,9 @@ class ZaynPlayer(
     }
 
     private fun armStallWatchdog() {
+        if (awaitingFirstFrame) {
+            firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+        }
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = -1L
         stallLastBufferedMs = -1L
@@ -329,6 +342,36 @@ class ZaynPlayer(
     private fun checkStall() {
         val p = player ?: return
         if (currentLink == null || p.playerError != null) return
+        // (v2.4.3) First-frame deadline: 20 s from prepare with
+        // no rendered frame fires the same stall recovery
+        // whatever the state — BUFFERING (manifest never landed,
+        // owner Netflix log) or READY with audio advancing and
+        // no video (owner Prime log, previously unreachable).
+        // Paused/suppressed playback never fires it.
+        if (awaitingFirstFrame && firstFrameArmedAtMs > 0L &&
+            p.playWhenReady &&
+            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            (p.playbackState == Player.STATE_BUFFERING ||
+                p.playbackState == Player.STATE_READY)
+        ) {
+            val waitedMs =
+                android.os.SystemClock.elapsedRealtime() - firstFrameArmedAtMs
+            if (waitedMs >= 20_000L) {
+                EngineLogger.log(
+                    "player",
+                    "first-frame deadline fired waitedMs=$waitedMs " +
+                        "state=${p.playbackState} posMs=${p.currentPosition.coerceAtLeast(0)}",
+                )
+                firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+                fireStallWatchdog(
+                    p,
+                    p.currentPosition.coerceAtLeast(0),
+                    p.bufferedPosition.coerceAtLeast(0),
+                    waitedMs,
+                )
+                return
+            }
+        }
         // (v2.1.84) READY + playWhenReady + frozen position: the
         // decoder/clock shape above. Only when data is buffered
         // ahead (or the first frame never arrived) and playback
@@ -864,6 +907,55 @@ class ZaynPlayer(
                 "audio decoder $decoderName mime=$mime",
             )
         }
+
+        // (v2.4.3) Manifest load visibility. Owner Netflix log
+        // 2026-12-18: prepare -> buffering entry -> silence, no
+        // tracks/decoder/error, so DNS vs connect vs TTFB vs
+        // status vs Media3's silent manifest retries could not
+        // be told apart. Manifest loads (master + variants) are
+        // logged start/complete/error with elapsed; segment
+        // loads stay unlogged except errors.
+        override fun onLoadStarted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+        ) {
+            if (mediaLoadData.dataType != C.DATA_TYPE_MANIFEST) return
+            EngineLogger.log(
+                "player",
+                "manifest load started uri=${redactUrlForLog(loadEventInfo.uri.toString())}",
+            )
+        }
+
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+        ) {
+            if (mediaLoadData.dataType != C.DATA_TYPE_MANIFEST) return
+            EngineLogger.log(
+                "player",
+                "manifest load completed ms=${loadEventInfo.loadDurationMs} " +
+                    "bytes=${loadEventInfo.bytesLoaded} " +
+                    "uri=${redactUrlForLog(loadEventInfo.uri.toString())}",
+            )
+        }
+
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+            error: java.io.IOException,
+            wasCanceled: Boolean,
+        ) {
+            EngineLogger.log(
+                "player",
+                "load error dataType=${mediaLoadData.dataType} " +
+                    "ms=${loadEventInfo.loadDurationMs} canceled=$wasCanceled " +
+                    "error=${error.javaClass.simpleName}: ${redactUrlForLog(error.message)} " +
+                    "uri=${redactUrlForLog(loadEventInfo.uri.toString())}",
+            )
+        }
     }
 
     private val listener = object : Player.Listener {
@@ -1112,6 +1204,7 @@ class ZaynPlayer(
             // surface before emitting, so MainActivity's forward + stage
             // re-report see the surface already visible.
             awaitingFirstFrame = false
+            firstFrameArmedAtMs = 0L
             textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
         }
