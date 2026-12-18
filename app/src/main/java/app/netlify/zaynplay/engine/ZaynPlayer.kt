@@ -3,12 +3,14 @@ package app.netlify.zaynplay.engine
 import android.content.Context
 import android.graphics.Matrix
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.TextureView
 import android.view.View
 import androidx.media3.common.C
+import kotlin.math.log10
 import kotlin.math.roundToInt
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -214,6 +216,26 @@ class ZaynPlayer(
     @Volatile private var lastSource = ""
     @Volatile private var lastAudio: String? = null
     @Volatile private var lastVolume = 1f
+    // (v2.6.5 playback) Volume boost above 100% (CloudStream
+    // PlayerGestureHelper parity, cap 2.0): the system stream
+    // stays at its max and a LoudnessEnhancer on the player's
+    // audio session adds the extra gain. 1f = no boost. Reset
+    // on stop/release; kept across pause (no sound while
+    // paused, and resuming must not silently lose the level
+    // the swipe set).
+    @Volatile private var volumeBoost = 1f
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var enhancerSessionId = 0
+    // (v2.6.5 playback) Live-stream state, cached from the
+    // timeline on the main thread (off-main readers use this,
+    // never p.isCurrentMediaItemLive). Live plays must not
+    // save resume progress and must start at the live edge,
+    // not at a stale saved position inside/behind the window.
+    @Volatile private var lastIsLive = false
+    // A resume seek was applied before the timeline was known;
+    // if the timeline proves live, correct to the live edge
+    // once (a queued USER seek is never corrected).
+    private var pendingLiveResumeCorrection = false
     // (v2.1.29 seek-error) Captured in onPlayerError before the engine
     // recovery hook runs: was the user actually playing (vs paused)?
     // Same-source recovery must resume only if they were.
@@ -1311,6 +1333,8 @@ class ZaynPlayer(
         override fun onPlaybackStateChanged(state: Int) {
             lastPlaybackState = state
             val p = player ?: return
+            lastIsLive = p.isCurrentMediaItemLive
+            if (state == Player.STATE_READY) correctLiveResumeIfNeeded(p)
             lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
             lastBufferedMs = p.bufferedPosition.coerceAtLeast(0)
             // (v2.1.64 seek-restart) IDLE is the error/stopped state:
@@ -1493,14 +1517,29 @@ class ZaynPlayer(
             // (one-shot, 90 s expiry; v2.1.42 brief-resume-then-
             // segment-fail shape above).
             if (!seekBudgetArmed) seekAwaitingPlaybackMs = -1L
+            // (v2.6.5 playback) Playback is rendering: a resume
+            // correction that never proved live is done waiting.
+            pendingLiveResumeCorrection = false
             textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            val p = player
+            if (p != null) {
+                lastIsLive = p.isCurrentMediaItemLive
+                correctLiveResumeIfNeeded(p)
+            }
             // (v2.1.64 seek-restart) A seek queued while the timeline
             // was not seekable lands as soon as it becomes seekable.
             applyQueuedSeekIfSeekable()
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            // (v2.6.5 playback) The audio session only exists once
+            // the audio track is created; a boost set before that
+            // (or after a player rebuild) attaches here.
+            if (volumeBoost > 1f) applyVolumeBoost(volumeBoost)
         }
 
         override fun onPositionDiscontinuity(
@@ -2030,6 +2069,10 @@ class ZaynPlayer(
         // suspect (INVESTIGATION-1 §6B) dies iff this id matches the id at
         // first frame and in postSurfaceCheck.
         EngineLogger.log("player", "texture id=${System.identityHashCode(textureView?.surfaceTexture)}")
+        // (v2.6.5 playback) Re-attach a standing boost to the new
+        // player (no-op at 1f; session may attach later via
+        // onAudioSessionIdChanged).
+        if (volumeBoost > 1f) applyVolumeBoost(volumeBoost)
         builtBufferLevel = pendingBufferLevel
         builtSoftwareDecoding = pendingSoftwareDecoding
         builtCacheSizeBytes = cacheSizeBytes
@@ -2185,6 +2228,122 @@ class ZaynPlayer(
         }
     }
 
+    /** (v2.6.5 playback) A resume position was seeked before the
+     *  timeline was known and the stream proved LIVE: the saved
+     *  position is stale inside/behind the live window, so go to
+     *  the live edge (the MediaItem live configuration's target
+     *  offset) instead. One-shot per play; VOD is untouched. */
+    private fun correctLiveResumeIfNeeded(p: ExoPlayer) {
+        if (!pendingLiveResumeCorrection) return
+        if (!p.isCurrentMediaItemLive) {
+            // Timeline known and not live at READY: VOD resume stands.
+            if (lastPlaybackState == Player.STATE_READY) {
+                pendingLiveResumeCorrection = false
+            }
+            return
+        }
+        pendingLiveResumeCorrection = false
+        seekAwaitingPlaybackMs = -1L
+        seekBudgetArmed = false
+        EngineLogger.log("player", "live stream: stale resume position dropped, seeking live edge")
+        p.seekToDefaultPosition()
+    }
+
+    /** (v2.6.5 playback) Extra gain above 100% via LoudnessEnhancer
+     *  on the player's audio session (CloudStream parity, cap 2.0 =
+     *  +6.0 dB). Main thread only. A device that refuses the effect
+     *  logs and plays at plain max volume — never a crash. */
+    private fun applyVolumeBoost(factor: Float) {
+        volumeBoost = factor.coerceIn(1f, 2f)
+        val enhancer = loudnessEnhancer
+        if (volumeBoost <= 1.001f) {
+            try {
+                enhancer?.setTargetGain(0)
+                enhancer?.enabled = false
+            } catch (e: Exception) { }
+            return
+        }
+        val sessionId = player?.audioSessionId ?: 0
+        if (sessionId <= 0) return // onAudioSessionIdChanged re-applies
+        try {
+            val fx = if (enhancer != null && enhancerSessionId == sessionId) {
+                enhancer
+            } else {
+                try { enhancer?.release() } catch (e: Exception) { }
+                LoudnessEnhancer(sessionId).also {
+                    loudnessEnhancer = it
+                    enhancerSessionId = sessionId
+                }
+            }
+            // Gain factor -> millibels: 2.0x = 602 mB.
+            fx.setTargetGain((2000.0 * log10(volumeBoost.toDouble())).roundToInt())
+            fx.enabled = true
+        } catch (e: Exception) {
+            EngineLogger.log("player", "volume boost unavailable ${e.javaClass.simpleName}: ${e.message}")
+            try { loudnessEnhancer?.release() } catch (e2: Exception) { }
+            loudnessEnhancer = null
+            enhancerSessionId = 0
+        }
+    }
+
+    private fun releaseVolumeBoost() {
+        volumeBoost = 1f
+        try {
+            loudnessEnhancer?.setTargetGain(0)
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (e: Exception) { }
+        loudnessEnhancer = null
+        enhancerSessionId = 0
+    }
+
+    /** (v2.6.5 playback) One volume level 0..2: <=1 is the system
+     *  stream (boost off), >1 is system max + enhancer gain.
+     *  Returns the level actually in force. Main thread only. */
+    private fun applyVolumeLevel(level: Float): Float {
+        val target = level.coerceIn(0f, 2f)
+        val system = applySystemVolume(target.coerceAtMost(1f))
+        applyVolumeBoost(target.coerceAtLeast(1f))
+        lastVolume = if (target > 1f) target else system
+        muted = lastVolume <= 0f
+        player?.volume = 1f
+        return lastVolume
+    }
+
+    /** (v2.6.5 playback) External subtitle format from the URL
+     *  extension, ignoring query/fragment (signed provider URLs
+     *  used to mislabel every non-.vtt file as SubRip, so ASS/TTML
+     *  subtitles silently never rendered). Unknown = SubRip, the
+     *  previous default for extension-less provider URLs. */
+    private fun subtitleMimeForUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            path.endsWith(".ttml") || path.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
+
+    /** (v2.6.5 playback) External subtitle format sniffed from the
+     *  file text itself (downloaded subtitles carry no URL). */
+    private fun subtitleMimeForText(text: String): String {
+        val head = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        return when {
+            head.startsWith("WEBVTT") -> MimeTypes.TEXT_VTT
+            head.startsWith("[Script Info]", ignoreCase = true) ||
+                head.startsWith("[Events]", ignoreCase = true) ||
+                head.contains("\nDialogue:", ignoreCase = true) ||
+                head.contains("\r\nDialogue:", ignoreCase = true) ->
+                MimeTypes.TEXT_SSA
+            head.startsWith("<?xml", ignoreCase = true) &&
+                head.take(2048).contains("<tt", ignoreCase = true) ->
+                MimeTypes.APPLICATION_TTML
+            head.startsWith("<tt", ignoreCase = true) -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
+
     // (v1.0.22 C ITEM 8) The in-player volume IS the system volume:
     // AudioManager STREAM_MUSIC is the source of truth. ExoPlayer's own
     // volume stays at full gain (1.0) — it used to be the only volume,
@@ -2211,8 +2370,13 @@ class ZaynPlayer(
     // the snapshot truthful so playerState reports the real volume.
     // The player gain itself stays 1.0 — the system governs loudness.
     fun onSystemVolumeChanged(frac: Float) {
-        lastVolume = frac.coerceIn(0f, 1f)
-        muted = lastVolume <= 0f
+        // (v2.6.5 playback) While boosted the displayed level is
+        // the boost factor (system is at max); a hardware change
+        // to 0 still mutes. Below max with no boost, the system
+        // fraction is the level, as before.
+        muted = frac <= 0f
+        lastVolume = if (volumeBoost > 1f && frac > 0f) volumeBoost
+            else frac.coerceIn(0f, 1f)
     }
 
     /** (v1.0.9) The size ExoPlayerImpl tracks for the output surface —
@@ -2671,6 +2835,10 @@ class ZaynPlayer(
             userPaused = false
             errorSurfaced = false
             recoveryInFlight = false
+            // (v2.6.5 playback) Live state belongs to the previous
+            // title until this one's timeline lands.
+            lastIsLive = false
+            pendingLiveResumeCorrection = false
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
@@ -2823,6 +2991,11 @@ class ZaynPlayer(
         queuedSeekSec = null
         pendingSeekSec = null
         val effectiveStartMs = queuedSeekMs ?: startAtMs
+        // (v2.6.5 playback) A saved resume position (not a queued
+        // user seek) on a stream that proves live is corrected to
+        // the live edge once the timeline lands; with no resume
+        // position the live configuration already starts there.
+        pendingLiveResumeCorrection = queuedSeekMs == null && startAtMs > 0
         // (v2.5.9) Every prepare here is engine-driven (initial
         // resume, retry link, queued seek applied before the
         // first frame): position memory only. It must never arm
@@ -2841,6 +3014,13 @@ class ZaynPlayer(
         } else {
             seekAwaitingPlaybackMs = -1L
             seekBudgetArmed = false
+        }
+        // (v2.6.5 playback) Timeline already known live (cached
+        // manifest / server switch): correct now, no need to
+        // wait for the next timeline update.
+        if (pendingLiveResumeCorrection && p.isCurrentMediaItemLive) {
+            lastIsLive = true
+            correctLiveResumeIfNeeded(p)
         }
         p.play()
         armStallWatchdog()
@@ -2919,11 +3099,9 @@ class ZaynPlayer(
         if (subtitleText != null) {
             val subFile = prewrittenSubFile ?: writeSubtitleFile(subtitleText)
             if (subFile != null) {
-                val subMime = if (subtitleText.trimStart().startsWith("WEBVTT")) {
-                    MimeTypes.TEXT_VTT
-                } else {
-                    MimeTypes.APPLICATION_SUBRIP
-                }
+                // (v2.6.5 playback) Sniff the real format
+                // (VTT/ASS/TTML/SRT), not just WEBVTT-vs-SRT.
+                val subMime = subtitleMimeForText(subtitleText)
                 builder.setSubtitleConfigurations(
                     listOf(
                         MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subFile))
@@ -2935,11 +3113,9 @@ class ZaynPlayer(
                 )
             }
         } else if (subtitleUrl != null) {
-            val subMime = if (subtitleUrl.endsWith(".vtt", ignoreCase = true)) {
-                MimeTypes.TEXT_VTT
-            } else {
-                MimeTypes.APPLICATION_SUBRIP
-            }
+            // (v2.6.5 playback) Extension map ignoring
+            // query/fragment: .ass/.ssa/.ttml/.dfxp/.vtt/.srt.
+            val subMime = subtitleMimeForUrl(subtitleUrl)
             builder.setSubtitleConfigurations(
                 listOf(
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
@@ -2955,8 +3131,15 @@ class ZaynPlayer(
 
     private fun writeSubtitleFile(text: String): File? {
         return try {
-            val isVtt = text.trimStart().startsWith("WEBVTT")
-            val f = File(context.cacheDir, if (isVtt) "zp-sub.vtt" else "zp-sub.srt")
+            // (v2.6.5 playback) The temp file extension follows
+            // the sniffed format, matching the declared MIME.
+            val ext = when (subtitleMimeForText(text)) {
+                MimeTypes.TEXT_VTT -> "vtt"
+                MimeTypes.TEXT_SSA -> "ass"
+                MimeTypes.APPLICATION_TTML -> "ttml"
+                else -> "srt"
+            }
+            val f = File(context.cacheDir, "zp-sub.$ext")
             f.writeText(text)
             f
         } catch (e: Exception) {
@@ -3325,7 +3508,7 @@ class ZaynPlayer(
         // each. No native delay: the JS 250 ms seek debounce / 100 ms
         // volume throttle is the single debounce point.
         if (action == "volume" || action == "seek") {
-            if (action == "volume") pendingVolume = (value ?: 1.0).toFloat().coerceIn(0f, 1f)
+            if (action == "volume") pendingVolume = (value ?: 1.0).toFloat().coerceIn(0f, 2f)
             else pendingSeekSec = value ?: 0.0
             if (!controlCoalescePosted) {
                 controlCoalescePosted = true
@@ -3400,9 +3583,32 @@ class ZaynPlayer(
                     lastRate = r
                 }
                 "volume" -> {
-                    val v = (value ?: 1.0).toFloat().coerceIn(0f, 1f)
-                    lastVolume = applySystemVolume(v)
-                    muted = lastVolume <= 0f
+                    // (v2.6.5 playback) Level 0..2: >1 is system
+                    // max + LoudnessEnhancer boost (swipe parity).
+                    applyVolumeLevel((value ?: 1.0).toFloat())
+                }
+                "volumeBoost" -> {
+                    // (v2.6.5 playback) Gesture boost only: the
+                    // gesture controller already set the system
+                    // stream; this must not touch it again (a
+                    // boost-off send would undo a same-swipe
+                    // system-volume reduction).
+                    val boost = (value ?: 1.0).toFloat().coerceIn(1f, 2f)
+                    applyVolumeBoost(boost)
+                    if (boost > 1f) {
+                        lastVolume = boost
+                        muted = false
+                    } else if (lastVolume > 1f) {
+                        // Back to plain system level.
+                        val am = try {
+                            context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        } catch (e: Exception) { null }
+                        val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            ?.coerceAtLeast(1) ?: 1
+                        val cur = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: max
+                        lastVolume = cur.toFloat() / max
+                        muted = lastVolume <= 0f
+                    }
                     p?.volume = 1f
                 }
                 "mute" -> {
@@ -3414,12 +3620,13 @@ class ZaynPlayer(
                     if (wantMute) {
                         if (!muted) preMuteVolume = lastVolume
                         muted = true
-                        lastVolume = applySystemVolume(0f)
+                        applySystemVolume(0f)
+                        lastVolume = 0f
                         p?.volume = 1f
                     } else {
-                        muted = false
-                        lastVolume = applySystemVolume(preMuteVolume)
-                        p?.volume = 1f
+                        // (v2.6.5 playback) Unmute restores the
+                        // pre-mute level including any boost.
+                        applyVolumeLevel(preMuteVolume)
                     }
                 }
             }
@@ -3452,6 +3659,7 @@ class ZaynPlayer(
         .put("bufferedSec", (lastBufferedMs / 1000).toInt())
         .put("rate", lastRate.toDouble())
         .put("volume", lastVolume.toDouble())
+        .put("live", lastIsLive)
         .put("videoW", lastVideoW)
         .put("videoH", lastVideoH)
         .put("muted", muted)
@@ -3487,9 +3695,7 @@ class ZaynPlayer(
             pendingVolume?.let { v ->
                 pendingVolume = null
                 volumeOnly = pendingSeekSec == null
-                lastVolume = applySystemVolume(v)
-                muted = lastVolume <= 0f
-                p?.volume = 1f
+                applyVolumeLevel(v)
             }
             pendingSeekSec?.let { sec ->
                 volumeOnly = false
@@ -3615,14 +3821,22 @@ class ZaynPlayer(
             val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong() }
             pendingSeekSec = null
             val targetMs = queuedSeekMs ?: positionMs
+            // (v2.6.5 playback) Live recovery goes to the live
+            // edge, not the pre-error position (the window has
+            // moved on; seeking it rebuffers/behind-window
+            // errors). A queued user seek still wins.
+            val liveRecovery = lastIsLive && queuedSeekMs == null
             try {
                 EngineLogger.log(
                     "player",
-                    "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady",
+                    "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady live=$liveRecovery",
                 )
                 errorSurfaced = false
                 p.prepare()
-                if (targetMs > 0) {
+                if (liveRecovery) {
+                    seekAwaitingPlaybackMs = -1L
+                    p.seekToDefaultPosition()
+                } else if (targetMs > 0) {
                     // (v2.1.64 seek-restart) Re-arm the POSITION
                     // marker: a SECOND failure at this same
                     // position must recover here, not at
@@ -3640,7 +3854,7 @@ class ZaynPlayer(
                 }
                 if (playWhenReady) p.play() else p.pause()
                 if (playWhenReady) armStallWatchdog()
-                lastPosMs = targetMs.coerceAtLeast(0)
+                lastPosMs = if (liveRecovery) 0L else targetMs.coerceAtLeast(0)
                 lastPlaying = playWhenReady
                 pushState()
             } catch (e: Exception) {
@@ -3697,6 +3911,13 @@ class ZaynPlayer(
             userPaused = false
             errorSurfaced = false
             recoveryInFlight = false
+            // (v2.6.5 playback) Exit ends the boost and the live
+            // session; the next play starts at plain system
+            // volume / its own timeline.
+            applyVolumeBoost(1f)
+            if (lastVolume > 1f) lastVolume = 1f
+            lastIsLive = false
+            pendingLiveResumeCorrection = false
             lastBuffering = false
             lastPosMs = 0L
             // (v2.1.54) Push the stopped state: a stale isPlaying
@@ -3809,6 +4030,12 @@ class ZaynPlayer(
     private fun releaseNow() {
         stopTicker()
         disarmStallWatchdog()
+        // (v2.6.5 playback) The enhancer is bound to the dying
+        // player's audio session; a rebuilt player re-attaches
+        // via onAudioSessionIdChanged if a boost is set again.
+        releaseVolumeBoost()
+        lastIsLive = false
+        pendingLiveResumeCorrection = false
         try {
             // (v1.0.9) Detach the view-managed surface on release only.
             player?.setVideoTextureView(null)
