@@ -87,34 +87,34 @@ data class AccountPalette(
 )
 
 val AccountLightPalette = AccountPalette(
-    bg = Color(0xFFD8D8E2),
-    card = Color.White.copy(alpha = 0.92f),
-    text = Color(0xFF111114),
-    muted = Color(0xFF6B6B76),
-    accent = Color(0xFF121016),
-    accentText = Color(0xFF111114),
-    danger = Color(0xFF111114),
+    bg = Color(0xFFFFFFFF),
+    card = Color(0xFFF5F5F7),
+    text = Color(0xFF0A0A0C),
+    muted = Color(0xFF55555F),
+    accent = Color(0xFF0A0A0C),
+    accentText = Color(0xFF0A0A0C),
+    danger = Color(0xFF0A0A0C),
     green = Color(0xFF30D158),
-    border = Color.White.copy(alpha = 0.80f),
+    border = Color(0xFFE2E2E8),
     onAccent = Color(0xFFFFFFFF),
-    card2 = Color.White.copy(alpha = 0.62f),
-    faint = Color(0xFF6B6B76),
+    card2 = Color(0xFFECECF0),
+    faint = Color(0xFF8A8A94),
     dark = false,
 )
 
 val AccountDarkPalette = AccountPalette(
-    bg = Color(0xFF0C0C0E),
-    card = Color.White.copy(alpha = 0.15f),
+    bg = Color(0xFF000000),
+    card = Color(0xFF0B0B0D),
     text = Color.White,
-    muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+    muted = Color(0xFFA7A7B0),
     accent = Color.White,
     accentText = Color(0xFFFFFFFF),
     danger = Color.White,
     green = Color(0xFF30D158),
-    border = Color.White.copy(alpha = 0.20f),
-    onAccent = Color(0xFF111114),
-    card2 = Color.White.copy(alpha = 0.07f),
-    faint = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+    border = Color(0xFF222228),
+    onAccent = Color(0xFF000000),
+    card2 = Color(0xFF151519),
+    faint = Color(0xFF76767F),
     dark = true,
 )
 
@@ -131,28 +131,28 @@ private fun AccountPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
     gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
 
 fun AccountPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF2B2B31) else Color(0xFFF5F5F9),
-    1.0f to if (dark) Color(0xFF0C0C0E) else Color(0xFFD8D8E2),
+    0.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
-    1.0f to if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
+    0.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
+    1.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
-        if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
+        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
+        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun AccountPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White else Color(0xFF121016),
-    1.0f to if (dark) Color.White else Color(0xFF121016),
+    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
@@ -174,14 +174,14 @@ fun AccountPalette.gradientRingBrush(): Brush = cachedBrush("gradientRingBrush")
 ) }
 
 fun AccountPalette.gradientHeadingBrush(): Brush = cachedBrush("gradientHeadingBrush") { Brush.verticalGradient(
-    0.0f to if (dark) Color.White else Color(0xFF111114),
-    1.0f to if (dark) Color(0xFFC9C9CF) else Color(0xFF55555C),
+    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
 ) }
 
 fun AccountPalette.gradientMutedBrush(): Brush = cachedBrush("gradientMutedBrush") { Brush.verticalGradient(
     listOf(
-        if (dark) Color(0xFFF0EEFF).copy(alpha = 0.66f) else Color(0xFF6B6B76),
-        if (dark) Color(0xFFF0EEFF).copy(alpha = 0.66f) else Color(0xFF6B6B76),
+        if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F),
+        if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F),
     ),
 ) }
 
