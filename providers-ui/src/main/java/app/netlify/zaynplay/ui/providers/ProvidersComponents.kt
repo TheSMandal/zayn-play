@@ -86,37 +86,37 @@ data class ProvidersPalette(
 )
 
 val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFD8D8E2),
-    card = Color.White.copy(alpha = 0.92f),
-    text = Color(0xFF111114),
-    muted = Color(0xFF6B6B76),
-    accent = Color(0xFF121016),
-    accentText = Color(0xFF111114),
-    danger = Color(0xFF111114),
+    bg = Color(0xFFFFFFFF),
+    card = Color(0xFFF5F5F7),
+    text = Color(0xFF0A0A0C),
+    muted = Color(0xFF55555F),
+    accent = Color(0xFF0A0A0C),
+    accentText = Color(0xFF0A0A0C),
+    danger = Color(0xFF0A0A0C),
     success = Color(0xFF30D158),
-    border = Color.White.copy(alpha = 0.80f),
-    gradient1 = Color(0xFF121016),
-    gradient2 = Color(0xFF121016),
+    border = Color(0xFFE2E2E8),
+    gradient1 = Color(0xFF0A0A0C),
+    gradient2 = Color(0xFF0A0A0C),
     onAccent = Color(0xFFFFFFFF),
     dark = false,
-    faint = Color(0xFF6B6B76),
+    faint = Color(0xFF8A8A94),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF0C0C0E),
-    card = Color.White.copy(alpha = 0.15f),
+    bg = Color(0xFF000000),
+    card = Color(0xFF0B0B0D),
     text = Color.White,
-    muted = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+    muted = Color(0xFFA7A7B0),
     accent = Color.White,
     accentText = Color(0xFFFFFFFF),
     danger = Color.White,
     success = Color(0xFF30D158),
-    border = Color.White.copy(alpha = 0.20f),
+    border = Color(0xFF222228),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
-    onAccent = Color(0xFF111114),
+    onAccent = Color(0xFF000000),
     dark = true,
-    faint = Color(0xFFF0EEFF).copy(alpha = 0.66f),
+    faint = Color(0xFF76767F),
 )
 
 // ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
@@ -131,28 +131,28 @@ private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush
     gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
 
 fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF2B2B31) else Color(0xFFF5F5F9),
-    1.0f to if (dark) Color(0xFF0C0C0E) else Color(0xFFD8D8E2),
+    0.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
-    1.0f to if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
+    0.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
+    1.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f),
-        if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f),
+        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
+        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White else Color(0xFF121016),
-    1.0f to if (dark) Color.White else Color(0xFF121016),
+    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
@@ -170,8 +170,8 @@ fun ProvidersPalette.gradientHeadingStyle(
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        0.0f to if (dark) Color.White else Color(0xFF111114),
-        1.0f to if (dark) Color(0xFFC9C9CF) else Color(0xFF55555C),
+        0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+        1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
     ),
     fontSize = fontSize, fontWeight = fontWeight,
     letterSpacing = letterSpacing, lineHeight = lineHeight,
