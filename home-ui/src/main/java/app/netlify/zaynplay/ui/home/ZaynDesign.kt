@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -393,6 +395,16 @@ val ZaynPlayGradientColors = listOf(
 )
 
 /**
+ * (v2.2.6 owner pick) Wordmark font preview design 3: Baloo 2
+ * ExtraBold, bundled in-app (res/font) so the wordmark paints in
+ * its real typeface on the first frame with no download. Used by
+ * the Home wordmark and the player watermark only.
+ */
+val ZaynWordmarkFontFamily = FontFamily(
+    Font(app.netlify.zaynplay.homeui.R.font.baloo2_extrabold, FontWeight.ExtraBold),
+)
+
+/**
  * (v2.1.58 owner pick from preview) Home wordmark with NO
  * background tile: ZAYN in white (near-black on the Light
  * background so it stays readable), PLAY in the logo design 28
@@ -416,16 +428,18 @@ fun ZaynWordmark(
             text = "ZAYN",
             color = if (darkBackground) Color.White else Color(0xFF14141C),
             fontSize = fontSize,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.3.sp,
+            fontFamily = ZaynWordmarkFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.sp,
             maxLines = 1,
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = playText,
             fontSize = fontSize,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.3.sp,
+            fontFamily = ZaynWordmarkFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.sp,
             maxLines = 1,
         )
     }
@@ -568,8 +582,9 @@ fun ZaynLogo14(
         }
         val baseStyle = TextStyle(
             fontSize = fontSize,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (em * 0.015f).sp,
+            fontFamily = ZaynWordmarkFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.sp,
             shadow = textShadow,
         )
         Box {
