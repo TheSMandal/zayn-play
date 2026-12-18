@@ -656,13 +656,25 @@ async function verifySession(request, env) {
   const sessionId = await sha256Hex(token);
   await ensureBannedColumn(env);
   const row = await env.DB.prepare(
-    `SELECT s.revoked AS revoked, u.banned AS banned
+    `SELECT s.revoked AS revoked, s.ban_revoked AS ban_revoked, u.banned AS banned
        FROM sessions s LEFT JOIN users u ON u.id = s.user_id
       WHERE s.id = ?`,
   )
     .bind(sessionId)
     .first();
-  if (!row || row.revoked || row.banned) return null;
+  if (!row || row.banned) return null;
+  if (row.revoked) {
+    // (v2.7.2 owner rule) A session a BAN revoked comes back by itself
+    // once the account is unbanned — on every authed route, not only
+    // /me/status — so ban/unban never logs anyone out anywhere
+    // (including the owner's admin app after a self-ban test).
+    if (!row.ban_revoked) return null;
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE id = ?",
+    )
+      .bind(sessionId)
+      .run();
+  }
   return { userId: parsed.userId, sessionId, expiresAt: parsed.expiresAt };
 }
 
