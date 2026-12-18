@@ -159,7 +159,7 @@ private val TILE_ABOUT = ZaynTiles.about
  * the same nine hub colours, by the page the row belongs to. */
 private fun specTile(key: String): Pair<ZaynGlyph, Pair<Color, Color>> = when (key) {
     "mode", "player", "playSpeed", "res", "audio1", "audio2", "audio3",
-    "timeout", "reuseDur", "srcPrio", "extApp", "titleChars" ->
+    "timeout", "reuseDur", "srcPrio", "extApp", "titleChars", "softwareDecoding" ->
         ZaynGlyph.PLAY to TILE_PLAYBACK
     "subLang", "subFilter", "subSize", "subColor", "subStyle", "subPosV", "subPosH" ->
         ZaynGlyph.EYE to TILE_PLAYBACK
@@ -233,6 +233,35 @@ private val OPT_SRC_PRIO = OptionSpec(
 )
 private val OPT_EXT_APP = OptionSpec("extApp", "External player app", "বাইরের প্লেয়ার অ্যাপ", listOf("VLC", "MX Player", "JustPlayer"), default = "VLC")
 private val OPT_TITLE_CHARS = OptionSpec("titleChars", "Title max length", "শিরোনামের সর্বোচ্চ দৈর্ঘ্য", listOf("30", "50", "80", "120", "0"), default = "50")
+// (v2.5.5, step 3) CloudStream Settings -> Player -> Software
+// decoding, same six modes in the same Zayn row: auto = hardware
+// first with software fallback (default, keeps the FFmpeg audio
+// fallback), hwsw/swhw = hardware+software in that preference
+// order, hw = hardware only (honest: no software fallback),
+// swaudio/hwaudio = software audio only preferring software /
+// hardware. Values are Zayn keys; ZaynPlayer maps them to the
+// nextlib renderers factories (CloudStream CS3IPlayer mapping).
+private val OPT_SOFTWARE_DECODING = OptionSpec(
+    "softwareDecoding", "Software decoding", "সফটওয়্যার ডিকোডিং",
+    listOf("auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio"),
+    listOf(
+        "Automatic — hardware first, software fallback",
+        "Hardware + software",
+        "Software + hardware",
+        "Hardware only",
+        "Software audio only, prefer software",
+        "Software audio only, prefer hardware",
+    ),
+    listOf(
+        "অটোমেটিক — আগে হার্ডওয়্যার, না পারলে সফটওয়্যার",
+        "হার্ডওয়্যার + সফটওয়্যার",
+        "সফটওয়্যার + হার্ডওয়্যার",
+        "শুধু হার্ডওয়্যার",
+        "শুধু সফটওয়্যার অডিও, সফটওয়্যার আগে",
+        "শুধু সফটওয়্যার অডিও, হার্ডওয়্যার আগে",
+    ),
+    default = "auto",
+)
 // Subtitles page (rSubs).
 private val OPT_SUB_LANG = OptionSpec(
     "subLang", "Subtitle language", "সাবটাইটেলের ভাষা", listOf("Off") + LANGS,
@@ -340,7 +369,7 @@ private val OPT_MEDIA = OptionSpec(
 
 private val OPTION_SPEC_BY_KEY = listOf(
     OPT_MODE, OPT_PLAYER, OPT_PLAY_SPEED, OPT_RES, OPT_AUDIO1, OPT_AUDIO2, OPT_AUDIO3, OPT_TIMEOUT,
-    OPT_REUSE_DUR, OPT_SRC_PRIO, OPT_EXT_APP, OPT_TITLE_CHARS,
+    OPT_REUSE_DUR, OPT_SRC_PRIO, OPT_EXT_APP, OPT_TITLE_CHARS, OPT_SOFTWARE_DECODING,
     OPT_SUB_LANG, OPT_SUB_FILTER, OPT_SUB_SIZE, OPT_SUB_COLOR,
     OPT_SUB_STYLE, OPT_SUB_POS_V, OPT_SUB_POS_H,
     OPT_BUFFER, OPT_BUF_DISK,
@@ -898,6 +927,8 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Parallel downloads", "একসাথে ডাউনলোড", "General", "সাধারণ", "parallel downloads concurrent ডাউনলোড", "opt:parallelDownloads"),
         entry("Picture-in-picture", "ছবির মধ্যে ছবি", "Playback", "প্লেব্যাক", "pip picture in picture floating", "g-play"),
         entry("Autoplay next episode", "পরের পর্ব অটো প্লে", "Playback", "প্লেব্যাক", "autoplay next episode auto play পরের পর্ব", "g-play"),
+        entry("Skip intro", "ইন্ট্রো স্কিপ", "Playback", "প্লেব্যাক", "skip intro opening credits aniskip introdb স্কিপ", "g-play"),
+        entry("Software decoding", "সফটওয়্যার ডিকোডিং", "Playback", "প্লেব্যাক", "software decoding decoder ffmpeg hardware ডিকোডিং", "opt:softwareDecoding"),
         entry("Clear watch history", "দেখার ইতিহাস মুছুন", "General", "সাধারণ", "history clear continue watching resume ইতিহাস", "g-gen"),
         entry("Reset settings", "সেটিংস রিসেট", "General", "সাধারণ", "reset defaults রিসেট", "g-gen"),
         entry("Battery settings", "ব্যাটারি সেটিংস", "General", "সাধারণ", "battery ব্যাটারি", "g-gen"),
@@ -1308,6 +1339,12 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountToggleRow(pal, if (bn) "ছবির মধ্যে ছবি (PiP)" else "Picture-in-picture", if (bn) "অ্যাপ ছাড়লে ভিডিও ছোট উইন্ডোতে চলবে" else "Video keeps playing in a small window when you leave the app", vm.settingBool("pipEnabled", true)) { vm.setSetting("pipEnabled", it) }
             AccountDivider(pal)
             AccountToggleRow(pal, if (bn) "পরের পর্ব অটো প্লে" else "Autoplay next episode", if (bn) "পর্ব শেষ হলে পরের পর্ব নিজে থেকে চলবে" else "Next episode starts by itself when this one ends", vm.settingBool("autoPlayNext", false)) { vm.setSetting("autoPlayNext", it) }
+            AccountDivider(pal)
+            // (v2.5.4, step 2) CloudStream skip-op option, same row.
+            AccountToggleRow(pal, if (bn) "ইন্ট্রো স্কিপ" else "Skip intro", if (bn) "ডেটাবেস থেকে ইন্ট্রো/ক্রেডিট স্কিপ বাটন দেখাবে" else "Show skip intro/credits button from the database", vm.settingBool("skipIntro", true)) { vm.setSetting("skipIntro", it) }
+            AccountDivider(pal)
+            // (v2.5.5, step 3) CloudStream software decoding modes.
+            PickRow(pal, vm, OPT_SOFTWARE_DECODING)
             AccountDivider(pal)
             // (v2.1.37 owner: no intermediate pages) Subtitles /
             // Gestures options live directly on this page.
