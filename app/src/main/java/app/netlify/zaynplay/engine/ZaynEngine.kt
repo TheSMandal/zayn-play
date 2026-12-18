@@ -372,6 +372,34 @@ class ZaynEngine(
                             }
                         }
                     }
+                    "set_all_providers" -> {
+                        if (!cmd.has("on")) false
+                        else profiles.adminEditProfile(targetProfile) { bundle ->
+                            val provOn = bundle.optJSONObject("provOn")
+                                ?: JSONObject().also { bundle.put("provOn", it) }
+                            val provOnAt = bundle.optJSONObject("provOnAt")
+                                ?: JSONObject().also { bundle.put("provOnAt", it) }
+                            val atSec = cmd.optLong("at", 0L)
+                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
+                                else System.currentTimeMillis()
+                            val on = cmd.optBoolean("on", false)
+                            val keys = mutableListOf<String>()
+                            val existing = provOn.keys()
+                            while (existing.hasNext()) keys.add(existing.next())
+                            // Also stamp decision-time-only keys so a
+                            // provider known only by provOnAt flips too.
+                            val atKeys = provOnAt.keys()
+                            while (atKeys.hasNext()) {
+                                val k = atKeys.next()
+                                if (k !in keys) keys.add(k)
+                            }
+                            for (key in keys) {
+                                if (!key.contains("|")) continue
+                                provOn.put(key, on)
+                                provOnAt.put(key, atMs)
+                            }
+                        }
+                    }
                     "set_setting" -> {
                         if (cmd.str("key", "") != "media") false
                         else profiles.adminEditProfile(targetProfile) { bundle ->
@@ -393,7 +421,7 @@ class ZaynEngine(
                 // only for account-level settings; provider and
                 // history commands must not hit the wrong profile.
                 val t = cmd.str("type", "")
-                if (t == "set_provider" ||
+                if (t == "set_provider" || t == "set_all_providers" ||
                     (t == "app_action" && cmd.str("action", "") == "clear_history")
                 ) return "profile_not_found"
             }
@@ -486,6 +514,47 @@ class ZaynEngine(
                             restoreProviderPlugins(allRids.map { "$it|$name" })
                             null
                         }
+                    }
+                }
+                "set_all_providers" -> {
+                    if (!cmd.has("on")) {
+                        "set_all_providers:invalid"
+                    } else {
+                        val on = cmd.optBoolean("on", false)
+                        val atSec = cmd.optLong("at", 0L)
+                        val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
+                        // Every known provider: existing decision rows
+                        // PLUS every provider in each visible repo's
+                        // last-good snapshot (never-decided providers
+                        // have no row yet). Duplicate repo copies are
+                        // distinct keys and all flip in this one
+                        // command; the admin list dedupes by name.
+                        val keys = linkedSetOf<String>()
+                        for (k in store.providerDecisionMap().keys()) {
+                            if (k.contains("|")) keys.add(k)
+                        }
+                        val hiddenRepos = store.hiddenRepoIds()
+                        for (repo in RepositoryManager.getRepositories()) {
+                            val rid = repoId(repo.url)
+                            if (rid in hiddenRepos) continue
+                            for (row in snapshotRowsFor(repo)) {
+                                val name = row.str("name", "").trim()
+                                if (name.isNotBlank()) keys.add("$rid|$name")
+                            }
+                        }
+                        for (key in keys) {
+                            val rid = key.substringBefore("|")
+                            val name = key.substringAfter("|")
+                            if (rid.isBlank() || name.isBlank()) continue
+                            store.setProviderOnAt(rid, name, on, atMs)
+                            store.recordAdminProvider(email, rid, name, on)
+                            if (on) {
+                                store.setProviderAutoOff(rid, name, false)
+                                if (findRepo(rid) != null) unhideRepo(rid)
+                            }
+                        }
+                        restoreProviderPlugins(keys.toList())
+                        null
                     }
                 }
                 "set_setting" -> {
