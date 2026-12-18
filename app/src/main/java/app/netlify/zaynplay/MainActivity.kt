@@ -1754,6 +1754,7 @@ class MainActivity : AppCompatActivity() {
         // player": this play only, setting untouched.
         forceExternal: Boolean = false,
     ) {
+        TitleEnricher.setPlaybackActive(true) // (v2.1.93) gate from play start, not player entry
         // (v2.1.24 B11) Identity is url + provider + episode, not the title.
         // (v2.1.29) The episode index rides along: S1E1 -> S2E1 (or a
         // sub/dub switch) shares the "E1" key, and the duplicate
