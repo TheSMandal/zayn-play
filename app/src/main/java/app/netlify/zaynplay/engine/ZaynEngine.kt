@@ -477,7 +477,12 @@ class ZaynEngine(
     private fun linkPrefetchKey(params: JSONObject): String? {
         val data = params.str("episodeData", "").ifBlank { params.str("data", "") }
         if (data.isBlank()) return null
-        return "${params.str("repoId", "")}|${params.str("providerName", "")}|" +
+        // (v2.3.0) No repoId in the key: the warm caller sends
+        // the item's repoId while Play re-derives it from the
+        // provider list — a blank-vs-present difference made the
+        // slot miss and forced the second loadLinks. Provider +
+        // episode + data hash is the real identity.
+        return "${params.str("providerName", "")}|" +
             "${params.str("ep", "")}|${sha256Hex16(data)}"
     }
     private var lastPlayRequestId: String? = null
@@ -1300,7 +1305,7 @@ class ZaynEngine(
             )
             EngineLogger.log(
                 "player",
-                "malformed-variant ${variant.name} status=${fetch.status} contentType=${fetch.contentType} body=$bodyClass valid=$valid head=$safeHead session=${ap.session}",
+                "malformed-variant ${variant.name} status=${fetch.status} contentType=${fetch.contentType} server=${fetch.server} protocol=${fetch.protocol} cacheHit=${fetch.cacheHit} body=$bodyClass valid=$valid head=$safeHead session=${ap.session}",
             )
             if (valid) {
                 playRetryLink(
@@ -1421,6 +1426,27 @@ class ZaynEngine(
                 next = untried.index
                 candidate = untried.value
                 EngineLogger.log("player", "retry probe deadline — fail-open on untried link session=${ap.session}")
+            }
+        }
+        if (candidate == null) {
+            // (v2.3.0) Fresh-token fallback: triedIdentity strips
+            // the signed query, so a re-resolve that re-mints the
+            // SAME mirror with a NEW token was skipped as
+            // "already tried" — for a single-link mirror (the
+            // owner Hotstar log) recovery was dead by
+            // construction and Retry replayed the identical
+            // failure. Allow the fresh link once when its full
+            // URL differs from the failed one. This cannot loop:
+            // freshReresolveSpent is already true, so the next
+            // failure spends itself on untried links or fails.
+            val failedUrl = ap.ranked.getOrNull(ap.index)?.link?.url
+            val fresh = ranked.withIndex().firstOrNull { (_, c) ->
+                !isUnsupportedDrm(c.link) && c.link.url != failedUrl
+            }
+            if (fresh != null && ap.attempts < maxPlayAttemptsFor(ap)) {
+                next = fresh.index
+                candidate = fresh.value
+                EngineLogger.log("player", "retry fresh-token same-mirror link session=${ap.session}")
             }
         }
         if (candidate == null) {
@@ -5391,27 +5417,62 @@ class ZaynEngine(
         // (mirror probe + plugin bypass/otp) are per-process;
         // v2.1.95 disabling this warm moved that 1-2 min onto
         // the Play tap. Narrow revival: mirror providers ONLY,
-        // Details open only, once per process, links discarded
-        // (no prefetch slot, no signed-link reuse). Every other
-        // provider: background stays OFF exactly as v2.1.95.
+        // Details open only, once per process. (v2.3.0) The
+        // warmed links are kept in the prefetch slot for Play
+        // to consume — never discarded and re-minted. Every
+        // other provider: background stays OFF exactly as
+        // v2.1.95.
         val providerName = params.str("providerName", "")
         if (providerName.isBlank() || !isMirrorParams(params)) {
             return ok(JSONObject().put("warming", false))
         }
-        val prefetchKey: String? = null
+        // (v2.3.0 CNC root fix) The warm resolve now goes into
+        // the link-prefetch slot and the matching Play CONSUMES
+        // it — one loadLinks per play, like CloudStream. Before,
+        // warm ran a full loadLinks on the exact play target and
+        // DISCARDED the minted links, then Play ran loadLinks a
+        // second time (a third on recovery): if the plugin's
+        // otp/token mint is one-time or rate-limited, the warm
+        // consumed it and the real play got the dead outcome.
+        // Once per process still holds (warmLinksDone/Active);
+        // every other provider keeps background OFF.
+        val prefetchKey = linkPrefetchKey(params)
         if (prefetchKey != null) {
+            if (warmLinksDone.get()) {
+                EngineLogger.log("bridge", "warmLinks already warmed this process provider=$providerName — skipping")
+                return ok(JSONObject().put("warming", false))
+            }
             val existing = linkPrefetchSlot
             if (existing != null && existing.key == prefetchKey &&
-                !existing.deferred.isCompleted &&
                 System.currentTimeMillis() - existing.createdAtMs < 150_000L
             ) {
                 return ok(JSONObject().put("warming", true))
             }
+            if (!warmLinksActive.compareAndSet(false, true)) {
+                EngineLogger.log("bridge", "warmLinks already warming provider=$providerName — skipping duplicate")
+                return ok(JSONObject().put("warming", false))
+            }
             existing?.deferred?.cancel()
             val paramsCopy = JSONObject(params.toString())
+            val warmT0 = System.currentTimeMillis()
             val deferred = bridgeScope.async {
-                resolveLinks(paramsCopy, background = true)
+                try {
+                    val r = resolveLinks(paramsCopy, background = true)
+                    val found = r.first?.links?.size ?: 0
+                    if (found > 0) warmLinksDone.set(true)
+                    EngineLogger.log(
+                        "bridge",
+                        "warmLinks done provider=$providerName ms=${System.currentTimeMillis() - warmT0} links=$found error=${r.second ?: "-"} slot=true",
+                    )
+                    r
+                } finally {
+                    warmLinksActive.set(false)
+                }
             }
+            // Cancelled before it ever ran: the finally above
+            // may not execute, so clear the flag on completion
+            // of any kind.
+            deferred.invokeOnCompletion { warmLinksActive.set(false) }
             linkPrefetchSlot = LinkPrefetchSlot(
                 key = prefetchKey,
                 providerName = providerName,
@@ -5421,7 +5482,7 @@ class ZaynEngine(
                 createdAtMs = System.currentTimeMillis(),
                 deferred = deferred,
             )
-            EngineLogger.log("bridge", "link prefetch started provider=$providerName")
+            EngineLogger.log("bridge", "warmLinks started provider=$providerName slot=true")
             return ok(JSONObject().put("warming", true))
         }
         if (warmLinksDone.get()) {
@@ -5763,11 +5824,18 @@ class ZaynEngine(
                         // first burst and killing the stages
                         // still minting working links — same
                         // title played or stuck by timing.
-                        // CloudStream parity is one uninterrupted
-                        // loadLinks: collect until completion or
-                        // a 2 s quiet period with no new distinct
-                        // link, bounded by the caller's deadline.
-                        now - lastNewLinkAtMs >= 2_000L
+                        // (v2.3.0) The 2 s quiet cancel still
+                        // truncated: a plugin that emits ONE link
+                        // then spends >2 s in the next stage was
+                        // cancelled mid-burst, leaving the single
+                        // (often dead) link from the owner log.
+                        // CloudStream never cancels loadLinks.
+                        // Now: collect to completion; early-exit
+                        // only with 2+ distinct links in hand AND
+                        // an 8 s quiet period. A single link is
+                        // never a reason to cancel the plugin.
+                        playableCount >= 2 &&
+                            now - lastNewLinkAtMs >= 8_000L
                     } else if (hasManifest) {
                         elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)
                     } else {
@@ -5872,8 +5940,13 @@ class ZaynEngine(
                         // (v2.1.92) Never wait unbounded on background
                         // prefetch (owner log: 45-63 s at 90%): 8 s,
                         // then cancel it and resolve fresh foreground.
+                        // (v2.3.0) Mirror warm IS the play's one
+                        // loadLinks (CloudStream parity): join it
+                        // fully instead of cancelling at 45 s and
+                        // minting a second time. Bounded by the
+                        // 120 s mirror leg / 180 s play budget.
                         val mirrorWait = isMirrorProviderName(slot.providerName)
-                        val r = withTimeoutOrNull(if (mirrorWait) 45_000L else 8_000L) { slot.deferred.await() }
+                        val r = withTimeoutOrNull(if (mirrorWait) 120_000L else 8_000L) { slot.deferred.await() }
                         if (r == null) slot.deferred.cancel()
                         r
                     } catch (e: CancellationException) {
@@ -5888,7 +5961,14 @@ class ZaynEngine(
                     // out: consuming either stale sent play to
                     // mirrors that were already dead. Fresh partial
                     // (<20 s, unsigned) still wins on speed.
-                    val preStale = pre != null && (
+                    // (v2.3.0) Mirror slot links are the play's only
+                    // mint: discarding them at 60 s forced the
+                    // second loadLinks this round removes. They
+                    // stay consumable for the slot's 150 s TTL; an
+                    // expired token is handled by recovery's
+                    // fresh-token re-resolve.
+                    val mirrorSlot = isMirrorProviderName(slot.providerName)
+                    val preStale = pre != null && !mirrorSlot && (
                         (pre.partial && preAgeMs > 20_000L) ||
                             (preAgeMs > 60_000L && pre.links.any {
                                 ZaynHeaderManager.isSignedUrl(it.url)
@@ -5968,11 +6048,16 @@ class ZaynEngine(
         // the mirror leg floor is now 100 s inside a 150 s
         // resolve deadline (outer play budget raised to match
         // in playBudgetMs / dispatch caps).
+        // (v2.3.0) Leg floor 100 -> 120 s = CloudStream's exact
+        // inner timeout; a cold chain CloudStream lets finish at
+        // 110 s died here with zero links. Background mirror
+        // (the Details warm slot, now consumed by Play) gets the
+        // same 150 s deadline as foreground.
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
-            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 100) else it }
+            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 120) else it }
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
-                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (mirror || coldProbe) maxOf(it, 150_000L) else it }
+                .let { if (background && !mirror) minOf(it, 20_000L) else if (mirror || coldProbe) maxOf(it, 150_000L) else if (background) maxOf(it, 90_000L) else it }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
@@ -6621,6 +6706,13 @@ class ZaynEngine(
         val contentType: String,
         val body: String,
         val tooLarge: Boolean,
+        // (v2.3.0) Diagnosis: which server answered, over which
+        // protocol, and whether OkHttp served it from cache —
+        // distinguishes cache replay vs WAF page vs DNS edge in
+        // one phone log line.
+        val server: String = "-",
+        val protocol: String = "-",
+        val cacheHit: Boolean = false,
     )
 
     // (v1.0.13 P3-C) Last link whose headers were built, for the
@@ -6985,9 +7077,17 @@ class ZaynEngine(
      * socket itself; read/connect are bounded too. Session
      * cookies ride along (see ZaynHeaderManager.cookieInterceptor).
      */
-    private fun probeClient(timeoutMs: Long) =
+    private fun probeClient(timeoutMs: Long, parityNetwork: Boolean = false) =
         com.lagradost.cloudstream3.app.baseClient.newBuilder()
             .apply { interceptors().removeAll { it is com.lagradost.cloudstream3.network.CloudflareKiller } }
+            // (v2.3.0) Same isolation as the player client: no
+            // shared http_cache (a FORCE_CACHE error page must
+            // never be served to a probe/variant fetch), and
+            // system DNS for mirror/signed links (CloudStream
+            // Cronet parity; default DoH can pick a blocked
+            // edge). See ZaynPlayer.playerHttpClient.
+            .cache(null)
+            .apply { if (parityNetwork) dns(okhttp3.Dns.SYSTEM) }
             .connectTimeout(minOf(timeoutMs, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -7403,7 +7503,10 @@ class ZaynEngine(
                     }
                 }
                 .build()
-            probeClient(timeoutMs).newCall(req).await().use { resp ->
+            probeClient(
+                timeoutMs,
+                parityNetwork = ZaynHeaderManager.needsParityNetwork(link.source, url),
+            ).newCall(req).await().use { resp ->
                 val ct = (resp.header("Content-Type") ?: "").lowercase()
                 val buf = ByteArray(maxManifestBytes + 1)
                 var len = 0
@@ -7420,6 +7523,9 @@ class ZaynEngine(
                     ct,
                     buf.copyOf(minOf(len, maxManifestBytes)).decodeToString(),
                     tooLarge,
+                    server = resp.header("Server") ?: "-",
+                    protocol = resp.protocol.toString(),
+                    cacheHit = resp.cacheResponse != null,
                 )
             }
         }
