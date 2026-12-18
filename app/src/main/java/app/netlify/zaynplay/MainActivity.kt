@@ -57,6 +57,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.netlify.zaynplay.engine.EngineApp
+import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.engine.EngineLogger
 import app.netlify.zaynplay.engine.EngineStore
 import app.netlify.zaynplay.engine.ZaynCrashHandler
@@ -506,6 +507,8 @@ class MainActivity : AppCompatActivity() {
         // attempted, even if it failed.
         engineStore = EngineStore(this)
         EngineApp.init(this, engineStore)
+        // (v2.5.2) Posters honour the same CloudStream DNS mode.
+        PosterLoader.setDnsMode(EngineApp.dnsMode)
         // (v0.2.6) Host-compat: plugins read the live activity via
         // CommonActivity.INSTANCE.getActivity() (e.g. Cloudflare
         // dialogs, donation prompts). Point it at this activity.
@@ -2429,7 +2432,14 @@ class MainActivity : AppCompatActivity() {
         // recents only while the native player is up (API 26-30; API 31+
         // auto-enters via setAutoEnterEnabled in the manager).
         val plvm = playerViewModel
-        if (::composePlayerView.isInitialized &&
+        // (v2.5.1 owner) CloudStream PiP setting: off means leaving
+        // the app never enters picture-in-picture.
+        val pipOn = try {
+            engineStore.getSettingBoolean("pipEnabled", true)
+        } catch (e: Exception) {
+            true
+        }
+        if (pipOn && ::composePlayerView.isInitialized &&
             composePlayerView.visibility == View.VISIBLE && plvm != null
         ) {
             playerPipManager?.onUserLeaveHint(plvm.isPlaying, plvm.videoWidth, plvm.videoHeight)
