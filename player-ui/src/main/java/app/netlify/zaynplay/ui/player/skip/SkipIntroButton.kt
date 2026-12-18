@@ -76,25 +76,25 @@ internal fun SkipIntroButton(
                 .background(ZaynPlayerTokens.panelBrush(alpha = 0.88f))
                 .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
                 .clickable(onClick = onSkip)
-                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = if (skipsToPostCredits) PlayerStrings.SKIP_TO_POST_CREDITS else PlayerStrings.SKIP_INTRO,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                 color = Color.White,
             )
             Icon(
                 imageVector = PlayerIcons.next,
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(18.dp).padding(start = 4.dp),
+                modifier = Modifier.size(22.dp).padding(start = 4.dp),
             )
             Icon(
                 imageVector = PlayerIcons.close,
                 contentDescription = PlayerStrings.DISMISS,
                 tint = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp).clickable(onClick = onDismiss),
+                modifier = Modifier.size(32.dp).clickable(onClick = onDismiss).padding(5.dp),
             )
         }
     }
