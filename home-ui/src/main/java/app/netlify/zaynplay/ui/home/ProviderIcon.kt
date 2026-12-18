@@ -1,5 +1,6 @@
 package app.netlify.zaynplay.ui.home
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
@@ -29,19 +31,19 @@ import androidx.compose.ui.unit.sp
  * provider looks the same everywhere its name is shown (icon +
  * name together).
  *
- * Icon source, in order (v2.1.70 owner-approved preview icons):
- *  1. Inner providers (Netflix, Prime Video, Hotstar, Disney+,
- *     Marvel, Star Wars, Pixar, Rogmovies): the exact approved
- *     original icon, hosted in the owner's repo
- *     (TheSMandal/zayn-play-repo icons/provider-*.png), paints
- *     IMMEDIATELY — no search wait, no letter tile.
- *  2. Outer providers: the JSON/repo-manifest iconUrl first.
+ * Icon source, in order (v2.2.3 owner order: local first):
+ *  1. Known providers: the exact approved original icon bundled
+ *     in the app (256px WebP, ~125 KB total) — paints on the
+ *     first frame with NO internet/search wait. This bundles
+ *     only icon artwork, never a provider: a provider still
+ *     appears only when the owner adds its repo.
+ *  2. Unknown providers: the JSON/repo-manifest iconUrl.
  *  3. Online search by provider name (see
  *     PosterLoader.searchProviderIconUrl), with a known brand's
  *     official site icon painting immediately while it runs.
  *  4. Coloured letter tile — only when no real icon exists or
  *     every fetch fails. Never a wrong/fake icon.
- * Every step falls through to the next on a fetch failure.
+ * Every network step falls through to the next on failure.
  *
  * Fitting: the whole icon is always visible inside the square —
  * ContentScale.Fit with a small even padding on a dark tile, never
@@ -79,29 +81,35 @@ private val PROVIDER_BRAND_DOMAINS: List<Pair<String, String>> = listOf(
     "pixar" to "pixar.com",
 )
 
-// (v2.1.70) Owner-approved inner-provider icons (preview pick),
-// hosted at stable raw URLs matching the approved asset filenames.
-private val APPROVED_INNER_ICONS: Map<String, String> = listOf(
-    "netflix", "prime", "hotstar", "disney",
-    "marvel", "starwars", "pixar", "rogmovies",
-).associateWith {
-    "https://raw.githubusercontent.com/TheSMandal/zayn-play-repo/main/icons/provider-$it.png"
-}
-
-private fun approvedInnerIconUrl(name: String): String? {
-    val norm = name.lowercase().filter { it.isLetterOrDigit() }
-        .removeSuffix("mirror")
+// (v2.2.3) Owner-approved provider icons bundled locally
+// (drawable-nodpi/provider_*.webp, 256px). Exact normalised-name
+// match only, so a different provider can never get a wrong icon.
+private fun localProviderIconRes(name: String, pluginName: String): Int? {
+    fun norm(v: String) = v.lowercase().filter { it.isLetterOrDigit() }
+        .removeSuffix("mirror").removeSuffix("provider")
+    val n = norm(name)
+    val p = norm(pluginName)
+    fun hit(vararg keys: String) = n in keys || p in keys
     return when {
-        norm == "netflix" -> APPROVED_INNER_ICONS["netflix"]
-        norm in setOf("prime", "primevideo", "amazonprime", "amazonprimevideo") ->
-            APPROVED_INNER_ICONS["prime"]
-        norm in setOf("hotstar", "jiohotstar", "disneyplushotstar") ->
-            APPROVED_INNER_ICONS["hotstar"]
-        norm in setOf("disney", "disneyplus") -> APPROVED_INNER_ICONS["disney"]
-        norm == "marvel" -> APPROVED_INNER_ICONS["marvel"]
-        norm == "starwars" -> APPROVED_INNER_ICONS["starwars"]
-        norm == "pixar" -> APPROVED_INNER_ICONS["pixar"]
-        norm == "rogmovies" -> APPROVED_INNER_ICONS["rogmovies"]
+        hit("netflix") -> app.netlify.zaynplay.homeui.R.drawable.provider_netflix
+        hit("prime", "primevideo", "amazonprime", "amazonprimevideo") -> app.netlify.zaynplay.homeui.R.drawable.provider_prime
+        hit("hotstar", "jiohotstar", "disneyplushotstar") -> app.netlify.zaynplay.homeui.R.drawable.provider_hotstar
+        hit("disney", "disneyplus") -> app.netlify.zaynplay.homeui.R.drawable.provider_disney
+        hit("marvel") -> app.netlify.zaynplay.homeui.R.drawable.provider_marvel
+        hit("starwars") -> app.netlify.zaynplay.homeui.R.drawable.provider_starwars
+        hit("pixar") -> app.netlify.zaynplay.homeui.R.drawable.provider_pixar
+        hit("rogmovies") -> app.netlify.zaynplay.homeui.R.drawable.provider_rogmovies
+        hit("castle", "castletv") -> app.netlify.zaynplay.homeui.R.drawable.provider_castle
+        hit("moviebox") -> app.netlify.zaynplay.homeui.R.drawable.provider_moviebox
+        hit("4khdhub", "fourkhdhub") -> app.netlify.zaynplay.homeui.R.drawable.provider_4khdhub
+        hit("hdhub4u") -> app.netlify.zaynplay.homeui.R.drawable.provider_hdhub4u
+        hit("mlsbd") -> app.netlify.zaynplay.homeui.R.drawable.provider_mlsbd
+        hit("allmovieland") -> app.netlify.zaynplay.homeui.R.drawable.provider_allmovieland
+        hit("movies4u") -> app.netlify.zaynplay.homeui.R.drawable.provider_movies4u
+        hit("movielinkbd") -> app.netlify.zaynplay.homeui.R.drawable.provider_movielinkbd
+        hit("dudefilms") -> app.netlify.zaynplay.homeui.R.drawable.provider_dudefilms
+        hit("vegamovies") -> app.netlify.zaynplay.homeui.R.drawable.provider_vegamovies
+        hit("cncverse") -> app.netlify.zaynplay.homeui.R.drawable.provider_cncverse
         else -> null
     }
 }
@@ -116,7 +124,7 @@ private fun brandIconUrl(name: String, pluginName: String): String? {
 @Composable
 fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: String = "") {
     val context = LocalContext.current
-    val approvedUrl = remember(name) { approvedInnerIconUrl(name) }
+    val localIconRes = remember(name, pluginName) { localProviderIconRes(name, pluginName) }
     val jsonUrl = remember(iconUrl) {
         iconUrl.takeIf { it.isNotBlank() }?.replace("%size%", "256")
     }
@@ -136,14 +144,14 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
     // fetches themselves and slowing opening for nothing (the
     // searched URL ranked after brand, so it was almost never
     // even shown).
-    val immediateUrls = listOfNotNull(approvedUrl, jsonUrl, brandUrl).distinct()
-    val needsSearch = immediateUrls.all { it in failedUrls }
+    val immediateUrls = listOfNotNull(jsonUrl, brandUrl).distinct()
+    val needsSearch = localIconRes == null && immediateUrls.all { it in failedUrls }
     LaunchedEffect(name, pluginName, needsSearch) {
         if (needsSearch && searchedUrl == null) {
             searchedUrl = PosterLoader.searchProviderIconUrl(context, name, pluginName)
         }
     }
-    val url = listOfNotNull(approvedUrl, jsonUrl, brandUrl, searchedUrl)
+    val url = listOfNotNull(jsonUrl, brandUrl, searchedUrl)
         .distinct()
         .firstOrNull { it !in failedUrls }
     val letter = name.firstOrNull()?.uppercase() ?: "?"
@@ -153,7 +161,14 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
             .clip(RoundedCornerShape(size * 0.28f))
             .background(Color(0xFF17171C)),
     ) {
-        if (url == null) {
+        if (localIconRes != null) {
+            Image(
+                painter = painterResource(localIconRes),
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize().padding(size * 0.06f),
+                contentScale = ContentScale.Fit,
+            )
+        } else if (url == null) {
             ZaynLetterTile(letter, ZaynTiles.forName(name), size = size) {
                 Text(
                     text = letter,
@@ -180,10 +195,11 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
     }
 }
 
-/** (v2.1.80) The icon URL a provider will paint first (approved
- * inner / JSON / brand), for startup prefetch warming. Null when
- * only online search could find one — search stays on demand. */
+/** (v2.1.80) The icon URL a provider will paint first (JSON /
+ * brand), for startup prefetch warming. Null for a bundled local
+ * icon (nothing to warm) or when only online search could find
+ * one — search stays on demand. */
 fun providerIconPrefetchUrl(name: String, pluginName: String, iconUrl: String): String? =
-    approvedInnerIconUrl(name)
-        ?: iconUrl.takeIf { it.isNotBlank() }?.replace("%size%", "256")
+    if (localProviderIconRes(name, pluginName) != null) null
+    else iconUrl.takeIf { it.isNotBlank() }?.replace("%size%", "256")
         ?: brandIconUrl(name, pluginName)
