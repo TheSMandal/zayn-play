@@ -608,8 +608,8 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 muted = spal.muted,
                 glassCard = spal.card,
                 line = spal.border,
-                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
-                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF333333),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF1A1A1A),
                 bn = bn,
             )
         }
