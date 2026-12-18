@@ -1,7 +1,7 @@
 // Zayn Play Cloud — branded OTP email template.
 // Design 19 "Diagonal Split" layout (picked 2026-12-16) updated
-// 2026-12-17 to the app OTP page UI with icon preview design 9
-// "Dark Gradient Z": dark logo tile with gradient Z on the black diagonal
+// 2026-12-18 to the app OTP page UI with logo preview design 28
+// "White Teal TV": exact white-tile logo on the black diagonal
 // top, white bottom, OTP digit boxes with pink-red accents.
 // ES module. The Worker passes the logo reference in (a "cid:..."
 // Content-ID for the embedded attachment) — it is never hard-coded
@@ -37,7 +37,7 @@ function escapeHtml(value) {
  * @param {string} logoUrl - Logo reference for the <img>: a "cid:..."
  *   Content-ID for the embedded attachment (preferred — no remote
  *   image is fetched), or an https:// URL. The current Zayn Play
- *   app icon (design 9 "Dark Gradient Z", owner pick 2026-12-17).
+ *   app icon (design 28 "White Teal TV", owner pick 2026-12-18).
  * @returns {string} Complete HTML email document.
  */
 export function otpEmailHtml(code, logoUrl) {
