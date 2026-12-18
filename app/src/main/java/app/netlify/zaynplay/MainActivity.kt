@@ -325,6 +325,13 @@ class MainActivity : AppCompatActivity() {
     // re-applied after every rotation / focus change / resume, because the
     // window re-layout on configuration change drops the hidden bars.
     private var isPlayerFullscreen = false
+    // (v2.3.9 owner) True while the current video is portrait
+    // (taller than wide) and the player is rotated to portrait
+    // mode for it — ONLY such videos; landscape/square videos
+    // keep sensor landscape exactly as before. Driven by the
+    // engine's playerVideoSize event; phone form only (a TV or
+    // tablet never rotates for a portrait video).
+    private var playerPortraitVideo = false
     // (v2.1.33 System theme) Night state at create; a live flip
     // (phone Dark/Light changed while theme=System) recreates so
     // night resources reload — never mid-playback.
@@ -562,7 +569,16 @@ class MainActivity : AppCompatActivity() {
             // (v2.1.54) Single delivery: pushEngineEvent below
             // already routes to the player ViewModel; the extra
             // direct forward delivered every event twice.
-            if (type == "playerFirstFrame") {
+            if (type == "playerVideoSize") {
+                // (v2.3.9 owner) Portrait video -> portrait mode,
+                // only such videos. Handled here, not forwarded:
+                // orientation is the activity's job, and the
+                // Compose player needs no new event. The callback
+                // may arrive on a player thread.
+                val vw = data.optInt("videoW", 0)
+                val vh = data.optInt("videoH", 0)
+                runOnUiThread { applyPlayerOrientationForVideo(vw, vh) }
+            } else if (type == "playerFirstFrame") {
                 // (v1.0.20 P21-B3) First-frame timing: the engine logs
                 // request -> first frame for the current play session.
                 if (::zaynEngine.isInitialized) zaynEngine.noteFirstFrame()
@@ -1552,6 +1568,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * (v2.3.9 owner) Portrait video plays in portrait mode —
+     * ONLY such videos. The engine reports the real display
+     * size on every video-size change; a taller-than-wide video
+     * rotates the phone player to sensor portrait (both portrait
+     * directions, mirroring sensor landscape), and a landscape
+     * or square video rotates it back. No-op when the requested
+     * orientation already matches (adaptive rendition switches
+     * re-report the same aspect), outside the player, and on
+     * tablet/TV (their form orientation is untouched). Main
+     * thread only. The rotation itself is handled by
+     * onConfigurationChanged (stage re-assert + immersive
+     * re-hide); configChanges keeps the activity alive.
+     */
+    private fun applyPlayerOrientationForVideo(videoW: Int, videoH: Int) {
+        if (!isPlayerFullscreen) return
+        if (videoW <= 0 || videoH <= 0) return
+        if (formFactor() != "phone") return
+        val portrait = videoH > videoW
+        if (portrait == playerPortraitVideo) return
+        playerPortraitVideo = portrait
+        requestedOrientation = if (portrait) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        EngineLogger.log(
+            "player",
+            "orientation ${if (portrait) "portrait" else "landscape"} for video ${videoW}x$videoH",
+        )
+    }
+
+    /**
      * (Phase 6) Native player stage — no page, no stage-hole contract.
      * The video surface is fullscreen while a play is active:
      * enterNativePlayer() sizes the TextureView to the full window,
@@ -1569,8 +1617,20 @@ class MainActivity : AppCompatActivity() {
         // of overwriting it with null (exit would go Home, not back
         // to Details).
         currentVisibleComposeView()?.let { playerReturnView = it }
+        // (v2.3.9 owner) A fresh play starts in sensor landscape
+        // as always; if the video turns out portrait, the
+        // playerVideoSize event rotates to portrait mode. An
+        // episode switch re-enters while already fullscreen:
+        // keep the current orientation (a portrait series must
+        // not flip landscape->portrait on every episode; the
+        // next size event corrects it if the new episode is
+        // landscape).
+        val wasFullscreen = isPlayerFullscreen
         isPlayerFullscreen = true
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (!wasFullscreen) {
+            playerPortraitVideo = false
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
         setImmersiveMode(true)
         val decor = window.decorView
         val w = decor.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -1658,6 +1718,9 @@ class MainActivity : AppCompatActivity() {
         attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = attrs
         isPlayerFullscreen = false
+        // (v2.3.9) Portrait-mode play ends with the player; the
+        // form orientation below restores the normal screen.
+        playerPortraitVideo = false
         // (v2.1.33 System theme) Phone mode flipped during playback:
         // apply the deferred re-theme now that playback has ended.
         if (pendingNightRecreate) {
