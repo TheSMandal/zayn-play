@@ -605,14 +605,11 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
 @Composable
 private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
-    // (v2.3.5 owner: gap still too big, bring them close) The
-    // v2.2.9 lineHeight pin was not enough on the phone: Baloo 2's
-    // descent (0.524em of empty space under the caps) survives in
-    // the measured text box, so the provider row sat ~17dp under
-    // the wordmark glyphs. Negative spacing overlaps only that
-    // empty descent box — the glyphs themselves keep a clear
-    // ~5dp gap and never touch.
-    Column(verticalArrangement = Arrangement.spacedBy((-9).dp)) {
+    // (v2.3.7 owner correction of v2.3.5) -9dp pulled the
+    // provider row TOO close under the wordmark on the phone.
+    // -6dp keeps a light, visible gap between ZAYN PLAY and
+    // the green dot + provider name — close, never touching.
+    Column(verticalArrangement = Arrangement.spacedBy((-6).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -666,7 +663,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.size(50.dp),
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
             // PLAY in the teal -> blue gradient.
             // (v2.3.3 owner: wordmark a little bigger, not much)
@@ -744,7 +741,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(50.dp),
         )
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         // (v2.3.3 owner) Same slight increase as the phone Home.
         WordmarkWithProvider(pal, state, fontSize = 21.sp)
         Spacer(modifier = Modifier.weight(1f))
