@@ -414,7 +414,7 @@ val ZaynWordmarkFontFamily = FontFamily(
  */
 @Composable
 fun ZaynWordmark(
-    fontSize: TextUnit = 21.sp,
+    fontSize: TextUnit = 23.sp,
     darkBackground: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -426,10 +426,10 @@ fun ZaynWordmark(
         ) { append("PLAY") }
     }
     // (v2.2.9 owner: gap under ZAYN PLAY too big) Baloo 2's
-    // natural line box is 1.602em — at 21sp a 33.6dp box for
-    // 12.6dp caps, ~11dp of it empty below the glyphs. Pin
-    // lineHeight to the font size and trim the font padding
-    // so the provider row sits close under the wordmark.
+    // natural line box is 1.602em, much taller than the caps,
+    // with empty space below the glyphs. Pin lineHeight to
+    // the font size and trim the font padding so the provider
+    // row sits close under the wordmark at any wordmark size.
     val wordmarkStyle = TextStyle(
         fontSize = fontSize,
         fontFamily = ZaynWordmarkFontFamily,
