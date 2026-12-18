@@ -169,9 +169,8 @@ class EngineStore(context: Context) : HomeSettings {
             "wifiOnly" to false,
             // (v1.0.24 ITEM 9) Default is Cloudflare DoH, per Samim
             // (2026-11-28): "Eta ke by default Cloudflare kore rakhbe."
-            // DoH resolvers fall back to system DNS (FallbackDns), so a
-            // DoH failure no longer breaks downloads — the v0.2.2
-            // reason for the old system default no longer applies.
+            // (v2.5.2) CloudStream DNS-over-HTTPS categories; the
+            // fresh-install default stays Cloudflare per above.
             "dns" to "cloudflare",
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
@@ -257,6 +256,19 @@ class EngineStore(context: Context) : HomeSettings {
             "searchHistory" to emptyList<String>(),
             "subBg" to false,
             "subBold" to false,
+            // (v2.5.1 owner) CloudStream engine settings, combined
+            // into the existing Zayn Settings (same UI/theme):
+            // PiP on/off (CloudStream pipEnabled; default on =
+            // current behaviour), autoplay next episode
+            // (CloudStream autoPlayEnabled; default off = current
+            // manual next-episode card), parallel downloads
+            // (CloudStream parallelDownloads; default "2" = the
+            // previous fixed MAX_CONCURRENT). The jsDelivr proxy
+            // key above already existed engine-side (CloudStream
+            // jsdelivrProxy) — v2.5.1 gives it its Settings row.
+            "pipEnabled" to true,
+            "autoPlayNext" to false,
+            "parallelDownloads" to "2",
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -393,6 +405,9 @@ class EngineStore(context: Context) : HomeSettings {
             },
             "subBg" to { v -> isBool(v) },
             "subBold" to { v -> isBool(v) },
+            "pipEnabled" to { v -> isBool(v) },
+            "autoPlayNext" to { v -> isBool(v) },
+            "parallelDownloads" to { v -> isPick(v, "1", "2", "3", "4") },
         )
     }
 
