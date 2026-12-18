@@ -1564,6 +1564,19 @@ class MainActivity : AppCompatActivity() {
                     else -> updatePopupProgressText?.text
                 }
             }
+            // (v2.6.4 fast-play) Background servers appended
+            // during playback update the Sources list live —
+            // same panel, same look, only more rows arrive.
+            if (name == "sourcesUpdated") {
+                val lp = lastPlayParams
+                if (lp != null &&
+                    data.optString("url") == lp.optString("url") &&
+                    data.optString("providerName") == lp.optString("providerName") &&
+                    data.optString("ep") == lp.optString("ep")
+                ) {
+                    playerViewModel?.setSources(parseLinks(data.optJSONArray("links")))
+                }
+            }
             playerViewModel?.onEngineEvent(name, data)
         }
     }
