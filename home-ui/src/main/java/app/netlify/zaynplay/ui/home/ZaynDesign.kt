@@ -70,8 +70,6 @@ object ZaynTiles {
     val update = Color(0xFF5BE584) to Color(0xFF16A34A)
     val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
     val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
-    // (v2.1.77) Network menu tile: cyan, its own iOS-classic pair.
-    val network = Color(0xFF22D3EE) to Color(0xFF0E7490)
 
     // Navbar colours from the same preview (design 1): Home
     // orange-red, Search magenta, Downloads teal, Library blue,
@@ -87,7 +85,7 @@ object ZaynTiles {
 
     val all = listOf(
         profiles, general, providers, playback, media,
-        language, update, backup, about, network,
+        language, update, backup, about,
     )
 
     /** Stable per-name tile (provider badges, cast, episodes): the
