@@ -1924,6 +1924,13 @@ export function validateControlAction(action) {
     if (on === null) return null;
     return { type, repo_id: repoId, name, on };
   }
+  if (type === "set_all_providers") {
+    let on = null;
+    if (typeof action.on === "boolean") on = action.on;
+    else if (action.on === 0 || action.on === 1) on = action.on === 1;
+    if (on === null) return null;
+    return { type, on };
+  }
   if (type === "app_action") {
     const act = typeof action.action === "string" ? action.action.trim() : "";
     if (!CONTROL_APP_ACTIONS.includes(act)) return null;
