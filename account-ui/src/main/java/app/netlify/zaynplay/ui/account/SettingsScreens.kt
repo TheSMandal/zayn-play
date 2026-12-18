@@ -735,19 +735,24 @@ fun SettingsScaffold(
 }
 
 /**
- * (v2.1.39 owner) Dark/Light toggle at the top-right of the
- * Settings hub — the ONE theme control (the Look page and its
- * Theme row are removed). Dark is the default: anything that is
- * not a saved "light" (unset, or a legacy "system" from an old
- * snapshot) shows and applies as Dark. Tapping writes the same
- * EngineStore `theme` setting as before, so it syncs to the
- * account and recreates the app in the new mode at once.
+ * (v2.1.39 owner; v2.4.1 owner) Theme toggle at the top-right of
+ * the Settings hub — the ONE theme control (the Look page and its
+ * Theme row stay removed). Default is System: the app follows
+ * the phone (phone Dark -> app Dark, phone White -> app White).
+ * Tapping cycles System -> Dark -> Light -> System and writes
+ * the same EngineStore `theme` setting as before, so it syncs to
+ * the account and recreates the app in the new mode at once. A
+ * saved Dark/Light from before is kept exactly until tapped.
+ * The icon shows the CURRENT state: half-filled circle =
+ * System, moon = Dark, sun = Light. Circle background/border
+ * follow the EFFECTIVE dark (isSmokyDark), not the stored value,
+ * so System on a Dark phone looks Dark.
  */
 @Composable
 private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
-    val dark = vm.settingString("theme", "dark") != "light"
-    // (v2.1.53 preview exact) 44dp circle in the top-right corner:
-    // yellow outlined sun in Dark, filled moon in Light.
+    val mode = vm.settingString("theme", "system")
+    val dark = isSmokyDark()
+    // (v2.1.53 preview exact) Same 44dp circle, same place/size.
     Box(
         modifier = Modifier.padding(top = 2.dp).size(44.dp)
             .clip(CircleShape)
@@ -757,11 +762,24 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
                 if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f),
                 CircleShape,
             )
-            .clickable { vm.setSetting("theme", if (dark) "light" else "dark") },
+            .clickable {
+                vm.setSetting(
+                    "theme",
+                    when (mode) {
+                        "system" -> "dark"
+                        "dark" -> "light"
+                        else -> "system"
+                    },
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         ZaynGlyphIcon(
-            if (dark) ZaynGlyph.SUN else ZaynGlyph.MOON,
+            when (mode) {
+                "dark" -> ZaynGlyph.MOON
+                "light" -> ZaynGlyph.SUN
+                else -> ZaynGlyph.AUTO
+            },
             if (dark) Color(0xFFFFD60A) else Color(0xFF101014),
             size = 21.dp,
         )
