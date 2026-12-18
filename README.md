@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.2.7-00C2A8.svg" alt="Version 2.2.7" />
+  <img src="https://img.shields.io/badge/version-2.2.8-00C2A8.svg" alt="Version 2.2.8" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,12 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.2.8
+
+- CNC Verse first play is fast again: the cold server search that used to run after tapping Play now runs quietly while you read the Details page (CNC Verse inner providers only, once per app open, nothing downloaded or shown). Every other provider is unchanged.
+- Sync: a deleted repository now stays deleted — deletions are remembered and can no longer be brought back by an older cloud copy, and a pending sync is remembered across app restarts instead of being lost.
+- Clean-up: duplicate logo copies removed from the app package.
 
 ## What's new in v2.2.7
 
