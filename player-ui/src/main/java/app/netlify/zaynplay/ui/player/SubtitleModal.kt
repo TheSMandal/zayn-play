@@ -103,7 +103,8 @@ internal fun SubtitleModal(
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = ZaynPlayerTokens.accent,
-                        modifier = Modifier.clickableIncludingFlingStop { showStylePanel = true },
+                        modifier = Modifier.clickableIncludingFlingStop { showStylePanel = true }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                     )
                 }
             }
