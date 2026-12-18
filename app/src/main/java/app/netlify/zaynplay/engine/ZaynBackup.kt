@@ -65,7 +65,7 @@ object ZaynBackup {
         val settings = store.settingsSnapshot(includeHeavy = false)
         for (k in listOf(
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
-            "cloudBirthDate", "cloudLastBackup", "profilePhoto",
+            "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt", "profilePhoto",
         )) settings.remove(k)
         if (includeProfilePhoto) {
             settings.put("profilePhoto", store.getSettingString("profilePhoto", ""))
@@ -129,6 +129,7 @@ object ZaynBackup {
                     includeSecrets = includeProfilePhoto,
                 ),
             )
+            .put("repoTombstones", store.readJsonMap("zayn/repoTombstones"))
             .put("savedAt", System.currentTimeMillis())
         // NOTE: account tokens are deliberately NOT exported — a backup
         // file can be shared, and tokens are secrets.
