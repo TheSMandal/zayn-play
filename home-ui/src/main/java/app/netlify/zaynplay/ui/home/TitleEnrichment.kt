@@ -124,6 +124,8 @@ class TitleEnricher(
         @Volatile var playbackActive: Boolean = false
             private set
         fun setPlaybackActive(active: Boolean) { playbackActive = active }
+        fun isForegroundBusy(): Boolean = playbackActive || System.currentTimeMillis() < foregroundBusyUntilMs
+        fun renewForegroundActivity(durationMs: Long = 45_000L) { val until = System.currentTimeMillis() + durationMs; if (until > foregroundBusyUntilMs) foregroundBusyUntilMs = until }
 
         fun noteForegroundActivity(durationMs: Long = 45_000L): Long {
             backgroundJobs.forEach { it.cancel() }
