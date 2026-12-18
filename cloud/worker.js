@@ -12,7 +12,6 @@
  *     zaynplayofficial@gmail.com with scope
  *     https://www.googleapis.com/auth/gmail.send.
  *   - OTP email goes through the Gmail API
- *     (https://gmail.googleapis.com/gmail/v1/users/me/messages/send).
  *     The mail is genuine Gmail, so SPF/DKIM pass; the free daily
  *     sending limit (~500/day) is far above OTP needs, and there is no
  *     trial to expire. MailChannels is DEAD for this use: it terminated
@@ -66,7 +65,6 @@ const LOGO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAYAAAD0eNT6AACKbElEQVR4nO2
 const R2_PUBLIC_BASE = "https://zayn-play-photos.r2.dev";
 
 const GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 
 const OTP_TTL_SECONDS = 600; // 10 minutes
 const OTP_MAX_REQUESTS_PER_HOUR = 5;
@@ -406,7 +404,6 @@ Never share this code with anyone.
 // ---------------------------------------------------------------------------
 // OTP email sending — isolated in these functions so the provider can be
 // swapped later without touching any handler. Provider: Gmail API
-// (https://gmail.googleapis.com/gmail/v1/users/me/messages/send).
 // Auth is OAuth 2.0: a refresh token (minted once for
 // zaynplayofficial@gmail.com with scope
 // https://www.googleapis.com/auth/gmail.send) is exchanged for a
@@ -1238,7 +1235,6 @@ async function handleAdminStats(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
   await ensureBannedColumn(env);
-  await ensureMessagesTable(env);
   await dropProviderTables(env);
   const now = nowSeconds();
   const day = now - 86400;
@@ -1275,9 +1271,7 @@ async function handleAdminStats(request, env) {
                       (length(coalesce(json_extract(b.snapshot, '$.settings.profilePhoto'),'')) > 100 OR
                        length(coalesce(json_extract(b.snapshot, '$.profiles.profiles[0].photo'),'')) > 100)
                  THEN 1 ELSE 0 END AS has_photo,
-            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login,
-            (SELECT COUNT(*) FROM admin_messages m WHERE m.user_id = u.id
-               AND m.sender = 'user' AND m.read_at IS NULL) AS unread_replies
+            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
      ORDER BY u.created_at DESC LIMIT 1000`,
   ).all();
@@ -1312,7 +1306,6 @@ async function handleAdminStats(request, env) {
       // Photo itself is lazy-loaded via /admin/user/photo so stats
       // stays small/instant (data URLs can be ~200 KB per user).
       has_photo: r.has_photo ? 1 : 0,
-      unread_replies: r.unread_replies || 0,
     })),
     recent_logins: (recentLogins.results || []).map((r) => ({
       email: r.email,
@@ -1794,9 +1787,7 @@ async function handleAdminUserDelete(request, env) {
     return errorResponse(404, "user_not_found", "No account exists for that email.");
   }
   await ensureAdminControlTable(env);
-  await ensureMessagesTable(env);
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM admin_messages WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM admin_control WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM backups WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
@@ -1859,53 +1850,8 @@ const CONTROL_MEDIA_TYPES = [
   "AudioBook", "CustomMedia", "Audio", "Podcast", "Video", "NSFW",
 ];
 const CONTROL_SETTING_RULES = {
-  theme: ["system", "dark", "light"],
-  appLang: CONTROL_APP_LANGS,
-  layout: ["phone", "tablet", "tv", "auto"],
-  dns: ["system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield"],
-  res: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
-  dlQuality: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
-  player: ["internal", "external"],
-  mode: ["auto", "manual"],
-  timeout: ["Instant", "5s", "10s", "15s", "30s", "Unlimited"],
-  reuseDur: ["1h", "6h", "24h", "7d"],
-  srcPrio: ["quality", "speed"],
-  extApp: ["VLC", "MX Player", "JustPlayer"],
-  titleChars: ["30", "50", "80", "120", "0"],
-  subLang: ["Off", ...CONTROL_NATIVE_LANGS],
-  subFilter: ["All", ...CONTROL_NATIVE_LANGS],
-  subSize: ["small", "medium", "large", "xlarge"],
-  subColor: ["সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"],
-  subStyle: ["outline", "shadow", "raised", "depressed", "none"],
-  subPosV: ["top", "middle", "bottom"],
-  subPosH: ["left", "center", "right"],
-  audio1: CONTROL_NATIVE_LANGS,
-  audio2: ["none", ...CONTROL_NATIVE_LANGS],
-  audio3: ["none", ...CONTROL_NATIVE_LANGS],
-  buffer: ["verylow", "low", "normal", "high", "veryhigh"],
-  bufDisk: ["100 MB", "250 MB", "500 MB", "1 GB"],
-  backupFreq: ["never", "daily", "weekly", "monthly"],
-  backupFolder: ["/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"],
-  softwareDecoding: ["auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio"],
-  parallelDownloads: ["1", "2", "3", "4"],
-  playSpeed: ["0.5", "0.75", "1", "1.25", "1.5", "2"],
-  seekAmt: { number: [5, 60] },
-  media: { array: CONTROL_MEDIA_TYPES },
-  posterUI: { array: ["রেটিং", "সাল"] },
-  showInfo: true, resume: true, reuse: true,
-  pipEnabled: true, autoPlayNext: true, skipIntro: true,
-  jsdelivrProxy: true, wifiOnly: true,
-  bottomTitles: true, rowTrend: true, rowCW: true,
-  updNotify: true, plugAutoUpd: true,
-  gSwipeSeek: true, gSwipeBV: true, gDtSeek: true,
-  gDtPause: true, gHold2x: true,
-  // Per-user admin lock (owner order 2026-12-19): true hides the
-  // Providers option from that user's Settings entirely; only the
-  // providers the admin added show on their Home. Default/absent =
-  // false (user sees Providers as normal).
   providersLocked: true,
 };
-const CONTROL_APP_ACTIONS = ["clear_history", "clear_cache", "reset_settings"];
 
 // Validate + normalize ONE admin action. Returns the clean command
 // fields (without version/at) or null when invalid. Pure/exported so
@@ -1950,11 +1896,6 @@ export function validateControlAction(action) {
     const repoUrl = typeof action.repo_url === "string" ? action.repo_url.trim() : "";
     if (repoUrl && (repoUrl.length > 500 || /\s/.test(repoUrl))) return null;
     return repoUrl ? { type, on, repo_url: repoUrl } : { type, on };
-  }
-  if (type === "app_action") {
-    const act = typeof action.action === "string" ? action.action.trim() : "";
-    if (!CONTROL_APP_ACTIONS.includes(act)) return null;
-    return { type, action: act };
   }
   if (type === "set_setting") {
     const key = typeof action.key === "string" ? action.key.trim() : "";
@@ -2161,150 +2102,6 @@ async function handleMeControlAck(request, env) {
 }
 
 // ---------------------------------------------------------------------------
-// Admin <-> user messages (v2.7.5): the owner sends a message from the
-// admin app; the user's app polls GET /me/messages and shows a popup;
-// the user can reply from the popup (POST /me/messages/reply); the
-// whole thread is visible to the owner (GET /admin/user/messages).
-// One table, sender = 'admin' | 'user', read_at marks the other side
-// having seen it. Lazy CREATE TABLE, same pattern as admin_control.
-// ---------------------------------------------------------------------------
-let messagesTableEnsured = false;
-async function ensureMessagesTable(env) {
-  if (messagesTableEnsured) return;
-  messagesTableEnsured = true;
-  await env.DB.prepare(
-    `CREATE TABLE IF NOT EXISTS admin_messages (
-       id TEXT PRIMARY KEY,
-       user_id TEXT NOT NULL,
-       sender TEXT NOT NULL,
-       title TEXT NOT NULL DEFAULT '',
-       body TEXT NOT NULL,
-       created_at INTEGER NOT NULL,
-       read_at INTEGER
-     )`,
-  ).run();
-  await env.DB.prepare(
-    "CREATE INDEX IF NOT EXISTS idx_admin_messages_user ON admin_messages (user_id, created_at)",
-  ).run();
-}
-
-function messageRow(r) {
-  return {
-    id: r.id,
-    sender: r.sender,
-    title: r.title || "",
-    body: r.body || "",
-    created_at: r.created_at,
-    read_at: r.read_at || null,
-  };
-}
-
-// POST /admin/user/message { email, title, body } — owner-only.
-async function handleAdminUserMessage(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureMessagesTable(env);
-  const body = await readJsonBody(request);
-  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-  const title = body && typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
-  const text = body && typeof body.body === "string" ? body.body.trim().slice(0, 2000) : "";
-  if (!isValidEmail(email)) {
-    return errorResponse(400, "invalid_email", "A valid email address is required.");
-  }
-  if (!text) {
-    return errorResponse(400, "invalid_body", "Message text is required.");
-  }
-  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
-  if (!user) {
-    return errorResponse(404, "user_not_found", "No account exists for that email.");
-  }
-  const id = crypto.randomUUID();
-  const at = nowSeconds();
-  await env.DB.prepare(
-    "INSERT INTO admin_messages (id, user_id, sender, title, body, created_at, read_at) VALUES (?, ?, 'admin', ?, ?, ?, NULL)",
-  ).bind(id, user.id, title, text, at).run();
-  return jsonResponse(200, { ok: true, id, email: user.email, created_at: at });
-}
-
-// GET /admin/user/messages?email= — owner-only full thread, oldest
-// first. Opening the thread marks the user's replies as read.
-async function handleAdminUserMessages(request, env) {
-  const { session, response } = await requireOwner(request, env);
-  if (!session) return response;
-  await ensureMessagesTable(env);
-  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
-  if (!isValidEmail(email)) {
-    return errorResponse(400, "invalid_email", "A valid email address is required.");
-  }
-  const user = await env.DB.prepare("SELECT id, email, name FROM users WHERE email = ?").bind(email).first();
-  if (!user) {
-    return errorResponse(404, "user_not_found", "No account exists for that email.");
-  }
-  const rows = await env.DB.prepare(
-    "SELECT id, sender, title, body, created_at, read_at FROM admin_messages WHERE user_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300",
-  ).bind(user.id).all();
-  await env.DB.prepare(
-    "UPDATE admin_messages SET read_at = ? WHERE user_id = ? AND sender = 'user' AND read_at IS NULL",
-  ).bind(nowSeconds(), user.id).run();
-  return jsonResponse(200, {
-    ok: true,
-    email: user.email,
-    name: user.name || "",
-    messages: (rows.results || []).map(messageRow),
-  });
-}
-
-// GET /me/messages — the signed-in user's unread admin messages,
-// oldest first (the app shows them one popup at a time).
-async function handleMeMessages(request, env) {
-  const { session, response } = await requireAuth(request, env);
-  if (!session) return response;
-  await ensureMessagesTable(env);
-  const rows = await env.DB.prepare(
-    "SELECT id, sender, title, body, created_at, read_at FROM admin_messages WHERE user_id = ? AND sender = 'admin' AND read_at IS NULL ORDER BY created_at ASC, rowid ASC LIMIT 20",
-  ).bind(session.userId).all();
-  return jsonResponse(200, { ok: true, messages: (rows.results || []).map(messageRow) });
-}
-
-// POST /me/messages/read { id } — mark one admin message read.
-async function handleMeMessageRead(request, env) {
-  const { session, response } = await requireAuth(request, env);
-  if (!session) return response;
-  await ensureMessagesTable(env);
-  const body = await readJsonBody(request);
-  const id = body && typeof body.id === "string" ? body.id.trim() : "";
-  if (!id) return errorResponse(400, "invalid_id", "Message id is required.");
-  await env.DB.prepare(
-    "UPDATE admin_messages SET read_at = ? WHERE id = ? AND user_id = ? AND sender = 'admin' AND read_at IS NULL",
-  ).bind(nowSeconds(), id, session.userId).run();
-  return jsonResponse(200, { ok: true });
-}
-
-// POST /me/messages/reply { body, reply_to? } — the user replies to
-// the admin; replying also marks that admin message read.
-async function handleMeMessageReply(request, env) {
-  const { session, response } = await requireAuth(request, env);
-  if (!session) return response;
-  await ensureMessagesTable(env);
-  const body = await readJsonBody(request);
-  const text = body && typeof body.body === "string" ? body.body.trim().slice(0, 2000) : "";
-  const replyTo = body && typeof body.reply_to === "string" ? body.reply_to.trim() : "";
-  if (!text) {
-    return errorResponse(400, "invalid_body", "Reply text is required.");
-  }
-  const id = crypto.randomUUID();
-  const at = nowSeconds();
-  await env.DB.prepare(
-    "INSERT INTO admin_messages (id, user_id, sender, title, body, created_at, read_at) VALUES (?, ?, 'user', '', ?, ?, NULL)",
-  ).bind(id, session.userId, text, at).run();
-  if (replyTo) {
-    await env.DB.prepare(
-      "UPDATE admin_messages SET read_at = ? WHERE id = ? AND user_id = ? AND sender = 'admin' AND read_at IS NULL",
-    ).bind(at, replyTo, session.userId).run();
-  }
-  return jsonResponse(200, { ok: true, id, created_at: at });
-}
-
 // GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
 // snapshot as a file download. Honest 404 when the owner has no backup.
 async function handleAdminMyBackup(request, env) {
@@ -2661,11 +2458,6 @@ export default {
       if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
       if (method === "POST" && path === "/admin/user/control") return await handleAdminUserControlPost(request, env);
       if (method === "GET" && path === "/admin/user/control") return await handleAdminUserControlGet(request, env);
-      if (method === "GET" && path === "/me/messages") return await handleMeMessages(request, env);
-      if (method === "POST" && path === "/me/messages/read") return await handleMeMessageRead(request, env);
-      if (method === "POST" && path === "/me/messages/reply") return await handleMeMessageReply(request, env);
-      if (method === "POST" && path === "/admin/user/message") return await handleAdminUserMessage(request, env);
-      if (method === "GET" && path === "/admin/user/messages") return await handleAdminUserMessages(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
