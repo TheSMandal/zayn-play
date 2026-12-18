@@ -418,6 +418,7 @@ val ZaynPlayGradientColors = listOf(
  * wordmark and the player watermark only; both render in Black.
  */
 val ZaynWordmarkFontFamily = FontFamily(
+    Font(app.netlify.zaynplay.homeui.R.font.cinzel_bold, FontWeight.Bold),
     Font(app.netlify.zaynplay.homeui.R.font.cinzel_black, FontWeight.Black),
 )
 
