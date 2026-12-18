@@ -79,44 +79,46 @@ data class ProvidersPalette(
     val gradient1: Color,
     val gradient2: Color,
     // (v2.1.30 B&W) Text/icon colour ON the accent/gradient.
-    val onAccent: Color = Color(0xFF0A0A0B),
+    val onAccent: Color = Color(0xFF0A0A0A),
     // (Gradient look) Which preview token set the brushes use.
     val dark: Boolean = true,
-    val faint: Color = Color(0xFF6E6E76),
+    val faint: Color(0xFF9A9A9A),
 )
 
+// (v2.6.8 grey theme) Flat mid tones of Dark #333333 -> #0A0A0A /
+// Light #FFFFFF -> #E2E2E2; screen backgrounds use gradientBgBrush.
 val ProvidersLightPalette = ProvidersPalette(
-    bg = Color(0xFFFFFFFF),
-    card = Color(0xFFF5F5F7),
-    text = Color(0xFF0A0A0C),
-    muted = Color(0xFF55555F),
-    accent = Color(0xFF0A0A0C),
-    accentText = Color(0xFF0A0A0C),
-    danger = Color(0xFF0A0A0C),
+    bg = Color(0xFFF2F2F2),
+    card = Color(0xFFFFFFFF),
+    text = Color(0xFF1A1A1A),
+    muted = Color(0xFF555555),
+    accent = Color(0xFF262626),
+    accentText = Color(0xFF262626),
+    danger = Color(0xFF262626),
     success = Color(0xFF30D158),
-    border = Color(0xFFE2E2E8),
-    gradient1 = Color(0xFF0A0A0C),
-    gradient2 = Color(0xFF0A0A0C),
+    border = Color(0xFFCFCFCF),
+    gradient1 = Color(0xFF262626),
+    gradient2 = Color(0xFF262626),
     onAccent = Color(0xFFFFFFFF),
     dark = false,
-    faint = Color(0xFF8A8A94),
+    faint = Color(0xFF767676),
 )
 
 val ProvidersDarkPalette = ProvidersPalette(
-    bg = Color(0xFF000000),
-    card = Color(0xFF0B0B0D),
+    bg = Color(0xFF1F1F1F),
+    card = Color(0xFF2E2E2E),
     text = Color.White,
-    muted = Color(0xFFA7A7B0),
+    muted = Color(0xFFB8B8B8),
     accent = Color.White,
     accentText = Color(0xFFFFFFFF),
     danger = Color.White,
     success = Color(0xFF30D158),
-    border = Color(0xFF222228),
+    border = Color(0xFF4A4A4A),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
-    onAccent = Color(0xFF000000),
+    onAccent = Color(0xFF0A0A0A),
     dark = true,
-    faint = Color(0xFF76767F),
+    faint = Color(0xFF9A9A9A),
 )
 
 // ---- (Gradient look, preview zayn-play-gradient-look-preview) ----
@@ -130,36 +132,41 @@ private val gradientBrushCache = java.util.concurrent.ConcurrentHashMap<String, 
 private fun ProvidersPalette.cachedBrush(kind: String, make: () -> Brush): Brush =
     gradientBrushCache.getOrPut("$kind|${hashCode()}") { make() }
 
-fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
-    1.0f to if (dark) Color(0xFF000000) else Color(0xFFFFFFFF),
-    start = Offset.Zero, end = Offset.Infinite,
+// (v2.6.8 owner-approved grey theme, preview
+// zayn-play-home-grey-preview) Dark bg gradient #333333 -> #0A0A0A,
+// Light bg gradient #FFFFFF -> #E2E2E2; cards/chips/nav/sheets in
+// matching neutral-grey tones, subtle grey borders, white text on
+// Dark / near-black text on Light. Brand accents (PLAY teal-blue
+// gradient, green dot, provider icons, hero tag) unchanged.
+fun ProvidersPalette.gradientBgBrush(): Brush = cachedBrush("gradientBgBrush") { Brush.verticalGradient(
+    0.0f to if (dark) Color(0xFF333333) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF0A0A0A) else Color(0xFFE2E2E2),
 ) }
 
 fun ProvidersPalette.gradientCardBrush(): Brush = cachedBrush("gradientCardBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
-    1.0f to if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7),
+    0.0f to if (dark) Color(0xFF3A3A3A) else Color(0xFFFFFFFF),
+    1.0f to if (dark) Color(0xFF262626) else Color(0xFFEDEDED),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientChipBrush(): Brush = cachedBrush("gradientChipBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
-        if (dark) Color(0xFF151519) else Color(0xFFECECF0),
+        if (dark) Color(0xFF454545) else Color(0xFFF2F2F2),
+        if (dark) Color(0xFF333333) else Color(0xFFE2E2E2),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientSelectedBrush(): Brush = cachedBrush("gradientSelectedBrush") { Brush.linearGradient(
-    0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
-    1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+    0.0f to if (dark) Color.White else Color(0xFF333333),
+    1.0f to if (dark) Color(0xFFE2E2E2) else Color(0xFF1A1A1A),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
 
 fun ProvidersPalette.gradientTrackBrush(): Brush = cachedBrush("gradientTrackBrush") { Brush.linearGradient(
     listOf(
-        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
-        if (dark) Color(0xFFA0A0AA).copy(alpha = 0.40f) else Color(0xFF787880).copy(alpha = 0.32f),
+        if (dark) Color(0xFFA6A6A6).copy(alpha = 0.40f) else Color(0xFF787878).copy(alpha = 0.32f),
+        if (dark) Color(0xFFA6A6A6).copy(alpha = 0.40f) else Color(0xFF787878).copy(alpha = 0.32f),
     ),
     start = Offset.Zero, end = Offset.Infinite,
 ) }
@@ -170,8 +177,8 @@ fun ProvidersPalette.gradientHeadingStyle(
     lineHeight: TextUnit = TextUnit.Unspecified,
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        0.0f to if (dark) Color.White else Color(0xFF0A0A0C),
-        1.0f to if (dark) Color.White else Color(0xFF0A0A0C),
+        0.0f to if (dark) Color.White else Color(0xFF1A1A1A),
+        1.0f to if (dark) Color.White else Color(0xFF1A1A1A),
     ),
     fontSize = fontSize, fontWeight = fontWeight,
     letterSpacing = letterSpacing, lineHeight = lineHeight,
@@ -183,8 +190,8 @@ fun ProvidersPalette.gradientMutedStyle(
 ): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
         listOf(
-            if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A52),
-            if (dark) Color(0xFF8A8A92) else Color(0xFF8A8A93),
+            if (dark) Color(0xFFD9D9D9) else Color(0xFF4A4A4A),
+            if (dark) Color(0xFF9A9A9A) else Color(0xFF8A8A8A),
         ),
     ),
     fontSize = fontSize, fontWeight = fontWeight, lineHeight = lineHeight,
@@ -220,9 +227,9 @@ fun ProvidersGradientToggle(
                 .background(
                     Brush.linearGradient(
                         when {
-                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
-                            pal.dark -> listOf(Color(0xFF8A8A93), Color(0xFF55555E), Color(0xFF3C3C44))
-                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFCFCFD7), Color(0xFFA9A9B3))
+                            checked -> listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFB8B8B8))
+                            pal.dark -> listOf(Color(0xFF9A9A9A), Color(0xFF555555), Color(0xFF3D3D3D))
+                            else -> listOf(Color(0xFFFFFFFF), Color(0xFFD9D9D9), Color(0xFFB8B8B8))
                         },
                         start = Offset.Zero, end = Offset.Infinite,
                     ),
@@ -462,14 +469,14 @@ private fun hexColor(hex: String): Color {
 fun providerLogo(name: String): Triple<Color, Color, String> {
     // (v2.1.30 B&W) Provider tiles are monochrome: dark grey tile,
     // white initials, in both modes (brand mark text kept).
-    BRAND_TILES[name]?.let { return Triple(Color(0xFF262626), Color.White, it.third) }
+    BRAND_TILES[name]?.let { return Triple(Color(0xFF333333), Color.White, it.third) }
     val words = name.replace(Regex("[^A-Za-z0-9 ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
     val mark = if (words.size > 1) {
         (words[0].first().toString() + words[1].first().toString()).uppercase()
     } else {
         name.take(2).uppercase()
     }
-    return Triple(Color(0xFF262626), Color.White, mark)
+    return Triple(Color(0xFF333333), Color.White, mark)
 }
 
 @Composable
