@@ -1,7 +1,6 @@
 package app.netlify.zaynplay.engine
 
 import com.lagradost.cloudstream3.USER_AGENT
-import com.lagradost.nicehttp.FastestFamilyEventListener
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -27,8 +26,7 @@ import java.util.concurrent.TimeUnit
  */
 class ZaynNewPipeDownloader : Downloader() {
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .eventListenerFactory(FastestFamilyEventListener.Factory) // (v2.4.9) fastest-family learning
-        .dns(com.lagradost.nicehttp.Ipv6PreferredDns())
+        .dns(com.lagradost.nicehttp.Ipv4OnlyDns())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
