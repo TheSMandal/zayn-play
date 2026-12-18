@@ -605,11 +605,18 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
 @Composable
 private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
-    Column {
+    // (v2.3.5 owner: gap still too big, bring them close) The
+    // v2.2.9 lineHeight pin was not enough on the phone: Baloo 2's
+    // descent (0.524em of empty space under the caps) survives in
+    // the measured text box, so the provider row sat ~17dp under
+    // the wordmark glyphs. Negative spacing overlaps only that
+    // empty descent box — the glyphs themselves keep a clear
+    // ~5dp gap and never touch.
+    Column(verticalArrangement = Arrangement.spacedBy((-9).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(top = 2.dp, start = 1.dp),
+            modifier = Modifier.padding(start = 1.dp),
         ) {
             // Glowing green dot: soft halo + bright core.
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
@@ -627,7 +634,7 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
                 text = providerName,
                 color = pal.ink2,
                 fontSize = 11.sp,
-                lineHeight = 13.sp,
+                lineHeight = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
