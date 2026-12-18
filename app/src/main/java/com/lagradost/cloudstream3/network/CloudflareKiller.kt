@@ -67,11 +67,35 @@ class CloudflareKiller : Interceptor {
         // detection and can never be starved by WebView solves.
         private val linkResolveDepth = AtomicInteger(0)
 
-        suspend fun <T> withLinkResolve(block: suspend () -> T): T {
+        // (v2.2.0) Deep-research CNC fix: CloudStream's
+        // buildDefaultClient has NO CloudflareKiller interceptor
+        // at all, and the CNC Verse v117 dex references neither
+        // CloudflareKiller nor WebViewResolver — the plugin runs
+        // its OWN bypass (UtilsKt.bypass/newCookie, cf_clearance
+        // + timestamp in its prefs, CookieManager). Zayn Play's
+        // base-client killer (added v2.1.93) therefore sits in
+        // front of a flow CloudStream never intercepts: on the
+        // mirror probe / bypass requests it closed the bare-403
+        // response (discarding the Set-Cookie headers the plugin
+        // flow reads), blocked the leg in a 60 s WebView solve,
+        // and replayed with the WebView UA over the plugin's
+        // crafted headers. For providers with their own bypass
+        // (CNC mirror family) the killer now passes requests
+        // through untouched during link resolution — exact
+        // CloudStream parity — while other providers keep the
+        // v2.1.97 bare-403 solve.
+        private val pluginOwnBypassDepth = AtomicInteger(0)
+
+        suspend fun <T> withLinkResolve(
+            pluginOwnBypass: Boolean = false,
+            block: suspend () -> T,
+        ): T {
             linkResolveDepth.incrementAndGet()
+            if (pluginOwnBypass) pluginOwnBypassDepth.incrementAndGet()
             try {
                 return block()
             } finally {
+                if (pluginOwnBypass) pluginOwnBypassDepth.decrementAndGet()
                 linkResolveDepth.decrementAndGet()
             }
         }
@@ -93,6 +117,12 @@ class CloudflareKiller : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response = runBlocking {
         val request = chain.request()
+        // (v2.2.0) Plugin-own-bypass resolve (CNC mirror family):
+        // untouched pass-through, as in CloudStream where the
+        // base client carries no killer. See companion note.
+        if (pluginOwnBypassDepth.get() > 0) {
+            return@runBlocking chain.proceed(request)
+        }
         val host = request.url.host
         val saved = savedCookies[host]
         val response = if (saved != null) {
@@ -130,6 +160,16 @@ class CloudflareKiller : Interceptor {
             if (!isChallenge(resp, allowBare = linkResolve)) return@runBlocking resp
             resp.close()
             savedCookies.remove(host)
+            // (v2.2.0) Stale-clearance loop break: upstream wipes
+            // WebView cookies in the killer init, so a dead
+            // cf_clearance can never be re-accepted forever.
+            // Zayn's companion-shared state + persistent
+            // CookieManager removed that escape: trySolve accepted
+            // any pre-existing cf_clearance, skipped the WebView,
+            // replay failed, and the same cookie was re-read on
+            // the next Play. Expire it in CookieManager so the
+            // next attempt runs a real solve.
+            expireClearance(request)
         }
         failedSolveUntil[host] =
             System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
@@ -182,6 +222,27 @@ class CloudflareKiller : Interceptor {
             if (existing.isNullOrBlank()) cookieHeader else "$existing; $cookieHeader",
         )
         return chain.proceed(builder.build())
+    }
+
+    // (v2.2.0) Expire cf_clearance for this host in the WebView
+    // CookieManager (host + parent-domain variants). See the
+    // stale-clearance loop note in intercept().
+    private fun expireClearance(request: Request) {
+        safe {
+            val cm = CookieManager.getInstance() ?: return@safe
+            val url = request.url.toString()
+            val host = request.url.host
+            val expired =
+                "cf_clearance=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+            cm.setCookie(url, expired)
+            cm.setCookie(url, "$expired; Domain=$host")
+            cm.setCookie(url, "$expired; Domain=.$host")
+            cm.flush()
+            EngineLogger.log(
+                "bridge",
+                "cloudflare stale clearance expired host=$host",
+            )
+        }
     }
 
     private fun getWebViewCookie(url: String): String? = safe {
