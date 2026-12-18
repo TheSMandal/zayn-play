@@ -24,12 +24,6 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Zayn Play adaptation for Media3 1.4.1 of CloudStream's UpdatedMatroskaExtractor
-// (itself a copy of the AOSP MatroskaExtractor above, Apache-2.0, with CloudStream's
-// recursive SeekHead / cues-at-the-back seeking). Post-1.4.1 APIs are stripped or
-// mapped to their 1.4.1 equivalents; see UpdatedDefaultExtractorsFactory for wiring.
-// Package must stay androidx.media3.extractor.mkv: EbmlReader, DefaultEbmlReader,
-// VarintReader and Sniffer are package-private in media3-extractor 1.4.1.
 package androidx.media3.extractor.mkv // we cant change the pkg as EbmlReader is private
 
 import android.util.Pair
@@ -47,16 +41,20 @@ import androidx.media3.common.ColorInfo
 import androidx.media3.common.DrmInitData
 import androidx.media3.common.DrmInitData.SchemeData
 import androidx.media3.common.Format
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.extractor.DolbyVisionConfig
+import androidx.media3.container.DolbyVisionConfig
+import androidx.media3.container.NalUnitUtil
 import androidx.media3.extractor.AacUtil
 import androidx.media3.extractor.AvcConfig
 import androidx.media3.extractor.ChunkIndex
+import androidx.media3.extractor.ChunkIndexProvider
+import androidx.media3.extractor.DtsUtil
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
@@ -67,9 +65,11 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekMap.SeekPoints
 import androidx.media3.extractor.SeekPoint
+import androidx.media3.extractor.TrackAwareSeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.TrackOutput.CryptoData
 import androidx.media3.extractor.TrueHdSampleRechunker
+import androidx.media3.extractor.metadata.ThumbnailMetadata
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput
 import com.google.common.base.Preconditions.checkArgument
@@ -120,6 +120,7 @@ class UpdatedMatroskaExtractor private constructor(
     private val subtitleSample: ParsableByteArray
     private val encryptionInitializationVector: ParsableByteArray
     private val encryptionSubsampleData: ParsableByteArray
+    private val supplementalData: ParsableByteArray
     private var encryptionSubsampleDataBuffer: ByteBuffer? = null
 
     private var segmentContentSize: Long = 0
@@ -240,12 +241,13 @@ class UpdatedMatroskaExtractor private constructor(
         scratch = ParsableByteArray(4)
         vorbisNumPageSamples = ParsableByteArray(ByteBuffer.allocate(4).putInt(-1).array())
         seekEntryIdBytes = ParsableByteArray(4)
-        nalStartCode = ParsableByteArray(byteArrayOf(0, 0, 0, 1))
+        nalStartCode = ParsableByteArray(NalUnitUtil.NAL_START_CODE)
         nalLength = ParsableByteArray(4)
         sampleStrippedBytes = ParsableByteArray()
         subtitleSample = ParsableByteArray()
         encryptionInitializationVector = ParsableByteArray(ENCRYPTION_IV_SIZE)
         encryptionSubsampleData = ParsableByteArray()
+        supplementalData = ParsableByteArray()
         blockSampleSizes = IntArray(1)
         pendingEndTracks = true
     }
@@ -281,11 +283,6 @@ class UpdatedMatroskaExtractor private constructor(
         if (!sentSeekMap) {
             perTrackCues.clear()
         }
-        seekForCues = false
-        seekForSeekContent = false
-        pendingSeekHeads.clear()
-        seekPositionAfterBuildingCues = C.INDEX_UNSET.toLong()
-        seekPositionAfterSeekingForHead = C.INDEX_UNSET.toLong()
         for (i in 0..<tracks.size()) {
             tracks.valueAt(i).reset()
         }
@@ -517,6 +514,7 @@ class UpdatedMatroskaExtractor private constructor(
                     inCuesElement = false
                     for (i in 0 until tracks.size()) {
                         val track: Track = tracks.valueAt(i)
+                        track.maybeAddThumbnailMetadata(perTrackCues, durationUs, segmentContentPosition, segmentContentSize)
                         if (!track.waitingForDtsAnalysis) {
                             track.assertOutputInitialized()
                             track.output!!.format(requireNotNull(track.format))
@@ -557,9 +555,15 @@ class UpdatedMatroskaExtractor private constructor(
                 }
                 val track = tracks[blockTrackNumber]
                 track.assertOutputInitialized()
-                // Media3 1.4.1 has no supplemental-data sample part, so Opus
-                // DiscardPadding (blockGroupDiscardPaddingNs) is parsed but not
-                // attached to samples, exactly as stock 1.4.1 behaves.
+                if (blockGroupDiscardPaddingNs > 0L && CODEC_ID_OPUS == track.codecId) {
+                    // For Opus, attach DiscardPadding to the block group samples as supplemental data.
+                    supplementalData.reset(
+                        ByteBuffer.allocate(8)
+                            .order(ByteOrder.LITTLE_ENDIAN)
+                            .putLong(blockGroupDiscardPaddingNs)
+                            .array()
+                    )
+                }
 
                 // Commit sample metadata.
                 var sampleOffset = 0
@@ -1210,9 +1214,11 @@ class UpdatedMatroskaExtractor private constructor(
     protected fun handleBlockAdditionalData(
         track: Track, blockAdditionalId: Int, input: ExtractorInput, contentSize: Int
     ) {
-        // Media3 1.4.1 cannot carry VP9 ITU-T.35 data as supplemental sample
-        // data, so it is skipped like any other unhandled BlockAdditional.
-        if (false) {
+        if (blockAdditionalId == BLOCK_ADDITIONAL_ID_VP9_ITU_T_35
+            && CODEC_ID_VP9 == track.codecId
+        ) {
+            supplementalData.reset(contentSize)
+            input.readFully(supplementalData.data, 0, contentSize)
         } else {
             // Unhandled block additional data.
             input.skipFully(contentSize)
@@ -1286,6 +1292,22 @@ class UpdatedMatroskaExtractor private constructor(
                 }
             }
 
+            if ((flags and C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA) != 0) {
+                if (blockSampleCount > 1) {
+                    // There were multiple samples in the block. Appending the additional data to the last
+                    // sample doesn't make sense. Skip instead.
+                    supplementalData.reset( /* limit= */0)
+                } else {
+                    // Append supplemental data.
+                    val supplementalDataSize = supplementalData.limit()
+                    track.output!!.sampleData(
+                        supplementalData,
+                        supplementalDataSize,
+                        TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL
+                    )
+                    size += supplementalDataSize
+                }
+            }
             track.output!!.sampleMetadata(timeUs, flags, size, offset, track.cryptoData)
         }
         haveOutputSample = true
@@ -1322,35 +1344,6 @@ class UpdatedMatroskaExtractor private constructor(
      * @return The final size of the written sample.
      * @throws IOException If an error occurs reading from the input.
      */
-    /**
-     * Media3 1.4.1 has no DtsUtil.isSampleDtsHd. Peek the sample
-     * (without consuming it) for the DTS-HD extension substream
-     * sync word 0x64582025, which follows the DTS core frame in
-     * DTS-HD samples.
-     */
-    @Throws(IOException::class)
-    private fun isSampleDtsHd(input: ExtractorInput, size: Int): Boolean {
-        val peekSize = minOf(size, 16384)
-        if (peekSize < 4) return false
-        val bytes = ByteArray(peekSize)
-        val peeked = try {
-            input.peekFully(bytes, 0, peekSize, true)
-        } catch (e: IOException) {
-            input.resetPeekPosition()
-            return false
-        }
-        input.resetPeekPosition()
-        if (!peeked) return false
-        for (i in 0..peekSize - 4) {
-            if (bytes[i] == 0x64.toByte() && bytes[i + 1] == 0x58.toByte() &&
-                bytes[i + 2] == 0x20.toByte() && bytes[i + 3] == 0x25.toByte()
-            ) {
-                return true
-            }
-        }
-        return false
-    }
-
     @Throws(IOException::class)
     private fun writeSampleData(
         input: ExtractorInput,
@@ -1372,7 +1365,7 @@ class UpdatedMatroskaExtractor private constructor(
 
         if (track.waitingForDtsAnalysis) {
             checkNotNull(track.format)
-            if (isSampleDtsHd(input, size)) {
+            if (DtsUtil.isSampleDtsHd(input, size)) {
                 track.format = track.format!!
                     .buildUpon()
                     .setSampleMimeType(MimeTypes.AUDIO_DTS_HD)
@@ -1488,6 +1481,21 @@ class UpdatedMatroskaExtractor private constructor(
                     track.sampleStrippedBytes!!,
                     track.sampleStrippedBytes!!.size
                 )
+            }
+
+            if (track.samplesHaveSupplementalData(isBlockGroup)) {
+                blockFlags = blockFlags or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA
+                supplementalData.reset( /* limit= */0)
+                // If there is supplemental data, the structure of the sample data is:
+                // encryption data (if any) || sample size (4 bytes) || sample data || supplemental data
+                val sampleSize = size + sampleStrippedBytes.limit() - sampleBytesRead
+                scratch.reset( /* limit= */4)
+                scratch.data[0] = ((sampleSize shr 24) and 0xFF).toByte()
+                scratch.data[1] = ((sampleSize shr 16) and 0xFF).toByte()
+                scratch.data[2] = ((sampleSize shr 8) and 0xFF).toByte()
+                scratch.data[3] = (sampleSize and 0xFF).toByte()
+                output!!.sampleData(scratch, 4, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+                sampleBytesWritten += 4
             }
 
             sampleEncodingHandled = true
@@ -2139,6 +2147,8 @@ class UpdatedMatroskaExtractor private constructor(
                             .setColorRange(colorRange)
                             .setColorTransfer(colorTransfer)
                             .setHdrStaticInfo(hdrStaticInfo)
+                            .setLumaBitdepth(bitsPerChannel)
+                            .setChromaBitdepth(bitsPerChannel)
                             .build()
                 }
                 var rotationDegrees = Format.NO_VALUE
@@ -2217,6 +2227,21 @@ class UpdatedMatroskaExtractor private constructor(
             }
         }
 
+        /**
+         * Returns true if supplemental data will be attached to the samples.
+         *
+         * @param isBlockGroup Whether the samples are from a BlockGroup.
+         */
+        fun samplesHaveSupplementalData(isBlockGroup: Boolean): Boolean {
+            if (CODEC_ID_OPUS == codecId) {
+                // At the end of a BlockGroup, a positive DiscardPadding value will be written out as
+                // supplemental data for Opus codec. Otherwise (i.e. DiscardPadding <= 0) supplemental data
+                // size will be 0.
+                return isBlockGroup
+            }
+            return maxBlockAdditionId > 0
+        }
+
         private val hdrStaticInfo: ByteArray?
             /** Returns the HDR Static Info as defined in CTA-861.3.  */
             get() {
@@ -2259,6 +2284,90 @@ class UpdatedMatroskaExtractor private constructor(
                 hdrStaticInfo.putShort(maxFrameAverageLuminance.toShort())
                 return hdrStaticInfoData
             }
+
+        /**
+         * Finds the best thumbnail timestamp from the cue points and adds it to the track's format as
+         * [ThumbnailMetadata].
+         */
+        fun maybeAddThumbnailMetadata(
+            perTrackCues: SparseArray<MutableList<MatroskaSeekMap.CuePointData>>,
+            durationUs: Long,
+            segmentContentPosition: Long,
+            segmentContentSize: Long
+        ) {
+            if (type != C.TRACK_TYPE_VIDEO) return
+
+            val cuePoints = perTrackCues[number]
+            if (cuePoints.isNullOrEmpty()) return
+
+            val thumbnailTimestampUs = findBestThumbnailPresentationTimeUs(
+                cuePoints, durationUs, segmentContentPosition, segmentContentSize
+            )
+
+            if (thumbnailTimestampUs != C.TIME_UNSET) {
+                val currentFormat = requireNotNull(format)
+                val existingMetadata = currentFormat.metadata
+                val thumbnailMetadata = ThumbnailMetadata(thumbnailTimestampUs)
+                val newMetadata = if (existingMetadata == null) {
+                    Metadata(thumbnailMetadata)
+                } else {
+                    existingMetadata.copyWithAppendedEntries(thumbnailMetadata)
+                }
+                format = currentFormat.buildUpon().setMetadata(newMetadata).build()
+            }
+        }
+
+        /**
+         * Finds the best thumbnail timestamp from the provided cue points.
+         *
+         * <p>The heuristic seeks to find a visually interesting frame by assuming that a larger chunk
+         * size corresponds to a more complex and representative frame. It calculates an approximate
+         * bitrate for each chunk and selects the timestamp of the chunk with the highest bitrate.
+         */
+        private fun findBestThumbnailPresentationTimeUs(
+            cuePoints: MutableList<MatroskaSeekMap.CuePointData>,
+            durationUs: Long,
+            segmentContentPosition: Long,
+            segmentContentSize: Long
+        ): Long {
+            if (cuePoints.isEmpty()) return C.TIME_UNSET
+
+            var maxBitrate = 0.0
+            var bestCueIndex = -1
+            val scanLimit = min(cuePoints.size, MAX_CHUNKS_TO_SCAN_FOR_THUMBNAIL)
+
+            for (i in 0 until scanLimit) {
+                val cue = cuePoints[i]
+
+                if (cue.timeUs > MAX_DURATION_US_TO_SCAN_FOR_THUMBNAIL) break
+
+                val bytesBetweenCues: Long
+                val durationBetweenCuesUs: Long
+
+                if (i < cuePoints.size - 1) {
+                    val nextCue = cuePoints[i + 1]
+                    bytesBetweenCues = (nextCue.clusterPosition + nextCue.relativePosition) -
+                        (cue.clusterPosition + cue.relativePosition)
+                    durationBetweenCuesUs = nextCue.timeUs - cue.timeUs
+                } else {
+                    // Last cue point
+                    bytesBetweenCues = (segmentContentPosition + segmentContentSize) -
+                        (cue.clusterPosition + cue.relativePosition)
+                    durationBetweenCuesUs = durationUs - cue.timeUs
+                }
+
+                if (durationBetweenCuesUs > 0) {
+                    // This is an approximation of the bitrate for thumbnail heuristic.
+                    val bitrate = bytesBetweenCues.toDouble() / durationBetweenCuesUs
+                    if (bitrate > maxBitrate) {
+                        maxBitrate = bitrate
+                        bestCueIndex = i
+                    }
+                }
+            }
+
+            return if (bestCueIndex == -1) C.TIME_UNSET else cuePoints[bestCueIndex].timeUs
+        }
 
         /**
          * Checks that the track has an output.
@@ -2649,8 +2758,10 @@ class UpdatedMatroskaExtractor private constructor(
         private const val FOURCC_COMPRESSION_VC1 = 0x31435657
 
         /** The maximum number of chunks to scan when searching for a thumbnail. */
+        private const val MAX_CHUNKS_TO_SCAN_FOR_THUMBNAIL = 20
 
         /** The maximum duration to scan for a thumbnail, in microseconds. */
+        private const val MAX_DURATION_US_TO_SCAN_FOR_THUMBNAIL = 10_000_000L
 
         /**
          * A template for the prefix that must be added to each subrip sample.
@@ -2970,7 +3081,7 @@ class UpdatedMatroskaExtractor private constructor(
         private val primarySeekTrackNumber: Int,
         segmentContentPosition: Long,
         segmentContentSize: Long
-    ) : SeekMap {
+    ) : TrackAwareSeekMap, ChunkIndexProvider {
 
         private val chunkIndex: ChunkIndex? =
             buildChunkIndex(
@@ -2986,7 +3097,7 @@ class UpdatedMatroskaExtractor private constructor(
             return isSeekable(primarySeekTrackNumber)
         }
 
-        fun isSeekable(trackId: Int): Boolean {
+        override fun isSeekable(trackId: Int): Boolean {
             val cuePoints = perTrackCues[trackId]
             return !cuePoints.isNullOrEmpty()
         }
@@ -2997,7 +3108,7 @@ class UpdatedMatroskaExtractor private constructor(
             chunkIndex?.getSeekPoints(timeUs)
                 ?: SeekPoints(SeekPoint.START)
 
-        fun getSeekPoints(timeUs: Long, trackId: Int): SeekPoints {
+        override fun getSeekPoints(timeUs: Long, trackId: Int): SeekPoints {
             var cuePoints = perTrackCues[trackId]
 
             if ((cuePoints.isNullOrEmpty()) && trackId != primarySeekTrackNumber) {
@@ -3032,7 +3143,7 @@ class UpdatedMatroskaExtractor private constructor(
             }
         }
 
-        fun getChunkIndex(): ChunkIndex? = chunkIndex
+        override fun getChunkIndex(): ChunkIndex? = chunkIndex
 
         private companion object {
 
