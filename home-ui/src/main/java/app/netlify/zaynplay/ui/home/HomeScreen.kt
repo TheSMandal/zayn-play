@@ -653,7 +653,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // profile-picture size on the right; ZAYN PLAY stays
             // beside it.
             Image(
-                painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
+                painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
                 contentDescription = "Zayn Play logo",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.size(50.dp),
@@ -729,7 +729,7 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         // (v2.1.62) Same design-28 logo mark as the phone
         // AppBar, at the same 50dp profile-picture size.
         Image(
-            painter = painterResource(if (pal.isDarkGrad) app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark else app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_light),
+            painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
             contentDescription = "Zayn Play logo",
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(50.dp),
