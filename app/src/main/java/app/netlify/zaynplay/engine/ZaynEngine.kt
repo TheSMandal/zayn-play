@@ -400,6 +400,41 @@ class ZaynEngine(
                             }
                         }
                     }
+                    "delete_repo" -> {
+                        val url = cmd.str("url", "").trim()
+                        if (url.isBlank()) false
+                        else profiles.adminEditProfile(targetProfile) { bundle ->
+                            val rid = findRepo(url)?.let { repoId(it.url) }
+                                ?: repoId(url)
+                            val settings = bundle.optJSONObject("settings")
+                                ?: JSONObject().also { bundle.put("settings", it) }
+                            val hidden = settings.optJSONArray("hiddenRepos")
+                                ?: JSONArray().also { settings.put("hiddenRepos", it) }
+                            var already = false
+                            for (i in 0 until hidden.length()) {
+                                if (hidden.optString(i) == rid) already = true
+                            }
+                            if (!already) hidden.put(rid)
+                            val provOn = bundle.optJSONObject("provOn")
+                            if (provOn != null) {
+                                val keys = mutableListOf<String>()
+                                val itKeys = provOn.keys()
+                                while (itKeys.hasNext()) keys.add(itKeys.next())
+                                for (k in keys) {
+                                    if (k.startsWith("$rid|")) provOn.put(k, false)
+                                }
+                            }
+                            val order = settings.optJSONArray("providerOrder")
+                            if (order != null) {
+                                val kept = JSONArray()
+                                for (i in 0 until order.length()) {
+                                    val k = order.optString(i)
+                                    if (!k.startsWith("$rid|")) kept.put(k)
+                                }
+                                settings.put("providerOrder", kept)
+                            }
+                        }
+                    }
                     "set_setting" -> {
                         if (cmd.str("key", "") != "media") false
                         else profiles.adminEditProfile(targetProfile) { bundle ->
@@ -421,7 +456,7 @@ class ZaynEngine(
                 // only for account-level settings; provider and
                 // history commands must not hit the wrong profile.
                 val t = cmd.str("type", "")
-                if (t == "set_provider" || t == "set_all_providers" ||
+                if (t == "set_provider" || t == "set_all_providers" || t == "delete_repo" ||
                     (t == "app_action" && cmd.str("action", "") == "clear_history")
                 ) return "profile_not_found"
             }
@@ -513,6 +548,19 @@ class ZaynEngine(
                             // loads on next use / restore.
                             restoreProviderPlugins(allRids.map { "$it|$name" })
                             null
+                        }
+                    }
+                }
+                "delete_repo" -> {
+                    val url = cmd.str("url", "").trim()
+                    if (url.isBlank()) {
+                        "delete_repo:missing_url"
+                    } else {
+                        val result = withTimeoutOrNull(60_000) { repoRemove(url) }
+                        when {
+                            result == null -> "delete_repo:timeout"
+                            result.optBoolean("ok", false) -> null
+                            else -> "delete_repo:${result.str("code", "failed")}"
                         }
                     }
                 }
