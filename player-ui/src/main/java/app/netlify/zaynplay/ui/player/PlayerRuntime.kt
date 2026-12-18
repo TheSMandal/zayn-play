@@ -141,7 +141,39 @@ internal class ZaynPlayerRuntime(
     var gestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
     var liveGestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
     var renderedGestureFeedback by mutableStateOf<GestureFeedbackState?>(null)
+    // (v2.6.5 playback) Wiring the controller also wires its
+    // volume-boost reports (>100% swipe) to the engine gain.
     var gestureController: PlayerGestureController? = null
+        set(value) {
+            field = value
+            value?.onVolumeBoostChanged = { boost -> sendVolumeBoost(boost) }
+        }
+    private var lastBoostSentMs = 0L
+    private var pendingBoost: Float? = null
+    private var boostSendJob: Job? = null
+
+    /** (v2.6.5 playback) Throttled boost send (a swipe fires per
+     *  move event): at most one bridge call per 50 ms, and the
+     *  final resting value is always delivered. */
+    private fun sendVolumeBoost(boost: Float) {
+        pendingBoost = boost
+        val now = System.currentTimeMillis()
+        if (now - lastBoostSentMs >= 50L) {
+            lastBoostSentMs = now
+            pendingBoost = null
+            engineCall("volumeBoost", boost.toDouble())
+            return
+        }
+        if (boostSendJob?.isActive == true) return
+        boostSendJob = scope.launch {
+            delay(60)
+            pendingBoost?.let { latest ->
+                pendingBoost = null
+                lastBoostSentMs = System.currentTimeMillis()
+                engineCall("volumeBoost", latest.toDouble())
+            }
+        }
+    }
     var isHoldToSpeedGestureActive by mutableStateOf(false)
     private var speedBoostRestoreSpeed: Float? = null
     private var accumulatedSeekState by mutableStateOf<PlayerAccumulatedSeekState?>(null)
@@ -253,6 +285,11 @@ internal class ZaynPlayerRuntime(
     var isLoadingAddonSubtitles by mutableStateOf(false)
     var subtitleStyle by mutableStateOf(SubtitleStyleState.DEFAULT)
     var subtitleDelayMs by mutableStateOf(0)
+    // (v2.6.5 playback) The user's subtitle language as a code
+    // (Settings subLang, loaded in loadPlayerSettings; default
+    // matches the EngineStore default বাংলা). Addic7ed search
+    // tries this first, then English.
+    private var subtitleLanguageCode: String = "bn"
     var subtitleCueText by mutableStateOf("")
     private var subtitleCueJob: Job? = null
 
@@ -935,7 +972,9 @@ internal class ZaynPlayerRuntime(
     }
 
     fun showBrightnessFeedback(level: Float) {
-        val percentage = (level.coerceIn(0f, 1f) * 100f).roundToInt()
+        // (v2.6.5 playback) Extra brightness reads to 200%; the
+        // level bar itself stays full above 100% (same UI).
+        val percentage = (level.coerceIn(0f, 2f) * 100f).roundToInt()
         showGestureFeedback(
             GestureFeedbackState(
                 message = PlayerStrings.brightnessLevel("$percentage%"),
@@ -946,7 +985,9 @@ internal class ZaynPlayerRuntime(
     }
 
     fun showVolumeFeedback(level: PlayerAudioLevel) {
-        val percentage = (level.fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+        // (v2.6.5 playback) Volume boost reads to 200%; the level
+        // bar itself stays full above 100% (same UI).
+        val percentage = (level.fraction.coerceIn(0f, 2f) * 100f).roundToInt()
         showGestureFeedback(
             GestureFeedbackState(
                 message = if (level.isMuted) PlayerStrings.MUTED
@@ -1291,42 +1332,93 @@ internal class ZaynPlayerRuntime(
         }
     }
 
+    /** (v2.6.5 playback) Settings subLang display name -> code.
+     *  "Off" (and anything unknown) searches English: tapping
+     *  the addon fetch is an explicit request for subtitles. */
+    private fun subtitleCodeForSetting(name: String): String = when (name.trim()) {
+        "English" -> "en"
+        "বাংলা", "Bengali" -> "bn"
+        "हिन्दी", "Hindi" -> "hi"
+        "मराठी", "Marathi" -> "mr"
+        "తెలుగు", "Telugu" -> "te"
+        "தமிழ்", "Tamil" -> "ta"
+        "ગુજરાતી", "Gujarati" -> "gu"
+        "اردو", "Urdu" -> "ur"
+        "ಕನ್ನಡ", "Kannada" -> "kn"
+        "ଓଡ଼ିଆ", "Odia" -> "or"
+        "മലയാളം", "Malayalam" -> "ml"
+        else -> "en"
+    }
+
     /** Fetch downloadable subtitles for the current title (bridge
-     *  subtitlesSearch + subtitlesLoad, Addic7ed — ZaynEngine.kt:988-989).
-     *  The search language is English until the page's subtitle-language
-     *  preference is fed to the native player (see the port report). */
+     *  subtitlesSearch + subtitlesLoad, Addic7ed — no API key).
+     *  (v2.6.5 playback) Searches the user's subtitle language
+     *  first and falls back to English when it finds nothing
+     *  (or Addic7ed has no such language), passing the release
+     *  year when the played item carries one so same-title
+     *  remakes resolve to the right movie page. */
     fun fetchAddonSubtitles() {
         if (title.isBlank()) return
         isLoadingAddonSubtitles = true
+        // Release year from the played item's releaseInfo
+        // ("Movie • 2024" / "Series • 2024"); absent = no year.
+        val year = releaseInfo?.let {
+            Regex("(?:19|20)\\d{2}").find(it)?.value?.toIntOrNull()
+        }
         scope.launch {
-            val reply = runCatching {
-                engine.call(
-                    "subtitlesSearch",
-                    JSONObject().put("title", title).put("lang", "en"),
-                )
-            }.getOrNull()
-            val rows = reply?.optJSONObject("data")?.optJSONArray("subtitles")
-                ?: reply?.optJSONArray("subtitles")
-            val found = mutableListOf<AddonSubtitle>()
-            if (rows != null) {
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val id = row.str("id", "")
-                    val url = row.str("url", "")
-                    if (id.isBlank() && url.isBlank()) continue
-                    found += AddonSubtitle(
-                        id = id,
-                        url = url,
-                        language = row.str("lang", "en"),
-                        display = row.str("name", "").takeIf { it.isNotBlank() }
-                            ?: languageLabelForCode(row.str("lang", "en")),
-                        addonName = "Addic7ed",
-                    )
+            // Fresh subLang read: the per-play settings load may
+            // not have landed yet when the modal opens.
+            runCatching { engine.call("settingsGet", JSONObject()) }
+                .getOrNull()
+                ?.optJSONObject("data")?.optJSONObject("settings")
+                ?.let { settings ->
+                    subtitleLanguageCode =
+                        subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
                 }
+            // Languages Addic7ed actually carries among the 11
+            // app languages (its table has no gu/ur/or): searching
+            // those would query its "Completed" bucket, so go
+            // straight to the English fallback for them.
+            val preferred = subtitleLanguageCode
+                .takeIf { it in ADDIC7ED_APP_LANGS } ?: "en"
+            var found = searchAddonSubtitles(preferred, year)
+            if (found.isEmpty() && preferred != "en") {
+                found = searchAddonSubtitles("en", year)
             }
             addonSubtitles = found
             isLoadingAddonSubtitles = false
         }
+    }
+
+    private suspend fun searchAddonSubtitles(
+        lang: String,
+        year: Int?,
+    ): List<AddonSubtitle> {
+        val params = JSONObject().put("title", title).put("lang", lang)
+        if (year != null && year > 0) params.put("year", year)
+        val reply = runCatching {
+            engine.call("subtitlesSearch", params)
+        }.getOrNull()
+        val rows = reply?.optJSONObject("data")?.optJSONArray("subtitles")
+            ?: reply?.optJSONArray("subtitles")
+        val found = mutableListOf<AddonSubtitle>()
+        if (rows != null) {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = row.str("id", "")
+                val url = row.str("url", "")
+                if (id.isBlank() && url.isBlank()) continue
+                found += AddonSubtitle(
+                    id = id,
+                    url = url,
+                    language = row.str("lang", lang),
+                    display = row.str("name", "").takeIf { it.isNotBlank() }
+                        ?: languageLabelForCode(row.str("lang", lang)),
+                    addonName = "Addic7ed",
+                )
+            }
+        }
+        return found
     }
 
     /** Load a searched subtitle's text (subtitlesLoad) and attach it
@@ -1659,6 +1751,7 @@ internal class ZaynPlayerRuntime(
             autoPlayNextEnabled = settings.optBoolean("autoPlayNext", false)
             skipIntroEnabled = settings.optBoolean("skipIntro", true)
             isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
+            subtitleLanguageCode = subtitleCodeForSetting(settings.str("subLang", "বাংলা"))
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
             // default "1"): applied once per play mount, even when
@@ -1767,3 +1860,7 @@ internal data class PlayerSurfaceGestureCallbacks(
     val onPinchZoom: State<(Float) -> Unit>,
     val commitPinchZoom: State<() -> Unit>,
 )
+
+/** (v2.6.5 playback) App subtitle languages Addic7ed carries
+ *  (ZaynSubtitles LANG_TABLE); gu/ur/or are absent there. */
+private val ADDIC7ED_APP_LANGS = setOf("en", "bn", "hi", "mr", "te", "ta", "kn", "ml")
