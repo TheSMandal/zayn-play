@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.1.94-FF3B30.svg" alt="Version 2.1.94" />
+  <img src="https://img.shields.io/badge/version-2.1.96-FF3B30.svg" alt="Version 2.1.96" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,17 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.1.96
+
+- Details opens faster: the "More Like This" row is removed, so no similar-title loading competes with the page, and the known title, poster and Play button paint instantly with no grey hold.
+- No more "Untitled" cards: a title that is still loading shows a clean skeleton bar, and a card without a poster shows its real title and provider on a labelled tile instead of a blank box.
+- Blank titles and missing posters heal more reliably: every blank card in the feed is queued (not just the first ones), and the real poster is saved together with the title so it is instant on the next visit.
+- The Home hero prefers titles that already have a real title and poster.
+
+## What's new in v2.1.95
+
+- Background content download is off: no next-provider, details, link, topic-search or poster/icon prefetch competes with what is on screen. Content, posters and links load on demand only, so the visible page gets the full network.
 
 ## What's new in v2.1.94
 
