@@ -1422,6 +1422,220 @@ async function handleAdminUserPhoto(request, env) {
   return jsonResponse(200, { ok: true, email, photo });
 }
 
+// GET /admin/user/detail?email= — owner-only full synced-data view.
+// Parses the account-private cloud snapshot SAFELY and returns a
+// sanitized summary only: never PIN hashes/salts, never tokens,
+// never download URLs/headers, never the raw snapshot. Lists are
+// capped (totals stay real) so one huge library cannot blow up the
+// admin app. Empty/missing sections stay empty — nothing is invented.
+function detailStr(v, max = 300) {
+  return typeof v === "string" ? v.slice(0, max) : "";
+}
+function detailNum(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+function detailObj(v) {
+  return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+}
+function detailArr(v) {
+  return Array.isArray(v) ? v : [];
+}
+function detailPoster(v) {
+  const s = detailStr(v, 600);
+  return /^https?:\/\//i.test(s) ? s : "";
+}
+function detailLibrary(map) {
+  const counts = { watching: 0, plantowatch: 0, completed: 0, added: 0, other: 0 };
+  const items = [];
+  for (const entry of Object.values(detailObj(map))) {
+    if (!entry || typeof entry !== "object") continue;
+    const status = detailStr(entry.status, 40);
+    if (Object.prototype.hasOwnProperty.call(counts, status)) counts[status]++;
+    else counts.other++;
+    items.push({
+      title: detailStr(entry.title, 300),
+      type: detailStr(entry.type, 60),
+      year: detailStr(entry.year, 20),
+      status,
+      provider_name: detailStr(entry.providerName, 120),
+      poster: detailPoster(entry.poster),
+      added_at: detailNum(entry.addedAt),
+      updated_at: detailNum(entry.updatedAt),
+    });
+  }
+  items.sort((a, b) => b.updated_at - a.updated_at);
+  return { total: items.length, counts, items: items.slice(0, 200) };
+}
+function detailHistory(map) {
+  const items = [];
+  for (const entry of Object.values(detailObj(map))) {
+    if (!entry || typeof entry !== "object" || entry.deleted === true) continue;
+    items.push({
+      title: detailStr(entry.title, 300),
+      provider_name: detailStr(entry.providerName, 120),
+      episode: detailStr(entry.ep, 40),
+      pos_sec: Math.max(0, Math.floor(detailNum(entry.posSec))),
+      dur_sec: Math.max(0, Math.floor(detailNum(entry.durSec))),
+      completed: entry.completed === true,
+      poster: detailPoster(entry.poster),
+      added_at: detailNum(entry.addedAt),
+      updated_at: detailNum(entry.updatedAt),
+    });
+  }
+  items.sort((a, b) => b.updated_at - a.updated_at);
+  return { total: items.length, items: items.slice(0, 200) };
+}
+function detailProvidersOn(map, atMap) {
+  const on = [];
+  let off = 0;
+  for (const [key, value] of Object.entries(detailObj(map))) {
+    const idx = key.indexOf("|");
+    const repoId = idx >= 0 ? key.slice(0, idx) : "";
+    const name = idx >= 0 ? key.slice(idx + 1) : key;
+    if (value === true) on.push({ repo_id: detailStr(repoId, 200), name: detailStr(name, 200), toggled_at: detailNum(detailObj(atMap)[key]) });
+    else off++;
+  }
+  on.sort((a, b) => a.name.localeCompare(b.name));
+  return { on: on.slice(0, 300), off_count: off };
+}
+function detailSearchHistory(settings) {
+  // The app stores search history as plain strings (newest first)
+  // with NO per-search timestamp — at stays 0, never invented.
+  return detailArr(detailObj(settings).searchHistory)
+    .filter((v) => typeof v === "string" && v.trim())
+    .map((v) => ({ query: v.slice(0, 200), at: 0 }))
+    .slice(0, 50);
+}
+const DETAIL_SETTING_KEYS = [
+  "theme", "appLang", "layout", "dns", "res", "dlQuality", "player",
+  "subLang", "audio1", "pipEnabled", "autoPlayNext", "skipIntro",
+  "softwareDecoding", "parallelDownloads", "jsdelivrProxy", "wifiOnly",
+  "playSpeed", "savedProvider", "profileName", "media",
+];
+function detailSettings(settings) {
+  const src = detailObj(settings);
+  const out = {};
+  for (const key of DETAIL_SETTING_KEYS) {
+    const v = src[key];
+    if (typeof v === "string") out[key] = v.slice(0, 200);
+    else if (typeof v === "boolean" || typeof v === "number") out[key] = v;
+    else if (Array.isArray(v)) {
+      out[key] = v.filter((x) => typeof x === "string").map((x) => x.slice(0, 100)).slice(0, 20);
+    }
+  }
+  return out;
+}
+async function handleAdminUserDetail(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  await ensureBannedColumn(env);
+  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
+  if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
+  const row = await env.DB.prepare(
+    `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
+            u.banned, u.photo_key, b.snapshot, b.updated_at AS last_sync,
+            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
+     FROM users u LEFT JOIN backups b ON b.user_id = u.id WHERE u.email = ?`,
+  ).bind(email).first();
+  if (!row) return errorResponse(404, "user_not_found", "No account exists for that email.");
+
+  let snap = {};
+  let hasSnapshot = false;
+  if (typeof row.snapshot === "string" && row.snapshot) {
+    try {
+      const parsed = JSON.parse(row.snapshot);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        snap = parsed;
+        hasSnapshot = true;
+      }
+    } catch {
+      // Corrupt snapshot: report has_snapshot=false honestly below.
+    }
+  }
+  const settings = detailObj(snap.settings);
+  const providers = detailProvidersOn(snap.provOn, snap.provOnAt);
+  const profilesDoc = detailObj(snap.profiles);
+  const activeId = detailStr(profilesDoc.activeId, 100);
+  const defaultId = detailStr(profilesDoc.defaultId, 100);
+  const profiles = detailArr(profilesDoc.profiles).slice(0, 20).map((p) => {
+    const prof = detailObj(p);
+    const bundle = detailObj(prof.bundle);
+    const lib = detailLibrary(bundle.library);
+    const hist = detailHistory(bundle.progress);
+    const prov = detailProvidersOn(bundle.provOn, bundle.provOnAt);
+    return {
+      name: detailStr(prof.name, 120),
+      is_active: detailStr(prof.id, 100) === activeId && activeId !== "",
+      is_default: detailStr(prof.id, 100) === defaultId && defaultId !== "",
+      has_photo: typeof prof.photo === "string" && prof.photo.length > 100,
+      has_pin: typeof prof.pinHash === "string" && prof.pinHash.length > 0,
+      created_at: detailNum(prof.createdAt),
+      updated_at: detailNum(prof.updatedAt),
+      library_total: lib.total,
+      history_total: hist.total,
+      providers_on: prov.on,
+      search_history: detailSearchHistory(bundle.settings),
+      library_items: lib.items.slice(0, 100),
+      history_items: hist.items.slice(0, 100),
+    };
+  });
+  const downloads = [];
+  for (const entry of Object.values(detailObj(snap.downloads))) {
+    if (!entry || typeof entry !== "object") continue;
+    downloads.push({
+      title: detailStr(entry.title || entry.name, 300),
+      provider_name: detailStr(entry.providerName, 120),
+      status: detailStr(entry.status, 40),
+      quality: detailStr(entry.quality, 40),
+      episode: detailStr(entry.ep, 40),
+      poster: detailPoster(entry.poster),
+      added_at: detailNum(entry.addedAt || entry.createdAt),
+      updated_at: detailNum(entry.updatedAt),
+    });
+  }
+  downloads.sort((a, b) => b.updated_at - a.updated_at);
+  const hasPhoto = !!photoUrlFor(row.photo_key) ||
+    validPhotoData(settings.profilePhoto) !== null ||
+    profiles.some((p) => p.has_photo);
+  return jsonResponse(200, {
+    ok: true,
+    user: {
+      name: row.name,
+      email: row.email,
+      mobile_number: row.mobile_number,
+      sex: row.sex,
+      birth_date: row.birth_date,
+      created_at: row.created_at,
+      last_login: row.last_login,
+      last_sync: row.last_sync,
+      banned: row.banned ? 1 : 0,
+      has_photo: hasPhoto ? 1 : 0,
+    },
+    has_snapshot: hasSnapshot,
+    snapshot_saved_at: detailNum(snap.savedAt),
+    snapshot_size_bytes: typeof row.snapshot === "string" ? row.snapshot.length : 0,
+    repos: detailArr(snap.repos).slice(0, 50).map((r) => {
+      const repo = detailObj(r);
+      return {
+        name: detailStr(repo.name, 200),
+        url: detailStr(repo.url, 500),
+        description: detailStr(repo.description, 300),
+      };
+    }).filter((r) => r.name || r.url),
+    providers_on: providers.on,
+    providers_off_count: providers.off_count,
+    library: detailLibrary(snap.library),
+    history: detailHistory(snap.progress),
+    downloads: { total: downloads.length, items: downloads.slice(0, 100) },
+    profiles,
+    settings: detailSettings(settings),
+    search_history: detailSearchHistory(settings),
+    custom_sites: Object.keys(detailObj(snap.customSites))
+      .map((k) => k.slice(0, 200)).slice(0, 100),
+  });
+}
+
+
 // POST /admin/user/ban { email, banned } — owner-only. banned must be
 // 0 or 1. Banning revokes every session of that user BUT marks them
 // ban_revoked, and unbanning restores exactly those sessions — the
@@ -1842,6 +2056,7 @@ export default {
       }
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
       if (method === "GET" && path === "/admin/user/photo") return await handleAdminUserPhoto(request, env);
+      if (method === "GET" && path === "/admin/user/detail") return await handleAdminUserDetail(request, env);
       if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
       if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
