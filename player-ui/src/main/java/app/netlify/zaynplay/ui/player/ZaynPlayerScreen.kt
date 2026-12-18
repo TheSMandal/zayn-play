@@ -129,6 +129,20 @@ internal fun ZaynPlayerScreen(
         focusRequester.requestFocus()
     }
 
+    // (v2.2.1 opening handoff, owner order) While the
+    // server-loading (opening) screen is up, the player
+    // interface does not exist yet: no controls, pause overlay,
+    // subtitles or watermark are composed under it, and player
+    // keys/gestures cannot pause or seek the loading attempt.
+    // The gate lifts only after the ring counted to 100% on
+    // first-frame + actually-playing video, so the interface
+    // opens directly on playing video with no second loading
+    // spinner. An error still replaces the opening screen
+    // (errorMessage clears the gate).
+    val openingGateActive =
+        (!runtime.initialLoadCompleted || !runtime.openingAnimationCompleted) &&
+            runtime.errorMessage == null
+
     PlayerTheme {
         BoxWithConstraints(
             modifier = modifier
@@ -138,6 +152,16 @@ internal fun ZaynPlayerScreen(
                 .focusable()
                 .onKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    // (v2.2.1) No pause/seek while server loading
+                    // owns the screen — pausing here would strand
+                    // the opening gate forever. Volume still works.
+                    if (openingGateActive && event.key in listOf(
+                            Key.DirectionCenter, Key.Spacebar,
+                            Key.DirectionLeft, Key.DirectionRight,
+                        )
+                    ) {
+                        return@onKeyEvent true
+                    }
                     when (event.key) {
                         Key.DirectionCenter, Key.Spacebar -> {
                             runtime.togglePlayback()
@@ -247,7 +271,7 @@ internal fun ZaynPlayerScreen(
                     ),
             ) {
                 // ---- Controls shell ----
-                if (runtime.controlsVisible && !runtime.playerControlsLocked) {
+                if (!openingGateActive && runtime.controlsVisible && !runtime.playerControlsLocked) {
                     PlayerControlsShell(
                         title = runtime.title,
                         streamTitle = runtime.streamTitle,
@@ -323,7 +347,7 @@ internal fun ZaynPlayerScreen(
                 }
 
                 // ---- Pause metadata overlay ----
-                if (runtime.pausedOverlayVisible && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
+                if (!openingGateActive && runtime.pausedOverlayVisible && !runtime.playerControlsLocked && !runtime.isPanelOpen) {
                     PauseMetadataOverlay(
                         title = runtime.title,
                         logo = null,
@@ -350,7 +374,7 @@ internal fun ZaynPlayerScreen(
                     metrics = runtime.metrics,
                     horizontalSafePadding = horizontalSafePadding,
                     onUnlock = { runtime.unlockPlayerControls() },
-                    showOpeningOverlay = (!runtime.initialLoadCompleted || !runtime.openingAnimationCompleted) && runtime.errorMessage == null,
+                    showOpeningOverlay = openingGateActive,
                     backdropArtwork = runtime.artworkUrl,
                     logo = null,
                     title = runtime.title,
@@ -360,7 +384,7 @@ internal fun ZaynPlayerScreen(
                     // shows the real milestone percentage instead.
                     openingProgress = runtime.openingProgress,
                     openingSession = runtime.openingSession,
-                    onOpeningAnimationComplete = { runtime.openingAnimationCompleted = true },
+                    onOpeningAnimationComplete = { runtime.completeOpeningAnimation() },
                     currentGestureFeedback = runtime.currentGestureFeedback,
                     renderedGestureFeedback = runtime.renderedGestureFeedback,
                     initialLoadCompleted = runtime.initialLoadCompleted,
@@ -393,7 +417,7 @@ internal fun ZaynPlayerScreen(
                 // ---- Subtitle cue (Compose renders what the page's #sub-overlay
                 //      renders in the fallback — the page overlay is hidden
                 //      while the native player is up). ----
-                if (runtime.subtitleCueText.isNotBlank() && !runtime.playerControlsLocked) {
+                if (!openingGateActive && runtime.subtitleCueText.isNotBlank() && !runtime.playerControlsLocked) {
                     // (v2.1.29) Cue position + edge style come from
                     // the Settings-seeded style (subPosV/subPosH/
                     // subStyle — persisted but never rendered
@@ -503,7 +527,7 @@ internal fun ZaynPlayerScreen(
                 // popups via PlayerOverlayScaffold + PlayerSidePanel;
                 // visible=flag (not if) so the close animation plays.
                 PlayerOverlayScaffold(
-                    visible = runtime.showAudioModal,
+                    visible = !openingGateActive && runtime.showAudioModal,
                     onDismiss = { runtime.showAudioModal = false },
                 ) {
                     AudioTrackModal(
@@ -514,7 +538,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showQualityModal,
+                    visible = !openingGateActive && runtime.showQualityModal,
                     onDismiss = { runtime.showQualityModal = false },
                 ) {
                     QualityModal(
@@ -530,7 +554,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showSubtitleModal,
+                    visible = !openingGateActive && runtime.showSubtitleModal,
                     onDismiss = { runtime.showSubtitleModal = false },
                 ) {
                     SubtitleModal(
@@ -551,6 +575,9 @@ internal fun ZaynPlayerScreen(
                         onDismiss = { runtime.showSubtitleModal = false },
                     )
                 }
+                // Manual mode picks its server from this panel while
+                // the opening gate is still up — it is part of server
+                // loading, so it is the one panel not gated.
                 PlayerOverlayScaffold(
                     visible = runtime.showSourcesPanel,
                     onDismiss = { runtime.showSourcesPanel = false },
@@ -564,7 +591,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showEpisodesPanel,
+                    visible = !openingGateActive && runtime.showEpisodesPanel,
                     onDismiss = { runtime.showEpisodesPanel = false },
                 ) {
                     PlayerEpisodesPanel(
@@ -575,7 +602,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showChaptersPanel,
+                    visible = !openingGateActive && runtime.showChaptersPanel,
                     onDismiss = { runtime.showChaptersPanel = false },
                 ) {
                     PlayerChaptersPanel(
@@ -586,7 +613,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showSpeedPanel,
+                    visible = !openingGateActive && runtime.showSpeedPanel,
                     onDismiss = { runtime.showSpeedPanel = false },
                 ) {
                     PlayerSpeedPanel(
@@ -596,7 +623,7 @@ internal fun ZaynPlayerScreen(
                     )
                 }
                 PlayerOverlayScaffold(
-                    visible = runtime.showStreamInfo,
+                    visible = !openingGateActive && runtime.showStreamInfo,
                     onDismiss = { runtime.showStreamInfo = false },
                 ) {
                     StreamInfoOverlay(
@@ -610,10 +637,12 @@ internal fun ZaynPlayerScreen(
 
                 // ---- THE ONE ZAYN ADDITION: watermark, drawn last. ----
                 // (v2.1.23) Only once the player interface is actually
-                // up (initialLoadCompleted): on the server loading
-                // screen the watermark must NOT show. Look/size/
-                // position unchanged when it does show.
-                if (runtime.initialLoadCompleted) {
+                // up: on the server loading screen the watermark must
+                // NOT show. (v2.2.1) That means the whole opening
+                // gate has lifted (ring at 100%, video playing), not
+                // merely the first frame. Look/size/position
+                // unchanged when it does show.
+                if (!openingGateActive && runtime.initialLoadCompleted) {
                     PlayerWatermark(
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
