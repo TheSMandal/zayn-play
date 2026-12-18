@@ -53,7 +53,10 @@ open class Hxfile : ExtractorApi() {
                     JwPlayerHelper.extractStreamLinks(data, name, mainUrl, callback, subtitleCallback)
                 } else if (JwPlayerHelper.canParseJwScript(script.data())) {
                     JwPlayerHelper.extractStreamLinks(script.data(), name, mainUrl, callback, subtitleCallback)
-                } else { }
+                } else {
+                    // Empty else: Kotlin 1.9.24 requires both branches when
+                    // this if is used as an expression inside map (CI 2.5.7).
+                }
             }
         }
     }
