@@ -113,7 +113,7 @@ class EngineStore(context: Context) : HomeSettings {
             "showInfo" to true,
             "resume" to true,
             "mode" to "auto",
-            "res" to "Auto",
+            "res" to "1080p", // (v2.3.9 owner) video quality default
             // (v1.0.24 G ITEM 2 refinement) Saved aspect ratio:
             // the ratio Samim sets once stays set across restarts.
             "aspectRatio" to "fill",
