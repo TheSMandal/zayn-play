@@ -119,6 +119,12 @@ class ZaynPlayer(
         // never called anywhere: providers that sign/rewrite
         // segment requests through it could never play here.
         val videoInterceptor: okhttp3.Interceptor? = null,
+        // (v2.2.9 Hotstar malformed-manifest recovery) Variant
+        // replays of the SAME link: bypass the disk cache
+        // entirely and/or stop child-token re-attach, when the
+        // validated variant proved that shape works.
+        val bypassDiskCache: Boolean = false,
+        val disableTokenReattach: Boolean = false,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1656,6 +1662,50 @@ class ZaynPlayer(
             TokenReattachingDataSource(upstream.createDataSource(), manifestUrl, onReattached)
     }
 
+    /** (v2.2.9 Hotstar log) Signed manifests must never ride
+     * the disk cache: a cacheable 200 HTML error page stored
+     * under the signed URL was replayed on every identical
+     * Retry, so the player kept parsing the same non-playlist
+     * body without touching the network. Manifest requests
+     * (.m3u8/.mpd) go straight upstream; segments keep the
+     * cache. */
+    private class ManifestBypassDataSource(
+        private val upstream: DataSource.Factory,
+        private val cached: DataSource.Factory,
+    ) : DataSource {
+        private var delegate: DataSource? = null
+        private val listeners = mutableListOf<TransferListener>()
+        override fun addTransferListener(transferListener: TransferListener) {
+            listeners.add(transferListener)
+            delegate?.addTransferListener(transferListener)
+        }
+        override fun open(dataSpec: DataSpec): Long {
+            val path = dataSpec.uri.path?.lowercase() ?: ""
+            val isManifest = path.endsWith(".m3u8") || path.endsWith(".mpd")
+            val chosen = (if (isManifest) upstream else cached).createDataSource()
+            listeners.forEach { chosen.addTransferListener(it) }
+            delegate = chosen
+            return chosen.open(dataSpec)
+        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate?.read(buffer, offset, length) ?: -1
+        override fun getUri(): Uri? = delegate?.uri
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            delegate?.responseHeaders ?: emptyMap()
+        override fun close() {
+            delegate?.close()
+            delegate = null
+        }
+    }
+
+    private class ManifestBypassDataSourceFactory(
+        private val upstream: DataSource.Factory,
+        private val cached: DataSource.Factory,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            ManifestBypassDataSource(upstream, cached)
+    }
+
     /**
      * (v2.1.50 click/seek error) The per-link data-source factory:
      * this link's Referer + extractor headers (Cookie included) on
@@ -1684,13 +1734,23 @@ class ZaynPlayer(
             .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
         val restHeaders = headers.filterKeys {
             !it.equals("user-agent", ignoreCase = true)
+        }.toMutableMap().apply {
+            // (v2.2.9) Signed-manifest no-store parity with the
+            // validator fetch (ZaynHeaderManager.cacheControlFor
+            // was probe-only): an error page must never be
+            // stored in the HTTP cache and replayed on Retry.
+            if (keys.none { it.equals("cache-control", ignoreCase = true) }) {
+                ZaynHeaderManager.cacheControlFor(link.url)?.let {
+                    put("Cache-Control", it)
+                }
+            }
         }
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient(link))
             .setUserAgent(providerUa ?: USER_AGENT)
             .setDefaultRequestProperties(restHeaders)
         val reattachedLogged = HashSet<String>()
         val playFactory: DataSource.Factory =
-            if (ZaynHeaderManager.isSignedUrl(link.url)) {
+            if (!link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
                 EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
                 TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
                     val redacted = redactUrlForLog(rewritten)
@@ -1720,12 +1780,21 @@ class ZaynPlayer(
         // switch, and CloudStream's default cache size is 0 for
         // exactly this path. Manifest segments (HLS/DASH) keep it.
         val cachedFactory: DataSource.Factory =
-            if (cache != null && link.type != ExtractorLinkType.VIDEO) {
-            CacheDataSource.Factory()
+            if (cache != null && link.type != ExtractorLinkType.VIDEO &&
+                !link.bypassDiskCache
+            ) {
+            val cacheFactory = CacheDataSource.Factory()
                 .setCache(cache!!)
                 .setCacheKeyFactory(segmentCacheKeyFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .setUpstreamDataSourceFactory(playFactory)
+            // (v2.2.9) Signed link: manifest bypasses disk cache
+            // (see ManifestBypassDataSource), segments keep it.
+            if (ZaynHeaderManager.isSignedUrl(link.url)) {
+                ManifestBypassDataSourceFactory(playFactory, cacheFactory)
+            } else {
+                cacheFactory
+            }
         } else {
             playFactory
         }
