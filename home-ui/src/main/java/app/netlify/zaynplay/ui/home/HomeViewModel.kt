@@ -325,12 +325,15 @@ class HomeViewModel(
         )
         private const val HERO_MAX = 8
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
-        /** (v2.1.23 Fix 12) Whole-feed cap: the engine bounds each section
-         *  call at 150 s and sequential providers stack those waits, so a
-         *  slow provider could hold the home on skeletons for minutes.
-         *  60 s matches the app's own `links` arm bound for a provider
-         *  page fetch; on expiry the error + retry shows (Fix 12). */
-        private const val FEED_TIMEOUT_MS = 60_000L
+        /** (v2.1.23 Fix 12, raised v2.6.1) Whole-feed cap aligned
+         *  with the engine/upstream budget: each section call is
+         *  allowed 150 s in the engine (upstream getMainPage
+         *  120 s), so the old 60 s UI cap cancelled slow-but-valid
+         *  sections (owner log: sections started, no terminal
+         *  line) before the provider could answer. Sections paint
+         *  progressively as they land, so the longer cap only
+         *  bounds the slowest rail, never first paint. */
+        private const val FEED_TIMEOUT_MS = 150_000L
         private const val PROVIDER_LOAD_RETRIES = 3
         private const val PROVIDER_LOAD_RETRY_DELAY_MS = 3_000L
     }
@@ -1661,6 +1664,12 @@ class HomeViewModel(
         // (categories); the old single-value map kept only the
         // last list per index and silently dropped the rest.
         val byIndex = mutableMapOf<Int, List<HomeSection>>()
+        // (v2.6.1) Sections the engine answered no_content for:
+        // the provider returned successfully with zero items for
+        // that rail. Retrying those as errors re-burns the host
+        // for a legitimately empty category; only real failures
+        // (network/timeout/mismatch) get the one retry below.
+        val legitEmpty = mutableSetOf<Int>()
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -1675,6 +1684,9 @@ class HomeViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if ((e as? EngineError)?.code == "no_content") {
+                        synchronized(legitEmpty) { legitEmpty.add(i) }
+                    }
                     // One failing section never kills the feed (per-section isolation).
                 }
             }
@@ -1703,6 +1715,9 @@ class HomeViewModel(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
+                                if ((e as? EngineError)?.code == "no_content") {
+                                    synchronized(legitEmpty) { legitEmpty.add(i) }
+                                }
                                 i to emptyList<HomeSection>()
                             }
                         }
@@ -1717,8 +1732,18 @@ class HomeViewModel(
         // section's second attempt; now the first pass completes the
         // feed, and the retry merges its sections into cache + paint
         // when they land (generation-guarded, foreground-parked).
-        val missing = (0 until sectionCount).filter { i ->
+        // (v2.6.1) Legit-empty (no_content) sections are excluded
+        // from the retry when other sections landed; when EVERY
+        // section is missing the inline retry stays as the
+        // foreground hope (a whole-feed empty can be a transient
+        // block page, and there is no feed to complete without it).
+        val allMissing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
+        }
+        val missing = if (allMissing.size < sectionCount) {
+            allMissing.filter { it !in legitEmpty }
+        } else {
+            allMissing
         }
         if (missing.isNotEmpty() && missing.size < sectionCount) {
             launchFeedRetry(
