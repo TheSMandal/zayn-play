@@ -287,10 +287,11 @@ class ZaynPlayer(
     // left the user on an endless spinner with no recovery at all.
     // The watchdog samples every 2 s while a link is loaded; if the
     // player is BUFFERING with playWhenReady and neither position nor
-    // buffered position has advanced for the threshold (30 s before
-    // the first frame, 20 s after), it routes a synthetic timeout
-    // through the SAME engine recovery hook as a real error:
-    // same-source recovery first, then next server / fresh links.
+    // buffered position has advanced for the threshold (20 s), it
+    // routes a synthetic timeout through the SAME engine recovery
+    // hook as a real error, with the stall intent set (v2.5.8):
+    // straight to the next server / fresh links, never a
+    // same-source re-prepare of the stalled link.
     private var stallWatchdogRunning = false
     // (v2.4.3) First-frame deadline anchor. Proven hole: audio
     // playing with no video frame (owner Prime log) advances the
@@ -480,7 +481,15 @@ class ZaynPlayer(
             stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
             return
         }
-        val thresholdMs = if (awaitingFirstFrame) 20_000L else 12_000L
+        // (v2.5.8 audit) Post-first-frame BUFFERING threshold
+        // 12 s -> 20 s: Cronet's read timeout is 15 s and Media3
+        // retries the segment load after it, so a 12 s watchdog
+        // fired (and discarded the buffer via recovery) before a
+        // slow-but-alive segment load could complete or retry.
+        // 20 s matches the pre-first-frame threshold and sits
+        // above the 15 s read timeout. READY-frozen (8 s) and
+        // audio-no-video (6 s) above are unchanged.
+        val thresholdMs = 20_000L
         val stalledMs = android.os.SystemClock.elapsedRealtime() - stallLastProgressAtMs
         if (stalledMs < thresholdMs) return
         fireStallWatchdog(p, pos, buffered, stalledMs)
@@ -529,7 +538,17 @@ class ZaynPlayer(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         )
         val retrying = try {
-            onPlaybackError?.invoke(synthetic) ?: false
+            // (v2.5.8 audit) Pass the stall intent explicitly:
+            // the synthetic timeout classifies NETWORK_TIMEOUT
+            // in the engine, which used to grant up to 2
+            // buffer-discarding same-source re-prepares mid-play
+            // and negated skipSameSource (audio-no-video /
+            // first-frame deadline). Stall recovery goes
+            // straight to the next ranked link (same-source
+            // limit 0 in the engine), as the design comments
+            // above always stated. The one in-player seek
+            // re-prepare above is separate and stays.
+            onPlaybackError?.invoke(synthetic, true) ?: false
         } catch (e: Exception) {
             false
         }
@@ -741,10 +760,11 @@ class ZaynPlayer(
      * UNSUPPORTED, DECODING_FORMAT_UNSUPPORTED /
      * DECODING_FORMAT_EXCEEDS_CAPABILITIES). PLAYBACK_INTERRUPTED: the
      * load position fell behind the live window (BEHIND_LIVE_WINDOW).
-     * STALLED: reserved — a stall surfaces upstream as
-     * NETWORK_TIMEOUT; STALLED is never returned by classifyPlaybackError
-     * and exists so the §13 set is named in full for a future
-     * stall detector (e.g. ticker-based no-progress) to return.
+     * STALLED: the watchdog's class — classifyPlaybackError never
+     * returns it (the synthetic stall timeout classifies
+     * NETWORK_TIMEOUT), so fireStallWatchdog passes the stall
+     * intent to the engine hook explicitly (v2.5.8) and the
+     * engine routes it straight to the next ranked link.
      */
     enum class PlaybackErrorClass {
         MANIFEST_MALFORMED, MANIFEST_HTTP, MANIFEST_AUTH, NETWORK, OTHER, NETWORK_TIMEOUT, DECODE_ERROR, DRM_ERROR, SOURCE_NOT_FOUND, LINK_EXPIRED, UNSUPPORTED_FORMAT, PLAYBACK_INTERRUPTED, STALLED
@@ -848,8 +868,14 @@ class ZaynPlayer(
      * playerError event is then withheld until retries are exhausted, so
      * a bad pick becomes a brief retry instead of a dead player + toast.
      * Return false (or leave unset) for the old behaviour: log + event.
+     * (v2.5.8 audit) Second parameter is the stall intent: true only
+     * from fireStallWatchdog (BUFFERING stall / READY frozen /
+     * audio-no-video / first-frame deadline), meaning same-source
+     * recovery is skipped and routing goes straight to the next
+     * ranked link. Genuine player errors pass false and keep their
+     * existing transient same-source behaviour.
      */
-    var onPlaybackError: ((PlaybackException) -> Boolean)? = null
+    var onPlaybackError: ((PlaybackException, Boolean) -> Boolean)? = null
 
     // (v1.0.4) Buffering level (Settings > Playback > Buffering). The
     // LoadControl is build-time, so a level change rebuilds the player
@@ -1320,7 +1346,7 @@ class ZaynPlayer(
             // (v1.0.5 B2) Offer the engine the retry first: a started retry
             // suppresses the playerError toast/event until retries run out.
             val retrying = try {
-                onPlaybackError?.invoke(error) ?: false
+                onPlaybackError?.invoke(error, false) ?: false
             } catch (e: Exception) {
                 false
             }
@@ -1557,11 +1583,13 @@ class ZaynPlayer(
      */
     private fun extractorsFactory() = UpdatedDefaultExtractorsFactory()
         .setMatroskaExtractorFlags(0)
-        // FLAG_MERGE_FRAGMENTED_SIDX exists in Media3 1.9.3
-        // (CloudStream sets it), but the flag VALUE stays 0 this
-        // round: stock fMP4 seek behaviour is unchanged until the
-        // owner orders otherwise.
-        .setFragmentedMp4ExtractorFlags(0)
+        // (v2.5.8 audit) CloudStream parity (CS3IPlayer):
+        // FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
+        // for fragmented MP4 instead of the stock unseekable /
+        // approximate behaviour at flags 0.
+        .setFragmentedMp4ExtractorFlags(
+            FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX,
+        )
         .setTsExtractorFlags(
             DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                 DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
@@ -1604,7 +1632,13 @@ class ZaynPlayer(
     // (v2.4.8 CloudStream engine) CloudStream plays video through
     // Cronet by default (CS3IPlayer.createVideoSource): HTTP/2,
     // QUIC, Brotli, Chrome TLS fingerprint, system DNS with its
-    // own happy-eyeballs, scoped cookies, own disk HTTP cache.
+    // own happy-eyeballs, scoped cookies. (v2.5.8 audit) No
+    // Cronet disk HTTP cache: upstream's diskCacheSize default
+    // is 0 and it wipes the cache dir on engine creation, while
+    // Zayn ran a persistent 32 MB cache the manifest
+    // cache-bypass never covered — a cached error/manifest
+    // could be replayed across plays. Segment SimpleCache is
+    // unchanged.
     // Zayn played everything through OkHttp — the proven
     // divergence behind Netflix buffering here while the same
     // link plays smooth in CloudStream on the same phone.
@@ -1618,6 +1652,10 @@ class ZaynPlayer(
         cronetEngineInstance?.let { return it }
         return try {
             val dir = File(context.cacheDir, "CronetEngine")
+            // (v2.5.8 audit) Upstream parity: wipe the Cronet
+            // storage dir on engine creation and keep the HTTP
+            // disk cache disabled (size 0 = upstream default).
+            dir.deleteRecursively()
             if (!dir.exists()) dir.mkdirs()
             CronetEngine.Builder(context)
                 .enableBrotli(true)
@@ -1626,7 +1664,7 @@ class ZaynPlayer(
                 .setStoragePath(dir.absolutePath)
                 .enableHttpCache(
                     CronetEngine.Builder.HTTP_CACHE_DISK,
-                    32L * 1024 * 1024,
+                    0L,
                 )
                 .build().also {
                     cronetEngineInstance = it
