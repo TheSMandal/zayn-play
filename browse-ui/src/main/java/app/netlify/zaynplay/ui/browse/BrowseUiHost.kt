@@ -182,6 +182,7 @@ fun BrowseScreen(viewModel: BrowseViewModel) {
             onDismiss = { viewModel.dismissCwMenu() },
             onDetails = { viewModel.dismissCwMenu(); viewModel.navigateTo(BrowseDestination.Details(item)) },
             onPlay = { viewModel.dismissCwMenu(); viewModel.playHistory(hist) },
+            onPlayExternal = { viewModel.dismissCwMenu(); viewModel.playHistory(hist, forceExternal = true) },
             onPlayFromBeginning = { viewModel.dismissCwMenu(); viewModel.playFromBeginning(hist) },
             onMarkWatched = {
                 viewModel.dismissCwMenu()
