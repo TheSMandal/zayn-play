@@ -289,6 +289,13 @@ class ZaynEngine(
                 if (cmd.str("type", "") == "set_setting") {
                     appliedKeys.add(cmd.str("key", ""))
                 }
+                if (cmd.str("type", "") == "app_action" &&
+                    cmd.str("action", "") == "reset_settings"
+                ) {
+                    // Reset returns layout to auto: same recreate
+                    // a manual layout pick does.
+                    appliedKeys.add("layout")
+                }
                 if (note != null) notes.add("v$version $note")
                 if (!store.setControlVersion(email, version, acked = false)) {
                     // Applied but not persisted: do not ack, the
@@ -329,6 +336,61 @@ class ZaynEngine(
      * versions behind it. */
     private suspend fun applyControlCommand(cmd: JSONObject, email: String): String? {
         return try {
+            // (v2.7.7 admin profile control) Commands aimed at a
+            // non-active profile edit that profile's stored bundle
+            // directly (PIN never blocks the owner). Provider
+            // ON/OFF, Preferred Media and clear-history are the
+            // per-profile pieces; everything else is account-level
+            // and falls through to the normal path below.
+            val targetProfile = cmd.str("profile_id", "").trim()
+            if (targetProfile.isNotBlank() &&
+                targetProfile != profiles.activeProfileId()
+            ) {
+                val handled = when (cmd.str("type", "")) {
+                    "set_provider" -> {
+                        val name = cmd.str("name", "").trim()
+                        val rid = canonicalRepoId(cmd.str("repo_id", "").trim())
+                        if (name.isBlank() || rid.isBlank() || !cmd.has("on")) false
+                        else profiles.adminEditProfile(targetProfile) { bundle ->
+                            val provOn = bundle.optJSONObject("provOn")
+                                ?: JSONObject().also { bundle.put("provOn", it) }
+                            val provOnAt = bundle.optJSONObject("provOnAt")
+                                ?: JSONObject().also { bundle.put("provOnAt", it) }
+                            val key = "$rid|$name"
+                            provOn.put(key, cmd.optBoolean("on", false))
+                            val atSec = cmd.optLong("at", 0L)
+                            provOnAt.put(
+                                key,
+                                if (atSec in 1..9_999_999_999L) atSec * 1000L
+                                else System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    "set_setting" -> {
+                        if (cmd.str("key", "") != "media") false
+                        else profiles.adminEditProfile(targetProfile) { bundle ->
+                            val settings = bundle.optJSONObject("settings")
+                                ?: JSONObject().also { bundle.put("settings", it) }
+                            settings.put("media", cmd.opt("value"))
+                        }
+                    }
+                    "app_action" -> {
+                        if (cmd.str("action", "") != "clear_history") false
+                        else profiles.adminEditProfile(targetProfile) { bundle ->
+                            bundle.put("progress", JSONObject())
+                        }
+                    }
+                    else -> false
+                }
+                if (handled) return null
+                // Unknown profile / not per-profile: fall through
+                // only for account-level settings; provider and
+                // history commands must not hit the wrong profile.
+                val t = cmd.str("type", "")
+                if (t == "set_provider" ||
+                    (t == "app_action" && cmd.str("action", "") == "clear_history")
+                ) return "profile_not_found"
+            }
             when (cmd.str("type", "")) {
                 "add_repo" -> {
                     val url = cmd.str("url", "").trim()
@@ -451,6 +513,26 @@ class ZaynEngine(
                                 else "set_setting:${result.str("code", "failed")}"
                             }
                         }
+                    }
+                }
+                "app_action" -> {
+                    // (v2.7.7) Settings action rows the admin can
+                    // run for the user, same engine paths as the
+                    // in-app rows.
+                    when (cmd.str("action", "")) {
+                        "clear_history" -> {
+                            library.clearAllProgress()
+                            null
+                        }
+                        "clear_cache" -> {
+                            cacheClear()
+                            null
+                        }
+                        "reset_settings" -> {
+                            settingsReset()
+                            null
+                        }
+                        else -> "app_action:unknown"
                     }
                 }
                 else -> "unknown_type:${cmd.str("type", "")}"
