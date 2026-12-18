@@ -268,6 +268,13 @@ class EngineStore(context: Context) : HomeSettings {
             // jsdelivrProxy) — v2.5.1 gives it its Settings row.
             "pipEnabled" to true,
             "autoPlayNext" to false,
+            // (v2.5.4, step 2) CloudStream skip-op from database
+            // (enable_skip_op_from_database; default on, as upstream).
+            "skipIntro" to true,
+            // (v2.5.5, step 3) CloudStream software decoding mode
+            // (Settings -> Playback); "auto" = hardware first with
+            // software fallback, the previous behaviour by default.
+            "softwareDecoding" to "auto",
             "parallelDownloads" to "2",
         )
 
@@ -407,6 +414,8 @@ class EngineStore(context: Context) : HomeSettings {
             "subBold" to { v -> isBool(v) },
             "pipEnabled" to { v -> isBool(v) },
             "autoPlayNext" to { v -> isBool(v) },
+            "skipIntro" to { v -> isBool(v) },
+            "softwareDecoding" to { v -> isPick(v, "auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio") },
             "parallelDownloads" to { v -> isPick(v, "1", "2", "3", "4") },
         )
     }
