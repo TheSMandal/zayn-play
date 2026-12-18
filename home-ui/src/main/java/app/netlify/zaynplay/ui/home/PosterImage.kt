@@ -339,7 +339,21 @@ object PosterLoader {
 
     fun peek(url: String, maxPx: Int = CARD_MAX_PX): ImageBitmap? {
         val u = normalizeUrl(url) ?: return null
-        return synchronized(memCache) { memCache[cacheKey(u, maxPx)]?.image }
+        return synchronized(memCache) {
+            // (v2.2.3) Reuse a larger cached decode for a smaller
+            // request (hero 1200 -> card 512, card -> icon): the
+            // size-keyed cache used to re-fetch/re-decode the
+            // same URL at every size. Smallest sufficient wins;
+            // a smaller decode is never upscaled for a bigger ask.
+            memCache[cacheKey(u, maxPx)]?.image ?: memCache.entries
+                .mapNotNull { (k, v) ->
+                    val at = k.lastIndexOf('@')
+                    if (at <= 0 || k.substring(0, at) != u) null
+                    else k.substring(at + 1).toIntOrNull()
+                        ?.takeIf { it > maxPx }?.let { it to v.image }
+                }
+                .minByOrNull { it.first }?.second
+        }
     }
 
     /** (v2.1.67 owner order, v2.1.69 search fixes) Provider
@@ -701,7 +715,7 @@ object PosterLoader {
         val url = normalizeUrl(url) ?: return null
         ensureTrimHook(context.applicationContext)
         val key = cacheKey(url, maxPx)
-        synchronized(memCache) { memCache[key]?.image }?.let { return it }
+        peek(url, maxPx)?.let { return it }
         // (v2.1.42 perf) In-flight dedupe must not merge a
         // headerless fetch with a headered one (hotlink CDNs answer
         // them differently); the memory key stays URL+size.
