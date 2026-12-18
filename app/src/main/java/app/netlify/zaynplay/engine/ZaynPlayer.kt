@@ -3,12 +3,14 @@ package app.netlify.zaynplay.engine
 import android.content.Context
 import android.graphics.Matrix
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.TextureView
 import android.view.View
 import androidx.media3.common.C
+import kotlin.math.log10
 import kotlin.math.roundToInt
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -72,7 +74,7 @@ import org.json.JSONObject
 /**
  * Phase C player (engine-design.md §5.5, §4.3 E13–E15).
  *
- * One headless ExoPlayer (Media3 1.4.1) owned by MainActivity. It renders
+ * One headless ExoPlayer (Media3 1.9.3) owned by MainActivity. It renders
  * into a plain [TextureView] — there is no media3-ui PlayerView and no
  * native controller: every control is native Compose (Phase 5B/6) and
  * drives [control].
@@ -214,6 +216,26 @@ class ZaynPlayer(
     @Volatile private var lastSource = ""
     @Volatile private var lastAudio: String? = null
     @Volatile private var lastVolume = 1f
+    // (v2.6.5 playback) Volume boost above 100% (CloudStream
+    // PlayerGestureHelper parity, cap 2.0): the system stream
+    // stays at its max and a LoudnessEnhancer on the player's
+    // audio session adds the extra gain. 1f = no boost. Reset
+    // on stop/release; kept across pause (no sound while
+    // paused, and resuming must not silently lose the level
+    // the swipe set).
+    @Volatile private var volumeBoost = 1f
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var enhancerSessionId = 0
+    // (v2.6.5 playback) Live-stream state, cached from the
+    // timeline on the main thread (off-main readers use this,
+    // never p.isCurrentMediaItemLive). Live plays must not
+    // save resume progress and must start at the live edge,
+    // not at a stale saved position inside/behind the window.
+    @Volatile private var lastIsLive = false
+    // A resume seek was applied before the timeline was known;
+    // if the timeline proves live, correct to the live edge
+    // once (a queued USER seek is never corrected).
+    private var pendingLiveResumeCorrection = false
     // (v2.1.29 seek-error) Captured in onPlayerError before the engine
     // recovery hook runs: was the user actually playing (vs paused)?
     // Same-source recovery must resume only if they were.
@@ -230,6 +252,58 @@ class ZaynPlayer(
     // (lastPosMs can still hold the pre-seek position, e.g. 0:12).
     @Volatile private var seekAwaitingPlaybackMs: Long = -1L
     @Volatile private var seekAwaitingSinceMs: Long = 0L
+    // (v2.5.9 unbounded-recovery audit) The marker above is only
+    // POSITION memory (where recovery should resume). Budget
+    // replenishment is a separate, stricter signal: it is armed
+    // ONLY by an explicit user seek during playback (first frame
+    // already rendered). Before, prepareAndPlay/recoverCurrent
+    // re-armed the marker on every engine-driven retry prepare,
+    // the engine error hook consumed it as a fresh user seek and
+    // replenished attempts/deadline/triedUrls every cycle, and
+    // retryNextLink wrapped to the head — mirrors cycled forever
+    // behind the opening screen and the error never surfaced.
+    // Engine-driven prepares must never set this flag.
+    @Volatile private var seekBudgetArmed = false
+    // (v2.5.9) Engine recovery (probe / re-resolve / next link) is
+    // running for this session: the first-frame deadline defers
+    // to it (bounded by the engine recovery deadline + the hard
+    // cap in checkStall) instead of firing duplicate stall
+    // errors into a recovery that already owns the outcome.
+    @Volatile private var recoveryInFlight = false
+    fun setRecoveryInFlight(inFlight: Boolean) {
+        recoveryInFlight = inFlight
+    }
+    // (v2.5.9) Explicit pause (player UI pause/toggle, external
+    // player handoff, background tap-to-resume pause): the ONLY
+    // pause shape that holds the first-frame deadline. Engine
+    // pauses and playback suppression do not set it.
+    @Volatile private var userPaused = false
+    // (v2.5.9) A playerError event has already surfaced to the
+    // UI for this attempt: the first-frame deadline must not
+    // fire synthetic errors over the error overlay. Cleared by
+    // every fresh prepare / recovery re-prepare.
+    @Volatile private var errorSurfaced = false
+
+    /** (v2.5.9) Explicit user seek (player UI seek action):
+     *  remember the target, and arm budget replenishment only
+     *  when playback had already started (first frame rendered).
+     *  A seek during the opening load still wins the position,
+     *  but the session budget is already fresh there and it must
+     *  not grant another one. */
+    private fun armUserSeekMarker(targetMs: Long) {
+        seekAwaitingPlaybackMs = targetMs
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        seekBudgetArmed = !awaitingFirstFrame
+    }
+
+    /** (v2.5.9) Engine-driven prepare (initial resume, retry
+     *  link, subtitle rebuild): position memory only, never a
+     *  budget grant. */
+    private fun armResumeMarker(targetMs: Long) {
+        seekAwaitingPlaybackMs = targetMs
+        seekAwaitingSinceMs = System.currentTimeMillis()
+        seekBudgetArmed = false
+    }
     @Volatile private var muted = false
     @Volatile private var preMuteVolume = 1f
     // (v1.0.22 C ITEM 7) Live video size (from onVideoSizeChanged) + the
@@ -287,10 +361,11 @@ class ZaynPlayer(
     // left the user on an endless spinner with no recovery at all.
     // The watchdog samples every 2 s while a link is loaded; if the
     // player is BUFFERING with playWhenReady and neither position nor
-    // buffered position has advanced for the threshold (30 s before
-    // the first frame, 20 s after), it routes a synthetic timeout
-    // through the SAME engine recovery hook as a real error:
-    // same-source recovery first, then next server / fresh links.
+    // buffered position has advanced for the threshold (20 s), it
+    // routes a synthetic timeout through the SAME engine recovery
+    // hook as a real error, with the stall intent set (v2.5.8):
+    // straight to the next server / fresh links, never a
+    // same-source re-prepare of the stalled link.
     private var stallWatchdogRunning = false
     // (v2.4.3) First-frame deadline anchor. Proven hole: audio
     // playing with no video frame (owner Prime log) advances the
@@ -300,6 +375,20 @@ class ZaynPlayer(
     // fired. Armed with the watchdog at prepare; cleared on the
     // first rendered frame.
     private var firstFrameArmedAtMs = 0L
+    // (v2.6.1) First-frame deadline progress exemption: buffered
+    // position sampled by the watchdog; while it advances
+    // materially the 20 s deadline defers in 10 s steps to a
+    // 60 s hard cap (a slow-but-downloading first frame is not
+    // a dead link). Reset wherever the deadline re-arms.
+    private var firstFrameDeadlineMs = 20_000L
+    private var firstFrameLastBufferedMs = -1L
+    // (v2.6.2 4K) Cumulative-advance baseline: buffered position
+    // when the current deadline window started (arm / last
+    // deferral). The v2.6.1 exemption required >=1 s advance
+    // between the last two 2 s samples AT the deadline instant,
+    // so a slow-but-steady download (400 ms/sample) never
+    // qualified and the deadline killed a loading first frame.
+    private var firstFrameBufferedBaselineMs = -1L
     private var stallLastProgressAtMs = 0L
     private var stallLastPosMs = -1L
     private var stallLastBufferedMs = -1L
@@ -330,6 +419,14 @@ class ZaynPlayer(
     // fire straight to the next ranked link.
     private var noFrameReadySinceMs = 0L
     private var noFrameReadyStartPosMs = -1L
+    // (v2.6.2) Buffered position when the audio-no-video clock
+    // (re)started: cumulative advance since then defers the
+    // verdict (see checkStall).
+    private var noFrameBufferedStartMs = -1L
+    // (v2.6.1) Previous READY sample position: the audio-no-
+    // video clock starts only once the position is actually
+    // advancing, not on the first READY sample.
+    private var noFramePrevPosMs = -1L
     private val stallWatchdog = object : Runnable {
         override fun run() {
             if (!stallWatchdogRunning) return
@@ -341,6 +438,9 @@ class ZaynPlayer(
     private fun armStallWatchdog() {
         if (awaitingFirstFrame) {
             firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+            firstFrameDeadlineMs = 20_000L
+            firstFrameLastBufferedMs = -1L
+            firstFrameBufferedBaselineMs = -1L
         }
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = -1L
@@ -349,6 +449,8 @@ class ZaynPlayer(
         readyFrozenPosMs = -1L
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFrameBufferedStartMs = -1L
+        noFramePrevPosMs = -1L
         if (stallWatchdogRunning) return
         stallWatchdogRunning = true
         mainHandler.postDelayed(stallWatchdog, 2_000)
@@ -361,28 +463,82 @@ class ZaynPlayer(
 
     private fun checkStall() {
         val p = player ?: return
-        if (currentLink == null || p.playerError != null) return
+        if (currentLink == null) return
         // (v2.4.3) First-frame deadline: 20 s from prepare with
         // no rendered frame fires the same stall recovery
         // whatever the state — BUFFERING (manifest never landed,
         // owner Netflix log) or READY with audio advancing and
         // no video (owner Prime log, previously unreachable).
-        // Paused/suppressed playback never fires it.
+        // (v2.5.9 watchdog-blind-states audit) It used to require
+        // BUFFERING/READY + playWhenReady + no suppression, and
+        // checkStall returned forever once playerError was set:
+        // IDLE (error suppressed while a retry was dropped),
+        // suppressed, or playWhenReady=false shapes had NO
+        // deadline and the opening overlay stayed forever. The
+        // deadline now fires in every state except explicit
+        // user pause (userPaused), ENDED, or an error already
+        // surfaced to the UI. While an engine recovery is in
+        // flight it owns the outcome (bounded by the engine
+        // recovery deadline), so the deadline defers — with a
+        // 170 s hard cap so even a hung recovery routes to the
+        // engine deadline branch and fails honestly.
         if (awaitingFirstFrame && firstFrameArmedAtMs > 0L &&
-            p.playWhenReady &&
-            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            (p.playbackState == Player.STATE_BUFFERING ||
-                p.playbackState == Player.STATE_READY)
+            !userPaused && !errorSurfaced &&
+            p.playbackState != Player.STATE_ENDED
         ) {
             val waitedMs =
                 android.os.SystemClock.elapsedRealtime() - firstFrameArmedAtMs
-            if (waitedMs >= 20_000L) {
+            // (v2.6.1) Progress exemption: buffered position
+            // advancing means the first frame is downloading,
+            // not dead — defer the deadline in 10 s steps to a
+            // 60 s hard cap, logging bufferedMs. No advance, or
+            // the hard cap reached, and the deadline fires.
+            // (v2.6.2 4K) CUMULATIVE advance since the window
+            // baseline (arm / last deferral), not >=1 s between
+            // the last two samples at the deadline instant: a
+            // steady 400 ms/sample download is progress too.
+            // Each deferral re-baselines, so the next deferral
+            // needs fresh cumulative advance — one early burst
+            // cannot defer a then-stalled link to the cap.
+            val bufferedNowMs = p.bufferedPosition.coerceAtLeast(0)
+            if (firstFrameBufferedBaselineMs < 0L) {
+                firstFrameBufferedBaselineMs = bufferedNowMs
+            }
+            val bufferedAdvanceMs =
+                bufferedNowMs - firstFrameBufferedBaselineMs
+            val bufferedAdvancing = bufferedAdvanceMs >= 1_000L
+            if (bufferedNowMs > firstFrameLastBufferedMs) {
+                firstFrameLastBufferedMs = bufferedNowMs
+            }
+            if (waitedMs >= firstFrameDeadlineMs && bufferedAdvancing &&
+                firstFrameDeadlineMs < 60_000L && !recoveryInFlight
+            ) {
+                firstFrameBufferedBaselineMs = bufferedNowMs
+                firstFrameDeadlineMs =
+                    minOf(60_000L, firstFrameDeadlineMs + 10_000L)
+                EngineLogger.log(
+                    "player",
+                    "first-frame deadline deferred (buffered advancing) " +
+                        "waitedMs=$waitedMs bufferedMs=$bufferedNowMs " +
+                        "bufferedAdvanceMs=$bufferedAdvanceMs " +
+                        "newDeadlineMs=$firstFrameDeadlineMs",
+                )
+            }
+            if (waitedMs >= firstFrameDeadlineMs) {
+                if (recoveryInFlight && waitedMs < 170_000L) return
                 EngineLogger.log(
                     "player",
                     "first-frame deadline fired waitedMs=$waitedMs " +
-                        "state=${p.playbackState} posMs=${p.currentPosition.coerceAtLeast(0)}",
+                        "state=${p.playbackState} playWhenReady=${p.playWhenReady} " +
+                        "suppression=${p.playbackSuppressionReason} " +
+                        "playerError=${p.playerError != null} " +
+                        "posMs=${p.currentPosition.coerceAtLeast(0)} " +
+                        "bufferedMs=$bufferedNowMs",
                 )
                 firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+                firstFrameDeadlineMs = 20_000L
+                firstFrameLastBufferedMs = -1L
+                firstFrameBufferedBaselineMs = -1L
                 // (v2.4.7) Audio already advanced well past the
                 // start/seek target with no frame: re-preparing
                 // the same link only repeats it — next link.
@@ -399,6 +555,7 @@ class ZaynPlayer(
                 return
             }
         }
+        if (p.playerError != null) return
         // (v2.1.84) READY + playWhenReady + frozen position: the
         // decoder/clock shape above. Only when data is buffered
         // ahead (or the first frame never arrived) and playback
@@ -415,12 +572,50 @@ class ZaynPlayer(
             // (MKV cues fetch) is never burned by this path.
             if (awaitingFirstFrame) {
                 if (noFrameReadySinceMs == 0L) {
-                    noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
-                    noFrameReadyStartPosMs = pos
+                    // (v2.6.1) Start the clock only when the
+                    // position is actually advancing between
+                    // samples — a READY-but-frozen start (decoder
+                    // still warming) must not count toward the
+                    // audio-no-video verdict.
+                    if (noFramePrevPosMs >= 0L && pos > noFramePrevPosMs + 500L) {
+                        noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
+                        noFrameReadyStartPosMs = noFramePrevPosMs
+                        noFrameBufferedStartMs = buffered
+                    }
+                    noFramePrevPosMs = pos
                 } else {
                     val noFrameMs =
                         android.os.SystemClock.elapsedRealtime() - noFrameReadySinceMs
-                    if (noFrameMs >= 6_000L && pos > noFrameReadyStartPosMs + 3_000L) {
+                    // (v2.6.2 4K) Not while buffered is advancing:
+                    // audio advancing + buffered cumulatively
+                    // advancing is a slow MKV first frame still
+                    // downloading, not proven audio-only. Defer
+                    // and restart the clock (fresh cumulative
+                    // advance needed for the next deferral); the
+                    // first-frame deadline (60 s cap) remains the
+                    // ultimate bound.
+                    val noFrameBufferedAdvanceMs =
+                        if (noFrameBufferedStartMs >= 0L) {
+                            buffered - noFrameBufferedStartMs
+                        } else {
+                            0L
+                        }
+                    if (noFrameMs >= 6_000L &&
+                        pos > noFrameReadyStartPosMs + 3_000L &&
+                        noFrameBufferedAdvanceMs >= 1_000L
+                    ) {
+                        EngineLogger.log(
+                            "player",
+                            "audio-no-video deferred (buffered advancing) " +
+                                "noFrameMs=$noFrameMs posMs=$pos " +
+                                "bufferedMs=$buffered " +
+                                "bufferedAdvanceMs=$noFrameBufferedAdvanceMs",
+                        )
+                        noFrameReadySinceMs =
+                            android.os.SystemClock.elapsedRealtime()
+                        noFrameReadyStartPosMs = pos
+                        noFrameBufferedStartMs = buffered
+                    } else if (noFrameMs >= 6_000L && pos > noFrameReadyStartPosMs + 3_000L) {
                         EngineLogger.log(
                             "player",
                             "audio-no-video recovery fired noFrameMs=$noFrameMs " +
@@ -428,6 +623,7 @@ class ZaynPlayer(
                         )
                         noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
                         noFrameReadyStartPosMs = pos
+                        noFrameBufferedStartMs = buffered
                         fireStallWatchdog(p, pos, buffered, noFrameMs, skipSameSource = true)
                         return
                     }
@@ -435,6 +631,8 @@ class ZaynPlayer(
             } else {
                 noFrameReadySinceMs = 0L
                 noFrameReadyStartPosMs = -1L
+                noFrameBufferedStartMs = -1L
+                noFramePrevPosMs = -1L
             }
             val dur = p.duration
             if (dur > 0 && pos >= dur - 1_000) {
@@ -463,6 +661,8 @@ class ZaynPlayer(
         // counts continuous READY-advancing time.
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFrameBufferedStartMs = -1L
+        noFramePrevPosMs = -1L
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
             // Playing, paused, ended or idle: not a stall. Keep the
             // progress clock fresh so a later buffering spell is
@@ -480,7 +680,15 @@ class ZaynPlayer(
             stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
             return
         }
-        val thresholdMs = if (awaitingFirstFrame) 20_000L else 12_000L
+        // (v2.5.8 audit) Post-first-frame BUFFERING threshold
+        // 12 s -> 20 s: Cronet's read timeout is 15 s and Media3
+        // retries the segment load after it, so a 12 s watchdog
+        // fired (and discarded the buffer via recovery) before a
+        // slow-but-alive segment load could complete or retry.
+        // 20 s matches the pre-first-frame threshold and sits
+        // above the 15 s read timeout. READY-frozen (8 s) and
+        // audio-no-video (6 s) above are unchanged.
+        val thresholdMs = 20_000L
         val stalledMs = android.os.SystemClock.elapsedRealtime() - stallLastProgressAtMs
         if (stalledMs < thresholdMs) return
         fireStallWatchdog(p, pos, buffered, stalledMs)
@@ -529,7 +737,17 @@ class ZaynPlayer(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         )
         val retrying = try {
-            onPlaybackError?.invoke(synthetic) ?: false
+            // (v2.5.8 audit) Pass the stall intent explicitly:
+            // the synthetic timeout classifies NETWORK_TIMEOUT
+            // in the engine, which used to grant up to 2
+            // buffer-discarding same-source re-prepares mid-play
+            // and negated skipSameSource (audio-no-video /
+            // first-frame deadline). Stall recovery goes
+            // straight to the next ranked link (same-source
+            // limit 0 in the engine), as the design comments
+            // above always stated. The one in-player seek
+            // re-prepare above is separate and stays.
+            onPlaybackError?.invoke(synthetic, true) ?: false
         } catch (e: Exception) {
             false
         }
@@ -543,6 +761,7 @@ class ZaynPlayer(
         // Recovery exhausted: stop the zombie buffering behind the
         // error overlay and surface the real reason with Retry.
         try { p.pause() } catch (e: Exception) {}
+        errorSurfaced = true
         disarmStallWatchdog()
         lastPlaying = false
         onEvent(
@@ -614,8 +833,7 @@ class ZaynPlayer(
         val target = (sec * 1000).toLong().coerceAtLeast(0)
         val dur = p.duration
         val clamped = if (dur > 0) target.coerceAtMost(dur) else target
-        seekAwaitingPlaybackMs = clamped
-        seekAwaitingSinceMs = System.currentTimeMillis()
+        armUserSeekMarker(clamped)
         lastPosMs = clamped
         EngineLogger.log("player", "queued seek applied targetMs=$clamped")
         p.seekTo(clamped)
@@ -741,11 +959,11 @@ class ZaynPlayer(
      * UNSUPPORTED, DECODING_FORMAT_UNSUPPORTED /
      * DECODING_FORMAT_EXCEEDS_CAPABILITIES). PLAYBACK_INTERRUPTED: the
      * load position fell behind the live window (BEHIND_LIVE_WINDOW).
-     * STALLED: reserved — Media3 1.4.1 has NO error code for a stall
-     * (no ERROR_CODE_TIMEOUT exists), so a stall surfaces upstream as
-     * NETWORK_TIMEOUT; STALLED is never returned by classifyPlaybackError
-     * and exists so the §13 set is named in full for a future
-     * stall detector (e.g. ticker-based no-progress) to return.
+     * STALLED: the watchdog's class — classifyPlaybackError never
+     * returns it (the synthetic stall timeout classifies
+     * NETWORK_TIMEOUT), so fireStallWatchdog passes the stall
+     * intent to the engine hook explicitly (v2.5.8) and the
+     * engine routes it straight to the next ranked link.
      */
     enum class PlaybackErrorClass {
         MANIFEST_MALFORMED, MANIFEST_HTTP, MANIFEST_AUTH, NETWORK, OTHER, NETWORK_TIMEOUT, DECODE_ERROR, DRM_ERROR, SOURCE_NOT_FOUND, LINK_EXPIRED, UNSUPPORTED_FORMAT, PLAYBACK_INTERRUPTED, STALLED
@@ -849,14 +1067,27 @@ class ZaynPlayer(
      * playerError event is then withheld until retries are exhausted, so
      * a bad pick becomes a brief retry instead of a dead player + toast.
      * Return false (or leave unset) for the old behaviour: log + event.
+     * (v2.5.8 audit) Second parameter is the stall intent: true only
+     * from fireStallWatchdog (BUFFERING stall / READY frozen /
+     * audio-no-video / first-frame deadline), meaning same-source
+     * recovery is skipped and routing goes straight to the next
+     * ranked link. Genuine player errors pass false and keep their
+     * existing transient same-source behaviour.
      */
-    var onPlaybackError: ((PlaybackException) -> Boolean)? = null
+    var onPlaybackError: ((PlaybackException, Boolean) -> Boolean)? = null
 
     // (v1.0.4) Buffering level (Settings > Playback > Buffering). The
     // LoadControl is build-time, so a level change rebuilds the player
     // on the next play() — never mid-play.
     private var pendingBufferLevel: String = "normal"
     private var builtBufferLevel: String? = null
+
+    // (v2.5.5, step 3) Software decoding mode (Settings > Playback >
+    // Software decoding; CloudStream modes). The renderers factory
+    // is build-time, so a mode change rebuilds the player on the
+    // next play() — never mid-play (same shape as bufferLevel).
+    private var pendingSoftwareDecoding: String = "auto"
+    private var builtSoftwareDecoding: String? = null
 
     /**
      * (v1.0.4) Load-control presets per Buffering level, least to most:
@@ -1024,7 +1255,7 @@ class ZaynPlayer(
     }
 
     private val listener = object : Player.Listener {
-        // (v1.0.18 P17-02) Subtitle cues: Media3 1.4.1 delivers cues to
+        // (v1.0.18 P17-02) Subtitle cues: Media3 delivers cues to
         // Player.Listener.onCues (CueGroup) — there is no addTextOutput /
         // setTextOutput on ExoPlayer (0 occurrences in the shipped dex).
         // Cues flow to the HTML subtitle overlay, styled from Settings.
@@ -1102,6 +1333,8 @@ class ZaynPlayer(
         override fun onPlaybackStateChanged(state: Int) {
             lastPlaybackState = state
             val p = player ?: return
+            lastIsLive = p.isCurrentMediaItemLive
+            if (state == Player.STATE_READY) correctLiveResumeIfNeeded(p)
             lastDurMs = p.duration.takeIf { it > 0 } ?: lastDurMs
             lastBufferedMs = p.bufferedPosition.coerceAtLeast(0)
             // (v2.1.64 seek-restart) IDLE is the error/stopped state:
@@ -1140,14 +1373,18 @@ class ZaynPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastPlaying = isPlaying
-            // (v2.1.42 seek recheck) Do NOT clear the seek marker
-            // the instant isPlaying flips true: ExoPlayer can resume
-            // briefly from buffered data at the seek target and then
-            // fail on the next segment fetch — clearing here lost
-            // the fresh recovery budget and the exact target, which
-            // is the returning seek error. The marker is one-shot
-            // and already expires after 90 s in
-            // consumeSeekAwaitingPlaybackMs().
+            // (v2.1.42 seek recheck) Do NOT clear a budget-armed
+            // user-seek marker the instant isPlaying flips true:
+            // ExoPlayer can resume briefly from buffered data at
+            // the seek target and then fail on the next segment
+            // fetch — clearing here lost the fresh recovery budget
+            // and the exact target, which is the returning seek
+            // error. (v2.5.9) That marker is now armed only by an
+            // explicit user seek during playback, is one-shot,
+            // and expires after 90 s in
+            // consumeSeekAwaitingPlaybackMs(), so keeping it
+            // cannot loop. The engine-driven resume marker is
+            // cleared on the first rendered frame instead.
             // (v2.1.50 click/seek error) Playback actually resumed:
             // any seek still queued from an IDLE/ENDED spell is stale
             // now (recovery and prepareAndPlay consume it before
@@ -1270,14 +1507,39 @@ class ZaynPlayer(
             // re-report see the surface already visible.
             awaitingFirstFrame = false
             firstFrameArmedAtMs = 0L
+            firstFrameDeadlineMs = 20_000L
+            firstFrameLastBufferedMs = -1L
+            firstFrameBufferedBaselineMs = -1L
+            // (v2.5.9) First frame rendered: the engine-driven
+            // resume marker has done its job — clear it so a
+            // later failure can never consume it as a user seek.
+            // A budget-armed explicit user-seek marker is kept
+            // (one-shot, 90 s expiry; v2.1.42 brief-resume-then-
+            // segment-fail shape above).
+            if (!seekBudgetArmed) seekAwaitingPlaybackMs = -1L
+            // (v2.6.5 playback) Playback is rendering: a resume
+            // correction that never proved live is done waiting.
+            pendingLiveResumeCorrection = false
             textureView?.visibility = View.VISIBLE
             onEvent("playerFirstFrame", JSONObject())
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            val p = player
+            if (p != null) {
+                lastIsLive = p.isCurrentMediaItemLive
+                correctLiveResumeIfNeeded(p)
+            }
             // (v2.1.64 seek-restart) A seek queued while the timeline
             // was not seekable lands as soon as it becomes seekable.
             applyQueuedSeekIfSeekable()
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            // (v2.6.5 playback) The audio session only exists once
+            // the audio track is created; a boost set before that
+            // (or after a player rebuild) attaches here.
+            if (volumeBoost > 1f) applyVolumeBoost(volumeBoost)
         }
 
         override fun onPositionDiscontinuity(
@@ -1314,7 +1576,7 @@ class ZaynPlayer(
             // (v1.0.5 B2) Offer the engine the retry first: a started retry
             // suppresses the playerError toast/event until retries run out.
             val retrying = try {
-                onPlaybackError?.invoke(error) ?: false
+                onPlaybackError?.invoke(error, false) ?: false
             } catch (e: Exception) {
                 false
             }
@@ -1331,6 +1593,7 @@ class ZaynPlayer(
             }
             EngineLogger.log("player", "error ${error.errorCodeName}")
             lastPlaying = false
+            errorSurfaced = true
             onEvent(
                 "playerError",
                 JSONObject()
@@ -1499,8 +1762,9 @@ class ZaynPlayer(
                 if (link != null &&
                     ZaynHeaderManager.needsParityNetwork(link.source, link.url)
                 ) {
-                    // (v2.5.0) System resolver, IPv4 only.
-                    dns(com.lagradost.nicehttp.Ipv4OnlyDns())
+                    // (v2.5.7) System resolver exactly as
+                    // CloudStream: IPv6 + IPv4 dual-stack.
+                    dns(okhttp3.Dns.SYSTEM)
                 }
             }
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -1539,20 +1803,24 @@ class ZaynPlayer(
      * set, with the updated Matroska extractor (recursive SeekHead
      * following: cues at the back of the file, reachable only via a
      * secondary SeekHead, still build a seek map instead of the
-     * stock 1.4.1 unseekable verdict). Matroska seek-for-cues stays
-     * ON (cues at the back of the
-     * file are fetched so seeking works), fragmented MP4 merges
-     * sidx boxes (seek index for fMP4 direct files, CloudStream
-     * parity), TS allows non-IDR keyframes + access-unit detection
+     * stock unseekable verdict; the extractor itself is now
+     * CloudStream's original, Media3 1.9.3). Matroska seek-for-cues
+     * stays ON (cues at the back of the
+     * file are fetched so seeking works), TS allows non-IDR
+     * keyframes + access-unit detection
      * (seek lands instead of freezing on sparse-IDR encodes), and
      * MP3/ADTS/AMR get constant-bitrate seeking so a seek in those
      * containers is a real seek, not a restart/no-op.
      */
     private fun extractorsFactory() = UpdatedDefaultExtractorsFactory()
         .setMatroskaExtractorFlags(0)
-        // FLAG_MERGE_FRAGMENTED_SIDX does not exist in Media3
-        // 1.4.1; stock fMP4 seek behaviour stays.
-        .setFragmentedMp4ExtractorFlags(0)
+        // (v2.5.8 audit) CloudStream parity (CS3IPlayer):
+        // FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
+        // for fragmented MP4 instead of the stock unseekable /
+        // approximate behaviour at flags 0.
+        .setFragmentedMp4ExtractorFlags(
+            FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX,
+        )
         .setTsExtractorFlags(
             DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                 DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
@@ -1574,11 +1842,23 @@ class ZaynPlayer(
      * the audio clock — video "plays" but position freezes and
      * seek does nothing. Returning no MediaCodec for those mimes
      * makes MediaCodecAudioRenderer report unsupported, so the
-     * already-bundled FFmpeg audio renderer (software, same AAR)
-     * decodes them. Every other mime keeps the stock list.
+     * nextlib FFmpeg audio renderer (software) decodes them.
+     * Every other mime keeps the stock list. The one exception
+     * is the honest "hw" (hardware only) software-decoding mode,
+     * which does not apply this selector at all — there the
+     * hardware decoder must be allowed to claim these formats,
+     * exactly as in CloudStream (see renderersFactoryFor).
      */
     private val codecSelector = MediaCodecSelector { mimeType, secure, tunneling ->
-        when (mimeType) {
+        // (v2.6.1 SonyLIV parity) A secure (DRM) decoder request
+        // always gets the stock decoder list: returning no
+        // MediaCodec for AC-3/E-AC-3/etc. forced those tracks to
+        // the clear FFmpeg renderer, which cannot decrypt — a
+        // DRM title with E-AC-3 audio could never start. Clear
+        // (non-secure) requests keep the FFmpeg forcing below.
+        if (secure) {
+            MediaCodecUtil.getDecoderInfos(mimeType, true, tunneling)
+        } else when (mimeType) {
             MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3,
             MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD,
             MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_FLAC,
@@ -1591,7 +1871,13 @@ class ZaynPlayer(
     // (v2.4.8 CloudStream engine) CloudStream plays video through
     // Cronet by default (CS3IPlayer.createVideoSource): HTTP/2,
     // QUIC, Brotli, Chrome TLS fingerprint, system DNS with its
-    // own happy-eyeballs, scoped cookies, own disk HTTP cache.
+    // own happy-eyeballs, scoped cookies. (v2.5.8 audit) No
+    // Cronet disk HTTP cache: upstream's diskCacheSize default
+    // is 0 and it wipes the cache dir on engine creation, while
+    // Zayn ran a persistent 32 MB cache the manifest
+    // cache-bypass never covered — a cached error/manifest
+    // could be replayed across plays. Segment SimpleCache is
+    // unchanged.
     // Zayn played everything through OkHttp — the proven
     // divergence behind Netflix buffering here while the same
     // link plays smooth in CloudStream on the same phone.
@@ -1605,6 +1891,10 @@ class ZaynPlayer(
         cronetEngineInstance?.let { return it }
         return try {
             val dir = File(context.cacheDir, "CronetEngine")
+            // (v2.5.8 audit) Upstream parity: wipe the Cronet
+            // storage dir on engine creation and keep the HTTP
+            // disk cache disabled (size 0 = upstream default).
+            dir.deleteRecursively()
             if (!dir.exists()) dir.mkdirs()
             CronetEngine.Builder(context)
                 .enableBrotli(true)
@@ -1613,7 +1903,7 @@ class ZaynPlayer(
                 .setStoragePath(dir.absolutePath)
                 .enableHttpCache(
                     CronetEngine.Builder.HTTP_CACHE_DISK,
-                    32L * 1024 * 1024,
+                    0L,
                 )
                 .build().also {
                     cronetEngineInstance = it
@@ -1623,6 +1913,73 @@ class ZaynPlayer(
             EngineLogger.log("player", "CronetEngine failed, OkHttp fallback: ${t.javaClass.simpleName}")
             null
         }
+    }
+
+    /**
+     * (v2.5.5, step 3) Renderers factory per Software decoding
+     * mode, CloudStream CS3IPlayer mapping:
+     *  - "auto" / "hwsw": nextlib video+audio, EXTENSION_RENDERER_
+     *    MODE_ON (hardware preferred, software fallback);
+     *  - "swhw": nextlib video+audio, MODE_PREFER (software first);
+     *  - "hw": stock factory, MODE_OFF — honest hardware only, no
+     *    software fallback at all (and no codecSelector, so the
+     *    hardware decoder may claim AC-3/E-AC-3/etc. itself);
+     *  - "swaudio": audio-only nextlib, MODE_PREFER (software
+     *    audio preferred, hardware video);
+     *  - "hwaudio": audio-only nextlib, MODE_ON (hardware audio
+     *    preferred, software audio fallback, hardware video).
+     * Unknown values fall back to "auto". Every mode keeps
+     * setEnableDecoderFallback(true) (CloudStream parity) and,
+     * except "hw", the existing codecSelector; the H.264
+     * rendition preference in play() is untouched in all modes
+     * (dropping it broke playback in v2.3.6). Logged once per
+     * player build so a phone log proves the chosen mode.
+     */
+    private fun renderersFactoryFor(mode: String): DefaultRenderersFactory {
+        val triple: Triple<DefaultRenderersFactory, String, Int> =
+            when (mode) {
+                "swhw" -> Triple(
+                    FixedNextRenderersFactory(context), "nextlib",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+                )
+                "hw" -> Triple(
+                    DefaultRenderersFactory(context), "stock",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+                )
+                "swaudio" -> Triple(
+                    FixedNextRenderersFactoryWithoutVideo(context), "nextlib-audio",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+                )
+                "hwaudio" -> Triple(
+                    FixedNextRenderersFactoryWithoutVideo(context), "nextlib-audio",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+                )
+                else -> Triple(
+                    FixedNextRenderersFactory(context), "nextlib",
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+                )
+            }
+        val (factory, name, extension) = triple
+        val extensionName = when (extension) {
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER -> "PREFER"
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF -> "OFF"
+            else -> "ON"
+        }
+        EngineLogger.log(
+            "player",
+            "renderers=$name mode=$mode extension=$extensionName",
+        )
+        factory
+            // (v2.1.78 smoothness audit) CloudStream parity
+            // (CS3IPlayer: setEnableDecoderFallback(true)): when
+            // the first-choice decoder fails to initialise or
+            // cannot handle the stream, Media3 falls back to the
+            // next decoder instead of erroring the whole play
+            // into link recovery.
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(extension)
+        if (mode != "hw") factory.setMediaCodecSelector(codecSelector)
+        return factory
     }
 
     private fun ensurePlayer(cacheSizeBytes: Long) {
@@ -1648,37 +2005,18 @@ class ZaynPlayer(
             EngineLogger.log("player", "cache unavailable, direct source")
             upstream
         }
-        // (v1.0.29 item 7) FFmpeg AUDIO extension (E-AC-3 etc.): a phone
-        // with no hardware E-AC-3 decoder failed with
-        // ERROR_CODE_DECODER_INIT_FAILED / NO_UNSUPPORTED_TYPE on
-        // audio/eac3 6ch 48kHz (log-2026-11-28-2309-eac3.txt line 92),
-        // and the DECODE_ERROR next-link retry cannot help (same audio
-        // on every link). EXTENSION_RENDERER_MODE_ON lets Media3's
-        // DefaultRenderersFactory load FfmpegAudioRenderer by
-        // reflection (androidx.media3.decoder.ffmpeg, from the
-        // lib-decoder-ffmpeg AAR built from source in CI — see
-        // scripts/build-ffmpeg-extension.sh) as a SOFTWARE fallback.
-        // Hardware-first order is UNCHANGED: with mode ON the factory
-        // appends the extension renderer AFTER MediaCodecAudioRenderer
-        // (DefaultRenderersFactory 1.4.1 buildAudioRenderers), so AAC
-        // etc. still decode in hardware. AUDIO ONLY: no video
-        // decoders, no second player engine, no player-behaviour change; the
+        // (v2.5.5, step 3) Software decoding (CloudStream parity):
+        // the renderers factory follows the Software decoding
+        // setting, mapped exactly as CS3IPlayer maps its modes —
+        // see renderersFactoryFor. Default "auto" keeps the
+        // previous behaviour: hardware first, FFmpeg (nextlib)
+        // software fallback for video and audio, so a phone with
+        // no hardware E-AC-3 decoder still plays (v1.0.29 item 7)
+        // and AC-3/E-AC-3/DTS/TrueHD/FLAC/ALAC still go to the
+        // software audio renderer via codecSelector above. The
         // DECODE_ERROR recovery path below is untouched.
         val exo = ExoPlayer.Builder(context)
-            .setRenderersFactory(
-                DefaultRenderersFactory(context)
-                    // (v2.1.78 smoothness audit) CloudStream parity
-                    // (CS3IPlayer: setEnableDecoderFallback(true)):
-                    // when the first-choice decoder fails to
-                    // initialise or cannot handle the stream, Media3
-                    // falls back to the next decoder instead of
-                    // erroring the whole play into link recovery.
-                    // Default is false, so a decoder hiccup here was
-                    // a restart where CloudStream just continues.
-                    .setEnableDecoderFallback(true)
-                    .setMediaCodecSelector(codecSelector)
-                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),
-            )
+            .setRenderersFactory(renderersFactoryFor(pendingSoftwareDecoding))
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()))
             .setLoadControl(loadControlFor(pendingBufferLevel))
             // (v2.4.8 CloudStream engine) CS3IPlayer live speed
@@ -1708,7 +2046,7 @@ class ZaynPlayer(
         // (see the `listener` object below) to the HTML subtitle overlay,
         // which renders them styled from the Settings values
         // (subColor/subStyle/subPosV/subPosH/subSize). The video path is
-        // untouched — this only adds cue delivery. NOTE: Media3 1.4.1 has
+        // untouched — this only adds cue delivery. NOTE: there is
         // NO addTextOutput/setTextOutput on ExoPlayer (verified: 0
         // occurrences in the shipped dex; CI runs 46103232379 +
         // 46103904561 failed on both names) — onCues is the API.
@@ -1731,7 +2069,12 @@ class ZaynPlayer(
         // suspect (INVESTIGATION-1 §6B) dies iff this id matches the id at
         // first frame and in postSurfaceCheck.
         EngineLogger.log("player", "texture id=${System.identityHashCode(textureView?.surfaceTexture)}")
+        // (v2.6.5 playback) Re-attach a standing boost to the new
+        // player (no-op at 1f; session may attach later via
+        // onAudioSessionIdChanged).
+        if (volumeBoost > 1f) applyVolumeBoost(volumeBoost)
         builtBufferLevel = pendingBufferLevel
+        builtSoftwareDecoding = pendingSoftwareDecoding
         builtCacheSizeBytes = cacheSizeBytes
         EngineLogger.log("player", "ExoPlayer created")
     }
@@ -1885,6 +2228,122 @@ class ZaynPlayer(
         }
     }
 
+    /** (v2.6.5 playback) A resume position was seeked before the
+     *  timeline was known and the stream proved LIVE: the saved
+     *  position is stale inside/behind the live window, so go to
+     *  the live edge (the MediaItem live configuration's target
+     *  offset) instead. One-shot per play; VOD is untouched. */
+    private fun correctLiveResumeIfNeeded(p: ExoPlayer) {
+        if (!pendingLiveResumeCorrection) return
+        if (!p.isCurrentMediaItemLive) {
+            // Timeline known and not live at READY: VOD resume stands.
+            if (lastPlaybackState == Player.STATE_READY) {
+                pendingLiveResumeCorrection = false
+            }
+            return
+        }
+        pendingLiveResumeCorrection = false
+        seekAwaitingPlaybackMs = -1L
+        seekBudgetArmed = false
+        EngineLogger.log("player", "live stream: stale resume position dropped, seeking live edge")
+        p.seekToDefaultPosition()
+    }
+
+    /** (v2.6.5 playback) Extra gain above 100% via LoudnessEnhancer
+     *  on the player's audio session (CloudStream parity, cap 2.0 =
+     *  +6.0 dB). Main thread only. A device that refuses the effect
+     *  logs and plays at plain max volume — never a crash. */
+    private fun applyVolumeBoost(factor: Float) {
+        volumeBoost = factor.coerceIn(1f, 2f)
+        val enhancer = loudnessEnhancer
+        if (volumeBoost <= 1.001f) {
+            try {
+                enhancer?.setTargetGain(0)
+                enhancer?.enabled = false
+            } catch (e: Exception) { }
+            return
+        }
+        val sessionId = player?.audioSessionId ?: 0
+        if (sessionId <= 0) return // onAudioSessionIdChanged re-applies
+        try {
+            val fx = if (enhancer != null && enhancerSessionId == sessionId) {
+                enhancer
+            } else {
+                try { enhancer?.release() } catch (e: Exception) { }
+                LoudnessEnhancer(sessionId).also {
+                    loudnessEnhancer = it
+                    enhancerSessionId = sessionId
+                }
+            }
+            // Gain factor -> millibels: 2.0x = 602 mB.
+            fx.setTargetGain((2000.0 * log10(volumeBoost.toDouble())).roundToInt())
+            fx.enabled = true
+        } catch (e: Exception) {
+            EngineLogger.log("player", "volume boost unavailable ${e.javaClass.simpleName}: ${e.message}")
+            try { loudnessEnhancer?.release() } catch (e2: Exception) { }
+            loudnessEnhancer = null
+            enhancerSessionId = 0
+        }
+    }
+
+    private fun releaseVolumeBoost() {
+        volumeBoost = 1f
+        try {
+            loudnessEnhancer?.setTargetGain(0)
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (e: Exception) { }
+        loudnessEnhancer = null
+        enhancerSessionId = 0
+    }
+
+    /** (v2.6.5 playback) One volume level 0..2: <=1 is the system
+     *  stream (boost off), >1 is system max + enhancer gain.
+     *  Returns the level actually in force. Main thread only. */
+    private fun applyVolumeLevel(level: Float): Float {
+        val target = level.coerceIn(0f, 2f)
+        val system = applySystemVolume(target.coerceAtMost(1f))
+        applyVolumeBoost(target.coerceAtLeast(1f))
+        lastVolume = if (target > 1f) target else system
+        muted = lastVolume <= 0f
+        player?.volume = 1f
+        return lastVolume
+    }
+
+    /** (v2.6.5 playback) External subtitle format from the URL
+     *  extension, ignoring query/fragment (signed provider URLs
+     *  used to mislabel every non-.vtt file as SubRip, so ASS/TTML
+     *  subtitles silently never rendered). Unknown = SubRip, the
+     *  previous default for extension-less provider URLs. */
+    private fun subtitleMimeForUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            path.endsWith(".ttml") || path.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
+
+    /** (v2.6.5 playback) External subtitle format sniffed from the
+     *  file text itself (downloaded subtitles carry no URL). */
+    private fun subtitleMimeForText(text: String): String {
+        val head = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        return when {
+            head.startsWith("WEBVTT") -> MimeTypes.TEXT_VTT
+            head.startsWith("[Script Info]", ignoreCase = true) ||
+                head.startsWith("[Events]", ignoreCase = true) ||
+                head.contains("\nDialogue:", ignoreCase = true) ||
+                head.contains("\r\nDialogue:", ignoreCase = true) ->
+                MimeTypes.TEXT_SSA
+            head.startsWith("<?xml", ignoreCase = true) &&
+                head.take(2048).contains("<tt", ignoreCase = true) ->
+                MimeTypes.APPLICATION_TTML
+            head.startsWith("<tt", ignoreCase = true) -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
+
     // (v1.0.22 C ITEM 8) The in-player volume IS the system volume:
     // AudioManager STREAM_MUSIC is the source of truth. ExoPlayer's own
     // volume stays at full gain (1.0) — it used to be the only volume,
@@ -1911,8 +2370,13 @@ class ZaynPlayer(
     // the snapshot truthful so playerState reports the real volume.
     // The player gain itself stays 1.0 — the system governs loudness.
     fun onSystemVolumeChanged(frac: Float) {
-        lastVolume = frac.coerceIn(0f, 1f)
-        muted = lastVolume <= 0f
+        // (v2.6.5 playback) While boosted the displayed level is
+        // the boost factor (system is at max); a hardware change
+        // to 0 still mutes. Below max with no boost, the system
+        // fraction is the level, as before.
+        muted = frac <= 0f
+        lastVolume = if (volumeBoost > 1f && frac > 0f) volumeBoost
+            else frac.coerceIn(0f, 1f)
     }
 
     /** (v1.0.9) The size ExoPlayerImpl tracks for the output surface —
@@ -2116,11 +2580,20 @@ class ZaynPlayer(
         // token validation. Non-mirror signed links keep the
         // re-attach their CDNs were proven to need.
         val mirrorLink = ZaynHeaderManager.isMirrorSource(link.source)
+        // (v2.6.1 SonyLIV parity bundle) A DRM link plays exactly
+        // like upstream CloudStream: no child-token re-attach
+        // (children resolve untouched), no disk cache (below),
+        // and no pre-play probe (engine probeVerdict). Scoped to
+        // link.drm != null only — clear links are unchanged.
+        val drmLink = link.drm != null
+        if (drmLink) {
+            EngineLogger.log("player", "play DRM parity: child token re-attach OFF, disk cache bypass source=${link.source}")
+        }
         if (mirrorLink && ZaynHeaderManager.isSignedUrl(link.url)) {
             EngineLogger.log("player", "play child token re-attach OFF (mirror parity) source=${link.source}")
         }
         val playFactory: DataSource.Factory =
-            if (!mirrorLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
+            if (!mirrorLink && !drmLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
                 EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
                 TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
                     val redacted = redactUrlForLog(rewritten)
@@ -2157,7 +2630,7 @@ class ZaynPlayer(
         // themselves still bypass via ManifestBypass below).
         val cachedFactory: DataSource.Factory =
             if (cache != null && link.type != ExtractorLinkType.VIDEO &&
-                !link.bypassDiskCache
+                !link.bypassDiskCache && !drmLink
             ) {
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(cache!!)
@@ -2219,9 +2692,9 @@ class ZaynPlayer(
     /** (v2.1.50) Rebuild the current item (subtitle attach/remove)
      *  through the per-link factory above, keeping position — never
      *  p.setMediaItem, which drops the link's headers/token. The
-     *  re-fetch at [posMs] is a user-action seek: arm the seek
-     *  marker so a failure there gets the fresh bounded recovery
-     *  budget at that position instead of the spent start-up one. */
+     *  re-fetch at [posMs] keeps the position marker so a
+     *  failure there recovers at that position. (v2.5.9) It is
+     *  not a user seek, so it grants no recovery budget. */
     private fun rebuildAndResume(
         p: ExoPlayer,
         link: PlayLink,
@@ -2232,11 +2705,18 @@ class ZaynPlayer(
         p.setMediaSource(
             mediaSourceFor(link, item, mediaSourceFactoryFor(link)),
         )
-        seekAwaitingPlaybackMs = posMs.coerceAtLeast(0)
-        seekAwaitingSinceMs = System.currentTimeMillis()
+        // (v2.5.9) Subtitle rebuild is a user action but not a
+        // seek: position memory only, no budget grant.
+        armResumeMarker(posMs.coerceAtLeast(0))
+        errorSurfaced = false
         p.seekTo(posMs)
         p.prepare()
         if (playWhenReady) p.play() else p.pause()
+        // (v2.5.9) Fresh watchdog/deadline window for the
+        // re-prepare (it previously inherited the old armed-at
+        // instant, so the first-frame deadline could fire
+        // immediately or, with playerError set, never).
+        armStallWatchdog()
     }
 
     /**
@@ -2263,6 +2743,7 @@ class ZaynPlayer(
         bufferLevel: String = "normal",
         preferredAudioLang: String? = null,
         subtitleStyle: org.json.JSONObject? = null,
+        softwareDecoding: String = "auto",
     ) {
         // (v1.0.13 P2-B T1) Log every player.play() entry (token-redacted):
         // a second play path, if one exists, becomes visible here.
@@ -2296,6 +2777,7 @@ class ZaynPlayer(
             // (LoadControl is build-time); the new play starts fresh
             // anyway, so nothing in progress is disturbed.
             pendingBufferLevel = bufferLevel
+            pendingSoftwareDecoding = softwareDecoding
             // (v1.0.28 item 1) A changed bufDisk rebuilds the cache
             // too (same shape as the buffer-level check): releaseNow()
             // drops the player + its SimpleCache, and ensurePlayer
@@ -2303,6 +2785,7 @@ class ZaynPlayer(
             // (loadControlFor) are untouched — disk cache and RAM
             // buffer are different things.
             if (player != null && ((builtBufferLevel != null && builtBufferLevel != bufferLevel) ||
+                (builtSoftwareDecoding != null && builtSoftwareDecoding != softwareDecoding) ||
                 (builtCacheSizeBytes != null && builtCacheSizeBytes != cacheSizeBytes))) {
                 releaseNow()
             }
@@ -2348,6 +2831,14 @@ class ZaynPlayer(
             // never land on this (possibly different-server) media.
             pendingSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            userPaused = false
+            errorSurfaced = false
+            recoveryInFlight = false
+            // (v2.6.5 playback) Live state belongs to the previous
+            // title until this one's timeline lands.
+            lastIsLive = false
+            pendingLiveResumeCorrection = false
             currentSubtitleText = subtitleText
             currentSubtitleLang = subtitleLang
             currentSubtitleUrl = subtitleUrl
@@ -2397,8 +2888,7 @@ class ZaynPlayer(
             // when a manifest offers both H.264 and HEVC — the
             // HEVC hardware path is the frozen one on marginal
             // decoders; an explicit quality pin still wins.
-            // No setTunnelingEnabled in Media3 1.4.1 TSP; tunneling
-            // is off by default there.
+            // Tunneling is never enabled here; it stays off.
             tspBuilder.setAudioOffloadPreferences(
                 TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(
@@ -2501,15 +2991,36 @@ class ZaynPlayer(
         queuedSeekSec = null
         pendingSeekSec = null
         val effectiveStartMs = queuedSeekMs ?: startAtMs
+        // (v2.6.5 playback) A saved resume position (not a queued
+        // user seek) on a stream that proves live is corrected to
+        // the live edge once the timeline lands; with no resume
+        // position the live configuration already starts there.
+        pendingLiveResumeCorrection = queuedSeekMs == null && startAtMs > 0
+        // (v2.5.9) Every prepare here is engine-driven (initial
+        // resume, retry link, queued seek applied before the
+        // first frame): position memory only. It must never arm
+        // budget replenishment — that re-arm on every retry was
+        // the unbounded recovery loop.
+        errorSurfaced = false
+        userPaused = false
         if (effectiveStartMs > 0) {
-            // (v2.1.64 seek-restart) Arm the seek marker for the
-            // start/resume position too: an error while buffering
-            // there must recover at this position, not at whatever
-            // positionMs() happens to hold.
-            seekAwaitingPlaybackMs = effectiveStartMs
-            seekAwaitingSinceMs = System.currentTimeMillis()
+            // (v2.1.64 seek-restart) Arm the position marker for
+            // the start/resume position too: an error while
+            // buffering there must recover at this position, not
+            // at whatever positionMs() happens to hold.
+            armResumeMarker(effectiveStartMs)
             lastPosMs = effectiveStartMs
             p.seekTo(effectiveStartMs)
+        } else {
+            seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+        }
+        // (v2.6.5 playback) Timeline already known live (cached
+        // manifest / server switch): correct now, no need to
+        // wait for the next timeline update.
+        if (pendingLiveResumeCorrection && p.isCurrentMediaItemLive) {
+            lastIsLive = true
+            correctLiveResumeIfNeeded(p)
         }
         p.play()
         armStallWatchdog()
@@ -2588,11 +3099,9 @@ class ZaynPlayer(
         if (subtitleText != null) {
             val subFile = prewrittenSubFile ?: writeSubtitleFile(subtitleText)
             if (subFile != null) {
-                val subMime = if (subtitleText.trimStart().startsWith("WEBVTT")) {
-                    MimeTypes.TEXT_VTT
-                } else {
-                    MimeTypes.APPLICATION_SUBRIP
-                }
+                // (v2.6.5 playback) Sniff the real format
+                // (VTT/ASS/TTML/SRT), not just WEBVTT-vs-SRT.
+                val subMime = subtitleMimeForText(subtitleText)
                 builder.setSubtitleConfigurations(
                     listOf(
                         MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subFile))
@@ -2604,11 +3113,9 @@ class ZaynPlayer(
                 )
             }
         } else if (subtitleUrl != null) {
-            val subMime = if (subtitleUrl.endsWith(".vtt", ignoreCase = true)) {
-                MimeTypes.TEXT_VTT
-            } else {
-                MimeTypes.APPLICATION_SUBRIP
-            }
+            // (v2.6.5 playback) Extension map ignoring
+            // query/fragment: .ass/.ssa/.ttml/.dfxp/.vtt/.srt.
+            val subMime = subtitleMimeForUrl(subtitleUrl)
             builder.setSubtitleConfigurations(
                 listOf(
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
@@ -2624,8 +3131,15 @@ class ZaynPlayer(
 
     private fun writeSubtitleFile(text: String): File? {
         return try {
-            val isVtt = text.trimStart().startsWith("WEBVTT")
-            val f = File(context.cacheDir, if (isVtt) "zp-sub.vtt" else "zp-sub.srt")
+            // (v2.6.5 playback) The temp file extension follows
+            // the sniffed format, matching the declared MIME.
+            val ext = when (subtitleMimeForText(text)) {
+                MimeTypes.TEXT_VTT -> "vtt"
+                MimeTypes.TEXT_SSA -> "ass"
+                MimeTypes.APPLICATION_TTML -> "ttml"
+                else -> "srt"
+            }
+            val f = File(context.cacheDir, "zp-sub.$ext")
             f.writeText(text)
             f
         } catch (e: Exception) {
@@ -2994,7 +3508,7 @@ class ZaynPlayer(
         // each. No native delay: the JS 250 ms seek debounce / 100 ms
         // volume throttle is the single debounce point.
         if (action == "volume" || action == "seek") {
-            if (action == "volume") pendingVolume = (value ?: 1.0).toFloat().coerceIn(0f, 1f)
+            if (action == "volume") pendingVolume = (value ?: 1.0).toFloat().coerceIn(0f, 2f)
             else pendingSeekSec = value ?: 0.0
             if (!controlCoalescePosted) {
                 controlCoalescePosted = true
@@ -3014,15 +3528,42 @@ class ZaynPlayer(
             }
             try {
             when (action) {
-                "pause" -> p?.pause()
-                "resume" -> p?.play()
-                "toggle" -> if (p?.isPlaying == true) p.pause() else p?.play()
+                "pause" -> {
+                    userPaused = true
+                    p?.pause()
+                }
+                "resume" -> {
+                    userPaused = false
+                    // Fresh first-frame window from the resume,
+                    // not from the prepare the user paused over.
+                    if (awaitingFirstFrame) {
+                        firstFrameArmedAtMs =
+                            android.os.SystemClock.elapsedRealtime()
+                        firstFrameDeadlineMs = 20_000L
+                        firstFrameLastBufferedMs = -1L
+                        firstFrameBufferedBaselineMs = -1L
+                    }
+                    p?.play()
+                }
+                "toggle" -> if (p?.isPlaying == true) {
+                    userPaused = true
+                    p.pause()
+                } else {
+                    userPaused = false
+                    if (awaitingFirstFrame) {
+                        firstFrameArmedAtMs =
+                            android.os.SystemClock.elapsedRealtime()
+                        firstFrameDeadlineMs = 20_000L
+                        firstFrameLastBufferedMs = -1L
+                        firstFrameBufferedBaselineMs = -1L
+                    }
+                    p?.play()
+                }
                 "seek" -> {
                     val target = ((value ?: 0.0) * 1000).toLong()
                     val dur = p?.duration ?: 0L
                     val clamped = target.coerceIn(0, if (dur > 0) dur else target)
-                    seekAwaitingPlaybackMs = clamped
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(clamped)
                     // (v2.1.64 seek-restart) Never seekTo() a
                     // non-seekable window: Media3 lands it on the
                     // default position (0). Queue for seekable.
@@ -3042,9 +3583,32 @@ class ZaynPlayer(
                     lastRate = r
                 }
                 "volume" -> {
-                    val v = (value ?: 1.0).toFloat().coerceIn(0f, 1f)
-                    lastVolume = applySystemVolume(v)
-                    muted = lastVolume <= 0f
+                    // (v2.6.5 playback) Level 0..2: >1 is system
+                    // max + LoudnessEnhancer boost (swipe parity).
+                    applyVolumeLevel((value ?: 1.0).toFloat())
+                }
+                "volumeBoost" -> {
+                    // (v2.6.5 playback) Gesture boost only: the
+                    // gesture controller already set the system
+                    // stream; this must not touch it again (a
+                    // boost-off send would undo a same-swipe
+                    // system-volume reduction).
+                    val boost = (value ?: 1.0).toFloat().coerceIn(1f, 2f)
+                    applyVolumeBoost(boost)
+                    if (boost > 1f) {
+                        lastVolume = boost
+                        muted = false
+                    } else if (lastVolume > 1f) {
+                        // Back to plain system level.
+                        val am = try {
+                            context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        } catch (e: Exception) { null }
+                        val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            ?.coerceAtLeast(1) ?: 1
+                        val cur = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: max
+                        lastVolume = cur.toFloat() / max
+                        muted = lastVolume <= 0f
+                    }
                     p?.volume = 1f
                 }
                 "mute" -> {
@@ -3056,12 +3620,13 @@ class ZaynPlayer(
                     if (wantMute) {
                         if (!muted) preMuteVolume = lastVolume
                         muted = true
-                        lastVolume = applySystemVolume(0f)
+                        applySystemVolume(0f)
+                        lastVolume = 0f
                         p?.volume = 1f
                     } else {
-                        muted = false
-                        lastVolume = applySystemVolume(preMuteVolume)
-                        p?.volume = 1f
+                        // (v2.6.5 playback) Unmute restores the
+                        // pre-mute level including any boost.
+                        applyVolumeLevel(preMuteVolume)
                     }
                 }
             }
@@ -3094,6 +3659,7 @@ class ZaynPlayer(
         .put("bufferedSec", (lastBufferedMs / 1000).toInt())
         .put("rate", lastRate.toDouble())
         .put("volume", lastVolume.toDouble())
+        .put("live", lastIsLive)
         .put("videoW", lastVideoW)
         .put("videoH", lastVideoH)
         .put("muted", muted)
@@ -3129,9 +3695,7 @@ class ZaynPlayer(
             pendingVolume?.let { v ->
                 pendingVolume = null
                 volumeOnly = pendingSeekSec == null
-                lastVolume = applySystemVolume(v)
-                muted = lastVolume <= 0f
-                p?.volume = 1f
+                applyVolumeLevel(v)
             }
             pendingSeekSec?.let { sec ->
                 volumeOnly = false
@@ -3146,36 +3710,32 @@ class ZaynPlayer(
                     // queued seek never restarted playback).
                     pendingSeekSec = null
                     val target = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingPlaybackMs = target
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(target)
                     lastPosMs = target
                     p?.seekTo(target)
                 } else if (!hasActiveMedia() && currentLink != null) {
                     queuedSeekSec = sec
-                    seekAwaitingPlaybackMs = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker((sec * 1000).toLong().coerceAtLeast(0))
                     EngineLogger.log("player", "control seek queued during recovery")
                 } else if (!hasActiveMedia()) {
                     pendingSeekSec = null
                     seekAwaitingPlaybackMs = -1L
+                    seekBudgetArmed = false
                     EngineLogger.log("player", "control seek rejected — no active media (playback_error)")
                 } else if (p != null && !p.isCurrentMediaItemSeekable) {
                     // (v2.1.64 seek-restart) Same guard as control():
                     // seekTo() on a non-seekable window lands at 0.
                     pendingSeekSec = null
                     val target = (sec * 1000).toLong().coerceAtLeast(0)
-                    seekAwaitingPlaybackMs = target
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(target)
                     queueSeekSec(sec)
                     EngineLogger.log("player", "control seek queued — timeline not seekable targetMs=$target")
                 } else {
                     pendingSeekSec = null
-                    seekAwaitingPlaybackMs = -1L
                     val target = (sec * 1000).toLong()
                     val dur = p?.duration ?: 0L
                     val clamped = target.coerceIn(0, if (dur > 0) dur else target)
-                    seekAwaitingPlaybackMs = clamped
-                    seekAwaitingSinceMs = System.currentTimeMillis()
+                    armUserSeekMarker(clamped)
                     lastPosMs = clamped
                     p?.seekTo(clamped)
                 }
@@ -3217,13 +3777,22 @@ class ZaynPlayer(
     /** (v2.1.29 seek-error) Class of the last error, for the UI reason. */
     fun lastErrorClassName(): String? = lastErrorClass?.name
 
-    /** (v2.1.41) Consume the pending user-seek target on the first
-     *  error after that seek (null when none / stale >90 s). One-shot:
-     *  recovery retries at the target do not re-grant the budget. */
+    /** (v2.1.41, v2.5.9) Consume the pending EXPLICIT user-seek
+     *  target on the first error after that seek — the only
+     *  signal that replenishes the recovery budget. Null when
+     *  the marker is engine-driven position memory (initial
+     *  resume / retry prepare / recovery re-prepare / subtitle
+     *  rebuild), when none is pending, or when stale >90 s.
+     *  One-shot either way: recovery retries at the target do
+     *  not re-grant the budget. Resume position for engine-
+     *  driven failures comes from positionMs()/lastPosMs, which
+     *  every prepare/recovery sets to the target. */
     fun consumeSeekAwaitingPlaybackMs(): Long? {
         val target = seekAwaitingPlaybackMs
-        if (target < 0) return null
+        val armed = seekBudgetArmed
         seekAwaitingPlaybackMs = -1L
+        seekBudgetArmed = false
+        if (target < 0 || !armed) return null
         if (System.currentTimeMillis() - seekAwaitingSinceMs > 90_000) return null
         return target
     }
@@ -3252,26 +3821,40 @@ class ZaynPlayer(
             val queuedSeekMs = pendingSeekSec?.let { (it * 1000).toLong() }
             pendingSeekSec = null
             val targetMs = queuedSeekMs ?: positionMs
+            // (v2.6.5 playback) Live recovery goes to the live
+            // edge, not the pre-error position (the window has
+            // moved on; seeking it rebuffers/behind-window
+            // errors). A queued user seek still wins.
+            val liveRecovery = lastIsLive && queuedSeekMs == null
             try {
                 EngineLogger.log(
                     "player",
-                    "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady",
+                    "same-source recovery prepare posMs=$targetMs playWhenReady=$playWhenReady live=$liveRecovery",
                 )
+                errorSurfaced = false
                 p.prepare()
-                if (targetMs > 0) {
-                    // (v2.1.64 seek-restart) Re-arm the seek marker:
-                    // it is one-shot and was consumed by the error
-                    // that brought us here, so a SECOND failure at
-                    // this same position fell back to positionMs()
-                    // (0/stale after IDLE) and the retry restarted
-                    // from the beginning.
+                if (liveRecovery) {
+                    seekAwaitingPlaybackMs = -1L
+                    p.seekToDefaultPosition()
+                } else if (targetMs > 0) {
+                    // (v2.1.64 seek-restart) Re-arm the POSITION
+                    // marker: a SECOND failure at this same
+                    // position must recover here, not at
+                    // positionMs() (0/stale after IDLE) — the
+                    // retry restarted from the beginning.
+                    // (v2.5.9) This re-arm must NOT grant budget:
+                    // seekBudgetArmed is left exactly as the
+                    // explicit user seek (if any) set it, and the
+                    // error hook already consumed it one-shot on
+                    // the failure that brought us here. Re-arming
+                    // the budget here was the unbounded loop.
                     seekAwaitingPlaybackMs = targetMs
                     seekAwaitingSinceMs = System.currentTimeMillis()
                     p.seekTo(targetMs)
                 }
                 if (playWhenReady) p.play() else p.pause()
                 if (playWhenReady) armStallWatchdog()
-                lastPosMs = targetMs.coerceAtLeast(0)
+                lastPosMs = if (liveRecovery) 0L else targetMs.coerceAtLeast(0)
                 lastPlaying = playWhenReady
                 pushState()
             } catch (e: Exception) {
@@ -3286,6 +3869,12 @@ class ZaynPlayer(
 
     fun pauseForBackground() {
         mainHandler.post {
+            // Background pause is tap-to-resume (MainActivity
+            // never auto-resumes): hold the first-frame deadline
+            // like an explicit pause so recovery does not burn
+            // attempts/deadline while the app is away. The
+            // resume tap re-arms a fresh deadline window.
+            userPaused = true
             player?.pause()
         }
     }
@@ -3318,6 +3907,17 @@ class ZaynPlayer(
             pendingSeekSec = null
             queuedSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            userPaused = false
+            errorSurfaced = false
+            recoveryInFlight = false
+            // (v2.6.5 playback) Exit ends the boost and the live
+            // session; the next play starts at plain system
+            // volume / its own timeline.
+            applyVolumeBoost(1f)
+            if (lastVolume > 1f) lastVolume = 1f
+            lastIsLive = false
+            pendingLiveResumeCorrection = false
             lastBuffering = false
             lastPosMs = 0L
             // (v2.1.54) Push the stopped state: a stale isPlaying
@@ -3421,6 +4021,8 @@ class ZaynPlayer(
             currentLink = null
             pendingSeekSec = null
             seekAwaitingPlaybackMs = -1L
+            seekBudgetArmed = false
+            recoveryInFlight = false
             cacheExecutor.shutdown()
         }
     }
@@ -3428,6 +4030,12 @@ class ZaynPlayer(
     private fun releaseNow() {
         stopTicker()
         disarmStallWatchdog()
+        // (v2.6.5 playback) The enhancer is bound to the dying
+        // player's audio session; a rebuilt player re-attaches
+        // via onAudioSessionIdChanged if a boost is set again.
+        releaseVolumeBoost()
+        lastIsLive = false
+        pendingLiveResumeCorrection = false
         try {
             // (v1.0.9) Detach the view-managed surface on release only.
             player?.setVideoTextureView(null)
