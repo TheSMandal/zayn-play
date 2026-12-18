@@ -1658,7 +1658,7 @@ class ZaynPlayer(
      * player build so a phone log proves the chosen mode.
      */
     private fun renderersFactoryFor(mode: String): DefaultRenderersFactory {
-        val (factory, name, extension): Triple<DefaultRenderersFactory, String, Int> =
+        val triple: Triple<DefaultRenderersFactory, String, Int> =
             when (mode) {
                 "swhw" -> Triple(
                     FixedNextRenderersFactory(context), "nextlib",
@@ -1681,6 +1681,7 @@ class ZaynPlayer(
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
                 )
             }
+        val (factory, name, extension) = triple
         val extensionName = when (extension) {
             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER -> "PREFER"
             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF -> "OFF"
