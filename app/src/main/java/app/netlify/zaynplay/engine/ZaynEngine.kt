@@ -346,6 +346,13 @@ class ZaynEngine(
         // the attempt budget replenishes).
         @Volatile var recoveryDeadlineAtMs: Long =
             System.currentTimeMillis() + 150_000L,
+        // (v2.6.1) Progress replenishments spent this session.
+        // A mirror that plays ~31 s then stalls earned a fresh
+        // budget every cycle and could rotate forever; progress
+        // replenishment is now capped (see error hook). An
+        // explicit user seek is user intent, not a stall cycle,
+        // and is not counted against this cap.
+        @Volatile var progressReplenishments: Int = 0,
     )
 
     // (v2.1.29 E-01) Volatile: player callbacks vs bridge threads.
@@ -745,9 +752,15 @@ class ZaynEngine(
             // straight to the dead-session overlay. Real progress
             // (>=30 s past the last incident) replenishes the budget.
             val incidentPosSec = ((seekTargetMs ?: player.positionMs()) / 1000).toInt()
+            // (v2.6.1) Cap progress replenishments at 3 per play
+            // session: past that, the spent budget/deadline stand
+            // and recovery fails honestly instead of cycling
+            // 31 s-stall mirrors forever.
             if (ap != null && ap.lastIncidentPosSec >= 0 &&
-                incidentPosSec >= ap.lastIncidentPosSec + 30
+                incidentPosSec >= ap.lastIncidentPosSec + 30 &&
+                ap.progressReplenishments < 3
             ) {
+                ap.progressReplenishments++
                 ap.attempts = 1
                 ap.authReresolved = false
                 ap.sourceReresolved = false
@@ -761,7 +774,7 @@ class ZaynEngine(
                     System.currentTimeMillis() + 150_000L
                 val currentId = ap.ranked.getOrNull(ap.index)?.link?.let { triedIdentity(it) }
                 ap.triedUrls.retainAll(setOfNotNull(currentId))
-                EngineLogger.log("player", "recovery budget replenished after progress posSec=$incidentPosSec session=${ap.session}")
+                EngineLogger.log("player", "recovery budget replenished after progress posSec=$incidentPosSec replenishments=${ap.progressReplenishments}/3 session=${ap.session}")
             }
             if (ap == null && noSessionLastIncidentPosSec >= 0 &&
                 incidentPosSec >= noSessionLastIncidentPosSec + 30
@@ -829,7 +842,14 @@ class ZaynEngine(
                 incidentPosSec <= 0 -> 1
                 else -> 2
             }
-            if (transientClass && sameSourceSpent < sameSourceLimit && player.currentLink() != null) {
+            // (v2.6.1) Same-source recovery respects the overall
+            // recovery deadline: it used to run before the
+            // deadline branch, so an expired session kept
+            // re-preparing past its bound. Past deadline it falls
+            // through to the honest deadline failure below.
+            if (transientClass && sameSourceSpent < sameSourceLimit && player.currentLink() != null &&
+                (ap == null || System.currentTimeMillis() <= ap.recoveryDeadlineAtMs)
+            ) {
                 val attemptNo = sameSourceSpent + 1
                 if (ap != null) {
                     ap.sameSourceRetries = attemptNo
@@ -896,7 +916,13 @@ class ZaynEngine(
                 "player",
                 "playback error ${error.errorCodeName} message=${redactUrlForLog(error.message)} cause=${causeChainForLog(error)} uri=${redactUrlForLog(failingUri)} errorClass=$errorClass",
             )
-            if (rateLimited && ap != null) {
+            // (v2.6.1) Rate-limit routing also respects the
+            // recovery deadline (it sat before the deadline
+            // branch and could start a delayed fresh resolve
+            // past the bound).
+            if (rateLimited && ap != null &&
+                System.currentTimeMillis() <= ap.recoveryDeadlineAtMs
+            ) {
                 val currentHost = try { java.net.URI(ap.ranked.getOrNull(ap.index)?.link?.url ?: "").host } catch (e: Exception) { null }
                 val otherHost = (ap.index + 1 until ap.ranked.size).any { i ->
                     val h = try { java.net.URI(ap.ranked[i].link.url).host } catch (e: Exception) { null }
@@ -4796,6 +4822,9 @@ class ZaynEngine(
         } catch (e: CancellationException) {
             // (v0.2.11) A P7: a timeout is a timeout, never a network
             // error — rethrow like providerTest/firstContentItem do.
+            // (v2.6.1) Terminal line: a cancelled feed used to leave
+            // only its start line, so a UI-cap kill was invisible.
+            EngineLogger.log("bridge", "homeFeed cancelled provider=$providerName ms=${hfMs()} page=$page")
             throw e
         } catch (e: Exception) {
             EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
@@ -4889,6 +4918,10 @@ class ZaynEngine(
         val feed = try {
             APIRepository(api).getMainPage(page.coerceAtLeast(1), sectionIndex)
         } catch (e: CancellationException) {
+            // (v2.6.1) Terminal cancellation line per section: the
+            // owner log showed section starts with no ok/error
+            // line when the whole-feed UI cap killed them.
+            EngineLogger.log("bridge", "homeFeedSection cancelled provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex")
             throw e
         } catch (e: Exception) {
             EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
@@ -6065,6 +6098,22 @@ class ZaynEngine(
                     // the play. A provider that simply finishes
                     // exits the loop at once — no added wait.
                     val longGrace = graceMs > 700L
+                    val quietMs = now - lastNewLinkAtMs
+                    // (v2.6.1) Every early-cancel now requires BOTH
+                    // a minimum elapsed collection window AND a
+                    // quiet period (mirror already did); the pure
+                    // 8-distinct-count cancel and the pure elapsed
+                    // caps are gone. The first burst of a direct-
+                    // file provider is often only dead mirrors
+                    // while working ones arrive seconds later (see
+                    // HDHub4U note above), and a manifest burst can
+                    // likewise precede the working rendition — a
+                    // count/elapsed-only cancel truncated exactly
+                    // those. Hard caps stay bounded (manifest 8 s,
+                    // direct 12 s, long-grace grace+4 s) so a
+                    // trickling provider cannot hold the play, and
+                    // a provider that finishes exits at once.
+                    var cancelRule = ""
                     val graceDone = if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
                         // 700 ms manifest grace cancelled the
@@ -6082,29 +6131,47 @@ class ZaynEngine(
                         // only with 2+ distinct links in hand AND
                         // an 8 s quiet period. A single link is
                         // never a reason to cancel the plugin.
-                        playableCount >= 2 &&
-                            now - lastNewLinkAtMs >= 8_000L
+                        (playableCount >= 2 && quietMs >= 8_000L).also {
+                            if (it) cancelRule = "mirror-quiet"
+                        }
                     } else if (hasManifest) {
                         if (longGrace) {
-                            elapsed >= graceMs
+                            ((elapsed >= graceMs && quietMs >= 900L).also {
+                                if (it) cancelRule = "manifest-long-grace-quiet"
+                            }) || (elapsed >= graceMs + 4_000L).also {
+                                if (it && cancelRule.isEmpty()) cancelRule = "manifest-long-grace-hard-cap"
+                            }
                         } else {
-                            (elapsed >= graceMs &&
-                                now - lastNewLinkAtMs >= 900L) ||
-                                elapsed >= 4_000L
+                            ((elapsed >= 1_200L && quietMs >= 900L).also {
+                                if (it) cancelRule = "manifest-quiet"
+                            }) || (elapsed >= 8_000L).also {
+                                if (it && cancelRule.isEmpty()) cancelRule = "manifest-hard-cap"
+                            }
                         }
                     } else {
-                        // Collect real alternatives: 8 distinct
-                        // mirrors, or 3+ with a quiet 900 ms (the
-                        // burst is over), or 4 s at most. A long
-                        // grace (manual/download/recovery) is a
-                        // floor under every count/quiet rule.
-                        elapsed >= maxOf(graceMs, 4_000L) ||
-                            ((!longGrace || elapsed >= graceMs) &&
-                                (playableCount >= 8 ||
-                                    (playableCount >= 3 && elapsed >= 1_800L &&
-                                        now - lastNewLinkAtMs >= 900L) ||
-                                    (elapsed >= 2_800L &&
-                                        now - lastNewLinkAtMs >= 1_800L)))
+                        // Direct-file: no count-only cancel. 3+
+                        // mirrors after a 4 s window + 1.5 s quiet,
+                        // or any count after 6 s + 2.5 s quiet, or
+                        // the 12 s hard cap. A long grace (manual
+                        // server list / download / recovery) is a
+                        // floor under the quiet rule.
+                        if (longGrace) {
+                            ((elapsed >= maxOf(graceMs, 4_000L) &&
+                                quietMs >= 1_500L).also {
+                                if (it) cancelRule = "direct-long-grace-quiet"
+                            }) || (elapsed >= maxOf(graceMs + 4_000L, 12_000L)).also {
+                                if (it && cancelRule.isEmpty()) cancelRule = "direct-long-grace-hard-cap"
+                            }
+                        } else {
+                            ((playableCount >= 3 && elapsed >= 4_000L &&
+                                quietMs >= 1_500L).also {
+                                if (it) cancelRule = "direct-quiet-3plus"
+                            }) || ((elapsed >= 6_000L && quietMs >= 2_500L).also {
+                                if (it && cancelRule.isEmpty()) cancelRule = "direct-quiet"
+                            }) || (elapsed >= 12_000L).also {
+                                if (it && cancelRule.isEmpty()) cancelRule = "direct-hard-cap"
+                            }
+                        }
                     }
                     if (graceDone) {
                         closeGate()
@@ -6115,7 +6182,7 @@ class ZaynEngine(
                         // a blocking call — the gate already makes its
                         // late callbacks harmless.
                         val joined = withTimeoutOrNull(700L) { job.join() } != null
-                        EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined")
+                        EngineLogger.log("bridge", "loadLinks early-play: links in hand, remaining extractor work cancelled joined=$joined count=$playableCount elapsedMs=$elapsed quietMs=$quietMs rule=$cancelRule mirror=$mirror manifest=$hasManifest")
                         return EarlyLoadLinksResult(
                             APIRepository.LoadLinksResult(true, null),
                             earlyPartial = true,
@@ -6417,11 +6484,22 @@ class ZaynEngine(
         // 110 s died here with zero links. Background mirror
         // (the Details warm slot, now consumed by Play) gets the
         // same 150 s deadline as foreground.
+        // (v2.6.1) The 120 s leg floor now covers EVERY foreground
+        // resolve, not only mirror: upstream gives loadLinks one
+        // uninterrupted 120 s, while a direct-file scraper here
+        // got the 30 s setting as its leg inside a 45 s deadline
+        // and was cancelled mid-scrape, then restarted by the
+        // bounded retry — burning the same hosts twice. The user
+        // timeout setting stays a floor-raiser (a larger setting
+        // still wins); the default 30 s no longer cuts a direct
+        // scraper at 30 s. Background warm keeps its short bound
+        // (it must never compete with foreground; an empty warm
+        // resolves fresh in the foreground at the full budget).
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
-            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 120) else it }
+            .let { if (background && !mirror) minOf(it, 15) else maxOf(it, 120) }
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
-                .let { if (background && !mirror) minOf(it, 20_000L) else if (mirror || coldProbe) maxOf(it, 150_000L) else if (background) maxOf(it, 90_000L) else it }
+                .let { if (background && !mirror) minOf(it, 20_000L) else maxOf(it, 150_000L) }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
@@ -6549,6 +6627,12 @@ class ZaynEngine(
         // (v2.1.98) No identical retry for mirror providers: the
         // single 60 s leg already covers solve+probe, and a retry
         // only restarts the probe / blocks on the solve lock.
+        // (v2.6.1) With the 120 s foreground leg floor this
+        // identical-restart retry can no longer fire in the
+        // foreground (timeoutSec is never <= 30 there): a leg that
+        // already ran the full upstream budget is not restarted
+        // against the same hosts. The guard stays for any future
+        // short-leg caller.
         if (!background && !mirror && timedOut && foundLinks.isEmpty() && !loadLinksOk && timeoutSec <= 30 &&
             resolveDeadlineAtMs - System.currentTimeMillis() > 3_000L) {
             EngineLogger.log("bridge", "resolveLinks direct loadLinks timed out after ${timeoutSec}s — one bounded retry windowMs=${legMs()}")
@@ -7420,10 +7504,13 @@ class ZaynEngine(
             ) score -= 25
             link to (score to audio)
         }
-        // Measure TTFB for the top 16 by score (v2.1.87: was 8, so
-        // mirrors past 8 ranked by arrival order alone). A single
+        // Measure TTFB for the top 8 by score. (v2.6.1) Back to
+        // 8 from 16: a 16-wide HEAD burst against one host family
+        // is exactly the traffic shape that trips rate limits
+        // before play, and mirrors past 8 rank by score/arrival
+        // and are still probed in the retry walk. A single
         // candidate needs no measurement.
-        val top = scored.sortedByDescending { it.second.first }.take(16).map { it.first }
+        val top = scored.sortedByDescending { it.second.first }.take(8).map { it.first }
         val ttfb = if (mirror || top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
@@ -7496,8 +7583,13 @@ class ZaynEngine(
             links.map { link ->
                 async {
                     // Signed URLs are never fetched before play (a
-                    // fetch could burn a single-use token).
-                    if (ZaynHeaderManager.isSignedUrl(link.url)) {
+                    // fetch could burn a single-use token). DRM
+                    // links are likewise never HEAD-probed
+                    // (v2.6.1 SonyLIV parity bundle).
+                    if (link is DrmExtractorLink && isSupportedDrm(link)) {
+                        EngineLogger.log("player", "ttfb skipped DRM link ${link.source} url=${redactUrlForLog(link.url)}")
+                        link to null
+                    } else if (ZaynHeaderManager.isSignedUrl(link.url)) {
                         EngineLogger.log("player", "ttfb skipped signed URL ${link.source} url=${redactUrlForLog(link.url)}")
                         link to null
                     } else {
@@ -7570,9 +7662,30 @@ class ZaynEngine(
         probeVerdict(link, providerName) != ProbeVerdict.DEAD
 
     private suspend fun probeVerdict(link: ExtractorLink, providerName: String = ""): ProbeVerdict {
+        // (v2.6.1 SonyLIV parity bundle) A supported-DRM link is
+        // never probed: upstream CloudStream sends it straight to
+        // the player, and a manifest validation fetch here only
+        // spends the token/session the player then needs.
+        // UNPROVEN (never beats a proven link, never DEAD).
+        if (link is DrmExtractorLink && isSupportedDrm(link)) {
+            EngineLogger.log("player", "probe skipped DRM link (no pre-play fetch) ${link.source} url=${redactUrlForLog(link.url)}")
+            providerDiag("P6", "Stream Validated", "UNVERIFIED-by-code drm-skip source=${link.source}", providerName)
+            return ProbeVerdict.UNPROVEN
+        }
         val effective = effectiveLinkType(link)
         val isManifest = effective == ExtractorLinkType.M3U8 ||
             effective == ExtractorLinkType.DASH
+        // (v2.6.1) A signed MANIFEST is never validation-fetched
+        // either — same token-burn rule signed direct links
+        // already had. The player fetches it once, for real;
+        // a dead signed manifest surfaces as a player error and
+        // recovery moves on, instead of the probe spending the
+        // one good fetch. UNPROVEN, never DEAD.
+        if (isManifest && ZaynHeaderManager.isSignedUrl(link.url)) {
+            EngineLogger.log("player", "probe unproven signed manifest (no pre-play fetch) ${link.source} url=${redactUrlForLog(link.url)}")
+            providerDiag("P6", "Stream Validated", "UNVERIFIED-by-code signed-manifest source=${link.source}", providerName)
+            return ProbeVerdict.UNPROVEN
+        }
         if (isManifest) {
             val validated = validateManifestLink(link)
             if (validated == null) {
@@ -8334,29 +8447,24 @@ class ZaynEngine(
      *  probing headroom, floor 90 s. */
     private fun playBudgetMs(params: JSONObject): Long {
         val timeoutSec = params.optInt("timeoutSec", 30).coerceIn(1, 300)
-        val base = maxOf(90_000L, timeoutSec * 2_000L + 60_000L)
-        // (v2.2.0) Mirror resolve deadline is 150 s; the outer
-        // budget must leave headroom for ranking/probe after it
-        // instead of equalling/cutting it (was exactly 120 s at
-        // the default setting, 90 s floor at small settings).
-        return if (isMirrorParams(params)) {
-            // 150 s resolve deadline + 30 s reserve (probe is
-            // skipped for mirror, so the reserve is headroom,
-            // never a second resolve).
-            maxOf(base, 180_000L)
-        } else {
-            base
-        }
+        // (v2.6.1) Every foreground resolve now has the 120 s leg
+        // floor inside a >=150 s deadline (mirror parity for
+        // direct scrapers too), so the outer budget is that
+        // deadline + a 30 s ranking/probe reserve for ALL
+        // providers — the old 90/120 s outer cap would have cut
+        // the new deadline off. A larger user setting scales it
+        // exactly like the resolve deadline (1.5x, capped 450 s).
+        val effectiveSec = maxOf(timeoutSec, 120)
+        val resolveDeadlineMs =
+            (effectiveSec * 1_500L).coerceIn(150_000L, 450_000L)
+        return resolveDeadlineMs + 30_000L
     }
 
-    /** (v2.2.0) Dispatch cap for externalPlay/downloadStart:
-     * 90 s cut the 150 s mirror resolve deadline off. */
+    /** (v2.2.0, widened v2.6.1) Dispatch cap for
+     * externalPlay/downloadStart: same deadline+reserve shape
+     * as playBudgetMs; 90 s cut the resolve deadline off. */
     private fun outerCapMs(params: JSONObject): Long =
-        if (isMirrorParams(params)) {
-            180_000L
-        } else {
-            90_000L
-        }
+        playBudgetMs(params)
 
     private suspend fun play(params: JSONObject, requestId: String? = null): JSONObject {
         // (v1.0.14 P4 rank 4) Bounded one-use dedup (see field comment):
