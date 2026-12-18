@@ -237,6 +237,14 @@ class ZaynCloud(
         return try {
             val reqBuilder = Request.Builder().url(BASE_URL + path)
             if (auth) reqBuilder.addHeader("Authorization", "Bearer $token")
+            // (v2.8.0) Conditional sync pull: the caller may pass
+            // the last snapshot ETag so an unchanged account
+            // snapshot answers 304 with no body — the 15 s sync
+            // watcher stays cheap on data and battery.
+            val etag = params.str("etag", "")
+            if (method == "GET" && path == "/sync" && etag.isNotBlank()) {
+                reqBuilder.addHeader("If-None-Match", etag)
+            }
             if (method == "GET") {
                 reqBuilder.get()
             } else {
@@ -260,6 +268,7 @@ class ZaynCloud(
                     buf.readUtf8()
                 } ?: ""
                 val out = JSONObject().put("status", status).put("text", raw)
+                resp.header("ETag")?.let { out.put("etag", it) }
                 val parsed = try {
                     JSONObject(raw)
                 } catch (e: Exception) {
@@ -332,6 +341,72 @@ class ZaynCloud(
         parsed.remove("token")
         val out = JSONObject().put("status", 200).put("text", parsed.toString()).put("json", parsed)
         return ok(out)
+    }
+
+    /**
+     * (v2.7.4 admin remote control) Native-only control channel:
+     * GET /me/control?since=N and POST /me/control/ack. These do
+     * NOT go through http()/isAllowedPath, so the JS bridge
+     * (cloudHttp) can never fetch or ack admin commands — only
+     * ZaynEngine.pollAdminControl calls them. [expectedEmail] is
+     * checked against the stored session before anything is
+     * sent: after an account switch the new account's token must
+     * never fetch with the old account's `since`, and must never
+     * ack (skip) its own commands with the old account's version.
+     * Blocking HTTP: callers run this on IO.
+     * @return the server JSON ({ok,version,commands}) on HTTP 200,
+     * else null (offline / 401 / not-yet-deployed 404 — the caller
+     * keeps its state and retries on the next poll).
+     */
+    fun controlCommands(since: Long, expectedEmail: String): JSONObject? =
+        controlRequest("GET", "/me/control?since=$since", null, expectedEmail)
+
+    /** @return true when the server accepted the ack (HTTP 200). */
+    fun controlAck(version: Long, note: String, expectedEmail: String): Boolean {
+        val body = JSONObject().put("version", version)
+        if (note.isNotBlank()) body.put("note", note.take(500))
+        return controlRequest("POST", "/me/control/ack", body.toString(), expectedEmail) != null
+    }
+
+    private fun controlRequest(
+        method: String,
+        path: String,
+        body: String?,
+        expectedEmail: String,
+    ): JSONObject? {
+        val entry = store.accountEntry(PROVIDER)
+        val token = entry?.str("token", "") ?: ""
+        val email = entry?.str("email", "") ?: ""
+        if (token.isBlank() || email.isBlank()) return null
+        if (!email.equals(expectedEmail, ignoreCase = true)) {
+            EngineLogger.log("cloud", "control $method skipped: account changed")
+            return null
+        }
+        return try {
+            val reqBuilder = Request.Builder().url(BASE_URL + path)
+                .addHeader("Authorization", "Bearer $token")
+            if (method == "GET") {
+                reqBuilder.get()
+            } else {
+                reqBuilder.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
+            }
+            executeWithDnsFallback(reqBuilder.build()).use { resp ->
+                val raw = resp.body?.string() ?: ""
+                if (resp.code != 200) {
+                    EngineLogger.log("cloud", "control $method $path -> HTTP ${resp.code}")
+                    return null
+                }
+                try {
+                    JSONObject(raw)
+                } catch (e: Exception) {
+                    EngineLogger.log("cloud", "control $method $path -> unparseable body")
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control $method $path failed: ${e.javaClass.simpleName}")
+            null
+        }
     }
 
     private fun isAllowedPath(path: String): Boolean {
