@@ -157,10 +157,13 @@ class BrowseViewModel(
             "trending", "trending now", "popular", "most popular", "top 10", "top10",
         )
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
-        // (v2.1.24 B3) Whole-feed cap, same value as Home (Fix 12): a slow
-        // provider must fail honestly instead of holding List/Details on
-        // skeletons while per-section 150 s caps stack.
-        private const val FEED_TIMEOUT_MS = 60_000L
+        // (v2.1.24 B3, raised v2.6.1) Whole-feed cap, same value
+        // as Home: aligned with the engine's 150 s section budget
+        // (upstream getMainPage 120 s). The old 60 s cap cancelled
+        // slow-but-valid sections before the provider answered;
+        // sections paint progressively, so this only bounds the
+        // slowest rail.
+        private const val FEED_TIMEOUT_MS = 150_000L
         private const val SEARCH_DEBOUNCE_MS = 150L
         // (v2.1.34) Safety bounds only — the old 10-page/500-item
         // caps stopped categories mid-content (owner report).
@@ -423,7 +426,12 @@ class BrowseViewModel(
                 existing
             } else {
                 val created = viewModelScope.async(Dispatchers.IO) {
-                    withTimeoutOrNull(45_000L) {
+                    // (v2.6.1) Details deadline aligned with the
+                    // engine budget (dispatch 150 s, upstream load
+                    // 120 s): the old 45 s UI cap killed slow-but-
+                    // valid provider loads the engine would have
+                    // completed. Cache/instant paint unchanged.
+                    withTimeoutOrNull(120_000L) {
                         val params = JSONObject()
                             .put("url", item.url)
                             .put("providerName", item.providerName)
@@ -1031,6 +1039,10 @@ class BrowseViewModel(
         // (categories); the old single-value map kept only the
         // last list per index and silently dropped the rest.
         val byIndex = mutableMapOf<Int, List<HomeSection>>()
+        // (v2.6.1) Legit-empty (no_content) sections: provider
+        // answered successfully with zero items — not retried as
+        // errors when other sections landed (Home twin).
+        val legitEmpty = mutableSetOf<Int>()
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -1043,6 +1055,9 @@ class BrowseViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if ((e as? EngineError)?.code == "no_content") {
+                        synchronized(legitEmpty) { legitEmpty.add(i) }
+                    }
                 }
             }
         } else {
@@ -1079,6 +1094,9 @@ class BrowseViewModel(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
+                                if ((e as? EngineError)?.code == "no_content") {
+                                    synchronized(legitEmpty) { legitEmpty.add(i) }
+                                }
                                 i to emptyList<HomeSection>()
                             }
                         }
@@ -1095,8 +1113,15 @@ class BrowseViewModel(
         // the retry merges into cache and repaints via onRefreshed
         // when it lands. Inline only when every section failed —
         // then there is no feed to complete without it.
-        val missing = (0 until sectionCount).filter { i ->
+        val allMissing = (0 until sectionCount).filter { i ->
             byIndex[i].isNullOrEmpty() || byIndex[i]!!.all { it.items.isEmpty() }
+        }
+        // (v2.6.1) Exclude legit-empty from the retry unless the
+        // whole feed is missing (then it is the foreground hope).
+        val missing = if (allMissing.size < sectionCount) {
+            allMissing.filter { it !in legitEmpty }
+        } else {
+            allMissing
         }
         suspend fun retrySections(
             target: MutableMap<Int, List<HomeSection>>,
@@ -2082,7 +2107,7 @@ class BrowseViewModel(
         query: String,
         page: Int = 1,
         forceFresh: Boolean = false,
-        deadlineMs: Long = 35_000L,
+        deadlineMs: Long = 120_000L,
     ): ProviderSearchResult {
         val key = searchCacheKey(provider, query, page)
         if (!forceFresh) {
@@ -2200,7 +2225,9 @@ class BrowseViewModel(
             // repo-scoped + cached (was: no repoId, no cache, one
             // up-to-150 s wait with only local titles painted).
             val result = try {
-                fetchProviderSearch(provider!!, query, deadlineMs = 60_000L)
+                // (v2.6.1) Provider-scope search gets the engine
+                // budget (upstream search 120 s), not 60 s.
+                fetchProviderSearch(provider!!, query, deadlineMs = 120_000L)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2314,14 +2341,14 @@ class BrowseViewModel(
             return failed.toList()
         }
         try {
-            // First pass 35 s per provider; ONE retry for the
-            // failures at 60 s (the old engine retry, but results
-            // already painted — it no longer gates first paint).
-            val failed = pass(providers, forceFresh = false, deadlineMs = 35_000L)
-            if (failed.isNotEmpty() && stillCurrent()) {
-                delay(2_000L)
-                if (stillCurrent()) pass(failed, forceFresh = true, deadlineMs = 60_000L)
-            }
+            // (v2.6.1) One pass at the engine budget (upstream
+            // search 120 s per provider), results streaming in as
+            // each provider lands. The old 35 s pass + 60 s
+            // force-fresh retry cancelled slow-but-valid searches
+            // and then restarted them from zero, burning the host
+            // twice for one query; a single uninterrupted pass is
+            // both faster to a real answer and half the traffic.
+            pass(providers, forceFresh = false, deadlineMs = 120_000L)
             publish(finished = true)
         } catch (e: CancellationException) {
             throw e
