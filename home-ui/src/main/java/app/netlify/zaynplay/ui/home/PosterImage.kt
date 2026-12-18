@@ -7,6 +7,19 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -640,6 +653,9 @@ object PosterLoader {
         maxPx: Int = CARD_MAX_PX,
         priority: Boolean = false,
     ) {
+        // (v2.1.95) Owner order: background poster/icon download OFF.
+        // Visible cards/icons still load on demand via load().
+        return
         val appContext = context.applicationContext
         for ((u, headers) in entries) {
             if (peek(u, maxPx) != null) continue
@@ -939,6 +955,13 @@ fun PosterImage(
     // (Netflix arrived off-centre / badly fitted).
     centerIconContent: Boolean = false,
     priority: Boolean = false,
+    // (v2.1.96) Photoless tile: when there is no poster (or it
+    // failed), show the REAL title and/or provider name over a
+    // film glyph instead of a blank gradient box. Optional with
+    // defaults — callers without the values are unchanged, and
+    // no poster art is ever invented.
+    fallbackTitle: String = "",
+    fallbackProvider: String = "",
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // (v2.1.43) Headers are part of the load identity: a card that
@@ -994,8 +1017,63 @@ fun PosterImage(
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha },
                 contentScale = contentScale,
             )
+        } else if (showPlaceholder &&
+            (fallbackTitle.isNotBlank() || fallbackProvider.isNotBlank())
+        ) {
+            // (v2.1.96) No poster yet / none exists: a labelled
+            // tile with the real title + provider, never a blank
+            // photoless box and never invented art. The real
+            // poster replaces it the moment it loads/heals.
+            val fg = if (dark) Color.White.copy(alpha = 0.88f)
+                else Color.Black.copy(alpha = 0.78f)
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            ) {
+                ZaynGlyphIcon(ZaynGlyph.FILM, fg.copy(alpha = 0.65f), size = 26.dp)
+                if (fallbackTitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(7.dp))
+                    Text(
+                        text = fallbackTitle,
+                        color = fg,
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (fallbackProvider.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = fallbackProvider,
+                        color = fg.copy(alpha = 0.62f),
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
+}
+
+/** (v2.1.96) Reserved-height shimmer bar shown where a title is
+ * still blank (enrichment pending / provider gave none) instead
+ * of the word "Untitled". The caller sizes it to the title line
+ * it replaces, so the layout does not jump when the real title
+ * lands. */
+@Composable
+fun BlankTitleSkeleton(color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(color),
+    )
 }
 
 
