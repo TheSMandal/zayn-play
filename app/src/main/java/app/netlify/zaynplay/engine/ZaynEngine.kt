@@ -203,6 +203,41 @@ class ZaynEngine(
      * check IS the expiry check. */
     suspend fun validateCloudSession(): Boolean =
         try { cloud.validateSession() } catch (e: Exception) { true }
+
+    /** (v2.7.1 ban popup) One /me/status poll for MainActivity's
+     * 15 s ban watcher (see ZaynCloud.accountStatus for outcomes).
+     * Blocking HTTP — the caller runs it on its IO scope. */
+    fun cloudAccountStatus(): JSONObject =
+        try {
+            cloud.accountStatus()
+        } catch (e: Exception) {
+            JSONObject().put("outcome", "unreachable")
+        }
+
+    /** (v2.7.1) Persisted banned record {name,email,at} or null —
+     * synchronous, no HTTP: the popup shows instantly on reopen. */
+    fun cloudBannedRecord(): JSONObject? =
+        try { store.accountBannedRecord() } catch (e: Exception) { null }
+
+    fun cloudSetBanned(name: String, email: String) {
+        try { store.setAccountBanned(name, email) } catch (e: Exception) { }
+    }
+
+    fun cloudClearBanned() {
+        try { store.clearAccountBanned() } catch (e: Exception) { }
+    }
+
+    /** (v2.7.1) Signed-in account email from the encrypted store
+     * ("" when signed out) — survives the cloud* settings being
+     * cleared by a reactive 401 path under the ban popup. */
+    fun cloudEmail(): String =
+        try { cloud.status().str("email", "") } catch (e: Exception) { "" }
+
+    /** (v2.7.1) Real sign-out for the unban path (record already
+     * cleared by the caller, so ZaynCloud's banned guard passes). */
+    fun cloudSignOutNow() {
+        try { cloud.signOut() } catch (e: Exception) { }
+    }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
         onEvent(
             "updateDownloadProgress",
