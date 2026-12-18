@@ -66,7 +66,7 @@ fun AccountScreen(viewModel: AccountViewModel) {
             // signed-out user Home: MainActivity double-backs to exit
             // (AccountNav.ExitApp). Any other Account root still goes
             // Home, as before.
-            if (viewModel.bootLoginMode) {
+            if (viewModel.bootLoginMode || viewModel.profileGateMode) {
                 viewModel.onNavigate(AccountNav.ExitApp)
             } else {
                 viewModel.goHome()
@@ -101,6 +101,16 @@ fun AccountScreen(viewModel: AccountViewModel) {
                     is AccountDestination.Restore -> RestoreScreen(pal, viewModel, onBack)
                     is AccountDestination.Downloads -> DownloadsScreen(pal, viewModel, onBack)
                     is AccountDestination.Updater -> UpdaterScreen(pal, viewModel, onBack)
+                    is AccountDestination.WhoIsWatching ->
+                        WhoIsWatchingScreen(pal, viewModel, onBack)
+                    is AccountDestination.Profiles ->
+                        WhoIsWatchingScreen(pal, viewModel, onBack, fromSettings = true)
+                    is AccountDestination.ManageProfiles ->
+                        ProfilesScreen(pal, viewModel, onBack)
+                    is AccountDestination.ProfileEdit ->
+                        ProfileEditScreen(pal, viewModel, target.id, onBack)
+                    is AccountDestination.ProfilePin ->
+                        ProfilePinScreen(pal, viewModel, target.id, target.action, onBack)
                 }
             }
         }
