@@ -596,33 +596,35 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
 
 
 /**
- * (v2.2.4 owner, supersedes v2.1.66/67 provider icon+name) Under
- * the ZAYN PLAY wordmark, small: a glowing red dot, then the
- * active profile's name. No provider icon here any more (the
- * search bar still names the selected provider).
+ * (v2.2.6 owner correction of v2.2.4) Under the ZAYN PLAY
+ * wordmark, small: a glowing GREEN dot (active), then the
+ * SELECTED PROVIDER's name — not the profile name. No provider
+ * icon here (the search bar also names the selected provider).
+ * No provider selected = no dot/name row.
  */
 @Composable
 private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
+    val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
     Column {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
-        Row(
+        if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(top = 3.dp, start = 1.dp),
         ) {
-            // Glowing red dot: soft halo + bright core.
+            // Glowing green dot: soft halo + bright core.
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
                 Box(
                     modifier = Modifier.size(12.dp).clip(CircleShape)
-                        .background(Color(0xFFFF2D2D).copy(alpha = 0.28f)),
+                        .background(Color(0xFF22E06C).copy(alpha = 0.28f)),
                 )
                 Box(
                     modifier = Modifier.size(7.dp).clip(CircleShape)
-                        .background(Color(0xFFFF2D2D)),
+                        .background(Color(0xFF22E06C)),
                 )
             }
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-                text = state.profileName,
+                text = providerName,
                 color = pal.ink2,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
