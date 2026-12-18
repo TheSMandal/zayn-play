@@ -58,6 +58,7 @@ class PlayerViewModel(
         episodeTitle: String?,
         artworkUrl: String?,
         isSeries: Boolean,
+        playUrl: String = "",
     ) {
         runtime.setMetadata(
             title = title,
@@ -69,6 +70,7 @@ class PlayerViewModel(
             episodeTitle = episodeTitle,
             artworkUrl = artworkUrl,
             isSeries = isSeries,
+            playUrl = playUrl,
         )
     }
 
