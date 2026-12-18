@@ -167,11 +167,12 @@ class EngineStore(context: Context) : HomeSettings {
             // Download / Zayn Play folder.
             "dlQuality" to "Auto",
             "wifiOnly" to false,
-            // (v1.0.24 ITEM 9) Default is Cloudflare DoH, per Samim
-            // (2026-11-28): "Eta ke by default Cloudflare kore rakhbe."
-            // (v2.5.2) CloudStream DNS-over-HTTPS categories; the
-            // fresh-install default stays Cloudflare per above.
-            "dns" to "cloudflare",
+            // (v2.5.8 audit) Fresh-install default is system DNS
+            // (None), exactly CloudStream's default — supersedes
+            // the v1.0.24 Cloudflare-DoH default. A saved choice
+            // (stored value) is untouched; only installs with no
+            // stored "dns" key, and settings reset, get system.
+            "dns" to "system",
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
