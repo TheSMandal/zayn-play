@@ -5218,6 +5218,7 @@ class ZaynEngine(
                 }
                 if (key == "jsdelivrProxy" || key == "dns") {
                     EngineApp.syncFlagsFromStore()
+                    PosterLoader.setDnsMode(EngineApp.dnsMode)
                     // (v1.0.19 BUG 1) The DNS mode is baked into baseClient
                     // at build time (RequestsHelper.buildDefaultClient reads
                     // EngineApp.dnsMode once), so a mid-session DNS change
@@ -9983,6 +9984,7 @@ class ZaynEngine(
         // (v2.1.29 E-05) Re-apply side effects of reset values.
         try {
             EngineApp.syncFlagsFromStore()
+            PosterLoader.setDnsMode(EngineApp.dnsMode)
             app.initClient(activity)
         } catch (t: Throwable) {
             EngineLogger.log("bridge", "reset client rebuild failed: ${t.javaClass.simpleName}")
