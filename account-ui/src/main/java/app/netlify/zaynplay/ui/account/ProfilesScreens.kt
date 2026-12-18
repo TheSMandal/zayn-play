@@ -159,7 +159,7 @@ fun ProfileAvatar(
 private fun AvatarDesign(pal: AccountPalette, index: Int, modifier: Modifier) {
     val dark = isSystemInDarkTheme()
     val fg = if (dark) Color.White else Color.Black
-    val bg = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
+    val bg = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7)
     Canvas(modifier = modifier.background(pal.gradientChipBrush())) {
         val w = size.width
         val h = size.height
