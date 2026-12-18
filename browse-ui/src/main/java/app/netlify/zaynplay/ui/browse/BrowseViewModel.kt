@@ -2843,8 +2843,11 @@ class BrowseViewModel(
      * Play actually plays (resume episode, else first visible),
      * never a guessed episode. Fire-and-forget. */
     private fun warmLinkPrefetch(parsed: DetailsData) {
-        // (v2.1.95) Owner order: background link prefetch OFF; play resolves on tap.
-        return
+        // (v2.2.8) CNC first-play fix: ONLY mirror providers
+        // (CNC Verse inner) warm on Details open, once per
+        // process, links discarded. All other providers keep
+        // the v2.1.95 background-off rule exactly. The engine
+        // re-checks isMirrorParams before doing anything.
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 loadProgressRows()
