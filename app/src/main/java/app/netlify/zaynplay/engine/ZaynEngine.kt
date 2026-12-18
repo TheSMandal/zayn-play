@@ -4984,6 +4984,8 @@ class ZaynEngine(
      * mid-warm behaves exactly as today. The returned JSON only says
      * whether a job was launched; the outcome is in the log. */
     private fun warmLinks(params: JSONObject): JSONObject {
+        // (v2.1.95) Owner order: background link download OFF.
+        return ok(JSONObject().put("warming", false))
         val providerName = params.str("providerName", "")
         if (providerName.isBlank()) return ok(JSONObject().put("warming", false))
         // (v2.1.74) With Play-target data, warming IS the link
