@@ -681,6 +681,9 @@ private fun SettingsPreviewChip(
 private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current: String, sidePadding: androidx.compose.ui.unit.Dp = 16.dp, preview: Boolean = false) {
     val bn = vm.uiState.value.isBengali
     val dark = isSmokyDark()
+    // (v2.7.5 admin lock) Providers tab hidden entirely while
+    // the admin has locked Providers for this account.
+    val providersLocked = vm.settingBool("providersLocked", false)
     val allTabs = listOf(
         SettingsTabItem("g-gen", "General", "সাধারণ", SmokyIconKind.SLIDERS, TILE_GENERAL),
         SettingsTabItem("profiles", "Profiles", "প্রোফাইলসমূহ", SmokyIconKind.USERS, TILE_PROFILES),
@@ -691,7 +694,7 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
         SettingsTabItem("updater", "Update", "আপডেট", SmokyIconKind.UPDATE, TILE_UPDATE),
         SettingsTabItem("g-upd", "Backup & Restore", "ব্যাকআপ ও রিস্টোর", SmokyIconKind.BACKUP, TILE_BACKUP),
         SettingsTabItem("g-about", "About", "সম্পর্কে", SmokyIconKind.INFO, TILE_ABOUT),
-    )
+    ).filter { !providersLocked || it.page != "providers" }
     // (v2.1.55 owner correction) Chips sit side by side in ONE
     // line that scrolls sideways — the v2.1.53 hub wrapped the
     // first four 2+2 into two lines, which the owner rejected.
@@ -854,7 +857,10 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // Playback, and there is no Look menu (top-right toggle).
     // (v2.6.5 perf) Remembered: rebuilt on every recomposition
     // (every search keystroke) before.
-    val rows = remember(bn, mediaCount) { listOf(
+    // (v2.7.5 admin lock) Providers card + search entry hidden
+    // entirely while locked for this account.
+    val providersLocked = vm.settingBool("providersLocked", false)
+    val rows = remember(bn, mediaCount, providersLocked) { listOf(
         HubMenu(
             if (bn) "সাধারণ" else "General",
             if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history",
@@ -904,14 +910,14 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
             if (bn) "অ্যাপ সম্পর্কে" else "About",
             "g-about", SmokyIconKind.INFO, TILE_ABOUT,
         ),
-    ) }
+    ).filter { !providersLocked || it.page != "g-provider" } }
     // (v2.1.29 item 1) Keyword index over inner settings: title +
     // keywords -> target page. Searching "subtitles"/"colour"/
     // "downloads" now finds the inner setting, not an empty hub.
     data class SearchEntry(val title: String, val subtitle: String, val keywords: String, val page: String)
     fun entry(en: String, bnTitle: String, subEn: String, subBn: String, keywords: String, page: String) =
         SearchEntry(if (bn) bnTitle else en, if (bn) subBn else subEn, keywords, page)
-    val searchIndex = remember(bn) { listOf(
+    val searchIndex = remember(bn, providersLocked) { listOf(
         entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "g-play"),
         entry("Subtitle colour", "সাবটাইটেলের রং", "Subtitles", "সাবটাইটেল", "colour color subtitle রং রঙ", "opt:subColor"),
         entry("Subtitle size", "সাবটাইটেলের আকার", "Subtitles", "সাবটাইটেল", "subtitle size আকার", "opt:subSize"),
@@ -958,7 +964,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
         entry("Account", "অ্যাকাউন্ট", "Account", "অ্যাকাউন্ট", "account profile name photo email sign in অ্যাকাউন্ট প্রোফাইল", "profile"),
         entry("Profiles", "প্রোফাইলসমূহ", "Profiles", "প্রোফাইলসমূহ", "profiles switch default pin lock who watching প্রোফাইল", "profiles"),
         entry("Providers", "প্রোভাইডার", "Providers", "প্রোভাইডার", "providers repos extensions প্রোভাইডার", "providers"),
-    ) }
+    ).filter { !providersLocked || it.page != "providers" } }
     val q = query.trim()
     val searchResults = remember(q, searchIndex) {
         if (q.isBlank()) {
@@ -1247,7 +1253,11 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 
 @Composable
 fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, onBack: () -> Unit) {
     if (page == "g-provider") {
-        LaunchedEffect(Unit) { vm.onNavigate(AccountNav.Go("providers-webview")) }
+        // (v2.7.5 admin lock) No entry while locked, even via a
+        // stale navigation state.
+        if (!vm.settingBool("providersLocked", false)) {
+            LaunchedEffect(Unit) { vm.onNavigate(AccountNav.Go("providers-webview")) }
+        }
         return
     }
     val bn = vm.uiState.value.isBengali
