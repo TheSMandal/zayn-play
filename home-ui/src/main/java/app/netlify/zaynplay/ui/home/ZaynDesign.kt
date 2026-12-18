@@ -71,14 +71,6 @@ object ZaynTiles {
     val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
     val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
 
-    // Navbar colours from the same preview (design 1): Home
-    // orange-red, Search magenta, Downloads teal, Library blue,
-    // Settings yellow — each tab its own classic tile.
-    val navHome = Color(0xFFFF9A5C) to Color(0xFFF43F2E)
-    val navSearch = Color(0xFFE879F9) to Color(0xFFA21CAF)
-    val navDownloads = Color(0xFF2FD8C4) to Color(0xFF0D9488)
-    val navLibrary = Color(0xFF5B8CFF) to Color(0xFF1D3FD1)
-    val navSettings = Color(0xFFFFE14D) to Color(0xFFF59E0B)
 
     /** Facebook-style verified blue. */
     val verifiedBlue = Color(0xFF1877F2)
@@ -349,23 +341,45 @@ fun ZaynIconTile(
 }
 
 /**
- * (v2.1.61 owner pick) Navbar in icon preview design 1
- * "iOS Classic" — the preview's own navbar colours (Home
- * orange-red, Search magenta, Downloads teal, Library blue,
- * Settings yellow) in the same classic tile material as the
- * Settings menus. One shared mapping so Home/Browse/Account
- * docks cannot drift apart.
+ * (v2.2.2 owner pick) Navbar Design 8 "Outline Glass" icons —
+ * the preview's exact outline paths (24 grid, stroke 1.9, round
+ * caps/joins), 21dp, coloured by the tab state. One shared
+ * mapping so Home/Browse/Account docks cannot drift apart.
  */
 @Composable
-fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier) {
-    val (glyph, colors) = when (route) {
-        "search" -> ZaynGlyph.SEARCH to ZaynTiles.navSearch
-        "downloads" -> ZaynGlyph.DOWNLOAD to ZaynTiles.navDownloads
-        "library" -> ZaynGlyph.LIBRARY to ZaynTiles.navLibrary
-        "settings" -> ZaynGlyph.SLIDERS to ZaynTiles.navSettings
-        else -> ZaynGlyph.HOME to ZaynTiles.navHome
+fun ZaynNavbarIcon(route: String, color: Color, modifier: Modifier = Modifier) {
+    val pathData = when (route) {
+        "search" -> "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0z M20.5 20.5l-4.6-4.6"
+        "downloads" -> "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0z M12 7v7 M8.5 11L12 14.5L15.5 11"
+        "library" -> "M12 6c-1.8-1.4-4-2-8-2v14c4 0 6.2.6 8 2 1.8-1.4 4-2 8-2V4c-4 0-6.2.6-8 2Z M12 6v14"
+        "settings" -> "M4 7h9 M17 7h3 M4 12h3 M11 12h9 M4 17h11 M19 17h1 " +
+            "M12.8 7a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M6.8 12a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z " +
+            "M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z"
+        else -> "M3 10.5L12 3l9 7.5 M5 9.5V21h14V9.5 M9.5 21v-6h5v6"
     }
-    ZaynIconTile(glyph, colors, modifier = modifier, size = 27.dp)
+    val vector = remember(route, color) {
+        ImageVector.Builder(
+            name = "nav8-$route",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = PathParser().parsePathString(pathData).toNodes(),
+            pathFillType = PathFillType.NonZero,
+            stroke = SolidColor(color),
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ).build()
+    }
+    Icon(
+        painter = rememberVectorPainter(image = vector),
+        contentDescription = null,
+        tint = Color.Unspecified,
+        modifier = modifier.size(21.dp),
+    )
 }
 
 /**
