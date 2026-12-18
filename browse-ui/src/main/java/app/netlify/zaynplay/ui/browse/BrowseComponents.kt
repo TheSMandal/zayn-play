@@ -106,39 +106,41 @@ data class BrowsePalette(
     // (v2.1.22) The preview's gradient pair: #ff2d20 -> #ff7a18 in
     // dark (Smoky), the existing red-orange in light.
     val gradient1: Color = Color(0xFFFFFFFF),
-    val gradient2: Color = Color(0xFFA9A9B3),
+    val gradient2: Color = Color(0xFFB8B8B8),
     // (v2.1.30 B&W) Text/icon colour ON the gradient.
-    val onGradient: Color = Color(0xFF0A0A0B),
+    val onGradient: Color = Color(0xFF0A0A0A),
 )
 
 // (v2.1.22) Dark is now the Smoky palette (see SmokyNoir.kt); the
 // v2.1.21 dark values are superseded — the preview is dark-only and
 // light mode keeps BrowseLightPalette unchanged below.
+// (v2.6.8 grey theme) Flat mid tones of Dark #333333 -> #0A0A0A /
+// Light #FFFFFF -> #E2E2E2; screen backgrounds use gradBgBrush.
 val BrowseDarkPalette = BrowsePalette(
-    bg = Color(0xFF000000),
-    panel = Color(0xFF0B0B0D),
-    panel2 = Color(0xFF151519),
-    line = Color(0xFF222228),
+    bg = Color(0xFF1F1F1F),
+    panel = Color(0xFF2E2E2E),
+    panel2 = Color(0xFF383838),
+    line = Color(0xFF4A4A4A),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFA7A7B0),
-    cardBorder = Color(0xFF222228),
-    lineStrong = Color(0xFF222228),
+    ink2 = Color(0xFFB8B8B8),
+    cardBorder = Color(0xFF4A4A4A),
+    lineStrong = Color(0xFF4A4A4A),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
-    onGradient = Color(0xFF000000),
+    onGradient = Color(0xFF0A0A0A),
 )
 
 val BrowseLightPalette = BrowsePalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF5F5F7),
-    panel2 = Color(0xFFECECF0),
-    line = Color(0xFFE2E2E8),
-    ink = Color(0xFF0A0A0C),
-    ink2 = Color(0xFF55555F),
-    cardBorder = Color(0xFFE2E2E8),
-    lineStrong = Color(0xFFE2E2E8),
-    gradient1 = Color(0xFF0A0A0C),
-    gradient2 = Color(0xFF0A0A0C),
+    bg = Color(0xFFF2F2F2),
+    panel = Color(0xFFFFFFFF),
+    panel2 = Color(0xFFEDEDED),
+    line = Color(0xFFCFCFCF),
+    ink = Color(0xFF1A1A1A),
+    ink2 = Color(0xFF555555),
+    cardBorder = Color(0xFFCFCFCF),
+    lineStrong = Color(0xFFCFCFCF),
+    gradient1 = Color(0xFF262626),
+    gradient2 = Color(0xFF262626),
     onGradient = Color(0xFFFFFFFF),
 )
 
@@ -161,7 +163,7 @@ fun gridColumnsFor(form: String): Int = browseSizesFor(form).columns
  * deterministic colour from the same palette (hash of its name). */
 private val PROVIDER_TILE_COLORS = listOf(Color(0xFF262626)) // (v2.1.30 B&W) monochrome provider tiles
 
-fun providerTileColor(name: String): Color = Color(0xFF26262C) // (v2.1.30 B&W) dark grey tile, white initial, both modes
+fun providerTileColor(name: String): Color = Color(0xFF333333) // (v2.1.30 B&W) dark grey tile, white initial, both modes
 
 /** (v2.1.23) Provider row under a poster: 24dp rounded tile with the
  * provider's first letter in white bold + the provider name in muted
@@ -1221,7 +1223,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 10.dp, end = 10.dp)
-                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A41), Color(0xCC000000))), RoundedCornerShape(999.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xCC3A3A3A), Color(0xCC000000))), RoundedCornerShape(999.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
@@ -1259,7 +1261,7 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Brush.linearGradient(listOf(Color(0x663A3A41), Color(0x661D1D21)))),
+                    .background(Brush.linearGradient(listOf(Color(0x663A3A3A), Color(0x661D1D1D)))),
             ) {
                 Box(
                     modifier = Modifier
