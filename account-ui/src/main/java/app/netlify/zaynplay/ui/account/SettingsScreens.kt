@@ -205,7 +205,8 @@ private val OPT_PLAY_SPEED = OptionSpec(
     listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"),
     listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"), default = "1",
 )
-private val OPT_RES = OptionSpec("res", "Video quality", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "Auto")
+// (v2.3.9 owner) Video quality defaults to 1080p selected.
+private val OPT_RES = OptionSpec("res", "Video quality", "ভিডিওর মান", listOf("Auto", "4K", "2K", "1080p", "720p", "480p", "360p"), default = "1080p")
 private val OPT_AUDIO1 = OptionSpec("audio1", "First audio language", "প্রথম অডিও ভাষা", LANGS, LANGS_EN, LANGS_BN, default = "हिन्दी")
 private val OPT_AUDIO2 = OptionSpec(
     "audio2", "Second audio language", "দ্বিতীয় অডিও ভাষা", listOf("none") + LANGS,
