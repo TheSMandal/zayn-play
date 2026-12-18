@@ -216,6 +216,7 @@ class BrowseViewModel(
     private val searchSemaphore = Semaphore(8)
     private var topicPrefetchJob: Job? = null
     private var detailsJob: Job? = null
+    private var detailsGateJob: Job? = null
     // (v2.1.29 Bug 30) Per-item in-flight guards (Home's twin pattern):
     // a rapid second Plan-to-Watch / Download tap is ignored until the
     // first completes, so taps cannot invert each other / double-start.
@@ -2835,6 +2836,17 @@ class BrowseViewModel(
         // (owner-token checked, so a superseded fetch cannot lift
         // a newer open's gate).
         val fgToken = TitleEnricher.noteForegroundActivity()
+        // (v2.1.93) Details heartbeat: 45 s one-shot expired while
+        // reading, resuming titleProbe flood. Renew while this
+        // title stays open; lapses after leaving.
+        detailsGateJob?.cancel()
+        detailsGateJob = viewModelScope.launch {
+            while (true) {
+                delay(20_000L)
+                if (_uiState.value.details?.item?.id != item.id) break
+                TitleEnricher.renewForegroundActivity()
+            }
+        }
         val cached = detailsCache[item.id]
         if (cached != null) {
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
@@ -4494,6 +4506,7 @@ class BrowseViewModel(
     /** Bounded details enrichment (year/rating/tags), cached
      * across scans in filterMetaCache (successes only). */
     private suspend fun enrichFilterMeta(items: List<HomeItem>, deadlineMs: Long = 3_000) {
+        if (TitleEnricher.isForegroundBusy()) return
         val todo = items.filter { it.url.isNotBlank() && filterMetaOf(it) == null }
         if (todo.isEmpty()) return
         if (filterMetaCache.size > 6000) filterMetaCache.clear()
