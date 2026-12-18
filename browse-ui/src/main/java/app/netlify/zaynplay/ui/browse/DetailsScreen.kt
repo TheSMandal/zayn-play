@@ -131,6 +131,19 @@ fun DetailsScreen(
 
     val state by viewModel.uiState.collectAsState()
     val details = state.details ?: return
+    // (v2.2.7 owner video: photo/content arrived piece by piece)
+    // Bounded reveal gate: a brief full-page skeleton, then the
+    // whole page together. Reveal when details settled AND the
+    // one locked hero bitmap is loaded AND (series) the first
+    // episode thumbs are loaded — capped 1500 ms after settle,
+    // then reveal anyway. Cached/instant data reveals with no
+    // artificial delay; cast never gates. Once revealed for a
+    // title it never re-gates (stale refresh updates in place).
+    var revealed by remember(details.item.id) { mutableStateOf(false) }
+    var heroReady by remember(details.item.id) { mutableStateOf(false) }
+    var thumbsReady by remember(details.item.id) { mutableStateOf(false) }
+    // Progress rows landing recompose resume/watch state.
+    val progressTick = state.progressTick
     // (v2.1.64 matched loading) ONE shimmer phase for every
     // not-yet-loaded section (title/meta/genre/description/cast/
     // episodes): they pulse together and swap to the real content
@@ -139,7 +152,7 @@ fun DetailsScreen(
     // different moments. Real data already known (feed title,
     // poster, healed synopsis) still paints instantly — only the
     // missing sections skeleton.
-    val skeletonAlpha = rememberDetailsSkeletonAlpha(details.loading)
+    val skeletonAlpha = rememberDetailsSkeletonAlpha(details.loading || !revealed)
     val skeletonColor = pal.ink2.copy(alpha = 0.16f + 0.22f * skeletonAlpha)
     val item = details.item
     val provider = viewModel.selectedProvider()
@@ -202,46 +215,81 @@ fun DetailsScreen(
             }
             if (loaded != null) {
                 heroLocked = true
+                heroReady = true
             } else if (poster.isNotBlank()) {
                 heroUrl = poster
                 heroLocked = true
+                // Fallback poster bitmap gates the reveal too
+                // (same 1200px/headers the hero paints with).
+                PosterLoader.load(
+                    appContext, poster, 1200, item.effectivePosterHeaders(), priority = true,
+                )
+                heroReady = true
+            } else {
+                heroReady = true
             }
             return@LaunchedEffect
         }
         if (backdropUrl.isNotBlank()) { // backdrop == poster: one image either way
             heroUrl = backdropUrl
             heroLocked = true
+            PosterLoader.load(
+                appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
+            )
+            heroReady = true
             return@LaunchedEffect
         }
         // No backdrop known yet: while details load, keep the
         // skeleton (the backdrop may still arrive). Only a
         // settled details reply with no backdrop earns the poster.
         if (!details.loading || details.error != null) {
-            if (poster.isNotBlank()) heroUrl = poster
+            if (poster.isNotBlank()) {
+                heroUrl = poster
+                PosterLoader.load(
+                    appContext, poster, 1200, item.effectivePosterHeaders(), priority = true,
+                )
+            }
             heroLocked = true
+            heroReady = true
         }
     }
-    // Cast/episode photos warm behind the reveal (fill-in only,
-    // never gate it).
-    LaunchedEffect(details.item.id, details.loading) {
+    // (v2.2.7) First episode thumbs load in parallel behind
+    // the reveal gate — exact same maxPx/headers EpisodeRowView
+    // paints with, so reveal paints them from cache. This is
+    // the visible page's own images, not background prefetch
+    // (the dead PosterLoader.prefetch effect is removed; cast
+    // photos fill in after reveal, never gate it).
+    val firstThumbUrls = visibleEpisodes.take(4)
+        .map { it.posterUrl.ifBlank { item.poster } }
+        .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        .distinct()
+    LaunchedEffect(details.item.id, details.loading, firstThumbUrls) {
+        if (revealed || thumbsReady) return@LaunchedEffect
         if (details.loading) return@LaunchedEffect
-        PosterLoader.prefetch(
-            appContext,
-            (details.cast.take(10).map { it.image to emptyMap<String, String>() } +
-                visibleEpisodes.take(12).map { it.posterUrl to item.posterHeaders })
-                .filter { it.first.isNotBlank() && !it.first.equals("null", true) },
-            400,
-        )
-    }
-    // (v2.1.40 series preview) Episodes open on the first real
-    // season (Season 1 pill selected), never a mixed All list.
-    LaunchedEffect(details.item.id, details.episodes.size) {
-        if (item.type == "series" && details.seasonSel == "all" &&
-            details.episodes.isNotEmpty()
-        ) {
-            val first = details.episodes.mapNotNull { it.season }.minOrNull()
-            viewModel.setDetailsSeason(first?.toString() ?: "other")
+        if (item.type != "series" || firstThumbUrls.isEmpty()) {
+            thumbsReady = true
+            return@LaunchedEffect
         }
+        kotlinx.coroutines.coroutineScope {
+            firstThumbUrls.map { url ->
+                kotlinx.coroutines.async {
+                    PosterLoader.load(appContext, url, 384, item.posterHeaders)
+                }
+            }.forEach { it.await() }
+        }
+        thumbsReady = true
+    }
+    // (v2.2.7) Reveal together; 1500 ms cap after settle so a
+    // slow hero/thumb can never hold the page hostage. Error
+    // settles the same way (loading=false) and reveals with
+    // whatever hero is in hand.
+    LaunchedEffect(details.item.id, details.loading, heroReady, thumbsReady) {
+        if (!details.loading && heroReady && thumbsReady) revealed = true
+    }
+    LaunchedEffect(details.item.id, details.loading) {
+        if (details.loading || revealed) return@LaunchedEffect
+        kotlinx.coroutines.delay(1_500L)
+        revealed = true
     }
 
     // (v2.1.38) Live per-episode/movie download states while visible.
@@ -279,6 +327,108 @@ fun DetailsScreen(
         if (seasonCount == 1) "1 Season" else "$seasonCount Seasons"
     } else ""
 
+    if (!revealed) {
+        // (v2.2.7) Full-page skeleton in the real layout (340dp
+        // hero, Play bar, actions, synopsis / episode rows)
+        // with a working back button, while the gate above
+        // waits for details + hero + first thumbs together.
+        Column(
+            modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(340.dp)
+                    .background(skeletonColor),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(top = 10.dp, start = 14.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
+                        .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "‹", color = Color.White, fontSize = 20.sp)
+                }
+                Column(
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                ) {
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.width(220.dp).height(26.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.width(150.dp).height(14.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
+                DetailsSkeletonBox(
+                    skeletonColor,
+                    Modifier.fillMaxWidth().height(54.dp),
+                    RoundedCornerShape(16.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.weight(1f).height(46.dp),
+                        RoundedCornerShape(14.dp),
+                    )
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.weight(1f).height(46.dp),
+                        RoundedCornerShape(14.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                repeat(3) {
+                    DetailsSkeletonBox(
+                        skeletonColor,
+                        Modifier.fillMaxWidth(if (it == 2) 0.55f else 1f).height(14.dp),
+                        RoundedCornerShape(99.dp),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                if (item.type == "series") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    repeat(3) {
+                        Row {
+                            DetailsSkeletonBox(
+                                skeletonColor,
+                                Modifier.size(width = 116.dp, height = 66.dp),
+                                RoundedCornerShape(11.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                DetailsSkeletonBox(
+                                    skeletonColor,
+                                    Modifier.width(160.dp).height(14.dp),
+                                    RoundedCornerShape(99.dp),
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                DetailsSkeletonBox(
+                                    skeletonColor,
+                                    Modifier.width(100.dp).height(11.dp),
+                                    RoundedCornerShape(99.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
         contentPadding = PaddingValues(bottom = 112.dp), // (v2.1.30) clear the floating pill nav
@@ -309,6 +459,7 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
                     priority = true,
+                    noFade = true,
                 )
                 // (v2.1.40 Design 1 "Cinematic Hero", preview
                 // zayn-play-details-page-preview) Full-hero scrim:
