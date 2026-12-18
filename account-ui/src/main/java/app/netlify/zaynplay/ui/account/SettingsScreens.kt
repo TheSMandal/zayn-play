@@ -657,7 +657,7 @@ private fun SettingsTabStrip(pal: AccountPalette, vm: AccountViewModel, current:
     // first four 2+2 into two lines, which the owner rejected.
     // Same chip material: 27dp gradient mini-tile, 2dp ring on
     // the selected chip, fill unchanged.
-    val chipBg = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
+    val chipBg = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7)
     val chipBorder = if (dark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.80f)
     val chipText = if (dark) Color.White else Color(0xFF111114)
     Row(
@@ -750,7 +750,7 @@ private fun ThemeToggle(pal: AccountPalette, vm: AccountViewModel) {
     Box(
         modifier = Modifier.padding(top = 2.dp).size(44.dp)
             .clip(CircleShape)
-            .background(if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f), CircleShape)
+            .background(if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7), CircleShape)
             .border(
                 1.dp,
                 if (dark) Color.White.copy(alpha = 0.12f) else Color(0xFF101014).copy(alpha = 0.10f),
@@ -906,10 +906,10 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // (v2.1.53 preview exact tokens) Pure black/white bg, solid
     // cards, no card borders, soft shadow only.
     val pvBg = pal.gradientBgBrush()
-    val pvCard = if (dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.92f)
+    val pvCard = if (dark) Color(0xFF0B0B0D) else Color(0xFFF5F5F7)
     val pvText = if (dark) Color.White else Color(0xFF111114)
-    val pvSecondary = if (dark) Color(0xFFF0EEFF).copy(alpha = 0.66f) else Color(0xFF6B6B76)
-    val pvDivider = if (dark) Color.White.copy(alpha = 0.15f) else Color(0xFF3C325A).copy(alpha = 0.16f)
+    val pvSecondary = if (dark) Color(0xFFA7A7B0) else Color(0xFF55555F)
+    val pvDivider = if (dark) Color(0xFF222228) else Color(0xFFE2E2E8)
     val iconColor = if (dark) tokens!!.amber else spal.accentText
     val cardBg = spal.card
     val cardBorder = spal.border
