@@ -2016,7 +2016,7 @@ class ZaynEngine(
                 "cloudSignOut" -> ok(cloud.signOut())
                 // (v2.7.3 account isolation) Called right after OTP
                 // verify, BEFORE applyUser/restore/upload.
-                "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", "")))
+                "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", ""), params.optBoolean("adoptIfUnknown", false)))
                 "accountMarkOwner" -> {
                     store.setDataOwner(params.str("id", ""), params.str("email", ""))
                     ok(JSONObject().put("marked", true))
@@ -2101,12 +2101,12 @@ class ZaynEngine(
                 )
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
-                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
+                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", ""), params.str("source", "file")) }
                 // (v1.0.18 P16-04) Native backup: JS calls backupSave, the
                 // file is written natively into backupFolder. The old
                 // blob-click path cannot save in this WebView at all.
                 "backupSave" -> withTimeout(60_000) { backupSave() }
-                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
+                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", ""), "file") }
                 "cacheClear" -> withTimeout(60_000) { ok(cacheClear()) }
                 // (v1.0.18 P16-06) Real cache sizes (never the old 248 MB).
                 "cacheSize" -> ok(cacheSize())
@@ -10211,7 +10211,7 @@ class ZaynEngine(
      * first, so restore merges only the new account's snapshot and
      * a 404 upload can never send the previous account's photo /
      * providers / library into the new account. */
-    private suspend fun accountIsolate(id: String, email: String): JSONObject {
+    private suspend fun accountIsolate(id: String, email: String, adoptIfUnknown: Boolean = false): JSONObject {
         val owner = store.dataOwner()
         val ownerId = owner?.str("id", "") ?: ""
         val ownerEmail = owner?.str("email", "") ?: ""
@@ -10219,6 +10219,13 @@ class ZaynEngine(
             ((id.isNotBlank() && id == ownerId) ||
                 (email.isNotBlank() && email.lowercase() == ownerEmail))
         if (same) {
+            store.setDataOwner(id, email)
+            return JSONObject().put("wiped", false)
+        }
+        // Cold start already signed in with a legacy install (no
+        // owner marker yet): the live token proves this device's
+        // data is this account's — adopt it, never wipe it.
+        if (owner == null && adoptIfUnknown) {
             store.setDataOwner(id, email)
             return JSONObject().put("wiped", false)
         }
@@ -10298,7 +10305,7 @@ class ZaynEngine(
      * skipped + counted — it never fails the whole import. Accepts
      * 0.3.0 and 0.2.0, plus the legacy 0.1.7 shape.
      */
-    private suspend fun backupImport(jsonText: String): JSONObject {
+    private suspend fun backupImport(jsonText: String, source: String = "file"): JSONObject {
         val json = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
@@ -10307,6 +10314,39 @@ class ZaynEngine(
         val format = json.str("format", "")
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0" && !json.has("installed")) {
             return err("invalid_backup", "That file is not a Zayn Play backup")
+        }
+        // (v2.7.3 account isolation) Cross-account restore is
+        // refused BEFORE anything merges: photo, details,
+        // providers, library, settings, profiles, progress —
+        // nothing from another account may enter this one.
+        // Cloud snapshots are keyed server-side to the signed-in
+        // account, so a legacy cloud snapshot (no owner stamp) is
+        // trusted; a legacy FILE has no provable owner and is
+        // refused while signed in.
+        val snapOwnerId = json.str("ownerId", "")
+        val snapOwnerEmail = json.str("ownerEmail", "").lowercase()
+        val cloudEntry = store.accountEntry("cloud")
+        val curId = cloudEntry?.str("userId", "") ?: ""
+        val curEmail = (cloudEntry?.str("email", "") ?: "").lowercase()
+        val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank()
+        if (hasOwner && (curId.isNotBlank() || curEmail.isNotBlank())) {
+            val same = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
+                (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail)
+            if (!same) {
+                EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
+                return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
+            }
+        }
+        if (!hasOwner && source != "cloud" && curEmail.isNotBlank()) {
+            EngineLogger.log("backup", "restore refused: legacy backup with no owner while signed in")
+            return err("account_mismatch", "This backup does not say which account it belongs to, so it cannot be restored while signed in")
+        }
+        // Tag local data with its owner so a later different-account
+        // sign-in wipes it first (signed-out file restore included).
+        when {
+            hasOwner -> store.setDataOwner(snapOwnerId, snapOwnerEmail)
+            source == "cloud" && curEmail.isNotBlank() -> store.setDataOwner(curId, curEmail)
+            curEmail.isBlank() -> store.setDataOwner("unknown", "unknown@local")
         }
         // Validate settings FIRST: nothing is applied until the whole
         // file's known keys check out.
