@@ -311,6 +311,21 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
 
     // ---- operations (bridge arms) ----
 
+    private fun hiddenInAnyProfile(doc: JSONObject): List<String> {
+        val out = LinkedHashSet<String>()
+        val arr = profilesOf(doc)
+        for (i in 0 until arr.length()) {
+            val hidden = arr.optJSONObject(i)?.optJSONObject("bundle")
+                ?.optJSONObject("settings")?.optJSONArray("hiddenRepos") ?: continue
+            for (j in 0 until hidden.length()) hidden.str(j).takeIf { it.isNotBlank() }?.let { out += it }
+        }
+        // Active profile's live hidden list too (bundle may lag).
+        out += store.getSettingStringList("hiddenRepos", emptyList())
+        return out.toList()
+    }
+
+    fun count(): Int = synchronized(LOCK) { profilesOf(docLocked()).length() }
+
     fun create(name: String, avatar: String, photo: String, pin: String): JSONObject =
         synchronized(LOCK) {
             val cleanName = name.trim().take(MAX_NAME)
@@ -336,7 +351,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
                 .put("savedProvider", "")
                 .put("searchHistory", JSONArray())
                 .put("media", store.settingsSnapshot().optJSONArray("media") ?: JSONArray())
-                .put("hiddenRepos", JSONArray())
+                // (v2.2.0) A repo added in another profile must not
+                // appear in a profile created later either.
+                .put("hiddenRepos", JSONArray(hiddenInAnyProfile(doc)))
             val profile = JSONObject()
                 .put("id", id)
                 .put("name", cleanName)
@@ -597,6 +614,9 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         saveDoc(doc)
         JSONObject()
             .put("entry", "home")
+            // (v2.2.0) Explicit switched flag: UI must clear every
+            // profile-scoped cache even when ON sets are identical.
+            .put("switched", true)
             .put("changedProviders", JSONArray(changed))
     }
 
