@@ -661,8 +661,10 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             )
             Spacer(modifier = Modifier.width(10.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
-            // PLAY in the pink -> red -> orange gradient.
-            WordmarkWithProvider(pal, state, fontSize = 21.sp)
+            // PLAY in the teal -> blue gradient.
+            // (v2.3.3 owner: wordmark a little bigger, not much)
+            // 21sp -> 23sp; native text rendering, no quality loss.
+            WordmarkWithProvider(pal, state, fontSize = 23.sp)
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -736,7 +738,8 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
             modifier = Modifier.size(50.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        WordmarkWithProvider(pal, state, fontSize = 19.sp)
+        // (v2.3.3 owner) Same slight increase as the phone Home.
+        WordmarkWithProvider(pal, state, fontSize = 21.sp)
         Spacer(modifier = Modifier.weight(1f))
         for ((label, route) in listOf("Home" to "home", "Search" to "search", "Library" to "library", "Settings" to "settings")) {
             val on = route == "home"
