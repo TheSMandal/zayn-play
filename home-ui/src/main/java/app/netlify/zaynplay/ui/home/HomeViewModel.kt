@@ -2841,6 +2841,38 @@ class HomeViewModel(
     }
 
     /** Called when returning to Home — refresh providers (first-sight flips) + progress. */
+    /** (profile isolation fix) Profile switched: the old profile's
+     * tabs/feed/CW must never paint under the new profile — clear
+     * first (a zero-provider profile is a real empty state, not a
+     * flicker to confirm away), then reload from live ON state. */
+    fun onProfileSwitched() {
+        emptyConfirmPending = false
+        savedProviderKey = null
+        userSelectedProvider = false
+        diskFeedJob?.cancel()
+        providerPrefetchJob?.cancel()
+        feedRetryJobs.values.forEach { it.cancel() }
+        feedRetryJobs.clear()
+        feedInFlight.values.forEach { it.cancel() }
+        feedInFlight.clear()
+        // (v2.1.44 profile isolation) In-memory feed/progress
+        // caches are profile data too: a cached feed of the old
+        // profile's provider must never paint (or seed search
+        // titles) under the new profile.
+        feedMem.clear()
+        progressRows = emptyList()
+        _uiState.update {
+            it.copy(
+                providers = emptyList(), selectedKey = null, feedKey = null,
+                providersLoading = true, emptyNoProvider = false,
+                dynamicSections = emptyList(), trending = emptyList(),
+                series = emptyList(), movies = emptyList(),
+                heroItems = emptyList(), cw = emptyList(), byw = emptyList(),
+                appliedFilter = HomeFilter(), showFilter = false,
+            )
+        }
+        onReturnedToHome()
+    }
 
     fun onReturnedToHome() {
         refreshDisplaySettings()
