@@ -360,6 +360,13 @@ class ZaynPlayer(
     // a dead link). Reset wherever the deadline re-arms.
     private var firstFrameDeadlineMs = 20_000L
     private var firstFrameLastBufferedMs = -1L
+    // (v2.6.2 4K) Cumulative-advance baseline: buffered position
+    // when the current deadline window started (arm / last
+    // deferral). The v2.6.1 exemption required >=1 s advance
+    // between the last two 2 s samples AT the deadline instant,
+    // so a slow-but-steady download (400 ms/sample) never
+    // qualified and the deadline killed a loading first frame.
+    private var firstFrameBufferedBaselineMs = -1L
     private var stallLastProgressAtMs = 0L
     private var stallLastPosMs = -1L
     private var stallLastBufferedMs = -1L
@@ -390,6 +397,10 @@ class ZaynPlayer(
     // fire straight to the next ranked link.
     private var noFrameReadySinceMs = 0L
     private var noFrameReadyStartPosMs = -1L
+    // (v2.6.2) Buffered position when the audio-no-video clock
+    // (re)started: cumulative advance since then defers the
+    // verdict (see checkStall).
+    private var noFrameBufferedStartMs = -1L
     // (v2.6.1) Previous READY sample position: the audio-no-
     // video clock starts only once the position is actually
     // advancing, not on the first READY sample.
@@ -407,6 +418,7 @@ class ZaynPlayer(
             firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
             firstFrameDeadlineMs = 20_000L
             firstFrameLastBufferedMs = -1L
+            firstFrameBufferedBaselineMs = -1L
         }
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = -1L
@@ -415,6 +427,7 @@ class ZaynPlayer(
         readyFrozenPosMs = -1L
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFrameBufferedStartMs = -1L
         noFramePrevPosMs = -1L
         if (stallWatchdogRunning) return
         stallWatchdogRunning = true
@@ -454,26 +467,38 @@ class ZaynPlayer(
             val waitedMs =
                 android.os.SystemClock.elapsedRealtime() - firstFrameArmedAtMs
             // (v2.6.1) Progress exemption: buffered position
-            // advancing materially (>=1 s of media per watchdog
-            // sample) means the first frame is downloading, not
-            // dead — defer the deadline in 10 s steps to a 60 s
-            // hard cap, logging bufferedMs. No advance, or the
-            // hard cap reached, and the deadline fires as before.
+            // advancing means the first frame is downloading,
+            // not dead — defer the deadline in 10 s steps to a
+            // 60 s hard cap, logging bufferedMs. No advance, or
+            // the hard cap reached, and the deadline fires.
+            // (v2.6.2 4K) CUMULATIVE advance since the window
+            // baseline (arm / last deferral), not >=1 s between
+            // the last two samples at the deadline instant: a
+            // steady 400 ms/sample download is progress too.
+            // Each deferral re-baselines, so the next deferral
+            // needs fresh cumulative advance — one early burst
+            // cannot defer a then-stalled link to the cap.
             val bufferedNowMs = p.bufferedPosition.coerceAtLeast(0)
-            val bufferedAdvancing = firstFrameLastBufferedMs >= 0L &&
-                bufferedNowMs >= firstFrameLastBufferedMs + 1_000L
+            if (firstFrameBufferedBaselineMs < 0L) {
+                firstFrameBufferedBaselineMs = bufferedNowMs
+            }
+            val bufferedAdvanceMs =
+                bufferedNowMs - firstFrameBufferedBaselineMs
+            val bufferedAdvancing = bufferedAdvanceMs >= 1_000L
             if (bufferedNowMs > firstFrameLastBufferedMs) {
                 firstFrameLastBufferedMs = bufferedNowMs
             }
             if (waitedMs >= firstFrameDeadlineMs && bufferedAdvancing &&
                 firstFrameDeadlineMs < 60_000L && !recoveryInFlight
             ) {
+                firstFrameBufferedBaselineMs = bufferedNowMs
                 firstFrameDeadlineMs =
                     minOf(60_000L, firstFrameDeadlineMs + 10_000L)
                 EngineLogger.log(
                     "player",
                     "first-frame deadline deferred (buffered advancing) " +
                         "waitedMs=$waitedMs bufferedMs=$bufferedNowMs " +
+                        "bufferedAdvanceMs=$bufferedAdvanceMs " +
                         "newDeadlineMs=$firstFrameDeadlineMs",
                 )
             }
@@ -491,6 +516,7 @@ class ZaynPlayer(
                 firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
                 firstFrameDeadlineMs = 20_000L
                 firstFrameLastBufferedMs = -1L
+                firstFrameBufferedBaselineMs = -1L
                 // (v2.4.7) Audio already advanced well past the
                 // start/seek target with no frame: re-preparing
                 // the same link only repeats it — next link.
@@ -532,12 +558,42 @@ class ZaynPlayer(
                     if (noFramePrevPosMs >= 0L && pos > noFramePrevPosMs + 500L) {
                         noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
                         noFrameReadyStartPosMs = noFramePrevPosMs
+                        noFrameBufferedStartMs = buffered
                     }
                     noFramePrevPosMs = pos
                 } else {
                     val noFrameMs =
                         android.os.SystemClock.elapsedRealtime() - noFrameReadySinceMs
-                    if (noFrameMs >= 6_000L && pos > noFrameReadyStartPosMs + 3_000L) {
+                    // (v2.6.2 4K) Not while buffered is advancing:
+                    // audio advancing + buffered cumulatively
+                    // advancing is a slow MKV first frame still
+                    // downloading, not proven audio-only. Defer
+                    // and restart the clock (fresh cumulative
+                    // advance needed for the next deferral); the
+                    // first-frame deadline (60 s cap) remains the
+                    // ultimate bound.
+                    val noFrameBufferedAdvanceMs =
+                        if (noFrameBufferedStartMs >= 0L) {
+                            buffered - noFrameBufferedStartMs
+                        } else {
+                            0L
+                        }
+                    if (noFrameMs >= 6_000L &&
+                        pos > noFrameReadyStartPosMs + 3_000L &&
+                        noFrameBufferedAdvanceMs >= 1_000L
+                    ) {
+                        EngineLogger.log(
+                            "player",
+                            "audio-no-video deferred (buffered advancing) " +
+                                "noFrameMs=$noFrameMs posMs=$pos " +
+                                "bufferedMs=$buffered " +
+                                "bufferedAdvanceMs=$noFrameBufferedAdvanceMs",
+                        )
+                        noFrameReadySinceMs =
+                            android.os.SystemClock.elapsedRealtime()
+                        noFrameReadyStartPosMs = pos
+                        noFrameBufferedStartMs = buffered
+                    } else if (noFrameMs >= 6_000L && pos > noFrameReadyStartPosMs + 3_000L) {
                         EngineLogger.log(
                             "player",
                             "audio-no-video recovery fired noFrameMs=$noFrameMs " +
@@ -545,6 +601,7 @@ class ZaynPlayer(
                         )
                         noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
                         noFrameReadyStartPosMs = pos
+                        noFrameBufferedStartMs = buffered
                         fireStallWatchdog(p, pos, buffered, noFrameMs, skipSameSource = true)
                         return
                     }
@@ -552,6 +609,7 @@ class ZaynPlayer(
             } else {
                 noFrameReadySinceMs = 0L
                 noFrameReadyStartPosMs = -1L
+                noFrameBufferedStartMs = -1L
                 noFramePrevPosMs = -1L
             }
             val dur = p.duration
@@ -581,6 +639,7 @@ class ZaynPlayer(
         // counts continuous READY-advancing time.
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFrameBufferedStartMs = -1L
         noFramePrevPosMs = -1L
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
             // Playing, paused, ended or idle: not a stall. Keep the
@@ -1426,6 +1485,7 @@ class ZaynPlayer(
             firstFrameArmedAtMs = 0L
             firstFrameDeadlineMs = 20_000L
             firstFrameLastBufferedMs = -1L
+            firstFrameBufferedBaselineMs = -1L
             // (v2.5.9) First frame rendered: the engine-driven
             // resume marker has done its job — clear it so a
             // later failure can never consume it as a user seek.
@@ -3298,6 +3358,7 @@ class ZaynPlayer(
                             android.os.SystemClock.elapsedRealtime()
                         firstFrameDeadlineMs = 20_000L
                         firstFrameLastBufferedMs = -1L
+                        firstFrameBufferedBaselineMs = -1L
                     }
                     p?.play()
                 }
@@ -3311,6 +3372,7 @@ class ZaynPlayer(
                             android.os.SystemClock.elapsedRealtime()
                         firstFrameDeadlineMs = 20_000L
                         firstFrameLastBufferedMs = -1L
+                        firstFrameBufferedBaselineMs = -1L
                     }
                     p?.play()
                 }
