@@ -64,6 +64,14 @@ class EngineStore(context: Context) : HomeSettings {
             (owner: UHDmovies/CineFreak kept coming back in Providers).
             Cleared when the manifest lists the provider again. */
         private const val KEY_REMOVED_PROVIDERS = "zayn/removedProviders"
+        /** (v2.7.1 ban popup) Last-known banned state of the signed-in
+            cloud account: {"name","email","at"}. Deliberately NOT a
+            setting: it must not ride backup/cloud sync, settings
+            reset or the profile bundle — it is this device's memory
+            that the account is banned, so the ban popup shows
+            instantly on reopen, even offline, until a /me/status
+            poll proves the account unbanned. */
+        private const val KEY_ACCOUNT_BANNED = "zayn/accountBanned"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
@@ -1560,6 +1568,42 @@ class EngineStore(context: Context) : HomeSettings {
     fun removeAccount(provider: String) = secure.removeAccount(provider)
 
     fun accountsMap(): JSONObject = secure.accountsMap()
+
+    // ---- (v2.7.1 ban popup) persisted banned state ----
+
+    /** The persisted banned record {name, email, at}, or null when
+     * the account is not known-banned on this device. */
+    fun accountBannedRecord(): JSONObject? {
+        return try {
+            val raw = prefs.getWrapper(KEY_ACCOUNT_BANNED) ?: return null
+            val obj = JSONObject(raw)
+            if (obj.optBoolean("banned", false)) obj else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun setAccountBanned(name: String, email: String) {
+        try {
+            prefs.setWrapper(
+                KEY_ACCOUNT_BANNED,
+                JSONObject()
+                    .put("banned", true)
+                    .put("name", name)
+                    .put("email", email)
+                    .put("at", System.currentTimeMillis())
+                    .toString(),
+            )
+        } catch (e: Exception) {
+        }
+    }
+
+    fun clearAccountBanned() {
+        try {
+            prefs.removeWrapper(KEY_ACCOUNT_BANNED)
+        } catch (e: Exception) {
+        }
+    }
 
     // (v2.1.1) PIN lock REMOVED: the lock setting and its four
     // bridge methods are gone. A stale stored lock value is never
