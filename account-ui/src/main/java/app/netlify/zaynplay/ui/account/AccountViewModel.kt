@@ -285,6 +285,13 @@ class AccountViewModel(
         syncJob = viewModelScope.launch(Dispatchers.IO) {
             refreshSignedInAwait()
             if (!_uiState.value.signedIn) return@launch
+            // (v2.7.3) Cold start signed in: if local data belongs
+            // to a different account, wipe before any pull/upload.
+            try {
+                callData("accountIsolate", JSONObject().put("id", "")
+                    .put("email", _uiState.value.signedInEmail)
+                    .put("adoptIfUnknown", true))
+            } catch (e: Exception) {}
             // (v2.1.39 sync audit) Raw local truth in one read:
             // installed repos + ON rows. Zero repos on a signed-in
             // device is a wiped/partially-restored device, never an
@@ -1519,6 +1526,12 @@ class AccountViewModel(
                 onProvidersRestored?.invoke()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: EngineError) {
+                val msg = if (e.code == "account_mismatch") {
+                    e.message ?: "This backup belongs to a different account"
+                } else "Invalid backup file"
+                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = msg)) }
+                toast(msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Invalid backup file")) }
                 toast("Invalid backup file")
@@ -1632,7 +1645,7 @@ class AccountViewModel(
                 clearRestoreFailed()
                 return true
             }
-            val imported = callData("backupImport", JSONObject().put("json", stripped.toString()))
+            val imported = callData("backupImport", JSONObject().put("json", stripped.toString()).put("source", "cloud"))
             // (v2.1.39 sync audit) A repo that could not be stored
             // makes this a FAILED restore: uploads stay blocked
             // (the push-back below must never overwrite the
