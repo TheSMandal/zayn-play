@@ -7,6 +7,9 @@
     <color name="colorAccent">#FFFFFF</color>
 
     <!-- Splash (owner pick: design 3 + design 4 wave dots, Dark) -->
+    <color name="splash_wm">#FFFFFF</color>
+    <color name="splash_play">#FFFFFF</color>
     <color name="splash_tag">#9EFFFFFF</color>
     <color name="splash_credit">#9EFFFFFF</color>
+    <color name="splash_credit_b">#FFFFFF</color>
 </resources>
