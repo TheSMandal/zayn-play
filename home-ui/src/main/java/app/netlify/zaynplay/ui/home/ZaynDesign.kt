@@ -20,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -357,7 +359,7 @@ fun ZaynIconTile(
  * mapping so Home/Browse/Account docks cannot drift apart.
  */
 @Composable
-fun ZaynNavbarIcon(route: String, color: Color, modifier: Modifier = Modifier) {
+fun ZaynNavbarIcon(route: String, modifier: Modifier = Modifier, color: () -> Color) {
     val pathData = when (route) {
         "search" -> "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0z M20.5 20.5l-4.6-4.6"
         "downloads" -> "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0z M12 7v7 M8.5 11L12 14.5L15.5 11"
@@ -368,7 +370,13 @@ fun ZaynNavbarIcon(route: String, color: Color, modifier: Modifier = Modifier) {
             "M14.8 17a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0z"
         else -> "M3 10.5L12 3l9 7.5 M5 9.5V21h14V9.5 M9.5 21v-6h5v6"
     }
-    val vector = remember(route, color) {
+    // (v2.6.5 perf) Vector built ONCE per route: colour used to be a
+    // remember key + baked into the stroke, so the 300 ms tab-colour
+    // animation re-parsed the SVG path on every frame. The stroke is
+    // black now and the animated colour is applied as a tint in the
+    // draw phase (SrcIn — pixel-identical for these opaque colours),
+    // so a colour change invalidates only the draw, never composition.
+    val vector = remember(route) {
         ImageVector.Builder(
             name = "nav8-$route",
             defaultWidth = 24.dp,
@@ -378,17 +386,17 @@ fun ZaynNavbarIcon(route: String, color: Color, modifier: Modifier = Modifier) {
         ).addPath(
             pathData = PathParser().parsePathString(pathData).toNodes(),
             pathFillType = PathFillType.NonZero,
-            stroke = SolidColor(color),
+            stroke = SolidColor(Color.Black),
             strokeLineWidth = 1.9f,
             strokeLineCap = StrokeCap.Round,
             strokeLineJoin = StrokeJoin.Round,
         ).build()
     }
-    Icon(
-        painter = rememberVectorPainter(image = vector),
-        contentDescription = null,
-        tint = Color.Unspecified,
-        modifier = modifier.size(21.dp),
+    val painter = rememberVectorPainter(image = vector)
+    Box(
+        modifier = modifier.size(21.dp).drawWithContent {
+            with(painter) { draw(size, colorFilter = ColorFilter.tint(color())) }
+        },
     )
 }
 
