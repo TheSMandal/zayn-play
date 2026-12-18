@@ -2526,6 +2526,15 @@ class MainActivity : AppCompatActivity() {
         frameProbeRunning = true
         probePolls = 0
         probeHealthLogged = false
+        // (v2.4.7 buffering audit) Per-play frame counters: the
+        // count used to reset only on texture identity change,
+        // so "frames stopped at #102" in the owner log was
+        // cumulative from the previous title and hid that this
+        // title rendered zero frames. lastFrameTs is kept, so a
+        // stale frame is never counted as this play's first.
+        frameCount = 0
+        healthStallPolls = 0
+        lastHealthFrameTs = lastFrameTs
         val probe = object : Runnable {
             override fun run() {
                 if (!frameProbeRunning) return
