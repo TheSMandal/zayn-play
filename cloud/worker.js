@@ -1513,6 +1513,22 @@ async function detailRepoNameMap(repos) {
   }
   return map;
 }
+
+async function detailRepoIdsByUrlAsync(repos) {
+  const map = {};
+  for (const r of detailArr(repos)) {
+    const repo = detailObj(r);
+    const url = detailStr(repo.url, 500);
+    if (!url) continue;
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      map[url] = `repo-${hex.slice(0, 16)}`;
+    } catch { /* display only */ }
+  }
+  return map;
+}
+
 function detailProvidersMerged(map, atMap, repoNames = {}) {
   const byName = new Map();
   for (const [key, value] of Object.entries(detailObj(map))) {
@@ -1624,6 +1640,7 @@ async function handleAdminUserDetail(request, env) {
   }
   const settings = detailObj(snap.settings);
   const repoNames = await detailRepoNameMap(snap.repos);
+  const repoIdsByUrl = await detailRepoIdsByUrlAsync(snap.repos);
   const providers = detailProvidersOn(snap.provOn, snap.provOnAt, repoNames);
   const profilesDoc = detailObj(snap.profiles);
   const activeId = detailStr(profilesDoc.activeId, 100);
@@ -1691,6 +1708,7 @@ async function handleAdminUserDetail(request, env) {
     repos: detailArr(snap.repos).slice(0, 50).map((r) => {
       const repo = detailObj(r);
       return {
+        id: repoIdsByUrl[detailStr(repo.url, 500)] || "",
         name: detailStr(repo.name, 200),
         url: detailStr(repo.url, 500),
         description: detailStr(repo.description, 300),
@@ -1929,7 +1947,9 @@ export function validateControlAction(action) {
     if (typeof action.on === "boolean") on = action.on;
     else if (action.on === 0 || action.on === 1) on = action.on === 1;
     if (on === null) return null;
-    return { type, on };
+    const repoUrl = typeof action.repo_url === "string" ? action.repo_url.trim() : "";
+    if (repoUrl && (repoUrl.length > 500 || /\s/.test(repoUrl))) return null;
+    return repoUrl ? { type, on, repo_url: repoUrl } : { type, on };
   }
   if (type === "app_action") {
     const act = typeof action.action === "string" ? action.action.trim() : "";
