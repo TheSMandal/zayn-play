@@ -176,9 +176,44 @@ class CloudflareKiller : Interceptor {
         response.close()
         if (saved != null) savedCookies.remove(host)
         val lock = solveLocks.getOrPut(host) { Any() }
-        fun solveOnce(): Map<String, String>? = synchronized(lock) {
-            savedCookies[host] ?: synchronized(globalSolveLock) {
-                savedCookies[host] ?: bypassCloudflare(request, linkResolve)
+        fun solveOnce(): Map<String, String>? {
+            // (v2.6.1) Recheck the failed-solve cooldown INSIDE
+            // the lock: waiters queued behind a failed solve each
+            // used to run their own serial 25/60 s WebView solve
+            // for the same host (the cooldown was only checked
+            // before queueing, and only set after the lock was
+            // released). A cooldown stamped while THIS call was
+            // waiting means the solve ahead of it just failed —
+            // return null without re-solving. A cooldown that
+            // already existed when this call arrived is the old
+            // one: a fresh tapped Play (linkResolve) still
+            // re-solves exactly as before.
+            val cooldownBeforeWait = failedSolveUntil[host] ?: 0L
+            return synchronized(lock) {
+                savedCookies[host] ?: synchronized(globalSolveLock) {
+                    savedCookies[host] ?: run {
+                        val cooldownNow = failedSolveUntil[host] ?: 0L
+                        if (cooldownNow > cooldownBeforeWait &&
+                            cooldownNow > System.currentTimeMillis()
+                        ) {
+                            EngineLogger.log(
+                                "bridge",
+                                "cloudflare solve skipped host=$host reason=failed-solve-cooldown (waiter)",
+                            )
+                            null
+                        } else {
+                            val solved = bypassCloudflare(request, linkResolve)
+                            if (solved == null) {
+                                // Stamp inside the lock so queued
+                                // waiters see it on entry.
+                                failedSolveUntil[host] =
+                                    System.currentTimeMillis() +
+                                        FAILED_SOLVE_COOLDOWN_MS
+                            }
+                            solved
+                        }
+                    }
+                }
             }
         }
         val cookies = solveOnce()
