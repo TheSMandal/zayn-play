@@ -89,10 +89,14 @@ internal class ZaynPlayerRuntime(
     // either (audio pipeline running, no frame yet). Both real
     // signals are required; see completeInitialLoadIfReady().
     private var firstFrameReceived = false
-    // Fallback only, for a missed first-frame event: consecutive
-    // playing snapshots with a known stream. Reset whenever
-    // playback is not actually playing.
-    private var playingSnapshotsWithoutFirstFrame = 0
+    // (v2.2.7) Advancing-position fallback for a missed
+    // first-frame event: two consecutive playing snapshots
+    // whose position actually advanced. The old fallback also
+    // demanded buffered-ahead + known size/duration, so a
+    // stream that WAS playing could stay hidden behind the
+    // opening screen (gate hiding a playing stream).
+    private var advancingSnapshots = 0
+    private var lastPlayingPosMs = -1L
     // (v2.1.41 Glass Ring loading) Real opening progress 0f..1f for
     // the loading ring: advanced ONLY by real engine milestones
     // (player open -> buffering -> tracks known -> buffered ahead ->
@@ -451,27 +455,24 @@ internal class ZaynPlayerRuntime(
             // playing, so two in a row with a known stream and
             // data buffered ahead prove playback is really
             // running even if the event never arrived.
-            if (!firstFrameReceived && !initialLoadCompleted) {
-                playingSnapshotsWithoutFirstFrame++
-                if (playingSnapshotsWithoutFirstFrame >= 2 &&
-                    (videoW > 0 || durMs > 0L) && bufferedMs > posMs
-                ) {
-                    firstFrameReceived = true
+            if (!initialLoadCompleted) {
+                if (lastPlayingPosMs >= 0L && posMs > lastPlayingPosMs) {
+                    advancingSnapshots++
+                } else if (posMs < lastPlayingPosMs) {
+                    advancingSnapshots = 0
                 }
+                lastPlayingPosMs = posMs
+                if (advancingSnapshots >= 2) firstFrameReceived = true
             }
             completeInitialLoadIfReady()
         } else {
-            playingSnapshotsWithoutFirstFrame = 0
-            // (v2.2.1) Playback stopped again during the ring's
-            // final sweep to 100% (stall/lifecycle pause): drop
-            // back to 99% and keep the opening screen up until
-            // it is directly playing again — the interface must
-            // never open onto a loading spinner. First frame
-            // stays earned; only the playing signal is re-earned.
-            if (initialLoadCompleted && !openingAnimationCompleted && !isEnded) {
-                initialLoadCompleted = false
-                openingProgress = 0.99f
-            }
+            advancingSnapshots = 0
+            lastPlayingPosMs = -1L
+            // (v2.2.7) Once the gate lifted (first frame or
+            // advancing position) it never drops back over a
+            // stall/pause during the ring sweep — the old
+            // drop-back could re-hide a stream that had
+            // already started playing.
         }
         // (v2.1.41 Glass Ring) Real milestones only (see
         // openingProgress). Buffered-ahead counts only after the
@@ -515,7 +516,11 @@ internal class ZaynPlayerRuntime(
      *  when the interface appears, the video is already playing
      *  and snapshot.isLoading is false. */
     private fun completeInitialLoadIfReady() {
-        if (initialLoadCompleted || !firstFrameReceived || !snapshot.isPlaying) return
+        // (v2.2.7) Lift on first frame OR advancing playing
+        // position (advancingSnapshots sets firstFrameReceived):
+        // requiring BOTH hid already-playing streams behind
+        // the opening screen when one signal was missed.
+        if (initialLoadCompleted || !firstFrameReceived) return
         initialLoadCompleted = true
         openingProgress = 1f
         errorMessage = null
@@ -545,7 +550,8 @@ internal class ZaynPlayerRuntime(
     private fun resetOpeningGate() {
         initialLoadCompleted = false
         firstFrameReceived = false
-        playingSnapshotsWithoutFirstFrame = 0
+        advancingSnapshots = 0
+        lastPlayingPosMs = -1L
         openingProgress = 0.01f
         openingAnimationCompleted = false
         openingSession++
@@ -647,7 +653,17 @@ internal class ZaynPlayerRuntime(
                 // from the failed attempt can never open the
                 // player onto a buffering spinner. Recovery after
                 // playback started keeps the player interface.
-                if (!initialLoadCompleted) resetOpeningGate()
+                // (v2.2.7) Recovery before first play does NOT
+                // reset the ring/session to 1%: the user has
+                // already waited through this loading screen,
+                // and restarting the count made a recovering
+                // play look stuck from zero. Only a new user
+                // play (onStageVisible / retryPlayback) resets.
+                if (!initialLoadCompleted) {
+                    firstFrameReceived = false
+                    advancingSnapshots = 0
+                    lastPlayingPosMs = -1L
+                }
             }
             "playerFirstFrame" -> {
                 // (v2.2.1) First frame alone does not open the
@@ -655,9 +671,6 @@ internal class ZaynPlayerRuntime(
                 // actually playing too (completeInitialLoadIfReady
                 // is the only 100% / interface-open path).
                 firstFrameReceived = true
-                if (!initialLoadCompleted) {
-                    openingProgress = maxOf(openingProgress, 0.99f)
-                }
                 errorMessage = null
                 deadSessionLatched = false
                 if (initialLoadCompleted) serverSwitching = false
