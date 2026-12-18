@@ -114,44 +114,103 @@ class ZaynCloud(
     }
 
     /**
+     * (v2.7.1 ban popup) One GET /me/status poll. The endpoint is
+     * signature-only server-side, so it answers even after a ban
+     * revoked every session — that is how the app learns it is
+     * banned instead of just seeing 401s. Returns one of:
+     *   {outcome:"banned", name, email}        — show the popup, keep token
+     *   {outcome:"active", name, email}        — not banned, session alive
+     *   {outcome:"revoked", name, email}       — not banned, session dead
+     *                                            (the post-unban state)
+     *   {outcome:"unauthorized", email}        — token forged/expired (401)
+     *   {outcome:"unreachable", email}         — transport/other failure;
+     *                                            caller keeps its state
+     *   {outcome:"signed_out"}                 — no token stored
+     * Blocking HTTP: callers run this on IO.
+     */
+    fun accountStatus(): JSONObject {
+        val entry = store.accountEntry(PROVIDER)
+        val token = entry?.str("token", "") ?: ""
+        if (token.isBlank()) return JSONObject().put("outcome", "signed_out")
+        val email = entry?.str("email", "") ?: ""
+        val reply = http(
+            JSONObject().put("path", "/me/status").put("method", "GET").put("auth", true),
+        )
+        if (!reply.optBoolean("ok", false)) {
+            // cloud_unreachable / cloud_signed_out races: never a
+            // confirmed answer — the caller keeps its current state.
+            return JSONObject().put("outcome", "unreachable").put("email", email)
+        }
+        val data = reply.optJSONObject("data")
+        val status = data?.optInt("status", -1) ?: -1
+        if (status == 401) {
+            return JSONObject().put("outcome", "unauthorized").put("email", email)
+        }
+        val json = data?.optJSONObject("json")
+        if (status != 200 || json == null || !json.has("banned")) {
+            // Includes a 404 from a not-yet-deployed server: not a
+            // confirmed answer, keep state.
+            return JSONObject().put("outcome", "unreachable").put("email", email)
+        }
+        val banned = json.optInt("banned", 0) == 1
+        val active = json.optInt("session_active", 0) == 1
+        return JSONObject()
+            .put("outcome", if (banned) "banned" else if (active) "active" else "revoked")
+            .put("name", json.str("name", ""))
+            .put("email", email)
+    }
+
+    /**
      * (audit P2 #43 / W1-3) Validate the stored token against the
-     * server (one cheap authed GET /me). The stored entry carries
-     * no expiry field, so the server check IS the expiry check.
-     * Returns true = session usable, false = confirmed signed-out.
-     * ONLY a confirmed 401 signs out (and clears the token):
-     * a transport failure or any other status keeps the session —
-     * a transient network error must never sign the user out, and
-     * a 401 here is a confirmed auth failure, not a guess.
+     * server at boot. (v2.7.1) This now reads GET /me/status
+     * instead of GET /me: a banned account's sessions are revoked,
+     * so /me answered 401 and boot validation signed the banned
+     * user out (token cleared) before the ban popup could ever
+     * learn why. /me/status distinguishes banned (keep the token,
+     * the popup owns the screen) from revoked/expired (sign out).
+     * Returns true = stay signed in, false = confirmed signed-out.
+     * A transport failure keeps the session — a transient network
+     * error must never sign the user out.
      * Callers: boot validation only (ZaynEngine.validateCloudSession
-     * via MainActivity.decideBootLogin); the reactive 401 path in
-     * JS (zpCloudSessionExpired) is unchanged.
+     * via MainActivity.decideBootLogin).
      */
     suspend fun validateSession(): Boolean {
         val token = store.accountEntry(PROVIDER)?.str("token", "") ?: ""
         if (token.isBlank()) return false
         // (v2.1.29 E-35) Blocking HTTP never on the caller's thread.
-        val reply = withContext(Dispatchers.IO) {
-            http(JSONObject().put("path", "/me").put("method", "GET").put("auth", true))
-        }
-        if (reply.optBoolean("ok", false)) {
-            val status = reply.optJSONObject("data")?.optInt("status", -1) ?: -1
-            if (status == 200) return true
-            if (status == 401) {
-                EngineLogger.log("cloud", "validateSession: 401 on /me — token expired/revoked, signing out proactively")
-                signOut()
-                return false
+        val status = withContext(Dispatchers.IO) { accountStatus() }
+        return when (status.str("outcome", "unreachable")) {
+            "banned" -> {
+                // Persist immediately so the popup is instant on
+                // every later open, even offline; MainActivity's
+                // poll shows it this launch.
+                store.setAccountBanned(status.str("name", ""), status.str("email", ""))
+                EngineLogger.log("cloud", "validateSession: account banned — keeping token for the ban popup")
+                true
             }
-            // Any other HTTP status: not a confirmed auth failure —
-            // keep the session; the next authed call decides.
-            return true
+            "revoked", "unauthorized" -> {
+                EngineLogger.log("cloud", "validateSession: session revoked/expired — signing out proactively")
+                store.clearAccountBanned()
+                signOut()
+                false
+            }
+            // "active", "unreachable", anything unconfirmed: keep.
+            else -> true
         }
-        // Transport failure (cloud_unreachable) or store failure:
-        // never sign out on a failure to reach the server.
-        return true
     }
 
-    /** Clear the local cloud session (native token + nothing else). */
+    /** Clear the local cloud session (native token + nothing else).
+     * (v2.7.1) Refused while the account is known-banned: the token
+     * is the only credential /me/status can answer for, and the
+     * reactive 401 paths (sync/profile sessionExpired) would
+     * otherwise clear it under the ban popup and strand the user
+     * with no way to learn they were unbanned. The unban path
+     * clears the banned record first, then signs out for real. */
     fun signOut(): JSONObject {
+        if (store.accountBannedRecord() != null) {
+            EngineLogger.log("cloud", "signOut refused: account banned, token kept for ban popup")
+            return JSONObject().put("signedOut", false).put("banned", true)
+        }
         store.removeAccount(PROVIDER)
         return JSONObject().put("signedOut", true)
     }
@@ -257,6 +316,11 @@ class ZaynCloud(
             .put("email", user?.str("email", "") ?: "")
             .put("userId", user?.str("id", "") ?: "")
         store.putAccount(PROVIDER, entry)
+        // (v2.7.1) A fresh sign-in proves this account is not banned
+        // (OTP is refused with 403 account_banned otherwise), so any
+        // persisted banned record is stale — drop it before it can
+        // lock the new session behind the popup.
+        store.clearAccountBanned()
         val back = store.accountEntry(PROVIDER)
         if (back?.str("token", "") != token) {
             store.removeAccount(PROVIDER)
@@ -272,6 +336,6 @@ class ZaynCloud(
     private fun isAllowedPath(path: String): Boolean {
         if (!path.startsWith("/")) return false
         if (path.contains("..")) return false
-        return path == "/sync" || path == "/me" || path == "/providers" || path.startsWith("/auth/")
+        return path == "/sync" || path == "/me" || path == "/me/status" || path == "/providers" || path.startsWith("/auth/")
     }
 }
