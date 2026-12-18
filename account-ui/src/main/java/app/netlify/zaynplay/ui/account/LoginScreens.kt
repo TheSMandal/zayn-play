@@ -159,29 +159,29 @@ private fun heroPalette(dark: Boolean): HeroPalette =
     // painted surfaces use the AccountPalette gradient brushes.
     if (dark) {
         HeroPalette(
-            pageBg = Color(0xFF000000),
+            pageBg = Color(0xFF1F1F1F),
             field = Color.White.copy(alpha = 0.07f),
             fieldBd = Color.White.copy(alpha = 0.20f),
             text = Color.White,
-            muted = Color(0xFFA7A7B0),
+            muted = Color(0xFFB8B8B8),
             redText = Color.White,
             accent = Color(0xFFFFFFFF),
             ok = Color(0xFF30D158),
             cta = Color.White,
-            onCta = Color(0xFF111114),
+            onCta = Color(0xFF1A1A1A),
             dark = true,
         )
     } else {
         HeroPalette(
-            pageBg = Color(0xFFFFFFFF),
+            pageBg = Color(0xFFF2F2F2),
             field = Color.White.copy(alpha = 0.62f),
-            fieldBd = Color.White.copy(alpha = 0.80f),
-            text = Color(0xFF111114),
-            muted = Color(0xFF55555F),
-            redText = Color(0xFF111114),
-            accent = Color(0xFF0A0A0C),
+            fieldBd = Color(0xFF1A1A1A).copy(alpha = 0.14f),
+            text = Color(0xFF1A1A1A),
+            muted = Color(0xFF555555),
+            redText = Color(0xFF1A1A1A),
+            accent = Color(0xFF262626),
             ok = Color(0xFF30D158),
-            cta = Color(0xFF0A0A0C),
+            cta = Color(0xFF262626),
             onCta = Color(0xFFFFFFFF),
             dark = false,
         )
@@ -681,7 +681,7 @@ fun LoginScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
+            .background(hero.accountPal().gradientBgBrush()) // (v2.6.8 grey) page gradient
             .statusBarsPadding()
             .navigationBarsPadding(),
         // (Phase 5B, owner rule) The WHOLE Welcome content sits CENTRED
@@ -886,7 +886,7 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(hero.pageBg)
+            .background(hero.accountPal().gradientBgBrush()) // (v2.6.8 grey) page gradient
             .statusBarsPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter,
