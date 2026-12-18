@@ -88,6 +88,12 @@ data class HomeItem(
      * (card resolver then tries the live provider registry). */
     val providerIconUrl: String = "",
     val providerPluginName: String = "",
+    /** (v2.2.6) Wide backdrop when already known before Details
+     * opens (feed data payload / healed store from an earlier
+     * Details visit), so the Details hero starts loading at tap
+     * time in parallel with the details fetch instead of only
+     * after the reply. "" = unknown, never invented. */
+    val backgroundPoster: String = "",
 )
 
 @Immutable
@@ -298,7 +304,7 @@ class HomeViewModel(
      *  browse-ui dependency, so the bridge arrives as two lambdas).
      *  Null = no healing (the ViewModel stays constructible without it). */
     val healedRead: (suspend () -> JSONObject?)? = null,
-    val healedWrite: ((providerName: String, url: String, title: String, syn: String, type: String, poster: String) -> Unit)? = null,
+    val healedWrite: ((providerName: String, url: String, title: String, syn: String, type: String, poster: String, backdrop: String) -> Unit)? = null,
 ) : ViewModel() {
 
     companion object {
@@ -573,7 +579,7 @@ class HomeViewModel(
     // showed 'Untitled'. Honest limit: on a FIRST visit the title can
     // never be instant — it arrives only after the enrichment fetch;
     // on repeat visits it is instant from the store.
-    private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "")
+    private data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "", val backdrop: String = "")
     // (v2.1.24 B7) ConcurrentHashMap: written by the healed-store load and
     // by enrichment, read by applyHealed during derivation — all on IO.
     private val healed = ConcurrentHashMap<String, HealedEntry>()
@@ -663,12 +669,14 @@ class HomeViewModel(
         } catch (e: Exception) {
             return item
         }
+        val backdrop = cleanNull(d.str("backgroundPosterUrl", "")).trim()
         val poster = cleanNull(d.str("poster", "")).trim()
-            .ifBlank { cleanNull(d.str("backgroundPosterUrl", "")).trim() }
+            .ifBlank { backdrop }
         val headers = parsePosterHeaders(d)
         return item.copy(
             title = titleFromDetailsJson(d),
             poster = poster,
+            backgroundPoster = backdrop.ifBlank { item.backgroundPoster },
             posterHeaders = if (headers.isNotEmpty()) headers else item.posterHeaders,
         )
     }
@@ -676,6 +684,7 @@ class HomeViewModel(
     private fun mergeHeal(base: HomeItem, healed: HomeItem): HomeItem = base.copy(
         title = if (base.title.isBlank() && healed.title.isNotBlank()) healed.title else base.title,
         poster = if (base.poster.isBlank() && healed.poster.isNotBlank()) healed.poster else base.poster,
+        backgroundPoster = if (base.backgroundPoster.isBlank() && healed.backgroundPoster.isNotBlank()) healed.backgroundPoster else base.backgroundPoster,
         posterHeaders = if (base.poster.isBlank() && healed.poster.isNotBlank() &&
             healed.posterHeaders.isNotEmpty()
         ) healed.posterHeaders else base.posterHeaders,
@@ -729,8 +738,9 @@ class HomeViewModel(
                     val e = data.optJSONObject(k) ?: continue
                     val t = cleanNull(e.str("t", ""))
                     val poster = cleanNull(e.str("p", ""))
-                    if (t.isBlank() && poster.isBlank()) continue
-                    val entry = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0), poster)
+                    val backdrop = cleanNull(e.str("b", ""))
+                    if (t.isBlank() && poster.isBlank() && backdrop.isBlank()) continue
+                    val entry = HealedEntry(t, e.str("s", ""), e.str("ty", ""), e.optLong("at", 0), poster, backdrop)
                     // Merge, never clobber a fresher in-memory heal
                     // with an older stored row (same format as before).
                     val prev = healed[k]
@@ -778,7 +788,9 @@ class HomeViewModel(
      * real values untouched. (v2.1.96) Poster heals too. */
     private fun applyHealed(item: HomeItem): HomeItem {
         loadHealedIfNeeded()
-        if (item.title.isNotBlank() && item.poster.isNotBlank()) return item
+        if (item.title.isNotBlank() && item.poster.isNotBlank() &&
+            item.backgroundPoster.isNotBlank()
+        ) return item
         // (v2.1.30) The same item can be healed under its provider
         // (tab) name or its apiName depending on the surface that
         // enriched it — check both keys.
@@ -793,21 +805,26 @@ class HomeViewModel(
             title = if (item.title.isBlank() && h.title.isNotBlank()) h.title else item.title,
             poster = if (item.poster.isBlank() && h.poster.isNotBlank()) h.poster else item.poster,
             type = if (h.type.isNotBlank()) h.type else item.type,
+            backgroundPoster = if (item.backgroundPoster.isBlank() && h.backdrop.isNotBlank()) h.backdrop else item.backgroundPoster,
         )
     }
 
     /** Save a healed title (never a blank over a real one; max 2000, oldest evicted). */
     private fun saveHealed(item: HomeItem, syn: String = "") {
-        if ((item.title.isBlank() && item.poster.isBlank()) || item.url.isBlank()) return
+        if ((item.title.isBlank() && item.poster.isBlank() &&
+                item.backgroundPoster.isBlank()) || item.url.isBlank()
+        ) return
         val key = "${item.providerName}|${item.url}"
         val existing = healed[key]
         val title = item.title.ifBlank { existing?.title ?: "" }
         val poster = item.poster.ifBlank { existing?.poster ?: "" }
+        val backdrop = item.backgroundPoster.ifBlank { existing?.backdrop ?: "" }
         val newSyn = syn.ifBlank { existing?.syn ?: "" }
         if (existing != null && existing.title == title &&
-            existing.poster == poster && existing.syn == newSyn
+            existing.poster == poster && existing.syn == newSyn &&
+            existing.backdrop == backdrop
         ) return
-        healed[key] = HealedEntry(title, newSyn, item.type, System.currentTimeMillis(), poster)
+        healed[key] = HealedEntry(title, newSyn, item.type, System.currentTimeMillis(), poster, backdrop)
         // (v2.1.30) 500 evicted healed titles too eagerly once whole
         // feeds enrich (one provider can heal 100+ cards): evicted
         // titles came back as "Untitled" on the next visit. 2000
@@ -816,7 +833,7 @@ class HomeViewModel(
             val oldest = healed.minByOrNull { it.value.at }?.key ?: break
             healed.remove(oldest)
         }
-        try { healedWrite?.invoke(item.providerName, item.url, title, newSyn, item.type, poster) } catch (e: Exception) { }
+        try { healedWrite?.invoke(item.providerName, item.url, title, newSyn, item.type, poster, backdrop) } catch (e: Exception) { }
     }
 
     /** Raw progress rows (for hero resume lookup), keyed by content key. */
@@ -1857,6 +1874,7 @@ class HomeViewModel(
             repoId = provider.repoId,
             providerIconUrl = provider.iconUrl,
             providerPluginName = provider.pluginName,
+            backgroundPoster = if (o.isNull("backgroundPoster")) "" else cleanNull(o.str("backgroundPoster", "")),
         ))
     }
 
