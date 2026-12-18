@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.network
 
 import android.webkit.CookieManager
+import app.netlify.zaynplay.engine.EngineLogger
 import com.lagradost.cloudstream3.mvvm.safe
 import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
@@ -200,6 +201,8 @@ class CloudflareKiller : Interceptor {
         linkResolve: Boolean = false,
     ): Map<String, String>? {
         val url = request.url.toString()
+        val solveStartMs = System.currentTimeMillis()
+        EngineLogger.log("bridge", "cloudflare solve start host=${request.url.host} linkResolve=$linkResolve")
         if (!trySolveWithSavedCookies(request)) {
             runBlocking {
                 WebViewResolver(
@@ -217,6 +220,11 @@ class CloudflareKiller : Interceptor {
             safe { CookieManager.getInstance()?.flush() }
             trySolveWithSavedCookies(request)
         }
-        return savedCookies[request.url.host]
+        val result = savedCookies[request.url.host]
+        EngineLogger.log(
+            "bridge",
+            "cloudflare solve done host=${request.url.host} solved=${result != null} ms=${System.currentTimeMillis() - solveStartMs}",
+        )
+        return result
     }
 }
