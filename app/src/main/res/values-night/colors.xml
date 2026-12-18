@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Zayn Play tokens, dark form (night). -->
-    <color name="app_bg">#000000</color>
+    <color name="app_bg">#262626</color>
     <color name="colorPrimary">#FFFFFF</color>
-    <color name="colorPrimaryDark">#000000</color>
+    <color name="colorPrimaryDark">#262626</color>
     <color name="colorAccent">#FFFFFF</color>
 
     <!-- Splash (owner pick: design 3 + design 4 wave dots, Dark) -->
