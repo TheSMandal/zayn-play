@@ -878,8 +878,10 @@ class EngineStore(context: Context) : HomeSettings {
         synchronized(mapLock) {
             for (row in room.providerRows()) {
                 val wantOn = on.optBoolean(row.key, false)
-                val wantAt = if (at.has(row.key)) at.optLong(row.key, row.updatedAt)
-                else row.updatedAt
+                // (v2.2.0) Absent from this profile's bundle = never
+                // decided here: zero the time so another profile's
+                // decision cannot force APIs OFF via the mirror.
+                val wantAt = if (at.has(row.key)) at.optLong(row.key, 0L) else 0L
                 if (row.on != wantOn || row.updatedAt != wantAt) {
                     room.upsertProvider(row.copy(on = wantOn, updatedAt = wantAt))
                     if (row.on != wantOn) changed += row.key
