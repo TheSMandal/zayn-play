@@ -1785,7 +1785,7 @@ class MainActivity : AppCompatActivity() {
         // (v2.1.29) The episode index rides along: S1E1 -> S2E1 (or a
         // sub/dub switch) shares the "E1" key, and the duplicate
         // guard must not swallow that switch while a resolve runs.
-        val playKey = "${item.url}|${item.providerName}|$episodeKey|$episodeIndex"
+        val playKey = "${item.url}|${item.providerName}|$episodeKey|$episodeIndex|$forceExternal"
         if (starterInFlightKey == playKey && starterJob?.isActive == true) return
         noteNavigation()
         // (v2.1.29) True when this play replaces one already on
@@ -1835,6 +1835,22 @@ class MainActivity : AppCompatActivity() {
                 if (forceExternal ||
                     engineStore.getSettingString("player", "internal") == "external"
                 ) {
+                    // (v2.2.4 owner) Explicit external choice gave NO
+                    // feedback while links resolved (menu closed,
+                    // nothing on screen for a long resolve) and on
+                    // failure silently fell into the internal
+                    // player — "click korleo external e jacche na".
+                    // Say it is opening at once; explicit choice
+                    // never silently opens internal on failure.
+                    if (forceExternal) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                if (isBengaliUi()) "${engineStore.getSettingString("extApp", "VLC")} দিয়ে খুলছে…" else "Opening in ${engineStore.getSettingString("extApp", "VLC")}…",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
                     val d0 = runCatching { zaynEngine.call("externalPlay", params, null) }.getOrNull()
                     if (token != starterToken) return@launch
                     // (v2.1.29) externalPlay replies ok({launched}) —
@@ -1851,11 +1867,27 @@ class MainActivity : AppCompatActivity() {
                             ).show()
                         }
                     }
-                    // Fall through to the internal player on failure (JS).
+                    if (!externalLaunched && token == starterToken) {
+                        val reason = playErrorText(d0)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, reason, Toast.LENGTH_LONG).show()
+                        }
+                        if (forceExternal) {
+                            // Explicit long-press choice: honest stop,
+                            // never a silent internal-player open.
+                            currentPlay = null
+                            lastPlayParams = null
+                            TitleEnricher.setPlaybackActive(false)
+                            return@launch
+                        }
+                    }
+                    // Setting-based external: fall through to the
+                    // internal player on failure (JS), reason shown.
                 }
                 if (externalLaunched) {
                     currentPlay = null
                     lastPlayParams = null
+                    TitleEnricher.setPlaybackActive(false)
                     // (v2.1.29) Episode switch with the external
                     // setting on: the internal player is still up
                     // showing the old episode — leave it (without
@@ -3552,7 +3584,7 @@ class MainActivity : AppCompatActivity() {
         postNavigation {
             when (nav) {
                 is HomeNav.Details -> showBrowseView(BrowseDestination.Details(nav.item))
-                is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "")
+                is HomeNav.Play -> startNativePlay(nav.item, nav.resumeSec, null, "", forceExternal = nav.forceExternal)
                 is HomeNav.PlayCw -> startNativeCwPlay(nav.entry)
                 is HomeNav.SeeAll -> {
                     // kind passes through unchanged ("section|<name>"
