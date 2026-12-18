@@ -30,6 +30,23 @@ class CloudflareKiller : Interceptor {
         private val ERROR_CODES = listOf(403, 503)
         private val CLOUDFLARE_SERVERS = listOf("cloudflare-nginx", "cloudflare")
         private val solveLocks = ConcurrentHashMap<String, Any>()
+        // (v2.1.94) One WebView solve at a time process-wide, and a
+        // host whose solve just failed is not re-solved for a while:
+        // plain 403s from Cloudflare-fronted CDNs (hotlink/geo/WAF)
+        // used to each block a dispatcher thread in a 60 s WebView
+        // solve, starving feed/details/poster traffic app-wide.
+        private val globalSolveLock = Any()
+        private val failedSolveUntil = ConcurrentHashMap<String, Long>()
+        private const val FAILED_SOLVE_COOLDOWN_MS = 5L * 60L * 1000L
+        private val CHALLENGE_MARKERS = listOf(
+            "just a moment", "challenge-platform", "cf-challenge",
+            "_cf_chl", "cf_chl_opt", "attention required",
+        )
+        private val MEDIA_EXTENSIONS = listOf(
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg",
+            ".mp4", ".mkv", ".webm", ".m3u8", ".ts", ".mp3", ".css",
+            ".woff", ".woff2", ".ttf",
+        )
         // Process-wide saved cookies: killer instances are created
         // per client rebuild / per plugin, the clearance must
         // survive them.
@@ -54,32 +71,65 @@ class CloudflareKiller : Interceptor {
         val request = chain.request()
         val host = request.url.host
         val saved = savedCookies[host]
-        if (saved != null) {
-            val resp = proceedWithCookies(chain, request, saved)
-            if (!isChallenge(resp)) return@runBlocking resp
-            // Clearance expired: drop and re-solve below.
-            resp.close()
-            savedCookies.remove(host)
+        val response = if (saved != null) {
+            proceedWithCookies(chain, request, saved)
         } else {
-            val response = chain.proceed(request)
-            if (!isChallenge(response)) return@runBlocking response
-            response.close()
+            chain.proceed(request)
         }
+        if (!isChallenge(response)) return@runBlocking response
+        // (v2.1.94) Never solve for media/image subresources, and
+        // never re-solve a host that just failed: return the real
+        // response untouched instead of blocking on a WebView.
+        if (isMediaRequest(request) ||
+            (failedSolveUntil[host] ?: 0L) > System.currentTimeMillis()
+        ) {
+            return@runBlocking response
+        }
+        response.close()
+        if (saved != null) savedCookies.remove(host)
         val lock = solveLocks.getOrPut(host) { Any() }
         val cookies = synchronized(lock) {
-            savedCookies[host] ?: bypassCloudflare(request)
+            savedCookies[host] ?: synchronized(globalSolveLock) {
+                savedCookies[host] ?: bypassCloudflare(request)
+            }
         }
         if (cookies != null) {
+            failedSolveUntil.remove(host)
             val resp = proceedWithCookies(chain, request, cookies)
             if (!isChallenge(resp)) return@runBlocking resp
             resp.close()
             savedCookies.remove(host)
         }
+        failedSolveUntil[host] =
+            System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
         chain.proceed(request)
     }
 
-    private fun isChallenge(response: Response): Boolean =
-        response.header("Server") in CLOUDFLARE_SERVERS && response.code in ERROR_CODES
+    private fun isMediaRequest(request: Request): Boolean {
+        val accept = request.header("Accept")?.lowercase().orEmpty()
+        if (accept.startsWith("image/") || accept.startsWith("video/") ||
+            accept.startsWith("audio/")
+        ) return true
+        val path = request.url.encodedPath.lowercase()
+        return MEDIA_EXTENSIONS.any { path.endsWith(it) }
+    }
+
+    // (v2.1.94) A real CF challenge only: 403/503 from cloudflare
+    // AND (cf-mitigated: challenge header OR challenge markers in
+    // the body). A bare Cloudflare 403 is usually hotlink/geo/WAF
+    // and must pass through instantly — treating it as a challenge
+    // blocked feed/details threads in 60 s WebView solves and
+    // content/posters stopped loading app-wide.
+    private fun isChallenge(response: Response): Boolean {
+        if (response.code !in ERROR_CODES) return false
+        if (response.header("Server") !in CLOUDFLARE_SERVERS) return false
+        if (response.header("cf-mitigated")?.contains("challenge", true) == true) {
+            return true
+        }
+        val body = safe { response.peekBody(64L * 1024L).string() }?.lowercase()
+            ?: return false
+        return CHALLENGE_MARKERS.any { body.contains(it) }
+    }
 
     private fun proceedWithCookies(
         chain: Interceptor.Chain,
@@ -119,6 +169,7 @@ class CloudflareKiller : Interceptor {
                     userAgent = null,
                     useOkhttp = false,
                     additionalUrls = listOf(Regex(".")),
+                    timeout = 25_000L,
                 ).resolveUsingWebView(url) {
                     trySolveWithSavedCookies(request)
                 }
