@@ -489,6 +489,9 @@ fun EpisodeRowView(
     // (v2.1.44) Long-press opens the Details options menu
     // (external player / download / library / watched).
     onLongClick: (() -> Unit)? = null,
+    // (details speed) First visible rows load on the priority
+    // lane instead of queueing behind rail posters.
+    priority: Boolean = false,
 ) {
     Column {
         Row(
@@ -515,6 +518,7 @@ fun EpisodeRowView(
                 PosterImage(
                     url = ep.posterUrl.ifBlank { titlePoster },
                     targetMaxPx = 384,
+                    priority = priority,
                     noFade = true,
                     headers = posterHeaders,
                     contentDescription = ep.name.ifBlank { "Episode" },
@@ -784,6 +788,7 @@ fun CastFigure(pal: BrowsePalette, cast: CastMember, onClick: (() -> Unit)? = nu
             PosterImage(
                 url = imageUrl,
                 targetMaxPx = 256,
+                priority = true,
                 noFade = true,
                 contentDescription = cast.name,
                 modifier = Modifier
