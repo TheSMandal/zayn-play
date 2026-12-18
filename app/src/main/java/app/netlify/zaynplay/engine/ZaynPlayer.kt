@@ -945,6 +945,10 @@ class ZaynPlayer(
             pushState()
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            lastPlayWhenReady = playWhenReady
+        }
+
         // (v1.0.9) CORRECTS the v1.0.7 comment, which was wrong about the
         // mechanism: in the sink path onRenderedFirstFrame fires from the
         // VideoSink.Listener.onFirstFrameRendered callback, gated only on
@@ -2604,7 +2608,7 @@ class ZaynPlayer(
 
     fun stateSnapshot(): JSONObject = JSONObject()
         .put("playing", lastPlaying)
-        .put("playWhenReady", player?.playWhenReady ?: lastPlayWhenReady)
+        .put("playWhenReady", lastPlayWhenReady)
         .put("engine", "exo")
         .put("buffering", lastBuffering)
         .put("posSec", (lastPosMs / 1000).toInt())
