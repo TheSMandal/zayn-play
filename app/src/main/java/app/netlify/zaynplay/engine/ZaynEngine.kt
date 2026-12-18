@@ -214,441 +214,6 @@ class ZaynEngine(
             JSONObject().put("outcome", "unreachable")
         }
 
-    // ---- (v2.7.4 admin remote control) ----
-
-    private val controlPollInFlight = AtomicBoolean(false)
-
-    /**
-     * One admin-control poll, driven by MainActivity's 15 s ban
-     * watcher on its "active" outcome (never while banned — the
-     * session is revoked then and /me/control would 401 anyway).
-     * Commands are one-time and version-ordered: fetch
-     * GET /me/control?since=<this account's last applied>, apply
-     * each newer command exactly once in version order, persist
-     * the applied version PER ACCOUNT (EngineStore
-     * "zayn/controlApplied", survives sign-out/account switch)
-     * after each command, then ack. A later manual change by the
-     * user is never overwritten — the version has moved past the
-     * command, so it can never fire again. A command that fails
-     * (repo add unreachable, invalid setting, unknown type) is
-     * still marked applied and acked with a note: retrying it
-     * forever would block every later command behind it.
-     */
-    suspend fun pollAdminControl(): Set<String> {
-        val appliedKeys = mutableSetOf<String>()
-        if (!controlPollInFlight.compareAndSet(false, true)) return appliedKeys
-        try {
-            val email = cloudEmail().lowercase()
-            if (email.isBlank() || cloudBannedRecord() != null) return appliedKeys
-            // (v2.7.5 admin lock) Reconcile the providersLocked
-            // setting (Settings UI + sync mirror) from the
-            // per-account lock map: after an account switch the
-            // setting was wiped/restored, but the one-time lock
-            // command will not fire again for this account.
-            store.providersLockedFor(email)?.let { locked ->
-                if (store.getSettingBoolean("providersLocked", false) != locked) {
-                    store.setSetting("providersLocked", locked)
-                    appliedKeys.add("providersLocked")
-                }
-            }
-            // A previous ack that never landed is retried first,
-            // even when no new commands are waiting — otherwise
-            // the admin panel shows pending forever while this
-            // device (correctly) never re-applies.
-            val appliedBefore = store.controlAppliedVersion(email)
-            if (appliedBefore > store.controlAckedVersion(email)) {
-                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    cloud.controlAck(appliedBefore, "", email)
-                }
-                if (acked) store.setControlVersion(email, appliedBefore, acked = true)
-            }
-            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                cloud.controlCommands(appliedBefore, email)
-            } ?: return appliedKeys
-            if (!reply.optBoolean("ok", false)) return appliedKeys
-            // Account switched while fetching: these commands are
-            // not for whoever is signed in now. Drop them; the
-            // next poll fetches with the new account's version.
-            if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
-            val arr = reply.optJSONArray("commands") ?: return appliedKeys
-            val commands = (0 until arr.length())
-                .mapNotNull { arr.optJSONObject(it) }
-                .sortedBy { it.optLong("version", 0L) }
-            var applied = appliedBefore
-            val notes = mutableListOf<String>()
-            for (cmd in commands) {
-                val version = cmd.optLong("version", 0L)
-                if (version <= applied) continue
-                if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
-                val note = applyControlCommand(cmd, email)
-                // (v2.7.6 instant apply) Report what changed so
-                // MainActivity repaints live UI at once — writing
-                // the store alone left Settings/Home/providers
-                // showing the old state until an app restart.
-                appliedKeys.add(cmd.str("type", ""))
-                if (cmd.str("type", "") == "set_setting") {
-                    appliedKeys.add(cmd.str("key", ""))
-                }
-                if (note != null) notes.add("v$version $note")
-                if (!store.setControlVersion(email, version, acked = false)) {
-                    // Applied but not persisted: do not ack, the
-                    // next poll re-fetches and re-applies (every
-                    // command type is idempotent) instead of the
-                    // server believing a version this device
-                    // would forget on restart.
-                    EngineLogger.log("cloud", "control v$version applied but version persist failed")
-                    return appliedKeys
-                }
-                applied = version
-                EngineLogger.log("cloud", "control applied v$version ${cmd.str("type", "?")}")
-            }
-            if (applied > appliedBefore) {
-                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    cloud.controlAck(applied, notes.joinToString("; "), email)
-                }
-                if (acked) {
-                    store.setControlVersion(email, applied, acked = true)
-                } else {
-                    EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
-                }
-            }
-            return appliedKeys
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
-            return appliedKeys
-        } finally {
-            controlPollInFlight.set(false)
-        }
-    }
-
-    /** Apply ONE admin command. @return a short failure note for
-     * the ack, or null when it applied cleanly. Never throws
-     * (except cancellation): a bad command must not block the
-     * versions behind it. */
-    private suspend fun applyControlCommand(cmd: JSONObject, email: String): String? {
-        return try {
-            // (v2.7.7 admin profile control) Commands aimed at a
-            // non-active profile edit that profile's stored bundle
-            // directly (PIN never blocks the owner). Provider
-            // ON/OFF, Preferred Media and clear-history are the
-            // per-profile pieces; everything else is account-level
-            // and falls through to the normal path below.
-            val targetProfile = cmd.str("profile_id", "").trim()
-            if (targetProfile.isNotBlank() &&
-                targetProfile != profiles.activeProfileId()
-            ) {
-                val handled = when (cmd.str("type", "")) {
-                    "set_provider" -> {
-                        val name = cmd.str("name", "").trim()
-                        val rid = canonicalRepoId(cmd.str("repo_id", "").trim())
-                        if (name.isBlank() || rid.isBlank() || !cmd.has("on")) false
-                        else profiles.adminEditProfile(targetProfile) { bundle ->
-                            val provOn = bundle.optJSONObject("provOn")
-                                ?: JSONObject().also { bundle.put("provOn", it) }
-                            val provOnAt = bundle.optJSONObject("provOnAt")
-                                ?: JSONObject().also { bundle.put("provOnAt", it) }
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis()
-                            // Every duplicate-repo copy flips.
-                            val keys = linkedSetOf("$rid|$name")
-                            val existing = provOn.keys()
-                            while (existing.hasNext()) {
-                                val k = existing.next()
-                                if (k.substringAfter("|", "") == name) keys.add(k)
-                            }
-                            for (key in keys) {
-                                provOn.put(key, cmd.optBoolean("on", false))
-                                provOnAt.put(key, atMs)
-                            }
-                        }
-                    }
-                    "set_all_providers" -> {
-                        if (!cmd.has("on")) false
-                        else profiles.adminEditProfile(targetProfile) { bundle ->
-                            val provOn = bundle.optJSONObject("provOn")
-                                ?: JSONObject().also { bundle.put("provOn", it) }
-                            val provOnAt = bundle.optJSONObject("provOnAt")
-                                ?: JSONObject().also { bundle.put("provOnAt", it) }
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis()
-                            val on = cmd.optBoolean("on", false)
-                            val keys = mutableListOf<String>()
-                            val existing = provOn.keys()
-                            while (existing.hasNext()) keys.add(existing.next())
-                            // Also stamp decision-time-only keys so a
-                            // provider known only by provOnAt flips too.
-                            val atKeys = provOnAt.keys()
-                            while (atKeys.hasNext()) {
-                                val k = atKeys.next()
-                                if (k !in keys) keys.add(k)
-                            }
-                            val scopeUrl = cmd.str("repo_url", "").trim()
-                            val scopeRid = if (scopeUrl.isBlank()) ""
-                                else findRepo(scopeUrl)?.let { repoId(it.url) }
-                                    ?: repoId(scopeUrl)
-                            for (key in keys) {
-                                if (!key.contains("|")) continue
-                                if (scopeRid.isNotBlank() &&
-                                    !key.startsWith("$scopeRid|")) continue
-                                provOn.put(key, on)
-                                provOnAt.put(key, atMs)
-                            }
-                        }
-                    }
-                    "delete_repo" -> {
-                        val url = cmd.str("url", "").trim()
-                        if (url.isBlank()) false
-                        else profiles.adminEditProfile(targetProfile) { bundle ->
-                            val rid = findRepo(url)?.let { repoId(it.url) }
-                                ?: repoId(url)
-                            val settings = bundle.optJSONObject("settings")
-                                ?: JSONObject().also { bundle.put("settings", it) }
-                            val hidden = settings.optJSONArray("hiddenRepos")
-                                ?: JSONArray().also { settings.put("hiddenRepos", it) }
-                            var already = false
-                            for (i in 0 until hidden.length()) {
-                                if (hidden.optString(i) == rid) already = true
-                            }
-                            if (!already) hidden.put(rid)
-                            val provOn = bundle.optJSONObject("provOn")
-                            if (provOn != null) {
-                                val keys = mutableListOf<String>()
-                                val itKeys = provOn.keys()
-                                while (itKeys.hasNext()) keys.add(itKeys.next())
-                                for (k in keys) {
-                                    if (k.startsWith("$rid|")) provOn.put(k, false)
-                                }
-                            }
-                            val order = settings.optJSONArray("providerOrder")
-                            if (order != null) {
-                                val kept = JSONArray()
-                                for (i in 0 until order.length()) {
-                                    val k = order.optString(i)
-                                    if (!k.startsWith("$rid|")) kept.put(k)
-                                }
-                                settings.put("providerOrder", kept)
-                            }
-                        }
-                    }
-                    else -> false
-                }
-                if (handled) return null
-                // Unknown profile / not per-profile: fall through
-                // only for account-level settings; provider and
-                // history commands must not hit the wrong profile.
-                val t = cmd.str("type", "")
-                if (t == "set_provider" || t == "set_all_providers" || t == "delete_repo"
-                ) return "profile_not_found"
-            }
-            when (cmd.str("type", "")) {
-                "add_repo" -> {
-                    val url = cmd.str("url", "").trim()
-                    if (url.isBlank()) {
-                        "add_repo:missing_url"
-                    } else {
-                        // The exact user path: shortcode/URL parse,
-                        // dedupe, tombstone clear, profile isolation,
-                        // background manifest fill.
-                        val result = withTimeoutOrNull(120_000) { repoAdd(url) }
-                        when {
-                            result == null -> "add_repo:timeout"
-                            result.optBoolean("ok", false) -> {
-                                // (v2.7.5 admin lock) Remember the
-                                // repo as admin-added: while locked,
-                                // its providers are the ones Home
-                                // may show.
-                                val rid = result.optJSONObject("data")
-                                    ?.optJSONObject("repo")?.str("id", "") ?: ""
-                                if (rid.isNotBlank()) store.recordAdminRepo(email, rid)
-                                null
-                            }
-                            else -> "add_repo:${result.str("code", "failed")}"
-                        }
-                    }
-                }
-                "set_provider" -> {
-                    val name = cmd.str("name", "").trim()
-                    if (name.isBlank() || !cmd.has("on")) {
-                        "set_provider:invalid"
-                    } else {
-                        val on = cmd.optBoolean("on", false)
-                        // repo_id may be any id form the app emits
-                        // (hash / catalogue / URL) or blank, in
-                        // which case resolve by provider name.
-                        val rawRepoId = cmd.str("repo_id", "").trim()
-                        val rid = canonicalRepoId(rawRepoId).ifBlank {
-                            repoIdForProviderName(name)
-                                ?: store.providerDecisionMap().keys().asSequence()
-                                    .firstOrNull { it.substringAfter("|", "") == name }
-                                    ?.substringBefore("|")
-                                ?: ""
-                        }
-                        if (rid.isBlank()) {
-                            "set_provider:repo_not_found"
-                        } else {
-                            // Server `at` is epoch SECONDS; the
-                            // decision row carries epoch ms. The
-                            // command's own time (not apply time)
-                            // is the decision time, so a newer
-                            // manual toggle on another device
-                            // still wins the sync merge.
-                            val atSec = cmd.optLong("at", 0L)
-                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
-                            // (v2.7.7 duplicate-repo fix) The same
-                            // provider can exist under several
-                            // repos (duplicate repo-<hash> rows).
-                            // One admin command must flip EVERY
-                            // copy, otherwise the other copy stays
-                            // ON and the provider never turns off
-                            // (owner-tested: command arrived, no
-                            // effect).
-                            val allRids = linkedSetOf(rid)
-                            for (k in store.providerDecisionMap().keys()) {
-                                if (k.substringAfter("|", "") == name) {
-                                    allRids.add(k.substringBefore("|"))
-                                }
-                            }
-                            for (r in allRids) {
-                                store.setProviderOnAt(r, name, on, atMs)
-                                // (v2.7.5 admin lock) Admin-added
-                                // set: ON records it, OFF removes.
-                                store.recordAdminProvider(email, r, name, on)
-                                if (on) {
-                                    store.setProviderAutoOff(r, name, false)
-                                    if (findRepo(r) != null) unhideRepo(r)
-                                }
-                            }
-                            // Same load/unload job a manual toggle
-                            // or a cloud restore starts, without
-                            // rewriting the decision row above.
-                            // If the repo was only just added by
-                            // the previous command its manifest
-                            // may still be filling — the ON row
-                            // stands regardless and the provider
-                            // loads on next use / restore.
-                            restoreProviderPlugins(allRids.map { "$it|$name" })
-                            null
-                        }
-                    }
-                }
-                "delete_repo" -> {
-                    val url = cmd.str("url", "").trim()
-                    if (url.isBlank()) {
-                        "delete_repo:missing_url"
-                    } else {
-                        val result = withTimeoutOrNull(60_000) { repoRemove(url) }
-                        when {
-                            result == null -> "delete_repo:timeout"
-                            result.optBoolean("ok", false) -> null
-                            else -> "delete_repo:${result.str("code", "failed")}"
-                        }
-                    }
-                }
-                "set_all_providers" -> {
-                    if (!cmd.has("on")) {
-                        "set_all_providers:invalid"
-                    } else {
-                        val on = cmd.optBoolean("on", false)
-                        val atSec = cmd.optLong("at", 0L)
-                        val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
-                        // Every known provider: existing decision rows
-                        // PLUS every provider in each visible repo's
-                        // last-good snapshot (never-decided providers
-                        // have no row yet). Duplicate repo copies are
-                        // distinct keys and all flip in this one
-                        // command; the admin list dedupes by name.
-                        val keys = linkedSetOf<String>()
-                        for (k in store.providerDecisionMap().keys()) {
-                            if (k.contains("|")) keys.add(k)
-                        }
-                        val hiddenRepos = store.hiddenRepoIds()
-                        for (repo in RepositoryManager.getRepositories()) {
-                            val rid = repoId(repo.url)
-                            if (rid in hiddenRepos) continue
-                            for (row in snapshotRowsFor(repo)) {
-                                val name = row.str("name", "").trim()
-                                if (name.isNotBlank()) keys.add("$rid|$name")
-                            }
-                        }
-                        val scopeUrl = cmd.str("repo_url", "").trim()
-                        val scopeRid = if (scopeUrl.isBlank()) ""
-                            else findRepo(scopeUrl)?.let { repoId(it.url) }
-                                ?: repoId(scopeUrl)
-                        val scopedKeys = if (scopeRid.isBlank()) keys
-                            else keys.filter { it.startsWith("$scopeRid|") }
-                        for (key in scopedKeys) {
-                            val rid = key.substringBefore("|")
-                            val name = key.substringAfter("|")
-                            if (rid.isBlank() || name.isBlank()) continue
-                            store.setProviderOnAt(rid, name, on, atMs)
-                            store.recordAdminProvider(email, rid, name, on)
-                            if (on) {
-                                store.setProviderAutoOff(rid, name, false)
-                                if (findRepo(rid) != null) unhideRepo(rid)
-                            }
-                        }
-                        restoreProviderPlugins(scopedKeys.toList())
-                        null
-                    }
-                }
-                "set_setting" -> {
-                    val key = cmd.str("key", "").trim()
-                    // Identity/session bookkeeping is not a user
-                    // setting — never remotely writable. Every
-                    // other key goes through the EngineStore
-                    // whitelist validators (validateSetting is
-                    // the same check setSetting runs).
-                    val blocked = key != "providersLocked"
-                    when {
-                        key.isBlank() || !cmd.has("value") -> "set_setting:invalid"
-                        blocked -> "set_setting:blocked_key"
-                        else -> {
-                            val code = store.validateSetting(key, cmd.opt("value"))
-                            if (code != null) {
-                                "set_setting:$code"
-                            } else if (key == "providersLocked") {
-                                // (v2.7.5 admin lock) Write the
-                                // per-account lock map (enforcement
-                                // truth, survives account switch)
-                                // plus the setting mirror (Settings
-                                // UI hides Providers, sync carries
-                                // it). Direct store write: the
-                                // bridge settingsSet refuses this
-                                // key, so the user can never unlock
-                                // themselves. Admin false restores.
-                                val locked = cmd.optBoolean("value", false)
-                                store.setProvidersLockedFor(email, locked)
-                                val err = store.setSetting(key, locked)
-                                if (err == null) null else "set_setting:$err"
-                            } else {
-                                // settingsSet (not the raw store)
-                                // so dns/jsdelivr rebuild, backup
-                                // reschedule and providerOrderAt
-                                // stamping behave exactly as a
-                                // manual Settings change.
-                                val result = settingsSet(
-                                    JSONObject().put("key", key).put("value", cmd.opt("value")),
-                                )
-                                if (result.optBoolean("ok", false)) null
-                                else "set_setting:${result.str("code", "failed")}"
-                            }
-                        }
-                    }
-                }
-                else -> "unknown_type:${cmd.str("type", "")}"
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            EngineLogger.log("cloud", "control command failed: ${e.javaClass.simpleName}")
-            "error:${e.javaClass.simpleName}"
-        }
-    }
-
     /** (v2.7.1) Persisted banned record {name,email,at} or null —
      * synchronous, no HTTP: the popup shows instantly on reopen. */
     fun cloudBannedRecord(): JSONObject? =
@@ -671,9 +236,6 @@ class ZaynEngine(
     /** (v2.7.1) Real sign-out for the unban path (record already
      * cleared by the caller, so ZaynCloud's banned guard passes). */
     fun cloudSignOutNow() {
-        // (v2.7.3) Tag local data with its owner before the token
-        // goes, so a different account signing in wipes it first.
-        try { store.setDataOwner("", cloudEmail()) } catch (e: Exception) { }
         try { cloud.signOut() } catch (e: Exception) { }
     }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
@@ -2180,20 +1742,8 @@ class ZaynEngine(
                 // must fail honestly before the UI gives up (repoAdd 120 s,
                 // repoRemove 60 s, providerSetOn 120 s). MainActivity maps
                 // the TimeoutCancellationException to a "timeout" reply.
-                // (v2.7.5 admin lock) User-initiated provider
-                // management is refused while locked; admin
-                // control commands call repoAdd/provider restore
-                // internally and never pass through this dispatch.
-                "repoAdd" -> if (store.providersLocked()) {
-                    err("providers_locked", "Providers are locked for this account")
-                } else {
-                    withTimeout(120_000) { repoAdd(params.str("input", "")) }
-                }
-                "repoRemove" -> if (store.providersLocked()) {
-                    err("providers_locked", "Providers are locked for this account")
-                } else {
-                    withTimeout(60_000) { repoRemove(params.str("repoId", "")) }
-                }
+                "repoAdd" -> withTimeout(120_000) { repoAdd(params.str("input", "")) }
+                "repoRemove" -> withTimeout(60_000) { repoRemove(params.str("repoId", "")) }
                 // (repo-fix-3 A5) Bound to the longest JS cap
                 // (firstRead 120 s; rebuild uses 30 s): a hung
                 // manifest fetch now ENDS natively instead of
@@ -2214,16 +1764,12 @@ class ZaynEngine(
                 // live Room ON state, no network — the screen paints
                 // instantly and the manifest refresh follows.
                 "repoProvidersLocal" -> ok(repoProvidersLocal(params.str("repoId", "")))
-                "providerSetOn" -> if (store.providersLocked()) {
-                    err("providers_locked", "Providers are locked for this account")
-                } else {
-                    withTimeout(120_000) {
-                        providerSetOn(
-                            params.str("repoId", ""),
-                            params.str("providerName", ""),
-                            params.optBoolean("on", false),
-                        )
-                    }
+                "providerSetOn" -> withTimeout(120_000) {
+                    providerSetOn(
+                        params.str("repoId", ""),
+                        params.str("providerName", ""),
+                        params.optBoolean("on", false),
+                    )
                 }
                 // (repo fix §2) Background load state: polled by the UI
                 // (~500 ms) while a provider loads. providerLoadCancel
@@ -2468,13 +2014,6 @@ class ZaynEngine(
                 }
                 "cloudStatus" -> ok(cloud.status())
                 "cloudSignOut" -> ok(cloud.signOut())
-                // (v2.7.3 account isolation) Called right after OTP
-                // verify, BEFORE applyUser/restore/upload.
-                "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", ""), params.optBoolean("adoptIfUnknown", false)))
-                "accountMarkOwner" -> {
-                    store.setDataOwner(params.str("id", ""), params.str("email", ""))
-                    ok(JSONObject().put("marked", true))
-                }
                 // ---- (v2.1.36) Sub-profiles ----
                 // Replies carry {ok, state} (public state only — PIN
                 // hashes and bundles never cross into Compose). A
@@ -2555,12 +2094,12 @@ class ZaynEngine(
                 )
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
-                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", ""), params.str("source", "file")) }
+                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
                 // (v1.0.18 P16-04) Native backup: JS calls backupSave, the
                 // file is written natively into backupFolder. The old
                 // blob-click path cannot save in this WebView at all.
                 "backupSave" -> withTimeout(60_000) { backupSave() }
-                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", ""), "file") }
+                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
                 "cacheClear" -> withTimeout(60_000) { ok(cacheClear()) }
                 // (v1.0.18 P16-06) Real cache sizes (never the old 248 MB).
                 "cacheSize" -> ok(cacheSize())
@@ -3321,9 +2860,6 @@ class ZaynEngine(
         val onPairs = rowsByKey.values
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
-            // (v2.7.5 admin lock) Locked: Home tabs only for
-            // admin-added providers.
-            .filter { store.adminProviderVisible(it.first, it.second) }
         val onKeys = onPairs.map { "${it.first}|${it.second}" }.toSet()
         val seen = mutableSetOf<String>()
         // (v2.1.44 profile isolation) repos() already hid these;
@@ -3825,11 +3361,6 @@ class ZaynEngine(
                         store.setProviderOnAt(rid, api.name, true, pluginRow.updatedAt)
                     }
                     store.deleteProviderRow(rid, p.name)
-                    // (v2.7.5 admin lock) Admin-added plugin: its
-                    // APIs are admin-added under their real names.
-                    if (store.isAdminProviderRecorded(rid, p.name)) {
-                        for (api in apis) store.recordAdminProviderCurrent(rid, api.name)
-                    }
                 } else if (pluginRow != null && !pluginRow.on) {
                     // (v2.1.29 E-11) An API explicitly turned ON after
                     // the plugin OFF row was written wins: delete the
@@ -3926,11 +3457,7 @@ class ZaynEngine(
             .put("lang", api?.lang ?: p.language ?: JSONObject.NULL)
             .put("version", p.version)
             .put("status", p.status)
-            // (v2.7.5 admin lock) Locked: non-admin providers
-            // report OFF so Home's network refresh never tabs
-            // them; the stored ON row itself is untouched and
-            // returns when the admin unlocks.
-            .put("on", (row?.on ?: false) && store.adminProviderVisible(id, name))
+            .put("on", row?.on ?: false)
             .put("autoOff", row?.autoOff ?: false)
             .put("loadState", loadInfo?.state ?: "idle")
             .put("loadError", loadInfo?.error ?: JSONObject.NULL)
@@ -4747,11 +4274,6 @@ class ZaynEngine(
             // providerEntries).
             store.deleteProviderRow(repoId, providerName)
             store.rememberProviderApiNames(repoId, internalName, apis.map { it.name })
-            // (v2.7.5 admin lock) An admin-added plugin's APIs are
-            // admin-added too, under their real API names.
-            if (store.isAdminProviderRecorded(repoId, providerName)) {
-                for (api in apis) store.recordAdminProviderCurrent(repoId, api.name)
-            }
             EngineLogger.log("bridge", "providerSetOn ON $providerName expanded to ${apis.map { it.name }}")
         }
     }
@@ -6240,15 +5762,6 @@ class ZaynEngine(
         val key = params.str("key", "")
         if (!params.has("value")) {
             return err("invalid_input", "Missing value")
-        }
-        // (v2.7.5 admin lock) The lock key itself is admin-only:
-        // only a control command writes it (direct store write in
-        // applyControlCommand). Provider reorder is provider
-        // management too — refused while locked.
-        if (key == "providersLocked" ||
-            (key == "providerOrder" && store.providersLocked())
-        ) {
-            return err("providers_locked", "Providers are locked for this account")
         }
         val value = params.opt("value")
         return when (val code = store.setSetting(key, value)) {
@@ -10686,52 +10199,7 @@ class ZaynEngine(
     // (v1.0.18 P16-04) Format 0.3.0 adds provHealthDetail; tokens are
     // still never exported. The JSON is built by ZaynBackup so the
     // manual save and the scheduled worker write the identical file.
-    /** (v2.7.3) Same account: keep local data. Different account
-     * (or legacy local data with no owner): wipe local account data
-     * first, so restore merges only the new account's snapshot and
-     * a 404 upload can never send the previous account's photo /
-     * providers / library into the new account. */
-    private suspend fun accountIsolate(id: String, email: String, adoptIfUnknown: Boolean = false): JSONObject {
-        val owner = store.dataOwner()
-        val ownerId = owner?.str("id", "") ?: ""
-        val ownerEmail = owner?.str("email", "") ?: ""
-        val same = owner != null &&
-            ((id.isNotBlank() && id == ownerId) ||
-                (email.isNotBlank() && email.lowercase() == ownerEmail))
-        if (same) {
-            store.setDataOwner(id, email)
-            return JSONObject().put("wiped", false)
-        }
-        // Cold start already signed in with a legacy install (no
-        // owner marker yet): the live token proves this device's
-        // data is this account's — adopt it, never wipe it.
-        if (owner == null && adoptIfUnknown) {
-            store.setDataOwner(id, email)
-            return JSONObject().put("wiped", false)
-        }
-        val hadData = store.hasLocalAccountData() ||
-            RepositoryManager.getRepositories().isNotEmpty()
-        if (owner != null || hadData) {
-            for (repo in RepositoryManager.getRepositories().toList()) {
-                try { RepositoryManager.removeRepository(activity, repo) } catch (e: Exception) {}
-            }
-            store.wipeAccountData()
-        }
-        store.setDataOwner(id, email)
-        return JSONObject().put("wiped", owner != null || hadData)
-    }
-
     private fun backupExport(): JSONObject {
-        // (v2.7.3) Never upload local data under a different account.
-        val owner = store.dataOwner()
-        val tokenEmail = store.accountEntry("cloud")?.str("email", "") ?: ""
-        if (owner != null && tokenEmail.isNotBlank() &&
-            owner.str("email", "").isNotBlank() &&
-            owner.str("email", "") != tokenEmail.lowercase()
-        ) {
-            EngineLogger.log("backup", "export refused: local data owner != signed-in account")
-            return JSONObject().put("json", "").put("fileName", ZaynBackup.backupFileName())
-        }
         // Cloud-sync snapshot only (sole caller: AccountViewModel
         // cloudBackupNow) — account-private, so the profile photo
         // rides along and survives reinstall+login. The shareable
@@ -10785,7 +10253,7 @@ class ZaynEngine(
      * skipped + counted — it never fails the whole import. Accepts
      * 0.3.0 and 0.2.0, plus the legacy 0.1.7 shape.
      */
-    private suspend fun backupImport(jsonText: String, source: String = "file"): JSONObject {
+    private suspend fun backupImport(jsonText: String): JSONObject {
         val json = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
@@ -10794,39 +10262,6 @@ class ZaynEngine(
         val format = json.str("format", "")
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0" && !json.has("installed")) {
             return err("invalid_backup", "That file is not a Zayn Play backup")
-        }
-        // (v2.7.3 account isolation) Cross-account restore is
-        // refused BEFORE anything merges: photo, details,
-        // providers, library, settings, profiles, progress —
-        // nothing from another account may enter this one.
-        // Cloud snapshots are keyed server-side to the signed-in
-        // account, so a legacy cloud snapshot (no owner stamp) is
-        // trusted; a legacy FILE has no provable owner and is
-        // refused while signed in.
-        val snapOwnerId = json.str("ownerId", "")
-        val snapOwnerEmail = json.str("ownerEmail", "").lowercase()
-        val cloudEntry = store.accountEntry("cloud")
-        val curId = cloudEntry?.str("userId", "") ?: ""
-        val curEmail = (cloudEntry?.str("email", "") ?: "").lowercase()
-        val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank()
-        if (hasOwner && (curId.isNotBlank() || curEmail.isNotBlank())) {
-            val same = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
-                (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail)
-            if (!same) {
-                EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
-                return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
-            }
-        }
-        if (!hasOwner && source != "cloud" && curEmail.isNotBlank()) {
-            EngineLogger.log("backup", "restore refused: legacy backup with no owner while signed in")
-            return err("account_mismatch", "This backup does not say which account it belongs to, so it cannot be restored while signed in")
-        }
-        // Tag local data with its owner so a later different-account
-        // sign-in wipes it first (signed-out file restore included).
-        when {
-            hasOwner -> store.setDataOwner(snapOwnerId, snapOwnerEmail)
-            source == "cloud" && curEmail.isNotBlank() -> store.setDataOwner(curId, curEmail)
-            curEmail.isBlank() -> store.setDataOwner("unknown", "unknown@local")
         }
         // Validate settings FIRST: nothing is applied until the whole
         // file's known keys check out.
@@ -10994,11 +10429,6 @@ class ZaynEngine(
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
                 if (skipProfileData && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
-                // (v2.7.5 admin lock) A backup/cloud snapshot never
-                // writes the lock: an old backup must not unlock a
-                // locked account, and the admin command (re-fired
-                // on a fresh device, version 0) is the authority.
-                if (k == "providersLocked") continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
