@@ -356,14 +356,20 @@ class ZaynEngine(
                                 ?: JSONObject().also { bundle.put("provOn", it) }
                             val provOnAt = bundle.optJSONObject("provOnAt")
                                 ?: JSONObject().also { bundle.put("provOnAt", it) }
-                            val key = "$rid|$name"
-                            provOn.put(key, cmd.optBoolean("on", false))
                             val atSec = cmd.optLong("at", 0L)
-                            provOnAt.put(
-                                key,
-                                if (atSec in 1..9_999_999_999L) atSec * 1000L
-                                else System.currentTimeMillis(),
-                            )
+                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L
+                                else System.currentTimeMillis()
+                            // Every duplicate-repo copy flips.
+                            val keys = linkedSetOf("$rid|$name")
+                            val existing = provOn.keys()
+                            while (existing.hasNext()) {
+                                val k = existing.next()
+                                if (k.substringAfter("|", "") == name) keys.add(k)
+                            }
+                            for (key in keys) {
+                                provOn.put(key, cmd.optBoolean("on", false))
+                                provOnAt.put(key, atMs)
+                            }
                         }
                     }
                     "set_setting" -> {
@@ -445,15 +451,29 @@ class ZaynEngine(
                             // still wins the sync merge.
                             val atSec = cmd.optLong("at", 0L)
                             val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
-                            store.setProviderOnAt(rid, name, on, atMs)
-                            // (v2.7.5 admin lock) Admin-added set:
-                            // ON records it, OFF removes it.
-                            store.recordAdminProvider(email, rid, name, on)
-                            if (on) {
-                                store.setProviderAutoOff(rid, name, false)
-                                // Turning ON implies visible here,
-                                // same as re-adding the repo.
-                                if (findRepo(rid) != null) unhideRepo(rid)
+                            // (v2.7.7 duplicate-repo fix) The same
+                            // provider can exist under several
+                            // repos (duplicate repo-<hash> rows).
+                            // One admin command must flip EVERY
+                            // copy, otherwise the other copy stays
+                            // ON and the provider never turns off
+                            // (owner-tested: command arrived, no
+                            // effect).
+                            val allRids = linkedSetOf(rid)
+                            for (k in store.providerDecisionMap().keys()) {
+                                if (k.substringAfter("|", "") == name) {
+                                    allRids.add(k.substringBefore("|"))
+                                }
+                            }
+                            for (r in allRids) {
+                                store.setProviderOnAt(r, name, on, atMs)
+                                // (v2.7.5 admin lock) Admin-added
+                                // set: ON records it, OFF removes.
+                                store.recordAdminProvider(email, r, name, on)
+                                if (on) {
+                                    store.setProviderAutoOff(r, name, false)
+                                    if (findRepo(r) != null) unhideRepo(r)
+                                }
                             }
                             // Same load/unload job a manual toggle
                             // or a cloud restore starts, without
@@ -463,7 +483,7 @@ class ZaynEngine(
                             // may still be filling — the ON row
                             // stands regardless and the provider
                             // loads on next use / restore.
-                            restoreProviderPlugins(listOf("$rid|$name"))
+                            restoreProviderPlugins(allRids.map { "$it|$name" })
                             null
                         }
                     }
