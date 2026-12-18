@@ -28,6 +28,7 @@ import app.netlify.zaynplay.engine.EngineApp.removeKey
 import app.netlify.zaynplay.engine.EngineApp.setKey
 import app.netlify.zaynplay.engine.EngineLogger
 import com.lagradost.cloudstream3.InternalAPI
+import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainAPI.Companion.settingsForProvider
 import app.netlify.zaynplay.engine.EngineEvents.afterPluginsLoadedEvent
@@ -169,6 +170,103 @@ object PluginManager {
     @Volatile
     var lastLoadDetail: String? = null
         private set
+
+    // (v2.6.2 StreamPlay) Per-file load failure, keyed by .cs3
+    // path: the process-wide lastLoadError/lastLoadDetail slots
+    // above are overwritten by every concurrent load, so a feed
+    // that failed provider_not_found could not name WHY its
+    // plugin never registered an API. loadPlugin records its
+    // (code, detail) here on every failure return and clears it
+    // on success; the bridge threads it into the
+    // provider_not_found log line.
+    private val loadFailureByFile =
+        ConcurrentHashMap<String, Pair<String, String?>>()
+
+    fun lastLoadFailureFor(filePath: String): Pair<String, String?>? =
+        loadFailureByFile[filePath]
+
+    private fun recordLoadFailure(filePath: String, code: String?, detail: String?) {
+        if (code != null) loadFailureByFile[filePath] = code to detail
+    }
+
+    /** MainAPIs currently registered by one .cs3 path. */
+    fun apiCountFor(filePath: String): Int =
+        APIHolder.allProviders.filter { it.sourcePlugin == filePath }.size
+
+    /**
+     * (v2.6.2 StreamPlay) Fire the upstream
+     * MainActivity.afterPluginsLoadedEvent shim. Proven cause:
+     * StreamPlay (and kin) defer MainAPI registration to this
+     * callback; the shim existed but was never invoked, so the
+     * plugin loaded with zero APIs, the zero-API state was
+     * sticky (plugins map hit = "already loaded"), and every
+     * feed reported provider_not_found. Upstream fires it after
+     * every plugin batch; here: after the boot online+local
+     * load (MainActivity, before markReady) and after every
+     * successful download+load / stored-plugin load below.
+     * Observer-isolated (Event.invoke guards each observer);
+     * APIHolder.initAll() runs after so APIs registered inside
+     * a callback still get their init()/clone-site overrides.
+     */
+    fun fireAfterPluginsLoadedEvent(source: String) {
+        try {
+            val observers = MainActivity.afterPluginsLoadedEvent.size
+            MainActivity.afterPluginsLoadedEvent.invoke(false)
+            try {
+                APIHolder.initAll()
+            } catch (t: Throwable) {
+                EngineLogger.log("load", "initAll after afterPluginsLoadedEvent threw ${t.javaClass.simpleName}")
+            }
+            EngineLogger.log(
+                "load",
+                "afterPluginsLoadedEvent fired source=$source observers=$observers apis=${APIHolder.allProviders.size}",
+            )
+        } catch (t: Throwable) {
+            EngineLogger.log("load", "afterPluginsLoadedEvent fire failed source=$source ${t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * (v2.6.2) Remove every trace of a FAILED load attempt:
+     * partial MainAPI/extractor/action registrations plus the
+     * plugins/classLoaders/urlPlugins map entries — but only
+     * entries still pointing at THIS instance, so a concurrent
+     * good load of the same file is never evicted. Non-suspend
+     * (no beforeUnload): the catch path may run on a cancelled
+     * coroutine, where a suspend cleanup would throw at once.
+     * The old shape left the instance in `plugins` when load()
+     * threw after insertion, so containsKey read "loaded"
+     * forever with zero/partial APIs and no retry ever ran.
+     */
+    private fun cleanupFailedLoad(filePath: String, instance: BasePlugin?) {
+        if (instance == null) return
+        try {
+            APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
+                removePluginMapping(it)
+            }
+            APIHolder.allProviders.withLock {
+                APIHolder.allProviders.removeAll { provider -> provider.sourcePlugin == filePath }
+            }
+            extractorApis.withLock {
+                extractorApis.removeAll { provider -> provider.sourcePlugin == filePath }
+            }
+            VideoClickActionHolder.allVideoClickActions.withLock {
+                VideoClickActionHolder.allVideoClickActions.removeAll { action -> action.sourcePlugin == filePath }
+            }
+            synchronized(classLoaders) {
+                classLoaders.values.removeIf { v -> v === instance }
+            }
+            synchronized(plugins) {
+                if (plugins[filePath] === instance) plugins.remove(filePath)
+            }
+            synchronized(urlPlugins) {
+                urlPlugins.values.removeIf { v -> v === instance }
+            }
+            EngineLogger.log("load", "cleaned failed load ${File(filePath).name} (maps + partial registrations removed)")
+        } catch (t: Throwable) {
+            EngineLogger.log("load", "cleanupFailedLoad threw ${t.javaClass.simpleName}")
+        }
+    }
 
     const val TAG = "PluginManager"
 
@@ -411,14 +509,25 @@ object PluginManager {
             })?.let { savedData ->
             // OnlinePluginData(savedData, onlineData)
             withPluginFileLock(File(savedData.filePath)) {
-                loadPlugin(
+                val ok = loadPlugin(
                     context,
                     File(savedData.filePath),
                     savedData
                 ).first
+                // (v2.6.2) Deferred registration (StreamPlay).
+                if (ok) fireAfterPluginsLoadedEvent("single-load:${savedData.internalName}")
+                ok
             }
         } ?: false
     }
+
+    // (v2.6.2) Zero-API repair throttle: file identity
+    // (path|size|mtime) -> last unload+reload attempt ms. A
+    // plugin that still registers no API after one repair must
+    // not be unload+reloaded on every feed tap; the caller
+    // falls through to the download repair / honest failure,
+    // and a changed file (update) repairs again at once.
+    private val zeroApiRepairAt = ConcurrentHashMap<String, Long>()
 
     /**
      * (v2.1.25 Fix 6b / Fix 7) Load one STORED plugin on demand — e.g.
@@ -434,11 +543,102 @@ object PluginManager {
      * so the caller can resolve the API right after). The caller
      * bounds the wait (load() itself is bounded at ~30 s inside
      * loadPlugin).
+     *
+     * (v2.6.2 StreamPlay) [expectApis]: the caller knows this
+     * plugin should register MainAPIs (remembered API names /
+     * manifest tvTypes). A loaded-but-zero-API plugin is then
+     * NOT "done": the old containsKey no-op made that state
+     * sticky forever (deferred registration never fired, feed =
+     * provider_not_found). Repair once: fire
+     * afterPluginsLoadedEvent (deferred registration may just
+     * be waiting), and if still zero, unload + reload once
+     * (throttled per file identity). Returns false when still
+     * zero-API so the caller can run its download repair /
+     * honest load_no_api failure. With [expectApis] false
+     * (plugin-only plugins, boot batch) zero-API stays a
+     * successful load — hidden, never an error.
+     * [fireEvent] false only for the boot batch, which fires
+     * once after online+local instead of per plugin.
      */
-    suspend fun loadStoredPluginIfNeeded(context: Context, data: PluginData): Boolean {
+    suspend fun loadStoredPluginIfNeeded(
+        context: Context,
+        data: PluginData,
+        expectApis: Boolean = false,
+        fireEvent: Boolean = true,
+    ): Boolean {
         return withPluginFileLock(File(data.filePath)) {
-            if (plugins.containsKey(data.filePath)) return@withPluginFileLock true
-            loadPlugin(context, File(data.filePath), data).first
+            if (plugins.containsKey(data.filePath)) {
+                if (!expectApis || apiCountFor(data.filePath) > 0) {
+                    return@withPluginFileLock true
+                }
+                // Zero-API where APIs are expected: deferred
+                // registration first (cheap), then one
+                // unload+reload.
+                EngineLogger.log(
+                    "load",
+                    "zero-API loaded plugin ${data.internalName} (apis expected) — firing afterPluginsLoadedEvent",
+                )
+                fireAfterPluginsLoadedEvent("zero-api-repair:${data.internalName}")
+                if (apiCountFor(data.filePath) > 0) return@withPluginFileLock true
+                val file = File(data.filePath)
+                val identity = "${data.filePath}|${file.length()}|${file.lastModified()}"
+                val now = System.currentTimeMillis()
+                val lastRepair = zeroApiRepairAt[identity] ?: 0L
+                if (now - lastRepair < 10 * 60_000L) {
+                    EngineLogger.log(
+                        "load",
+                        "zero-API repair throttled ${data.internalName} (repaired ${(now - lastRepair) / 1000}s ago, still no API)",
+                    )
+                    return@withPluginFileLock false
+                }
+                zeroApiRepairAt[identity] = now
+                if (zeroApiRepairAt.size > 128) {
+                    zeroApiRepairAt.entries
+                        .filter { now - it.value >= 10 * 60_000L }
+                        .forEach { zeroApiRepairAt.remove(it.key) }
+                }
+                EngineLogger.log(
+                    "load",
+                    "zero-API repair ${data.internalName}: unload + reload once",
+                )
+                unloadPlugin(data.filePath)
+                val (ok, code, detail) = loadPlugin(context, file, data)
+                if (!ok) {
+                    EngineLogger.log(
+                        "load",
+                        "zero-API repair reload failed ${data.internalName}: $code detail=$detail",
+                    )
+                    return@withPluginFileLock false
+                }
+                if (fireEvent) {
+                    fireAfterPluginsLoadedEvent("zero-api-reload:${data.internalName}")
+                }
+                val apis = apiCountFor(data.filePath)
+                EngineLogger.log(
+                    "load",
+                    "zero-API repair done ${data.internalName} apis=$apis",
+                )
+                return@withPluginFileLock apis > 0
+            }
+            val (ok, code, detail) = loadPlugin(context, File(data.filePath), data)
+            if (!ok) {
+                EngineLogger.log(
+                    "load",
+                    "stored plugin load failed ${data.internalName}: $code detail=$detail",
+                )
+                return@withPluginFileLock false
+            }
+            if (fireEvent) {
+                fireAfterPluginsLoadedEvent("stored-load:${data.internalName}")
+            }
+            if (expectApis && apiCountFor(data.filePath) == 0) {
+                EngineLogger.log(
+                    "load",
+                    "stored plugin loaded zero-API ${data.internalName} (apis expected) — caller repairs",
+                )
+                return@withPluginFileLock false
+            }
+            true
         }
     }
 
@@ -471,6 +671,10 @@ object PluginManager {
                 )
             }
         }
+        loadedOnlinePlugins = true
+        // (v2.6.2) Batch done: deferred registration fires
+        // once, as upstream (StreamPlay).
+        fireAfterPluginsLoadedEvent("load-all-online")
     }
 
     /**
@@ -680,11 +884,27 @@ object PluginManager {
     // work on his phone (the manifest read succeeds there). Returns
     // null (setting lastLoadError / lastLoadDetail + logging
     // forensics) when the entry is missing or unreadable.
-    private fun readDexBytes(file: File, fileName: String): ByteArray? {
+    // (v2.6.2 multidex) ALL classes*.dex entries, in dex order
+    // (classes.dex, classes2.dex, ...): a multidex plugin whose
+    // provider classes live in classes2.dex loaded only its
+    // first dex here and failed verification / registered
+    // nothing, while PathClassLoader (upstream) sees every dex
+    // in the zip. InMemoryDexClassLoader takes the whole array.
+    private fun readDexBuffers(file: File, fileName: String): List<ByteArray>? {
         return try {
             ZipFile(file).use { z ->
-                val entry = z.getEntry("classes.dex")
-                if (entry == null) {
+                val dexEntries = z.entries().toList()
+                    .filter { entry ->
+                        val name = entry.name
+                        name.startsWith("classes") && name.endsWith(".dex") &&
+                            name.removePrefix("classes").removeSuffix(".dex")
+                                .all { it.isDigit() }
+                    }
+                    .sortedBy { entry ->
+                        entry.name.removePrefix("classes").removeSuffix(".dex")
+                            .toIntOrNull() ?: 1
+                    }
+                if (dexEntries.isEmpty()) {
                     lastLoadError = "load_no_dex"
                     lastLoadDetail = "classes.dex missing from ${file.name}"
                     lastError = "Failed to load plugin $fileName"
@@ -692,7 +912,15 @@ object PluginManager {
                     Log.e(TAG, "Failed to load plugin $fileName: no classes.dex entry")
                     null
                 } else {
-                    z.getInputStream(entry).use { it.readBytes() }
+                    if (dexEntries.size > 1) {
+                        EngineLogger.log(
+                            "load",
+                            "multidex ${file.name}: ${dexEntries.joinToString(",") { it.name }}",
+                        )
+                    }
+                    dexEntries.map { entry ->
+                        z.getInputStream(entry).use { it.readBytes() }
+                    }
                 }
             }
         } catch (e: Throwable) {
@@ -728,6 +956,11 @@ object PluginManager {
         // (v0.2.6) Declared outside the try so the catch can name
         // the plugin class in the forensic log line.
         var pluginClassName: String? = null
+        // (v2.6.2) The instance once constructed, so the catch
+        // can remove its map entries + partial registrations
+        // (cleanupFailedLoad) instead of leaving a sticky
+        // zero/partial-API "loaded" plugin behind.
+        var pluginInstanceRef: BasePlugin? = null
         // (v0.2.9) Fix G: set when the old version is evicted below, so
         // the catch knows this load was a RELOAD (see there).
         var evictedOldVersion = false
@@ -758,6 +991,7 @@ object PluginManager {
                 lastError = "Failed to load plugin $fileName"
                 EngineLogger.log("load", "dex still writable, refusing load: ${file.name}")
                 Log.e(TAG, "Refusing to load writable dex file: ${file.name}")
+                recordLoadFailure(filePath, "dex_writable", null)
                 currentlyLoading = null
                 return Triple(false, "dex_writable", null)
             }
@@ -773,6 +1007,7 @@ object PluginManager {
                 // concurrent loads of the same file and produced the
                 // empty DexPathList. The next test re-downloads
                 // fresh; the startup scan just fails this record.
+                recordLoadFailure(filePath, lastLoadError, lastLoadDetail)
                 currentlyLoading = null
                 return Triple(false, lastLoadError, null)
             }
@@ -790,6 +1025,7 @@ object PluginManager {
                 lastError = "Failed to load plugin $fileName"
                 EngineLogger.log("load", "file vanished before loader: ${file.name}")
                 Log.e(TAG, "Failed to load plugin $fileName: file vanished before loader")
+                recordLoadFailure(filePath, "file_missing", null)
                 currentlyLoading = null
                 return Triple(false, "file_missing", null)
             }
@@ -811,11 +1047,17 @@ object PluginManager {
             // exact ART-level step that fails is still unproven;
             // this is a bypass, not a proven root-cause fix.
             val loader: ClassLoader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val dexBytes = readDexBytes(file, fileName) ?: run {
+                val dexBuffers = readDexBuffers(file, fileName) ?: run {
+                    recordLoadFailure(filePath, lastLoadError, lastLoadDetail)
                     currentlyLoading = null
                     return Triple(false, lastLoadError, lastLoadDetail)
                 }
-                InMemoryDexClassLoader(ByteBuffer.wrap(dexBytes), context.classLoader)
+                // (v2.6.2) Every dex in the .cs3, not just
+                // classes.dex (multidex plugins).
+                InMemoryDexClassLoader(
+                    dexBuffers.map { ByteBuffer.wrap(it) }.toTypedArray(),
+                    context.classLoader,
+                )
             } else {
                 PathClassLoader(filePath, context.classLoader)
             }
@@ -832,6 +1074,7 @@ object PluginManager {
                 loader.loadClass(manifest.pluginClassName) as Class<out BasePlugin?>
             val pluginInstance: BasePlugin =
                 pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
+            pluginInstanceRef = pluginInstance
 
             // (v0.2.1-k) The old version is unloaded ONLY now — after the
             // new plugin has been constructed from the new file. A new
@@ -968,7 +1211,16 @@ object PluginManager {
             // stored-but-unloaded record when load() threw.
             setPluginData(data.copy(version = version))
             Log.i(TAG, "Loaded plugin ${data.internalName} successfully")
-            EngineLogger.log("load", "loaded ${data.internalName} v$version")
+            // (v2.6.2) API count on every load: a zero here is
+            // either a plugin-only plugin or deferred
+            // registration waiting on afterPluginsLoadedEvent —
+            // the next log line (event fired / zero-API repair)
+            // tells which, instead of a bare provider_not_found.
+            EngineLogger.log(
+                "load",
+                "loaded ${data.internalName} v$version apis=${apiCountFor(filePath)}",
+            )
+            loadFailureByFile.remove(filePath)
             lastLoadError = null
             lastLoadDetail = null
             currentlyLoading = null
@@ -1007,6 +1259,13 @@ object PluginManager {
             )
             Log.e(TAG, "Failed to load $file: ${Log.getStackTraceString(e)}")
             lastError = "Failed to load plugin $fileName"
+            recordLoadFailure(filePath, lastLoadError, lastLoadDetail)
+            // (v2.6.2) A load that threw after insertion left the
+            // instance in `plugins` (containsKey = "loaded")
+            // with zero/partial APIs — sticky, never retried.
+            // Remove its maps + partial registrations so the
+            // next attempt really reloads.
+            cleanupFailedLoad(filePath, pluginInstanceRef)
             // (v0.2.7) The file is NOT deleted on failure any more
             // (see readPluginManifest): deleting it raced concurrent
             // loads of the same file and produced the empty
@@ -1262,6 +1521,12 @@ object PluginManager {
                     newFile,
                     data
                 )
+                // (v2.6.2 StreamPlay) Deferred registration:
+                // fire after every successful download+load,
+                // before the caller checks/expands APIs.
+                if (ok) {
+                    fireAfterPluginsLoadedEvent("download-load:$internalName")
+                }
                 Triple(ok, if (ok) null else (loadCode ?: "load_failed"), if (ok) null else loadDetail)
             } else {
                 setPluginData(data)
