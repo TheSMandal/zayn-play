@@ -1505,8 +1505,9 @@ class ZaynPlayer(
                 if (link != null &&
                     ZaynHeaderManager.needsParityNetwork(link.source, link.url)
                 ) {
-                    // (v2.5.0) System resolver, IPv4 only.
-                    dns(com.lagradost.nicehttp.Ipv4OnlyDns())
+                    // (v2.5.7) System resolver exactly as
+                    // CloudStream: IPv6 + IPv4 dual-stack.
+                    dns(okhttp3.Dns.SYSTEM)
                 }
             }
             .connectTimeout(15, TimeUnit.SECONDS)
