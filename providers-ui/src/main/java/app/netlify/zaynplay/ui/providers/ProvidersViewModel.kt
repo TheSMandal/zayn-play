@@ -144,6 +144,8 @@ class ProvidersViewModel(
     private var loadPollJob: Job? = null
     // (v2.1.29 Bug 28) Repo-delete arm timeout job.
     private var deleteArmJob: Job? = null
+    // (v2.3.2 repo instant add) Repo-card refresh loop; cancelled on profile switch.
+    private var repoCardsJob: Job? = null
 
     /** (v2.1.29 account provider state) Fired after a successful
      * provider toggle so MainActivity can schedule the debounced
@@ -166,7 +168,7 @@ class ProvidersViewModel(
      * scoped, cancel in-flight work, reload settings + catalog. */
     fun onProfileSwitched() {
         catalogJob?.cancel(); settingsJob?.cancel(); testAllJob?.cancel()
-        loadPollJob?.cancel(); deleteArmJob?.cancel()
+        loadPollJob?.cancel(); deleteArmJob?.cancel(); repoCardsJob?.cancel()
         toggleJobs.values.forEach { it.cancel() }; toggleJobs.clear()
         synchronized(toggleMarks) { toggleMarks.clear() }
         synchronized(recentToggle) { recentToggle.clear() }
@@ -521,11 +523,24 @@ class ProvidersViewModel(
                     }
                 }.awaitAll().filterNotNull().toMap()
             }
-            if (byRepo.isEmpty() || seq != catalogSeq.get()) return repos
-            // (v2.2.0 profile isolation) Replace, never merge:
-            // merged rows of a repo hidden in this profile survived.
+            if (seq != catalogSeq.get()) return repos
+            // (v2.3.2 repo instant add) Paint the repo LIST itself
+            // immediately, even when no repo has snapshot rows yet
+            // (a just-added first repo): the old shape returned
+            // without painting, so the screen sat on the catalog
+            // spinner until every repo's providers had fetched
+            // over the network — "repo add goes to loading, not
+            // instant". Rows: snapshot rows replace, existing rows
+            // for repos still present are kept, rows of repos no
+            // longer present are dropped (profile isolation).
             val merged = byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
-            _uiState.update { it.copy(repos = repos, providersByRepo = merged) }
+            _uiState.update { state ->
+                val ids = repos.map { it.id }.toSet()
+                state.copy(
+                    repos = repos,
+                    providersByRepo = state.providersByRepo.filterKeys { it in ids } + merged,
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -726,6 +741,35 @@ class ProvidersViewModel(
         }
     }
 
+    /** (v2.3.2 repo instant add) Re-read only the repo cards
+     * (local engine arm, no provider network fetch) so a just-added
+     * repo's manifest name/icon replace the placeholder once the
+     * engine's background manifest fill lands. Retries briefly;
+     * never raises the catalog spinner. */
+    private fun refreshRepoCards() {
+        repoCardsJob?.cancel()
+        repoCardsJob = viewModelScope.launch(Dispatchers.IO) {
+            repeat(6) {
+                delay(1_500L)
+                try {
+                    val repos = parseRepos(callData("repos", JSONObject()))
+                    if (repos.isNotEmpty()) {
+                        _uiState.update { state ->
+                            // Keep counts the rows already prove; the
+                            // card count pill reads rows, this only
+                            // refreshes name/icon/description.
+                            state.copy(repos = repos)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Best-effort paint only.
+                }
+            }
+        }
+    }
+
     // ---- add / delete repo ----
 
     fun setAddRepoInput(text: String) {
@@ -738,15 +782,39 @@ class ProvidersViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(addRepoBusy = true) }
             try {
-                callData("repoAdd", JSONObject().put("input", input))
-                _uiState.update { it.copy(addRepoInput = "", addRepoBusy = false) }
+                val data = callData("repoAdd", JSONObject().put("input", input))
+                // (v2.3.2 repo instant add) The engine reply already
+                // carries the stored repo — paint its card NOW and
+                // load only THIS repo's providers in the background.
+                // The old shape discarded the reply and ran a full
+                // loadCatalog(): catalog spinner up, then a network
+                // provider fetch for EVERY repo before the new card
+                // appeared. Manifest name/icon fill in via the
+                // repos-only refresh after its providers land.
+                val added = data.optJSONObject("repo")?.let { r ->
+                    parseRepos(JSONObject().put("repos", JSONArray().put(r))).firstOrNull()
+                }
+                _uiState.update { state ->
+                    val repos = if (added == null) state.repos
+                    else if (state.repos.any { it.id == added.id })
+                        state.repos.map { if (it.id == added.id) added.copy(
+                            providerCount = it.providerCount, providersOn = it.providersOn,
+                        ) else it }
+                    else state.repos + added
+                    state.copy(addRepoInput = "", addRepoBusy = false, repos = repos)
+                }
                 // (v2.1.39 sync audit) A repo add must reach the
                 // account snapshot by itself — before, only a
                 // provider toggle pushed, so an added (or
                 // un-hidden) repo with no toggle after it never
                 // synced and clear+login lost it.
                 onProviderToggled?.invoke()
-                loadCatalog()
+                if (added != null) {
+                    ensureRepoLoaded(added.id)
+                    refreshRepoCards()
+                } else {
+                    loadCatalog()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
