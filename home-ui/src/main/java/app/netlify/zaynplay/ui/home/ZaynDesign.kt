@@ -34,7 +34,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
@@ -423,23 +425,34 @@ fun ZaynWordmark(
             ),
         ) { append("PLAY") }
     }
+    // (v2.2.9 owner: gap under ZAYN PLAY too big) Baloo 2's
+    // natural line box is 1.602em — at 21sp a 33.6dp box for
+    // 12.6dp caps, ~11dp of it empty below the glyphs. Pin
+    // lineHeight to the font size and trim the font padding
+    // so the provider row sits close under the wordmark.
+    val wordmarkStyle = TextStyle(
+        fontSize = fontSize,
+        fontFamily = ZaynWordmarkFontFamily,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 0.sp,
+        lineHeight = fontSize,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+        ),
+    )
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = "ZAYN",
             color = if (darkBackground) Color.White else Color(0xFF14141C),
-            fontSize = fontSize,
-            fontFamily = ZaynWordmarkFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.sp,
+            style = wordmarkStyle,
             maxLines = 1,
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = playText,
-            fontSize = fontSize,
-            fontFamily = ZaynWordmarkFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.sp,
+            style = wordmarkStyle,
             maxLines = 1,
         )
     }
