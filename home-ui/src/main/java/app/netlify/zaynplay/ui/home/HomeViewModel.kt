@@ -1740,9 +1740,14 @@ class HomeViewModel(
         feedRetryJobs[provider.key]?.cancel()
         val byIndex = HashMap(byIndexIn)
         val job = viewModelScope.launch(Dispatchers.IO) {
+            // (v2.3.7 buffering audit) Park for the WHOLE play:
+            // the old 60s cap let this retry wake ~45s into a
+            // video and fire provider fetches against segment
+            // download. The 60s cap now applies only to the
+            // non-playback foreground gate.
             var parkedMs = 0L
-            while (parkedMs < 60_000L &&
-                TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis()
+            while (TitleEnricher.isForegroundBusy() &&
+                (TitleEnricher.playbackActive || parkedMs < 60_000L)
             ) {
                 delay(400L)
                 parkedMs += 400L
