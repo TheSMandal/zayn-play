@@ -223,6 +223,14 @@ class BrowseViewModel(
     private var topicPrefetchJob: Job? = null
     private var detailsJob: Job? = null
     private var detailsGateJob: Job? = null
+    // (v2.2.9 owner order: Details FIRST, then server) The CNC
+    // mirror warm is armed when details data settles but only
+    // FIRED after DetailsScreen reports the page revealed
+    // (hero + thumbs painted together) plus a short settle, so
+    // server search never competes with the page loading.
+    private var pendingWarm: DetailsData? = null
+    private var warmScheduleJob: Job? = null
+    @Volatile private var revealedDetailsId: String? = null
     // (v2.1.29 Bug 30) Per-item in-flight guards (Home's twin pattern):
     // a rapid second Plan-to-Watch / Download tap is ignored until the
     // first completes, so taps cannot invert each other / double-start.
@@ -1733,6 +1741,8 @@ class BrowseViewModel(
         psearchJob?.cancel()
         searchFilterJob?.cancel()
         detailsJob?.cancel()
+        cancelPendingWarm()
+        revealedDetailsId = null
         detailsPrefetchJob?.cancel()
         feedRetryJob?.cancel()
         detailsInFlight.values.forEach { it.cancel() }
@@ -2842,12 +2852,58 @@ class BrowseViewModel(
      * on play) while the user reads the page. Target = the episode
      * Play actually plays (resume episode, else first visible),
      * never a guessed episode. Fire-and-forget. */
-    private fun warmLinkPrefetch(parsed: DetailsData) {
+    /** (v2.2.9) Arm the mirror warm; it fires only after the
+     * Details page has revealed (see onDetailsRevealed). */
+    private fun armWarmLinkPrefetch(parsed: DetailsData) {
+        pendingWarm = parsed
+        tryScheduleWarm()
+    }
+
+    /** DetailsScreen reveal signal (page painted together). */
+    fun onDetailsRevealed(itemId: String) {
+        revealedDetailsId = itemId
+        tryScheduleWarm()
+    }
+
+    private fun tryScheduleWarm() {
+        val pending = pendingWarm ?: return
+        if (revealedDetailsId != pending.item.id) return
+        val cur = _uiState.value.details ?: return
+        if (cur.item.id != pending.item.id || cur.loading || cur.error != null) return
+        warmScheduleJob?.cancel()
+        warmScheduleJob = viewModelScope.launch {
+            // Let the revealed frame + cast/provider images get
+            // a head start; the user is reading, warm loses
+            // nothing by starting half a second later.
+            delay(500L)
+            val still = pendingWarm ?: return@launch
+            if (still.item.id != pending.item.id) return@launch
+            val top = _uiState.value.backStack.lastOrNull()
+            if (top !is BrowseDestination.Details || top.item.id != pending.item.id) {
+                return@launch
+            }
+            val now = _uiState.value.details ?: return@launch
+            if (now.item.id != pending.item.id || now.loading || now.error != null) {
+                return@launch
+            }
+            pendingWarm = null
+            fireWarmLinkPrefetch(still)
+        }
+    }
+
+    private fun cancelPendingWarm() {
+        warmScheduleJob?.cancel()
+        warmScheduleJob = null
+        pendingWarm = null
+    }
+
+    private fun fireWarmLinkPrefetch(parsed: DetailsData) {
         // (v2.2.8) CNC first-play fix: ONLY mirror providers
-        // (CNC Verse inner) warm on Details open, once per
-        // process, links discarded. All other providers keep
-        // the v2.1.95 background-off rule exactly. The engine
-        // re-checks isMirrorParams before doing anything.
+        // (CNC Verse inner) warm, once per process, links
+        // discarded. All other providers keep the v2.1.95
+        // background-off rule exactly. The engine re-checks
+        // isMirrorParams before doing anything. (v2.2.9) Fired
+        // only after the Details page revealed.
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 loadProgressRows()
@@ -2881,6 +2937,9 @@ class BrowseViewModel(
     }
 
     private fun openDetailsData(item: HomeItem) {
+        // (v2.2.9) A new title supersedes any armed warm.
+        cancelPendingWarm()
+        if (revealedDetailsId != item.id) revealedDetailsId = null
         // Foreground priority: title enrichment + background
         // prefetch park while this details fetch (or the play that
         // follows) is in flight. Cleared on settle below
@@ -2903,10 +2962,13 @@ class BrowseViewModel(
             val cached = cachedRaw.withPreselectedSeason()
             _uiState.update { it.copy(details = cached, detailsLoading = false) }
             viewModelScope.launch(Dispatchers.IO) { loadProgressRows() }
-            warmLinkPrefetch(cached)
             prefetchTopicSearches(cached)
             val age = System.currentTimeMillis() - (detailsCacheAt[item.id] ?: 0L)
+            // (v2.2.9) Details first: a stale cache refreshes
+            // BEFORE any server warm is even armed; a fresh
+            // cache arms now but still fires only after reveal.
             if (age < 10 * 60_000L || item.url.isBlank()) {
+                armWarmLinkPrefetch(cached)
                 // (v2.1.92) Keep gate while on details: clearing here
                 // resumed titleProbe flood against link prefetch.
                 return
@@ -2920,16 +2982,23 @@ class BrowseViewModel(
                     if (cur?.item?.id != item.id) return@launch
                     val parsed = parseDetails(applyHealed(item), data)
                     detailsCacheAt[item.id] = System.currentTimeMillis()
-                    if (cached.fingerprint == parsed.fingerprint) return@launch
+                    if (cached.fingerprint == parsed.fingerprint) {
+                        armWarmLinkPrefetch(cached)
+                        return@launch
+                    }
                     val shown = parsed.copy(seasonSel = cur.seasonSel)
                     cacheDetails(item.id, shown)
                     _uiState.update { it.copy(details = shown, detailsLoading = false) }
-                    warmLinkPrefetch(shown)
+                    armWarmLinkPrefetch(shown)
                     prefetchTopicSearches(shown)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Keep the cached details on screen.
+                    // Keep the cached details on screen; the page
+                    // has settled, so the warm may arm now.
+                    if (_uiState.value.details?.item?.id == item.id) {
+                        armWarmLinkPrefetch(cached)
+                    }
                 } finally {
                     // (v2.1.92) gate expires / play re-notes; see above.
                 }
@@ -2985,7 +3054,7 @@ class BrowseViewModel(
                 }
                 cacheDetails(healedItem.id, parsed)
                 _uiState.update { it.copy(details = parsed, detailsLoading = false) }
-                warmLinkPrefetch(parsed)
+                armWarmLinkPrefetch(parsed)
                 prefetchTopicSearches(parsed)
             } catch (e: CancellationException) {
                 throw e
@@ -3413,6 +3482,9 @@ class BrowseViewModel(
     /** Details Play: plays exactly the labelled episode (Bug 12) and
      * passes the full episode list + index through the seam. */
     fun playDetails(forceExternal: Boolean = false, fromBeginning: Boolean = false) {
+        // (v2.2.9) Play supersedes a scheduled warm; a warm
+        // already fired is cancelled+joined by the engine.
+        cancelPendingWarm()
         // Foreground priority: enrichment parks while links load.
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
@@ -3878,6 +3950,7 @@ class BrowseViewModel(
         forceExternal: Boolean = false,
         fromBeginning: Boolean = false,
     ) {
+        cancelPendingWarm()
         TitleEnricher.noteForegroundActivity()
         val details = _uiState.value.details ?: return
         val epKey = ep.progressKey()
@@ -6132,6 +6205,7 @@ class BrowseViewModel(
         searchDebounceJob?.cancel()
         psearchDebounceJob?.cancel()
         detailsJob?.cancel()
+        cancelPendingWarm()
         listJob?.cancel()
         libraryJob?.cancel()
         super.onCleared()
