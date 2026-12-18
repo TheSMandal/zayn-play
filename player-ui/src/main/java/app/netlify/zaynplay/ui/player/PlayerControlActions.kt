@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -152,56 +153,94 @@ internal fun PlayerControlActions(
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerTimelineContentInset),
         ) {
-            val timeReserve = 124.dp
+            // (v2.3.9 owner) Portrait-mode play (portrait videos
+            // only): at phone portrait width the landscape layout
+            // cannot fit — the symmetric 124dp time reserve left
+            // ~70dp for the row and the 36dp button floor
+            // overflowed both edges. Narrow widths (<600dp, never
+            // a landscape phone) drop the reserve, shrink buttons
+            // to fit the full width, and put the time on its own
+            // right-aligned line above the row. Landscape layout
+            // below is byte-for-byte the previous behaviour.
+            val narrow = maxWidth < 600.dp
+            val timeReserve = if (narrow) 0.dp else 124.dp
             // (v2.1.38 owner) Comfortable gaps between the bottom
             // buttons — 8dp felt cramped; 16dp reads professional.
             // Adaptive buttonSize below still shrinks on narrow
             // widths so the centred row never reaches the time.
-            val buttonGap = 9.dp
+            val buttonGap = if (narrow) 6.dp else 9.dp
             val availableForRow = (maxWidth - timeReserve * 2).coerceAtLeast(0.dp)
             val buttonSize = if (actions.isEmpty()) {
                 44.dp
             } else {
                 ((availableForRow - buttonGap * (actions.size - 1)) / actions.size)
-                    .coerceIn(36.dp, 44.dp)
+                    .coerceIn(if (narrow) 24.dp else 36.dp, 44.dp)
             }
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(buttonGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                actions.forEach { action ->
-                    PlayerAction(
-                        description = action.description,
-                        onClick = {
-                            onInteraction()
-                            action.onClick()
-                        },
-                        icon = action.icon,
-                        painter = action.painter,
-                        iconSize = buttonSize * 0.55f,
-                        buttonSize = buttonSize,
-                        glassCircle = true,
+            val actionsRow: @Composable () -> Unit = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(buttonGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    actions.forEach { action ->
+                        PlayerAction(
+                            description = action.description,
+                            onClick = {
+                                onInteraction()
+                                action.onClick()
+                            },
+                            icon = action.icon,
+                            painter = action.painter,
+                            iconSize = buttonSize * 0.55f,
+                            buttonSize = buttonSize,
+                            glassCircle = true,
+                        )
+                    }
+                }
+            }
+            val timeDisplay: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier.height(if (narrow) 32.dp else 48.dp)
+                        .widthIn(min = 48.dp).clickable(
+                            role = Role.Button,
+                            onClickLabel = if (showRemainingTime) PlayerStrings.SHOW_ELAPSED_TIME else PlayerStrings.SHOW_REMAINING_TIME,
+                            onClick = {
+                                onRuntimeClick()
+                                onInteraction()
+                            },
+                        ),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = (metrics.timeSize.value + 2).sp),
+                        color = Color.White.copy(alpha = 0.9f),
+                        maxLines = 1,
                     )
                 }
             }
-            Box(
-                modifier = Modifier.align(Alignment.CenterEnd).height(48.dp).widthIn(min = 48.dp).clickable(
-                    role = Role.Button,
-                    onClickLabel = if (showRemainingTime) PlayerStrings.SHOW_ELAPSED_TIME else PlayerStrings.SHOW_REMAINING_TIME,
-                    onClick = {
-                        onRuntimeClick()
-                        onInteraction()
-                    },
-                ),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Text(
-                    text = formatPlaybackRuntime(displayedPositionMs, playbackSnapshot.durationMs, showRemainingTime),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = (metrics.timeSize.value + 2).sp),
-                    color = Color.White.copy(alpha = 0.9f),
-                    maxLines = 1,
-                )
+            if (narrow) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                            timeDisplay()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        actionsRow()
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.align(Alignment.Center)) {
+                        actionsRow()
+                    }
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        timeDisplay()
+                    }
+                }
             }
         }
     }
