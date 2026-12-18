@@ -5422,7 +5422,8 @@ class ZaynEngine(
                         // (v2.1.92) Never wait unbounded on background
                         // prefetch (owner log: 45-63 s at 90%): 8 s,
                         // then cancel it and resolve fresh foreground.
-                        val r = withTimeoutOrNull(8_000L) { slot.deferred.await() }
+                        val mirrorWait = slot.providerName in setOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar")
+                        val r = withTimeoutOrNull(if (mirrorWait) 45_000L else 8_000L) { slot.deferred.await() }
                         if (r == null) slot.deferred.cancel()
                         r
                     } catch (e: CancellationException) {
@@ -5502,11 +5503,12 @@ class ZaynEngine(
         // many minutes). Every leg below is capped by the
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
+        val mirror = isMirrorProvider(api)
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
-            .let { if (background) minOf(it, 15) else it } // (v2.1.92) prefetch is short or nothing
+            .let { if (background && !mirror) minOf(it, 15) else if (background) maxOf(it, 60) else it }
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
-                .let { if (background) minOf(it, 20_000L) else it }
+                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (coldProbe) maxOf(it, 120_000L) else it }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
