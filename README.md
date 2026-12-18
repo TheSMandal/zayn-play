@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.2-00C2A8.svg" alt="Version 2.6.2" />
+  <img src="https://img.shields.io/badge/version-2.6.3-00C2A8.svg" alt="Version 2.6.3" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,29 +89,38 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.2
+## What's new in v2.6.3
 
-- StreamPlay and similar providers load again: providers that
-  register themselves after the plugin batch finishes now get
-  that signal, a plugin that loaded with no provider is
-  repaired instead of staying stuck on "Provider not found",
-  and multi-dex plugins load fully.
-- Slow providers such as MLSBD and CineFreak finish loading
-  their Home feed: the whole-feed time cap that cancelled
-  sections still answering is gone (each section keeps its
-  own budget and rails paint as they arrive), a timed-out
-  section no longer kills the whole feed, and title healing
-  no longer competes with a feed that is still loading.
-- 4K / direct-file providers play again: server collection
-  now waits for the working mirrors instead of stopping at
-  the first burst, a probe answer from a direct-file host no
-  longer marks a working server dead, and a slow first frame
-  that is still downloading is no longer cut off early.
+- MLSBD works with its own captcha solver: its host now
+  passes through untouched (like the mirror hosts), and
+  the MLSBD plugin loads with the real screen context so
+  its captcha dialog can actually show. No other plugin
+  is affected.
+- Faster Home feed: more sections load in parallel
+  (the per-host request cap is unchanged), and title
+  healing now stops immediately when a feed or playback
+  starts instead of competing with it.
+- Faster play start: direct-file and mirror providers
+  start after a 3-second quiet period instead of 8, a
+  single direct link can start playback after that same
+  quiet period, and the opening count finishes its final
+  sweep in about 0.3 seconds once the video is ready.
+- Faster networking: DNS answers are cached for
+  5 minutes on the main client (as posters already
+  were), the DNS-over-HTTPS bootstrap uses short
+  timeouts and no longer inherits the Cloudflare
+  interceptor, and the HTTP cache returns to the
+  upstream 50 MiB size. Your saved DNS choice is
+  unchanged.
 - The Zayn Play UI, theme, login and profiles are unchanged.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.6.2** — StreamPlay and similar providers load
+  again; slow providers such as MLSBD and CineFreak
+  finish their Home feed; 4K / direct-file providers
+  play again.
 - **v2.6.1** — Slow providers get their full time budget;
   server collection waits for working mirrors; SonyLIV/DRM
   playback follows the upstream shape; signed links are
@@ -119,8 +128,6 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 - **v2.6.0** — Direct-file providers play again: Cloudflare
   is the default DNS over HTTPS once more; saved DNS choices
   are never changed.
-- **v2.5.9** — Endless loading fixed: playback recovery is
-  strictly bounded and failures show the real error.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
