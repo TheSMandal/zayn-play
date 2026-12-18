@@ -201,7 +201,10 @@ private fun HeroPalette.accountPal(): AccountPalette =
 private fun HeroPoster(pal: HeroPalette, bn: Boolean, compact: Boolean = false) {
     // (Design 18 Editorial Lines) Flat bg, centred design-28 "White Teal TV" mark with
     // faint halo ring + animated expanding ring, tagline, thin rule.
-    val logoSize = if (compact) 36.dp else 83.dp
+    // (owner: big app icon everywhere) Login/welcome/OTP and
+    // signup all use the same big 104dp logo base (was 83dp,
+    // signup compact 36dp); compact only tightens the paddings.
+    val logoSize = 104.dp
     val faint = if (pal.dark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.13f)
     val transition = rememberInfiniteTransition(label = "halo")
     val pulse = transition.animateFloat(
@@ -273,16 +276,16 @@ private fun HeroTabs(pal: HeroPalette, bn: Boolean, mode: String, onMode: (Strin
                             RoundedCornerShape(999.dp),
                         )
                         .clickable { onMode(m) }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        ZaynIconTile(tabGlyph, tabTile, size = 24.dp)
+                        ZaynIconTile(tabGlyph, tabTile, size = 28.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             label,
                             color = if (selected) pal.onCta else pal.muted,
-                            fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 1.sp, maxLines = 1,
                         )
                     }
@@ -361,9 +364,9 @@ private fun HeroGhostButton(pal: HeroPalette, text: String, onClick: () -> Unit)
             .background(Color.Transparent, RoundedCornerShape(999.dp))
             .border(1.dp, pal.fieldBd, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 13.dp),
+            .padding(vertical = 16.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, color = pal.text, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+    ) { Text(text, color = pal.text, fontSize = 15.5.sp, fontWeight = FontWeight.Bold) }
 }
 
 /** (v2.1.52) Login/signup field in the Settings-hub language:
@@ -456,11 +459,12 @@ private fun HeroSwitch(pal: HeroPalette, prefix: String, action: String, onActio
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(prefix, color = pal.muted, fontSize = 13.sp)
+        Text(prefix, color = pal.muted, fontSize = 14.sp)
         Text(
             action,
-            color = pal.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clickable { onActionClick() },
+            color = pal.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable { onActionClick() }
+                .padding(horizontal = 6.dp, vertical = 8.dp),
         )
     }
 }
@@ -515,16 +519,16 @@ private fun RowScope.HeroSexOption(pal: HeroPalette, label: String, selected: Bo
             )
             .border(1.dp, if (selected) Color.Transparent else pal.fieldBd, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 24.dp)
+            ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 28.dp)
             Spacer(Modifier.width(8.dp))
             Text(
                 label,
                 color = if (selected) pal.onCta else pal.text,
-                fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                fontSize = 15.sp, fontWeight = FontWeight.Bold,
             )
         }
     }
@@ -557,10 +561,10 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, photo: String, onAdd: (
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (hasPhoto) {
-            ProfileAvatar(pal.accountPal(), "Z", "", photo, 49.dp)
+            ProfileAvatar(pal.accountPal(), "Z", "", photo, 56.dp)
         } else {
             Box(
-                modifier = Modifier.size(49.dp)
+                modifier = Modifier.size(56.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -572,7 +576,7 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, photo: String, onAdd: (
                     .dashedCircleBorder(Color.White.copy(alpha = 0.38f)),
                 contentAlignment = Alignment.Center,
             ) {
-                ZaynGlyphIcon(ZaynGlyph.USERS, Color.White, size = 24.dp)
+                ZaynGlyphIcon(ZaynGlyph.USERS, Color.White, size = 28.dp)
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -598,8 +602,9 @@ private fun HeroPhotoTile(pal: HeroPalette, bn: Boolean, photo: String, onAdd: (
             if (hasPhoto) {
                 Text(
                     if (bn) "সরান" else "Remove",
-                    color = pal.redText, fontSize = 12.sp,
-                    modifier = Modifier.clickable { onRemove() },
+                    color = pal.redText, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { onRemove() }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                 )
             } else {
                 Text(if (bn) "ছবি যোগ করুন বা খালি রাখুন" else "Add a photo or leave it empty", color = pal.muted, fontSize = 12.sp)
@@ -945,7 +950,8 @@ fun OtpScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit) {
                         color = if (resendBlocked) hero.muted else hero.accent,
                         fontSize = 13.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = !resendBlocked) { vm.resendOtp() },
+                        modifier = Modifier.clickable(enabled = !resendBlocked) { vm.resendOtp() }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                     )
                 }
                 val otpContext = LocalContext.current
