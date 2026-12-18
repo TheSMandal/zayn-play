@@ -6339,14 +6339,25 @@ class ZaynEngine(
                     // (v2.6.2 4K) Direct-file collection is
                     // mirror-parity: collect to COMPLETION
                     // (CloudStream never cancels loadLinks),
-                    // early-exit only with 2+ distinct links AND
-                    // an 8 s quiet period. The v2.6.1 direct
-                    // rules (3+ after 4 s + 1.5 s quiet, 12 s
-                    // hard cap) still truncated working mirrors
-                    // arriving after the dead first burst. The
-                    // outer resolve leg budget still bounds a
-                    // provider that never finishes. Manifest-
-                    // dominant providers keep the manifest rule.
+                    // early-exit only on a quiet period. The
+                    // v2.6.1 direct rules (3+ after 4 s + 1.5 s
+                    // quiet, 12 s hard cap) still truncated
+                    // working mirrors arriving after the dead
+                    // first burst. The outer resolve leg budget
+                    // still bounds a provider that never
+                    // finishes. Manifest-dominant providers
+                    // keep the manifest rule.
+                    // (v2.6.3 audit) The quiet period is 3 s,
+                    // not 8 s: 8 s of silence after the last
+                    // new link was pure added play-start wait
+                    // (ranked fallback + recovery still cover a
+                    // dead first pick, and the partial subset
+                    // is never cached). A SINGLE direct link
+                    // may now early-play after the same 3 s
+                    // quiet on the auto-play path; long-grace
+                    // callers (manual server list / download /
+                    // recovery) still need 2+ so their lists
+                    // are not truncated to one mirror.
                     var cancelRule = ""
                     val graceDone = if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
@@ -6363,19 +6374,25 @@ class ZaynEngine(
                         // CloudStream never cancels loadLinks.
                         // Now: collect to completion; early-exit
                         // only with 2+ distinct links in hand AND
-                        // an 8 s quiet period. A single link is
-                        // never a reason to cancel the plugin.
-                        (playableCount >= 2 && quietMs >= 8_000L).also {
+                        // a quiet period (8 s until v2.6.2, 3 s
+                        // from v2.6.3). A single mirror link is
+                        // still never a reason to cancel the
+                        // plugin (it is often the dead one).
+                        (playableCount >= 2 && quietMs >= 3_000L).also {
                             if (it) cancelRule = "mirror-quiet"
                         }
                     } else if (directCollection) {
                         // (v2.6.2) Mirror-parity direct collect:
-                        // completion, or 2+ links + 8 s quiet.
+                        // completion, or links + quiet period.
                         // No elapsed hard cap, no count-only
-                        // cancel, long grace included (a server
-                        // list wants every mirror anyway).
-                        (playableCount >= 2 && quietMs >= 8_000L).also {
-                            if (it) cancelRule = "direct-quiet-8s"
+                        // cancel. (v2.6.3) Quiet 8 s -> 3 s;
+                        // auto-play may early-play on a single
+                        // direct link after that quiet, long-
+                        // grace callers still need 2+.
+                        ((playableCount >= 2 ||
+                            (playableCount >= 1 && !longGrace)) &&
+                            quietMs >= 3_000L).also {
+                            if (it) cancelRule = "direct-quiet-3s"
                         }
                     } else if (hasManifest) {
                         if (longGrace) {
@@ -6396,8 +6413,8 @@ class ZaynEngine(
                         // happen: playableCount > 0 here and every
                         // playable link is manifest or direct):
                         // mirror-parity collect as the safe rule.
-                        (playableCount >= 2 && quietMs >= 8_000L).also {
-                            if (it) cancelRule = "direct-quiet-8s"
+                        (playableCount >= 2 && quietMs >= 3_000L).also {
+                            if (it) cancelRule = "direct-quiet-3s"
                         }
                     }
                     if (graceDone) {
