@@ -158,12 +158,12 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
     return when (kind) {
         "bg" -> if (dark) arrayOf(0f to c(0xFF000000), 1f to c(0xFF000000))
             else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
-        "card" -> if (dark) arrayOf(0f to c(0xFF0B0B0D), 1f to c(0xFF0B0B0D))
-            else arrayOf(0f to c(0xFFF5F5F7), 1f to c(0xFFF5F5F7))
-        "chip" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF151519))
-            else arrayOf(0f to c(0xFFECECF0), 1f to c(0xFFECECF0))
+        "card" -> if (dark) arrayOf(0f to c(0xFF141419), 1f to c(0xFF141419))
+            else arrayOf(0f to c(0xFFF3F3F7), 1f to c(0xFFF3F3F7))
+        "chip" -> if (dark) arrayOf(0f to c(0xFF1C1C22), 1f to c(0xFF1C1C22))
+            else arrayOf(0f to c(0xFFECECF1), 1f to c(0xFFECECF1))
         "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
-            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
+            else arrayOf(0f to c(0xFF121218), 1f to c(0xFF121218))
         // (v2.1.39) Hero Watch Now only: near-solid black/white so the
         // label stays high-contrast over any poster (owner screenshot:
         // Light-mode button blended into the hero's dark scrim and the
@@ -171,10 +171,10 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
         // Light = black gradient, white text.
         "heroWatch" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 0.55f to c(0xFFF4F4F7), 1f to c(0xFFD9D9E0))
             else arrayOf(0f to c(0xFF232329), 0.55f to c(0xFF0A0A0C), 1f to c(0xFF000000))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF17171B).copy(alpha = 0.88f), 1f to Color(0xFF17171B).copy(alpha = 0.88f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.92f))
-        "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
-            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF141419), 1f to Color(0xFF141419))
+            else arrayOf(0f to Color.White, 1f to Color.White)
+        "tile" -> if (dark) arrayOf(0f to c(0xFF1C1C22), 1f to c(0xFF141419))
+            else arrayOf(0f to c(0xFF121218), 1f to c(0xFF121218))
         "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
             else arrayOf(0f to Color(0xFF787880).copy(alpha = 0.32f), 1f to Color(0xFF787880).copy(alpha = 0.32f))
         else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
@@ -207,7 +207,7 @@ fun gradSheetBrush(pal: HomePalette, forceDark: Boolean = false): Brush {
     // posters stay readable: Dark #2b2b31, Light white.
     val dark = forceDark || pal.isDarkGrad
     return Brush.linearGradient(
-        if (dark) listOf(Color(0xFF0B0B0D), Color(0xFF0B0B0D))
+        if (dark) listOf(Color(0xFF141419), Color(0xFF141419))
         else listOf(Color.White, Color.White),
         start = Offset.Zero, end = Offset.Infinite,
     )
@@ -418,8 +418,8 @@ fun SmokyHomeDock(pal: HomePalette, viewModel: HomeViewModel) {
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF17171B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+    val dockBg = if (dark) Color(0xFF141419) else Color.White
+    val dockBorder = if (dark) Color(0xFF26262F) else Color(0xFFE3E3EA)
     val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
         else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
