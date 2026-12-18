@@ -67,7 +67,6 @@ import app.netlify.zaynplay.ui.home.ZaynIconTile
 import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * (Phase 2 native Browse) Details — movie + series in ONE screen (audit §4).
@@ -163,35 +162,61 @@ fun DetailsScreen(
     val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
     val appContext = LocalContext.current.applicationContext
-    // (v2.1.96 instant paint) No grey reveal hold: the known feed
-    // title/poster/Play paint on frame 1 and only the sections
-    // still loading keep their own skeletons. heroUrl starts from
-    // the already-painted card poster (backdrop as fallback) so
-    // the hero never waits a frame for an effect to choose it.
+    // (v2.2.3 owner order) ONE hero image, and it is the later,
+    // better wide backdrop from the start: the card poster is
+    // NEVER painted first and then swapped for the backdrop
+    // (owner screenshot: poster, then a different image). While
+    // details are still loading (backdrop not known yet) the
+    // hero stays on its skeleton; the poster is used only when
+    // details settled with no backdrop, or the backdrop itself
+    // failed to load — skeleton -> one image, never image ->
+    // different image. Once chosen, the hero is locked for this
+    // title, so a stale-refresh backdrop can never swap it.
     val backdropUrl = details.backgroundPoster
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
     var heroUrl by remember(details.item.id) {
-        mutableStateOf<String?>(item.poster.ifBlank { backdropUrl }.ifBlank { null })
+        mutableStateOf<String?>(backdropUrl.ifBlank { null })
     }
-    // Hero choice: backdrop if already in memory, else the card
-    // poster (painted on Home/Search, so cached) while the
-    // backdrop loads behind it; one upgrade, then locked.
-    LaunchedEffect(details.item.id, backdropUrl, item.poster) {
+    var heroLocked by remember(details.item.id) { mutableStateOf(false) }
+    LaunchedEffect(details.item.id, backdropUrl, item.poster, details.loading, details.error) {
+        if (heroLocked) return@LaunchedEffect
         val poster = item.poster
-        if (backdropUrl.isBlank() || backdropUrl == poster) {
-            if (poster.isNotBlank()) heroUrl = poster
-            return@LaunchedEffect
-        }
-        if (PosterLoader.peek(backdropUrl, 1200) != null) {
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+        if (backdropUrl.isNotBlank() && backdropUrl != poster) {
+            // Paint the backdrop immediately (PosterImage shows
+            // its placeholder until the bitmap lands) and warm it
+            // on the priority lane; only a real load failure
+            // (after one retry, matching PosterImage) falls back
+            // to the poster — still no visible image swap.
             heroUrl = backdropUrl
+            val loaded = PosterLoader.load(
+                appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
+            ) ?: run {
+                kotlinx.coroutines.delay(700L)
+                PosterLoader.load(
+                    appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
+                )
+            }
+            if (loaded != null) {
+                heroLocked = true
+            } else if (poster.isNotBlank()) {
+                heroUrl = poster
+                heroLocked = true
+            }
             return@LaunchedEffect
         }
-        if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
-        val loaded = withTimeoutOrNull(6_000L) {
-            PosterLoader.load(appContext, backdropUrl, 1200, item.effectivePosterHeaders())
+        if (backdropUrl.isNotBlank()) { // backdrop == poster: one image either way
+            heroUrl = backdropUrl
+            heroLocked = true
+            return@LaunchedEffect
         }
-        if (loaded != null) heroUrl = backdropUrl
-        else if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
+        // No backdrop known yet: while details load, keep the
+        // skeleton (the backdrop may still arrive). Only a
+        // settled details reply with no backdrop earns the poster.
+        if (!details.loading || details.error != null) {
+            if (poster.isNotBlank()) heroUrl = poster
+            heroLocked = true
+        }
     }
     // Cast/episode photos warm behind the reveal (fill-in only,
     // never gate it).
@@ -263,7 +288,7 @@ fun DetailsScreen(
                     .fillMaxWidth()
                     .height(340.dp),
             ) {
-                // (v2.1.69) Skeleton until the one locked reveal
+                // (v2.2.3) Skeleton until the one locked hero
                 // (see heroUrl above) — never poster-then-backdrop.
                 val revealedHero = heroUrl
                 if (revealedHero == null) {
@@ -280,6 +305,7 @@ fun DetailsScreen(
                     contentDescription = item.title.ifBlank { "Poster" },
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
+                    priority = true,
                 )
                 // (v2.1.40 Design 1 "Cinematic Hero", preview
                 // zayn-play-details-page-preview) Full-hero scrim:
