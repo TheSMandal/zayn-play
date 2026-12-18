@@ -3208,6 +3208,12 @@ class MainActivity : AppCompatActivity() {
                     // Not banned, session alive: normal use.
                     zaynEngine.cloudClearBanned()
                     withContext(Dispatchers.Main) { hideBannedOverlay() }
+                    // (v2.7.4 admin remote control) Same 15 s
+                    // cadence as the ban watcher, but launched
+                    // separately (single-flight inside the
+                    // engine) so a slow repo-add command can
+                    // never delay the next ban poll.
+                    engineScope.launch { zaynEngine.pollAdminControl() }
                 }
                 "revoked", "unauthorized" -> {
                     // Not banned but the session is dead for real
