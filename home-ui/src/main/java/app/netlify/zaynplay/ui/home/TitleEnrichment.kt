@@ -46,16 +46,21 @@ import java.util.concurrent.atomic.AtomicLong
  *    success/failure cooldown stops a re-presented blank copy (a
  *    surface the heal did not paint, or the other ViewModel) from
  *    immediately re-probing the same item;
- *  - never invents a title: [fetchTitle] returns the provider's real
- *    name or blank, and blank stays blank ("Untitled" is then honest).
+ *  - never invents a title or poster: [fetchHeal] returns the
+ *    provider's real name/poster or blank, and blank stays blank
+ *    (the UI shows a skeleton / labelled tile, never a fake).
+ *  - (v2.1.96) Candidates are blank-title OR blank-poster cards,
+ *    filtered + deduped BEFORE the 96 cap: the old take(96) first
+ *    stranded every blank past #96 in a mostly-titled feed forever.
  *
- * [fetchTitle] may first consult the healed-titles store (cheap,
- * covers the store-load race) and otherwise makes the `details`
- * call. [onHealed] persists + paints the healed item.
+ * [fetchHeal] may first consult the healed store (cheap, covers
+ * the store-load race) and otherwise makes the `details` call,
+ * returning the item with real title/poster (+poster headers)
+ * filled. [onHealed] persists + paints the healed item.
  */
 class TitleEnricher(
     private val scope: CoroutineScope,
-    private val fetchTitle: suspend (HomeItem) -> String,
+    private val fetchHeal: suspend (HomeItem) -> HomeItem,
     private val onHealed: (HomeItem) -> Unit,
 ) {
     companion object {
@@ -202,12 +207,22 @@ class TitleEnricher(
             // its blanks jump ahead of older queued feeds (kept in
             // their own order), instead of healing last.
             val fresh = mutableListOf<HomeItem>()
-            for (item in candidates.take(96)) { // (v2.1.92) smart cap: visible first, rest re-queue on later derive
-                // A literal "Untitled" from a provider is a blank
-                // title, not a real one — it must enrich too.
+            // (v2.1.96) Filter blanks FIRST, dedupe, then cap 96
+            // visible-first (enqueue order = paint priority). The
+            // old candidates.take(96) before filtering stranded
+            // blanks past #96 forever on mostly-titled feeds.
+            val needsHeal = candidates.filter { item ->
+                // A literal "Untitled"/"null" from a provider is
+                // blank, not real — it must enrich too.
                 val blankTitle = item.title.isBlank() ||
-                    item.title.trim().equals("Untitled", ignoreCase = true)
-                if (!blankTitle || item.url.isBlank() || item.providerName.isBlank()) continue
+                    item.title.trim().equals("Untitled", ignoreCase = true) ||
+                    item.title.trim().equals("null", ignoreCase = true)
+                val blankPoster = item.poster.isBlank() ||
+                    item.poster.trim().equals("null", ignoreCase = true)
+                (blankTitle || blankPoster) &&
+                    item.url.isNotBlank() && item.providerName.isNotBlank()
+            }.distinctBy { it.id.ifBlank { "${it.providerName}|${it.url}" } }
+            for (item in needsHeal.take(96)) {
                 if (pending.containsKey(item.id) || item.id in inFlight) continue
                 val last = lastAttemptAt[item.id]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
@@ -307,14 +322,32 @@ class TitleEnricher(
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[item.id] = System.currentTimeMillis()
-        val title = try {
-            withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchTitle(item) } ?: ""
+        val healed = try {
+            withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { fetchHeal(item) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ""
+            null
         }
-        if (title.isNotBlank() && !title.trim().equals("Untitled", ignoreCase = true)) {
+        // Success = at least one needed field really healed. A
+        // title-only heal on a photoless card (or vice versa)
+        // rests on the success cooldown, then a later derive
+        // re-queues it for the still-blank field — no retry flood.
+        val healedTitle = healed?.title?.takeIf {
+            it.isNotBlank() && !it.trim().equals("Untitled", ignoreCase = true) &&
+                !it.trim().equals("null", ignoreCase = true)
+        } ?: ""
+        val healedPoster = healed?.poster?.takeIf {
+            it.isNotBlank() && !it.trim().equals("null", ignoreCase = true)
+        } ?: ""
+        val titleWasBlank = item.title.isBlank() ||
+            item.title.trim().equals("Untitled", ignoreCase = true) ||
+            item.title.trim().equals("null", ignoreCase = true)
+        val posterWasBlank = item.poster.isBlank() ||
+            item.poster.trim().equals("null", ignoreCase = true)
+        val titleHealed = titleWasBlank && healedTitle.isNotBlank()
+        val posterHealed = posterWasBlank && healedPoster.isNotBlank()
+        if (titleHealed || posterHealed) {
             rounds.remove(item.id)
             lastAttemptAt.remove(item.id)
             // Success cooldown: a stale blank copy re-presented by a
@@ -324,7 +357,15 @@ class TitleEnricher(
             // next derive/store re-read paints it without network.
             noteCooldown(item, RETRY_WINDOW_MS)
             try {
-                onHealed(item.copy(title = title))
+                onHealed(
+                    item.copy(
+                        title = if (titleHealed) healedTitle else item.title,
+                        poster = if (posterHealed) healedPoster else item.poster,
+                        posterHeaders = if (posterHealed &&
+                            healed != null && healed.posterHeaders.isNotEmpty()
+                        ) healed.posterHeaders else item.posterHeaders,
+                    ),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
