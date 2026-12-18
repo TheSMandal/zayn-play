@@ -200,11 +200,11 @@ class FastestFamilyEventListener : EventListener() {
     @Volatile
     private var connectIsV6: Boolean = false
 
-    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy?) {
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
         try {
             // With a proxy the address is the proxy's, not the
             // origin's — recording it would teach the wrong host.
-            if (proxy != null) {
+            if (proxy.type() != Proxy.Type.DIRECT) {
                 connectHost = null
                 return
             }
@@ -219,7 +219,7 @@ class FastestFamilyEventListener : EventListener() {
     override fun connectEnd(
         call: Call,
         inetSocketAddress: InetSocketAddress,
-        proxy: Proxy?,
+        proxy: Proxy,
         protocol: Protocol?,
     ) {
         try {
@@ -236,7 +236,7 @@ class FastestFamilyEventListener : EventListener() {
     override fun connectFailed(
         call: Call,
         inetSocketAddress: InetSocketAddress,
-        proxy: Proxy?,
+        proxy: Proxy,
         protocol: Protocol?,
         ioe: IOException,
     ) {
