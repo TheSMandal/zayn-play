@@ -3323,6 +3323,9 @@ class MainActivity : AppCompatActivity() {
      * Theme/layout need the same recreate a manual pick does —
      * deferred only while the player is actually up. */
     private fun refreshAdminAppliedUi(appliedKeys: Set<String>) {
+        // Silent apply only: no toast/notice/popup tells the user
+        // an admin change landed — the UI just reflects it.
+        providersViewModel?.consumeToast()
         accountViewModel?.loadSettings()
         homeViewModel?.onReturnedToHome()
         browseViewModel?.refreshFromStore()
