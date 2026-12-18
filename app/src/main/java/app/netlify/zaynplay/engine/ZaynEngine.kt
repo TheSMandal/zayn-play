@@ -2698,10 +2698,17 @@ class ZaynEngine(
                     EngineApp.setKey("providersSnapshot", repoId(repo.url), providers.toString())
                 } catch (e: Exception) {
                 }
+                // (v2.6.7 repo icon) Reply carries the fresh repo
+                // record so the Added Repos card paints the manifest
+                // icon/name in the same catalog load, not the next one.
+                val freshRepo = RepositoryManager.getRepositories()
+                    .firstOrNull { RepositoryManager.canonicalRepoUrl(it.url) == RepositoryManager.canonicalRepoUrl(repo.url) }
+                    ?: repo
                 ok(
                     JSONObject()
                         .put("repoId", repoId)
                         .put("catalogueId", catalogueIdOf(repo.url) ?: JSONObject.NULL)
+                        .put("repo", repoJson(freshRepo))
                         .put("providers", providers)
                 )
             }
