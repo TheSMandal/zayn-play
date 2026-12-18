@@ -229,6 +229,10 @@ class AccountViewModel(
      * tell Home — restored ON providers sat in the store while Home
      * stayed on "No provider selected" until Try Again / restart. */
     var onProvidersRestored: (() -> Unit)? = null
+    /** (v2.8.0 sync desired-state) Fired after a quiet sync
+     * pull imported a changed account snapshot. MainActivity
+     * repaints live surfaces silently — no toast or notice. */
+    var onSyncStateChanged: (() -> Unit)? = null
     /** Profile switch/delete: Home must drop the old profile's tabs/feed at once. */
     var onProfileSwitched: (() -> Unit)? = null
 
@@ -265,6 +269,12 @@ class AccountViewModel(
             }
             refreshSignedInAwait()
             if (_uiState.value.signedIn) {
+                // (v2.8.0) Pull-merge before push: a stale local
+                // snapshot must never overwrite newer account
+                // state (the server also guards this). A failed
+                // pull (offline) still pushes — the local change
+                // is real and the server merge protects the rest.
+                pullSync()
                 cloudBackupNow(force = true, quiet = true)
             }
         }
@@ -285,6 +295,13 @@ class AccountViewModel(
         syncJob = viewModelScope.launch(Dispatchers.IO) {
             refreshSignedInAwait()
             if (!_uiState.value.signedIn) return@launch
+            // (v2.7.3) Cold start signed in: if local data belongs
+            // to a different account, wipe before any pull/upload.
+            try {
+                callData("accountIsolate", JSONObject().put("id", "")
+                    .put("email", _uiState.value.signedInEmail)
+                    .put("adoptIfUnknown", true))
+            } catch (e: Exception) {}
             // (v2.1.39 sync audit) Raw local truth in one read:
             // installed repos + ON rows. Zero repos on a signed-in
             // device is a wiped/partially-restored device, never an
@@ -308,7 +325,15 @@ class AccountViewModel(
                 if (restoreFailedInSession) retrySync()
                 return@launch
             }
-            if (providersOn != 0) return@launch
+            if (providersOn != 0) {
+                // (v2.8.0) Signed-in cold open always quiet-pulls
+                // the account snapshot once, so synced provider
+                // configuration lands on open even when local
+                // providers exist. Merge semantics + ETag make
+                // this safe and cheap when unchanged.
+                pullSync()
+                return@launch
+            }
             // (profile isolation fix) With sub-profiles, zero ON
             // providers can be intentional (a new profile starts
             // empty) — never pull the account snapshot over it.
@@ -320,7 +345,10 @@ class AccountViewModel(
             } catch (e: Exception) {
                 1
             }
-            if (profileCount > 1) return@launch
+            if (profileCount > 1) {
+                pullSync()
+                return@launch
+            }
             restoreOrUpload()
             if (restoreFailedInSession) retrySync()
         }
@@ -805,6 +833,14 @@ class AccountViewModel(
                     // it just no longer blocks the flip.
                     val flipT0 = SystemClock.elapsedRealtime()
                     val user = json.optJSONObject("user")
+                    // (v2.7.3 account isolation) Wipe a previous
+                    // account's local data BEFORE identity/restore/
+                    // upload, so it can never sync into this account.
+                    try {
+                        callData("accountIsolate", JSONObject()
+                            .put("id", user?.str("id", "") ?: "")
+                            .put("email", user?.str("email", otp.email) ?: otp.email))
+                    } catch (e: Exception) {}
                     applyUser(user, otp)
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, code = "")) }
                     refreshSignedIn()
@@ -916,6 +952,13 @@ class AccountViewModel(
                 callRaw("cloudHttp", params)
             } catch (e: Exception) {
             }
+            // (v2.7.3) Remember whose local data this is, so a
+            // different account signing in next wipes it first.
+            try {
+                callData("accountMarkOwner", JSONObject().put("id", "")
+                    .put("email", _uiState.value.signedInEmail.ifBlank { _uiState.value.profile.email }))
+            } catch (e: Exception) {
+            }
             try {
                 callData("cloudSignOut", JSONObject())
             } catch (e: Exception) {
@@ -949,6 +992,11 @@ class AccountViewModel(
     /** 401 expiry (zpCloudSessionExpired, HTML:6153-6159): clear the
      * keys, toast, show the welcome page. */
     private suspend fun sessionExpired() {
+        try {
+            callData("accountMarkOwner", JSONObject().put("id", "")
+                .put("email", _uiState.value.signedInEmail.ifBlank { _uiState.value.profile.email }))
+        } catch (e: Exception) {
+        }
         try {
             callData("cloudSignOut", JSONObject())
         } catch (e: Exception) {
@@ -1401,6 +1449,10 @@ class AccountViewModel(
         return try {
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
+            if (json.isBlank()) {
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync blocked for account safety")) }
+                return false
+            }
             if (json.toByteArray(Charsets.UTF_8).size > MAX_SNAPSHOT_BYTES) {
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Backup too large")) }
                 return false
@@ -1411,6 +1463,18 @@ class AccountViewModel(
             val data = callRaw("cloudHttp", params)
             val status = data.optInt("status", 0)
             if (status == 200) {
+                // (v2.8.0) Remember the stored snapshot's ETag so
+                // the next quiet pull is a bodiless 304 instead
+                // of re-importing our own upload.
+                data.optJSONObject("json")?.str("etag", "")?.let {
+                    if (it.isNotBlank()) lastSyncEtag = it
+                }
+                // The server stores the snapshot verbatim, so its
+                // hash is known: the next quiet pull recognises
+                // our own upload and does not re-import it.
+                lastSyncHash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(json.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
                 val now = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
                     .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
                     .format(java.util.Date())
@@ -1495,6 +1559,12 @@ class AccountViewModel(
                 onProvidersRestored?.invoke()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: EngineError) {
+                val msg = if (e.code == "account_mismatch") {
+                    e.message ?: "This backup belongs to a different account"
+                } else "Invalid backup file"
+                _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = msg)) }
+                toast(msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Invalid backup file")) }
                 toast("Invalid backup file")
@@ -1608,7 +1678,7 @@ class AccountViewModel(
                 clearRestoreFailed()
                 return true
             }
-            val imported = callData("backupImport", JSONObject().put("json", stripped.toString()))
+            val imported = callData("backupImport", JSONObject().put("json", stripped.toString()).put("source", "cloud"))
             // (v2.1.39 sync audit) A repo that could not be stored
             // makes this a FAILED restore: uploads stay blocked
             // (the push-back below must never overwrite the
@@ -1639,6 +1709,93 @@ class AccountViewModel(
             return false
         } finally {
             restoreInFlight = false
+        }
+    }
+
+    // ---- (v2.8.0) quiet sync pull ----
+
+    private val pullInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastSyncEtag: String = ""
+    @Volatile private var lastSyncHash: String = ""
+
+    /** Quiet account-sync pull: GET /sync (conditional on the
+     * last ETag, so an unchanged snapshot is a bodiless 304),
+     * merge-import a changed snapshot exactly like the sign-in
+     * restore, repaint silently via [onSyncStateChanged].
+     * Single-flight; never toasts; a 401 is left to the ban
+     * watcher / sign-in restore (no session-expired side
+     * effects here); offline simply keeps local state and the
+     * next watcher tick retries. Driven by MainActivity's 15 s
+     * watcher on its "active" outcome, on cold open, and
+     * before every debounced upload. */
+    suspend fun pullSync() {
+        if (restoreInFlight) return
+        if (!pullInFlight.compareAndSet(false, true)) return
+        try {
+            refreshSignedInAwait()
+            if (!_uiState.value.signedIn) return
+            // A local change is waiting to upload (8 s debounce):
+            // pulling the older snapshot now would revert it in
+            // the settings merge. The upload lands first; the
+            // next watcher tick pulls. A dirty flag older than
+            // 10 minutes means the process died inside the
+            // debounce — upload it now, then pull next tick.
+            loadSettingsAwait()
+            val dirtyAt = settingString("cloudSyncDirtyAt", "").toLongOrNull() ?: 0L
+            if (dirtyAt > 0L) {
+                if (System.currentTimeMillis() - dirtyAt > 600_000L) {
+                    cloudBackupNow(force = true, quiet = true)
+                }
+                return
+            }
+            val params = JSONObject()
+                .put("path", "/sync").put("method", "GET")
+                .put("body", "").put("auth", true)
+            if (lastSyncEtag.isNotBlank()) params.put("etag", lastSyncEtag)
+            val data = callRaw("cloudHttp", params)
+            val status = data.optInt("status", 0)
+            if (status == 304) return
+            if (status != 200) return
+            val text = data.str("text", "")
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val etag = data.str("etag", "")
+            if (hash == lastSyncHash) {
+                if (etag.isNotBlank()) lastSyncEtag = etag
+                return
+            }
+            val json = data.optJSONObject("json") ?: return
+            val snapshot = json.optJSONObject("snapshot") ?: json
+            val stripped = JSONObject(snapshot.toString())
+            stripped.remove("downloads")
+            loadSettingsAwait()
+            val settings = stripped.optJSONObject("settings")
+            if (settings != null && settingString("profilePhotoSource", "") == "manual" &&
+                settingString("profilePhoto", "").isNotBlank()
+            ) {
+                settings.remove("profilePhoto")
+                settings.remove("profilePhotoSource")
+                stripped.put("settings", settings)
+            }
+            if (stripped.length() == 0) return
+            val imported = callData(
+                "backupImport",
+                JSONObject().put("json", stripped.toString()).put("source", "cloud"),
+            )
+            if (imported.optInt("reposFailed", 0) > 0) return
+            lastSyncHash = hash
+            if (etag.isNotBlank()) lastSyncEtag = etag
+            clearRestoreFailed()
+            loadSettings()
+            onProvidersRestored?.invoke()
+            onSyncStateChanged?.invoke()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Quiet by design: local state stands, next tick retries.
+        } finally {
+            pullInFlight.set(false)
         }
     }
 
