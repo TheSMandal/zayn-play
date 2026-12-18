@@ -60,7 +60,7 @@ internal fun SubtitleStylePanel(
                     imageVector = PlayerIcons.remove,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_DECREASE,
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs - 500) },
+                    modifier = Modifier.size(40.dp).clickable { onDelayChange(delayMs - 500) }.padding(6.dp),
                 )
                 Slider(
                     value = delayMs.toFloat(),
@@ -73,7 +73,7 @@ internal fun SubtitleStylePanel(
                     imageVector = PlayerIcons.add,
                     contentDescription = PlayerStrings.SUBTITLE_DELAY_INCREASE,
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp).clickable { onDelayChange(delayMs + 500) },
+                    modifier = Modifier.size(40.dp).clickable { onDelayChange(delayMs + 500) }.padding(6.dp),
                 )
             }
             Text(
@@ -149,7 +149,7 @@ internal fun SubtitleStylePanel(
                                     if (isSelected) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                                 )
                                 .clickable { onStyleChange(style.copy(fontSizeSp = sizeSp)) }
-                                .padding(vertical = 10.dp),
+                                .padding(vertical = 13.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(text = label, color = Color.White, style = MaterialTheme.typography.bodyMedium)
@@ -173,7 +173,7 @@ internal fun SubtitleStylePanel(
                             if (style.bold) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.38f), Color.White.copy(alpha = 0.38f))) else ZaynPlayerTokens.glassBrush(),
                         )
                         .clickable { onStyleChange(style.copy(bold = !style.bold)) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
                 ) {
                     Text(
                         text = if (style.bold) PlayerStrings.ON else PlayerStrings.OFF,
@@ -188,7 +188,8 @@ internal fun SubtitleStylePanel(
                 color = ZaynPlayerTokens.accent,
                 modifier = Modifier
                     .padding(top = 20.dp)
-                    .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) },
+                    .clickableIncludingFlingStop { onStyleChange(style.resetAppearance()) }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
             )
         }
     }
