@@ -24,6 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -325,6 +326,9 @@ class HomeViewModel(
             "newly added", "fresh", "updated",
         )
         private const val HERO_MAX = 8
+        // Fresh window stays 5 min (owner dropped showing
+        // cached content longer); larger cache is storage
+        // capacity only, not a longer stale display.
         private const val FEED_FRESH_MS = 5L * 60L * 1000L
         /** (v2.6.2 MLSBD/CineFreak) NO whole-feed UI cap. The
          *  150 s cap (v2.6.1) was still the binding constraint:
@@ -341,6 +345,14 @@ class HomeViewModel(
          *  budgets. Total time is bounded by construction:
          *  waves x section budget, never unbounded. */
         private const val FEED_SECTION_BUDGET_MS = 150_000L
+        // (v2.6.5 perf) Precompiled once: heroSectionScore runs
+        // per section per partial paint (twice per derive before)
+        // and the name-norm ran per provider per applyProviders,
+        // each compiling these Regexes on every call.
+        private val HERO_CAMEL_REGEX = Regex("([a-z])([A-Z])")
+        private val HERO_NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+        private val HERO_LETTER_DIGIT_REGEX = Regex("([a-z])([0-9])")
+        private val NAME_NORM_REGEX = Regex("[\\s+\\-.]")
         private const val PROVIDER_LOAD_RETRIES = 3
         private const val PROVIDER_LOAD_RETRY_DELAY_MS = 3_000L
     }
@@ -439,7 +451,8 @@ class HomeViewModel(
     ) {
         if (sections.isEmpty() || sections.all { it.items.isEmpty() }) return
         feedMem[key] = CachedFeed(sections, atMs)
-        while (feedMem.size > 32) {
+        // (v2.6.5) 32 -> 64 providers kept in memory.
+        while (feedMem.size > 64) {
             val oldest = feedMem.entries.minByOrNull { it.value.at }?.key ?: break
             feedMem.remove(oldest)
         }
@@ -470,85 +483,176 @@ class HomeViewModel(
         scheduleProviderPrefetch(key)
     }
 
-    /** (v2.1.74) Warm the next 2-3 provider tabs after the selected
-     * feed settles: concurrency 2, only missing/stale feeds, parks
-     * while a foreground feed/details/play is running, and is
-     * cancelled by any provider switch (selectProvider). A disk-
-     * fresh feed is adopted into memory instead of re-fetched. */
+    /**
+     * (v2.6.5 owner decision) Bounded neighbouring-provider
+     * pre-load. This supersedes the v2.1.95 background-off rule
+     * ONLY within these bounds — it is not a background content
+     * download:
+     *  - targets are the immediate previous + next tab only
+     *    (no wrap-around, never the whole provider list);
+     *  - a target with ANY cached feed (memory or disk) is
+     *    skipped — its tap already paints instantly and
+     *    refreshes behind, so pre-loading it would be waste;
+     *    a disk feed is adopted into memory instead (local
+     *    read only, no network);
+     *  - at most 4 sections per target (hero-scored
+     *    latest/trending rails first, then earliest rails),
+     *    fetched one at a time; whole-feed providers
+     *    (sectionCount <= 1) are skipped, because their only
+     *    call is the full feed;
+     *  - starts only after the selected feed settles + 4 s
+     *    idle, one target at a time, and aborts the round if
+     *    a foreground feed / details / playback is active at
+     *    any checkpoint; a provider switch, profile switch,
+     *    or any foreground tap (registered background job)
+     *    cancels it outright;
+     *  - the user's Wi-Fi-only-downloads setting disables it
+     *    entirely (home-ui has no connectivity seam, so a
+     *    data-caution user gets no background fetch rather
+     *    than a guessed network type);
+     *  - the partial result caches with a STALE timestamp:
+     *    tapping that tab paints hero + first rails instantly
+     *    and the full feed refreshes behind the paint, exactly
+     *    like a disk-cache paint. No posters, no enrichment,
+     *    no details are fetched for a neighbour.
+     */
+    private var providerPrefetchForKey: String? = null
+
     private fun scheduleProviderPrefetch(selectedKey: String) {
-        // (v2.1.95) Owner order: background content download OFF.
-        // Only the selected provider loads; no next-provider prefetch.
+        if (readBoolSetting("wifiOnly", false)) {
+            providerPrefetchJob?.cancel()
+            return
+        }
+        // A repeat settle for the same selection (retry merge)
+        // must not cancel + restart a round already fetching
+        // sections; a different selection supersedes it.
+        if (providerPrefetchJob?.isActive == true &&
+            providerPrefetchForKey == selectedKey
+        ) return
         providerPrefetchJob?.cancel()
-        return
-        providerPrefetchJob?.cancel()
+        providerPrefetchForKey = selectedKey
         providerPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
             TitleEnricher.registerBackgroundJob(coroutineContext[kotlinx.coroutines.Job]!!)
-            delay(3_000L) // (v2.1.90) idle only
-            // Park behind foreground work (bounded: a details/play
-            // gate that never clears must not strand this forever).
-            var parkedMs = 0L
-            while (parkedMs < 60_000L &&
-                (feedJob?.isActive == true ||
-                    TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis())
-            ) {
-                delay(400L)
-                parkedMs += 400L
-            }
+            delay(4_000L) // idle only: selected feed + posters first
             if (_uiState.value.selectedKey != selectedKey) return@launch
+            if (prefetchCompeting()) return@launch
             val providers = _uiState.value.providers
             val idx = providers.indexOfFirst { it.key == selectedKey }
             if (idx < 0 || providers.size < 2) return@launch
-            // (v2.1.90) next provider only
-            val next = (1..1).map { providers[(idx + it) % providers.size] }
-                .distinctBy { it.key }
-                .filter { it.key != selectedKey }
-            val sem = Semaphore(1)
-            coroutineScope {
-                next.map { provider ->
-                    async {
-                        sem.withPermit {
-                            try {
-                                val mem = feedMem[provider.key]
-                                if (mem != null &&
-                                    System.currentTimeMillis() - mem.at < FEED_FRESH_MS
-                                ) {
-                                    return@withPermit
-                                }
-                                val disk = FeedCacheCodec.decode(
-                                    try { store.readFeedCache(provider.key) }
-                                    catch (e: Exception) { null },
-                                    provider.key,
-                                )
-                                if (disk != null &&
-                                    System.currentTimeMillis() - disk.second < FEED_FRESH_MS
-                                ) {
-                                    feedMem[provider.key] = CachedFeed(disk.first, disk.second)
-                                    return@withPermit
-                                }
-                                // Park again per target: a tap during
-                                // the first prefetch must not compete
-                                // with the second.
-                                var waitMs = 0L
-                                while (waitMs < 60_000L &&
-                                    TitleEnricher.foregroundBusyUntilMs >
-                                        System.currentTimeMillis()
-                                ) {
-                                    delay(400L)
-                                    waitMs += 400L
-                                }
-                                val sections = fetchFeedShared(provider)
-                                cacheFeed(provider.key, sections, System.currentTimeMillis())
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // Prefetch failure is silent: the tap
-                                // path fetches for real with errors.
-                            }
-                        }
-                    }
-                }.forEach { it.await() }
+            val neighbours = listOfNotNull(
+                providers.getOrNull(idx - 1),
+                providers.getOrNull(idx + 1),
+            ).distinctBy { it.key }
+            for (provider in neighbours) {
+                if (_uiState.value.selectedKey != selectedKey) return@launch
+                if (prefetchCompeting()) return@launch
+                try {
+                    prefetchNeighbourFeed(provider, selectedKey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Silent: the tap path fetches for real and
+                    // reports honestly.
+                }
             }
         }
+    }
+
+    /** Foreground work a neighbour pre-load must never compete
+     * with. Checked at every checkpoint; competing = abort the
+     * round (the next feed settle reschedules it). */
+    private fun prefetchCompeting(): Boolean =
+        TitleEnricher.playbackActive ||
+            TitleEnricher.isForegroundBusy() ||
+            TitleEnricher.isForegroundFeedActive() ||
+            feedJob?.isActive == true
+
+    /** One neighbour target, within the bounds documented on
+     * [scheduleProviderPrefetch]. */
+    private suspend fun prefetchNeighbourFeed(
+        provider: HomeProvider,
+        selectedKey: String,
+    ) {
+        if (feedMem.containsKey(provider.key)) return
+        if (feedInFlight[provider.key]?.isActive == true) return
+        val disk = FeedCacheCodec.decode(
+            try { store.readFeedCache(provider.key) }
+            catch (e: Exception) { null },
+            provider.key,
+        )
+        if (disk != null && disk.first.any { it.items.isNotEmpty() }) {
+            // Already paintable on tap: adopt, fetch nothing.
+            feedMem[provider.key] = CachedFeed(disk.first, disk.second)
+            return
+        }
+        val params = JSONObject()
+            .put("providerName", provider.name).put("repoId", provider.repoId)
+        val listData = try {
+            callData("homeFeedSections", params)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        val sectionCount = listData.optInt("sectionCount", 0)
+        // Whole-feed provider: its only call downloads the full
+        // feed — outside the bounded pre-load, skip it.
+        if (sectionCount <= 1) return
+        val sequential = listData.optBoolean("sequential", false)
+        val delayMs = listData.optLong("sequentialDelayMs", 0L)
+        // Choose at most 4 sections: hero-scored rails first so
+        // the tap paint has a real hero, then earliest rails.
+        val named = mutableListOf<Pair<Int, String>>()
+        val secsArr = listData.optJSONArray("sections")
+        if (secsArr != null) {
+            for (i in 0 until secsArr.length()) {
+                val o = secsArr.optJSONObject(i) ?: continue
+                named.add(o.optInt("index", i) to o.str("name", ""))
+            }
+        }
+        val chosen = if (named.isEmpty()) {
+            (0 until minOf(4, sectionCount)).toList()
+        } else {
+            named.sortedWith(
+                compareByDescending<Pair<Int, String>> { heroSectionScore(it.second) }
+                    .thenBy { it.first },
+            ).take(4).map { it.first }.sorted()
+        }
+        val arrived = mutableListOf<HomeSection>()
+        for ((pos, i) in chosen.withIndex()) {
+            if (_uiState.value.selectedKey != selectedKey) return
+            if (prefetchCompeting()) return
+            if (feedInFlight[provider.key]?.isActive == true) return
+            if (pos > 0 && sequential && delayMs > 0) delay(delayMs)
+            try {
+                val data = callData(
+                    "homeFeedSection",
+                    JSONObject().put("providerName", provider.name)
+                        .put("repoId", provider.repoId).put("page", 1)
+                        .put("sectionIndex", i),
+                )
+                verifyFeedProvider(data, provider)
+                arrived.addAll(parseFeedSections(data, provider))
+            } catch (e: TimeoutCancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
+                // One slow section: keep what arrived.
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if ((e as? EngineError)?.code == "provider_not_found") return
+                // One failing section never kills the pre-load.
+            }
+        }
+        if (arrived.isEmpty() || arrived.all { it.items.isEmpty() }) return
+        // A fuller cache may have landed meanwhile (tap path):
+        // a partial pre-load never replaces it.
+        val existingItems = feedMem[provider.key]
+            ?.sections?.sumOf { it.items.size } ?: 0
+        if (arrived.sumOf { it.items.size } <= existingItems) return
+        cacheFeed(
+            provider.key, arrived,
+            System.currentTimeMillis() - FEED_FRESH_MS,
+        )
     }
 
     /** Single-flight feed fetch: foreground tap, background
@@ -734,6 +838,14 @@ class HomeViewModel(
     private fun loadHealedIfNeeded() {
         if (healedRead == null) return
         val now = System.currentTimeMillis()
+        // (v2.6.5 perf) Lock-free fast path: applyHealed calls
+        // this per card per derive, and the common case (store
+        // read <30 s ago) only needs the volatile stamps. The
+        // synchronized block below re-checks everything, so a
+        // stale race still launches exactly one read.
+        if (healedLoadAttemptAtMs != 0L &&
+            now - healedLoadAttemptAtMs < 30_000L
+        ) return
         synchronized(healedLoadLock) {
             if (healedLoadInFlight) return
             // First load always; after that, re-read only when the
@@ -793,13 +905,28 @@ class HomeViewModel(
     /** Re-apply store titles to every painted list (no network). */
     private fun healStateFromStore() {
         _uiState.update { s ->
-            fun healList(list: List<HomeItem>) = list.map(::applyHealed)
+            // (v2.6.5 perf) Reference-preserving (applyTitleToState
+            // precedent): a 30 s store re-read that healed nothing
+            // on screen used to hand Compose all-new lists and
+            // recompose the whole Home.
+            fun healList(list: List<HomeItem>): List<HomeItem> {
+                var changed = false
+                val out = list.map { item ->
+                    val healedItem = applyHealed(item)
+                    if (healedItem !== item) changed = true
+                    healedItem
+                }
+                return if (changed) out else list
+            }
             s.copy(
                 heroItems = healList(s.heroItems),
                 trending = healList(s.trending),
                 series = healList(s.series),
                 movies = healList(s.movies),
-                dynamicSections = s.dynamicSections.map { sec -> sec.copy(items = healList(sec.items)) },
+                dynamicSections = s.dynamicSections.map { sec ->
+                    val healedItems = healList(sec.items)
+                    if (healedItems === sec.items) sec else sec.copy(items = healedItems)
+                },
                 byw = healList(s.byw),
                 // (v2.1.34) CW-adjacent: the long-press popup item
                 // paints from its own copy — heal it too.
@@ -1121,8 +1248,9 @@ class HomeViewModel(
                                 if (!r.optBoolean("on", false)) continue
                                 if (r.optBoolean("autoOff", false)) continue
                                 if (r.optBoolean("noApi", false)) continue
-                                val types = (0 until (r.optJSONArray("types")?.length() ?: 0)).map { k ->
-                                    r.optJSONArray("types")!!.str(k, "")
+                                val typesArr = r.optJSONArray("types")
+                                val types = (0 until (typesArr?.length() ?: 0)).map { k ->
+                                    typesArr!!.str(k, "")
                                 }
                                 // NSFW-only providers stay hidden while NSFW is off (HTML :11000).
                                 if (types.isNotEmpty() && !nsfw && types.all { it == "NSFW" }) continue
@@ -1174,8 +1302,13 @@ class HomeViewModel(
         // preserves it. No A-Z: default = the repo's own order.
         // (v2.1.29 Bug 1) De-dupe by key: duplicate Lazy keys crash.
         val order = providerOrder()
+        // (v2.6.5 perf) First-index map, not indexOf inside the
+        // comparator (O(providers) per comparison). First wins,
+        // exactly like indexOf.
+        val orderIndex = HashMap<String, Int>()
+        order.forEachIndexed { i, k -> if (k !in orderIndex) orderIndex[k] = i }
         val sorted = out.distinctBy { it.key }.sortedWith(
-            compareBy<HomeProvider> { order.indexOf(it.key).let { idx -> if (idx == -1) Int.MAX_VALUE else idx } }
+            compareBy<HomeProvider> { orderIndex[it.key] ?: Int.MAX_VALUE }
         )
         val allRepoIds = (0 until repos.length()).mapNotNull {
             repos.optJSONObject(it)?.str("id", "")?.takeIf { id -> id.isNotBlank() }
@@ -1188,7 +1321,7 @@ class HomeViewModel(
      * stripped — same rule the engine matcher uses. */
     private fun providerNameEquivalent(a: String, b: String): Boolean {
         fun norm(x: String): String {
-            var t = x.lowercase().replace(Regex("[\\s+\\-.]"), "")
+            var t = x.lowercase().replace(NAME_NORM_REGEX, "")
             if (t.endsWith("provider")) t = t.dropLast("provider".length)
             return t
         }
@@ -1211,7 +1344,7 @@ class HomeViewModel(
      */
     private fun applySonyLivAfterHotstar(providers: List<HomeProvider>): List<HomeProvider> {
         fun norm(x: String): String {
-            var t = x.lowercase().replace(Regex("[\\s+\\-.]"), "")
+            var t = x.lowercase().replace(NAME_NORM_REGEX, "")
             if (t.endsWith("provider")) t = t.dropLast("provider".length)
             return t
         }
@@ -1686,6 +1819,11 @@ class HomeViewModel(
         // for a legitimately empty category; only real failures
         // (network/timeout/mismatch) get the one retry below.
         val legitEmpty = mutableSetOf<Int>()
+        // (v2.6.5 perf) Monotonic partial-paint guard (see
+        // publishPartialSections): paints now run OUTSIDE the
+        // byIndex lock, so a smaller snapshot must never paint
+        // over a larger one that landed first.
+        val partialPublishedItems = AtomicInteger(0)
         if (sequential) {
             for (i in 0 until sectionCount) {
                 if (i > 0 && delayMs > 0) delay(delayMs)
@@ -1696,7 +1834,7 @@ class HomeViewModel(
                     )
                     verifyFeedProvider(data, provider)
                     byIndex[i] = parseFeedSections(data, provider)
-                    publishPartialSections(byIndex, sectionCount, provider)
+                    publishPartialSections(byIndex, sectionCount, provider, partialPublishedItems)
                 } catch (e: TimeoutCancellationException) {
                     // (v2.6.2) A section's own engine timeout is
                     // a missing section (retry/background
@@ -1729,10 +1867,22 @@ class HomeViewModel(
                                 // completion, not in index order: a
                                 // slow section 0 no longer blocks
                                 // already-arrived sections.
-                                synchronized(byIndex) {
+                                // (v2.6.5 perf) Snapshot under the
+                                // lock, paint outside it: the old
+                                // shape ran the whole derive
+                                // (heal map + hero + enrichment
+                                // enqueue over every arrived card)
+                                // inside synchronized(byIndex),
+                                // serialising every other section
+                                // completion behind one paint.
+                                val snapshot = synchronized(byIndex) {
                                     byIndex[i] = secs
-                                    publishPartialSections(byIndex, sectionCount, provider)
+                                    HashMap(byIndex)
                                 }
+                                publishPartialSections(
+                                    snapshot, sectionCount, provider,
+                                    partialPublishedItems,
+                                )
                                 i to secs
                             } catch (e: TimeoutCancellationException) {
                                 // (v2.6.2) Section timeout =
@@ -1791,10 +1941,24 @@ class HomeViewModel(
      * stale timestamp): if the app dies or the user switches away
      * mid-load, the arrived rails paint instantly next time and
      * refresh behind. A partial never replaces a fuller cache. */
-    private fun publishPartialSections(byIndex: Map<Int, List<HomeSection>>, sectionCount: Int, provider: HomeProvider) {
+    private fun publishPartialSections(
+        byIndex: Map<Int, List<HomeSection>>,
+        sectionCount: Int,
+        provider: HomeProvider,
+        publishedItems: AtomicInteger,
+    ) {
         val arrived = (0 until sectionCount).flatMap { byIndex[it] ?: emptyList() }
         if (arrived.isEmpty()) return
         val arrivedItems = arrived.sumOf { it.items.size }
+        // Snapshots are nested (insertions only), so an equal
+        // count differs only by empty sections; a smaller count
+        // is strictly older and must not repaint/cache over the
+        // larger paint that already landed.
+        while (true) {
+            val prev = publishedItems.get()
+            if (arrivedItems < prev) return
+            if (publishedItems.compareAndSet(prev, arrivedItems)) break
+        }
         val existing = feedMem[provider.key]
         val existingItems = existing?.sections?.sumOf { it.items.size } ?: 0
         if (arrivedItems > existingItems) {
@@ -1991,10 +2155,10 @@ class HomeViewModel(
      * normalised name so "LatestMovies" / "Latest-Movies" count. */
     private fun heroSectionScore(name: String): Int {
         val n = " " + name
-            .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+            .replace(HERO_CAMEL_REGEX, "$1 $2")
             .lowercase()
-            .replace(Regex("[^a-z0-9]+"), " ")
-            .replace(Regex("([a-z])([0-9])"), "$1 $2")
+            .replace(HERO_NON_ALNUM_REGEX, " ")
+            .replace(HERO_LETTER_DIGIT_REGEX, "$1 $2")
             .trim() + " "
         var score = 0
         if (TRENDING_SIGNALS.any { n.contains(" $it ") || n.contains(" $it") }) score += 2
@@ -2037,8 +2201,9 @@ class HomeViewModel(
     private fun buildHeroItems(
         sections: List<HomeSection>,
         nsfw: Boolean,
+        rankedIn: List<HomeSection>? = null,
     ): List<HomeItem> {
-        val ranked = rankedHeroSections(sections, nsfw)
+        val ranked = rankedIn ?: rankedHeroSections(sections, nsfw)
         val sources = ranked.ifEmpty {
             sections.filter {
                 it.items.isNotEmpty() &&
@@ -2060,8 +2225,12 @@ class HomeViewModel(
         // provider order inside each group is the release order).
         val queues = sources.map { sec ->
             val items = sec.items.distinctBy { it.id }
-            val good = items.filter { isGood(it) }
-            val rest = items.filter { it !in good }
+            // (v2.6.5 perf) partition, not filter + `!in good`:
+            // the old rest filter was a linear list-contains per
+            // item (O(n^2) per section, per partial paint).
+            // Partition keeps provider order inside each group,
+            // exactly as the two filters did.
+            val (good, rest) = items.partition { isGood(it) }
             good + rest
         }
         val queuePos = IntArray(queues.size)
@@ -2133,15 +2302,23 @@ class HomeViewModel(
         // later partial publish never wipes a title enriched earlier
         // (the old WebView applied the heal at render, same idea).
         val provider = _uiState.value.providers.firstOrNull { it.key == providerKey }
+        // (v2.6.5 perf) Reference-preserving: a section whose
+        // items needed no heal/repo stamp is reused as-is, so a
+        // partial/final re-derive does not hand Compose all-new
+        // section/item lists for rails that did not change.
         val sections = sections.map { s ->
-            s.copy(items = s.items.map { item ->
+            var changed = false
+            val items = s.items.map { item ->
                 val healedItem = applyHealed(item)
-                if (healedItem.repoId.isBlank() && provider != null) {
+                val out = if (healedItem.repoId.isBlank() && provider != null) {
                     healedItem.copy(repoId = provider.repoId)
                 } else {
                     healedItem
                 }
-            })
+                if (out !== item) changed = true
+                out
+            }
+            if (changed) s.copy(items = items) else s
         }
         val nsfw = nsfwOn()
         val named = sections.filter { it.name.isNotBlank() }
@@ -2150,10 +2327,14 @@ class HomeViewModel(
         // releases, movies and web series (owner ask 2026-12-18).
         // Real provider data only: items come from the provider's
         // own latest/trending sections when it has them.
-        val heroItems = buildHeroItems(sections, nsfw)
+        // (v2.6.5 perf) Rank hero sections ONCE per derive:
+        // buildHeroItems and the trending rail each re-ran the
+        // scoring/sort over every section before.
+        val ranked = rankedHeroSections(sections, nsfw)
+        val heroItems = buildHeroItems(sections, nsfw, ranked)
         // Trending rail (fixed shells only): best latest/trending
         // section, else first 5 feed items ("Featured").
-        val trendSec = rankedHeroSections(sections, nsfw).firstOrNull()
+        val trendSec = ranked.firstOrNull()
         val trendingItems = (trendSec?.items ?: flat.take(5)).distinctBy { it.id }
         val trendingLabel = trendSec?.name ?: "Featured"
         // Dynamic rails: every named section (erotic filtered while NSFW off).
@@ -2754,9 +2935,10 @@ class HomeViewModel(
                 verifyFeedProvider(data, provider)
                 val pageSections = parseFeedSections(data, provider)
                     .filter { it.name == cur.name }
+                val curIds = cur.items.mapTo(HashSet()) { it.id }
                 val newItems = pageSections.flatMap { it.items }
                     .distinctBy { it.id }
-                    .filter { item -> cur.items.none { it.id == item.id } }
+                    .filter { item -> item.id !in curIds }
                 val providerHasNext = pageSections.any { it.hasNext } ||
                     data.optBoolean("hasNext", false)
                 if (_uiState.value.selectedKey != provider.key) return@launch
