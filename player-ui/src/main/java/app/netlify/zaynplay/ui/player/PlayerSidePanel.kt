@@ -88,7 +88,7 @@ internal fun PanelHeaderText(text: String) {
     Text(
         text = text.uppercase(),
         style = MaterialTheme.typography.bodyMedium.copy(
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
         ),
@@ -111,14 +111,14 @@ internal fun PlayerPanelRow(
                 if (selected) Color(0xFF808080).copy(alpha = 0.38f) else Color.Transparent,
             )
             .clickableIncludingFlingStop(onClick)
-            .padding(10.dp),
+            .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = 14.5.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Medium,
                 ),
                 color = Color.White,
@@ -137,7 +137,7 @@ internal fun PlayerPanelRow(
                 imageVector = PlayerIcons.check,
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
