@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.4.5-00C2A8.svg" alt="Version 2.4.5" />
+  <img src="https://img.shields.io/badge/version-2.4.9-00C2A8.svg" alt="Version 2.4.9" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,22 +89,25 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.4.5
+## What's new in v2.4.9
 
-- The Home logo now matches the approved preview: the play
-  triangle in the middle of the icon is white in both Dark
-  and White (it showed black on Dark Home before).
+- Smart IPv6/IPv4: the app now uses whichever connection is
+  faster for each server, switching automatically. IPv6 is
+  still preferred when both are equal, with automatic
+  fallback and reprobe when a route is slow or down — so
+  content, posters and playback start faster.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
-- **v2.4.4** — New Home design "Balanced Premium" in Dark and
-  White; hero Edge Fade in a wider 16:9 frame; IPv6 first
-  with automatic IPv4 fallback.
-- **v2.4.3** — Playback fix: one server search per play;
-  a video with no picture for 20 seconds recovers by itself.
-- **v2.4.2** — New Home hero (Edge Fade): banner edge to
-  edge, top and bottom fade into the background.
+- **v2.4.8** — CloudStream player engine (Cronet: HTTP/2,
+  QUIC, Brotli) inside the same Zayn Play player UI, for
+  smoother playback with less buffering.
+- **v2.4.7** — Buffering fix: no duplicate provider section
+  fetching, feed refresh waits during playback, and
+  audio-with-no-picture recovery moves to the next server.
+- **v2.4.6** — Recovery and Retry fetch a truly fresh link
+  when a server link dies instead of replaying the dead one.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
