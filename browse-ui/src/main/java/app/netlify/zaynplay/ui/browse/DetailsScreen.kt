@@ -1565,6 +1565,7 @@ fun DetailsScreen(
             onDismiss = { lpItem = null },
             onDetails = { lpItem = null; viewModel.navigateTo(BrowseDestination.Details(rec)) },
             onPlay = { lpItem = null; viewModel.playItem(rec) },
+            onPlayExternal = { lpItem = null; viewModel.playItem(rec, forceExternal = true) },
             onPlayFromBeginning = null,
             onMarkWatched = {
                 lpItem = null
