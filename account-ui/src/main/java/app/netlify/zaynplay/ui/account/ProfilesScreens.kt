@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -385,7 +386,7 @@ fun WhoIsWatchingScreen(
         ) {
             Spacer(Modifier.height(24.dp))
             // Icon preview design 28 "White Teal TV" (owner pick 2026-12-17).
-            AccountGradientLogo(pal, 96.dp)
+            AccountGradientLogo(pal, 120.dp)
             Spacer(Modifier.height(20.dp))
             Text(
                 if (bn) "কে দেখছেন?" else "Who's watching?",
@@ -466,11 +467,11 @@ fun WhoIsWatchingScreen(
                     .clickable {
                         vm.navigateTo(AccountDestination.ManageProfiles)
                     }
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 24.dp)
+                    ZaynIconTile(ZaynGlyph.USERS, ZaynTiles.profiles, size = 28.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(
                         if (bn) "প্রোফাইল পরিচালনা করুন" else "Manage Profiles",
@@ -485,27 +486,27 @@ fun WhoIsWatchingScreen(
                 modifier = Modifier.align(Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(start = 16.dp, top = 12.dp)
-                    .size(48.dp).clip(CircleShape)
+                    .size(52.dp).clip(CircleShape)
                     .background(pal.gradientChipBrush(), CircleShape)
                     .border(1.dp, pal.border, CircleShape)
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(22.dp)) {
+                Canvas(modifier = Modifier.size(26.dp)) {
                     val fg = pal.text
                     val w = size.width
                     val h = size.height
                     drawLine(
                         fg, Offset(w * 0.82f, h * 0.5f),
-                        Offset(w * 0.22f, h * 0.5f), strokeWidth = w * 0.09f,
+                        Offset(w * 0.22f, h * 0.5f), strokeWidth = w * 0.11f,
                     )
                     drawLine(
                         fg, Offset(w * 0.22f, h * 0.5f),
-                        Offset(w * 0.48f, h * 0.24f), strokeWidth = w * 0.09f,
+                        Offset(w * 0.48f, h * 0.24f), strokeWidth = w * 0.11f,
                     )
                     drawLine(
                         fg, Offset(w * 0.22f, h * 0.5f),
-                        Offset(w * 0.48f, h * 0.76f), strokeWidth = w * 0.09f,
+                        Offset(w * 0.48f, h * 0.76f), strokeWidth = w * 0.11f,
                     )
                 }
             }
@@ -592,7 +593,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                         modifier = Modifier.padding(start = 56.dp),
                     ) {
                         if (!profile.isActive) {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "switch"),
@@ -607,7 +608,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                                 )
                             }
                         }
-                        TextButton(onClick = {
+                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                             if (profile.hasPin) {
                                 vm.navigateTo(
                                     AccountDestination.ProfilePin(profile.id, "edit"),
@@ -619,7 +620,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             Text(if (bn) "সম্পাদনা" else "Edit", color = pal.text)
                         }
                         if (!profile.isDefault) {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "default"),
@@ -635,7 +636,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             }
                         }
                         if (profile.hasPin) {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                 vm.navigateTo(
                                     AccountDestination.ProfilePin(profile.id, "removepin"),
                                 )
@@ -647,7 +648,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                             }
                         }
                         if (profiles.size > 1) {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                 if (profile.hasPin) {
                                     vm.navigateTo(
                                         AccountDestination.ProfilePin(profile.id, "delete"),
@@ -708,7 +709,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     deleteTarget = null
                     if (target.hasPin) {
                         vm.navigateTo(AccountDestination.ProfilePin(target.id, "delete"))
@@ -720,7 +721,7 @@ fun ProfilesScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { deleteTarget = null }) {
                     Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
                 }
             },
@@ -831,14 +832,14 @@ fun ProfileEditScreen(
             ProfileAvatar(pal, name.ifBlank { "Z" }, avatar, shownPhoto, 96.dp)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { vm.requestSubProfilePhoto() }) {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.requestSubProfilePhoto() }) {
                     Text(
                         if (bn) "নিজের ছবি দিন" else "Use my photo",
                         color = pal.accentText, fontWeight = FontWeight.Bold,
                     )
                 }
                 if (shownPhoto.isNotBlank()) {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                         photo = ""
                         photoTouched = true
                     }) {
@@ -940,6 +941,7 @@ fun ProfileEditScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             vm.setSubProfilePin(existing.id, currentPin, newPin) {
                                 currentPin = ""
@@ -955,6 +957,7 @@ fun ProfileEditScreen(
                         )
                     }
                     TextButton(
+                        modifier = Modifier.heightIn(min = 48.dp),
                         onClick = {
                             vm.setSubProfilePin(existing.id, currentPin, "") {
                                 currentPin = ""
@@ -981,6 +984,7 @@ fun ProfileEditScreen(
                 ) { newPin = it.filter { c -> c.isDigit() }.take(8) }
                 Spacer(Modifier.height(8.dp))
                 TextButton(
+                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         vm.setSubProfilePin(existing.id, "", newPin) {
                             newPin = ""
@@ -1055,7 +1059,7 @@ fun ProfileEditScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     confirmDelete = false
                     vm.deleteSubProfile(existing.id, "") { onBack() }
                 }) {
@@ -1063,7 +1067,7 @@ fun ProfileEditScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
+                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { confirmDelete = false }) {
                     Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
                 }
             },
@@ -1215,7 +1219,7 @@ fun ProfilePinScreen(
             enabled = pin.length >= 4 && !state.profiles.busy,
         ) { submit() }
         Spacer(Modifier.height(8.dp))
-        TextButton(onClick = { showForgot = true }) {
+        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { showForgot = true }) {
             Text(
                 if (bn) "PIN ভুলে গেছেন?" else "Forgot PIN?",
                 color = pal.muted,
@@ -1282,6 +1286,7 @@ private fun ForgotPinDialog(
         },
         confirmButton = {
             TextButton(
+                modifier = Modifier.heightIn(min = 48.dp),
                 enabled = !busy && (sentTo == null || code.length == 6),
                 onClick = {
                     busy = true
@@ -1322,7 +1327,7 @@ private fun ForgotPinDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = onDismiss) {
                 Text(if (bn) "বাতিল" else "Cancel", color = pal.text)
             }
         },
