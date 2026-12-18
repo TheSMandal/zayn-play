@@ -732,8 +732,8 @@ class MainActivity : AppCompatActivity() {
                         // (v2.1.23 Fix 11) Healed-titles bridge: the same
                         // EngineStore-backed store BrowseViewModel uses.
                         healedRead = { healedTitlesBridge.readAll() },
-                        healedWrite = { providerName, url, title, syn, type ->
-                            healedTitlesBridge.write(providerName, url, title, syn, type)
+                        healedWrite = { providerName, url, title, syn, type, poster ->
+                            healedTitlesBridge.write(providerName, url, title, syn, type, poster)
                         },
                     ) as T
                 }
@@ -3624,8 +3624,9 @@ class MainActivity : AppCompatActivity() {
                     val t = entry.str("t", "").ifBlank { prev.str("t", "") }
                     val s = entry.str("s", "").ifBlank { prev.str("s", "") }
                     val ty = entry.str("ty", "").ifBlank { prev.str("ty", "") }
-                    if (t.isBlank() && s.isBlank() && ty.isBlank()) continue
-                    m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("at", entry.optLong("at", System.currentTimeMillis())))
+                    val poster = entry.str("p", "").ifBlank { prev.str("p", "") }
+                    if (t.isBlank() && s.isBlank() && ty.isBlank() && poster.isBlank()) continue
+                    m.put(k, JSONObject().put("t", t).put("s", s).put("ty", ty).put("p", poster).put("at", entry.optLong("at", System.currentTimeMillis())))
                 }
                 val keys = m.keys().asSequence().toList()
                 // (v2.1.30) 2000, matching the ViewModels: whole-feed
@@ -3663,14 +3664,15 @@ class MainActivity : AppCompatActivity() {
                         .put("t", entry.str("t", "").ifBlank { prev.str("t", "") })
                         .put("s", entry.str("s", "").ifBlank { prev.str("s", "") })
                         .put("ty", entry.str("ty", "").ifBlank { prev.str("ty", "") })
+                        .put("p", entry.str("p", "").ifBlank { prev.str("p", "") })
                         .put("at", entry.optLong("at", 0L)),
                 )
             }
             return m
         }
 
-        override fun write(provider: String, url: String, title: String, syn: String, type: String) {
-            if (title.isBlank() && syn.isBlank() && type.isBlank()) return
+        override fun write(provider: String, url: String, title: String, syn: String, type: String, poster: String) {
+            if (title.isBlank() && syn.isBlank() && type.isBlank() && poster.isBlank()) return
             val flushNow = synchronized(healedTitlesLock) {
                 val k = "$provider|$url"
                 val prev = healedPending[k]
@@ -3678,6 +3680,7 @@ class MainActivity : AppCompatActivity() {
                     .put("t", title.ifBlank { prev?.str("t", "") ?: "" })
                     .put("s", syn.ifBlank { prev?.str("s", "") ?: "" })
                     .put("ty", type.ifBlank { prev?.str("ty", "") ?: "" })
+                    .put("p", poster.ifBlank { prev?.str("p", "") ?: "" })
                     .put("at", System.currentTimeMillis())
                 healedPending.size >= 64
             }
