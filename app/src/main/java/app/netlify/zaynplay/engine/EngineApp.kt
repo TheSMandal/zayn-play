@@ -58,7 +58,9 @@ object EngineApp {
     fun syncFlagsFromStore() {
         val s = store ?: return
         jsdelivrProxy = s.getSettingBoolean("jsdelivrProxy", false)
-        dnsMode = dnsStringToInt(s.getSettingString("dns", "cloudflare"))
+        // (v2.5.8 audit) Fallback matches the fresh-install
+        // default: system DNS (None), CloudStream parity.
+        dnsMode = dnsStringToInt(s.getSettingString("dns", "system"))
     }
 
     /** jsDelivr proxy flag, read by RepositoryManager.convertRawGitUrl. */
