@@ -3951,9 +3951,9 @@ class BrowseViewModel(
         }
     }
 
-    fun playItem(item: HomeItem) {
+    fun playItem(item: HomeItem, forceExternal: Boolean = false) {
         TitleEnricher.noteForegroundActivity()
-        onNavigate(BrowseNav.Play(item, resumeSecFor(item, "")))
+        onNavigate(BrowseNav.Play(item, resumeSecFor(item, ""), forceExternal = forceExternal))
     }
 
     fun playCw(entry: CwEntry) {
@@ -3961,7 +3961,7 @@ class BrowseViewModel(
         onNavigate(BrowseNav.PlayCw(entry))
     }
 
-    fun playHistory(entry: HistoryEntry) {
+    fun playHistory(entry: HistoryEntry, forceExternal: Boolean = false) {
         TitleEnricher.noteForegroundActivity()
         val item = HomeItem(
             id = "cw-${entry.base}",
@@ -3975,7 +3975,7 @@ class BrowseViewModel(
             providerName = entry.providerName,
             mainUrl = "",
         )
-        onNavigate(BrowseNav.Play(item, resumeSecFor(item, entry.ep)))
+        onNavigate(BrowseNav.Play(item, resumeSecFor(item, entry.ep), forceExternal = forceExternal))
     }
 
     /** Plan-to-Watch toggle — toggleLibrary semantics (HTML :5212-5243):
