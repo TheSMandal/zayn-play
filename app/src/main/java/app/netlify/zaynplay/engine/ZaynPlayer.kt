@@ -1434,7 +1434,8 @@ class ZaynPlayer(
                 if (link != null &&
                     ZaynHeaderManager.needsParityNetwork(link.source, link.url)
                 ) {
-                    dns(okhttp3.Dns.SYSTEM)
+                    // (v2.4.4) System resolver, IPv6 first / IPv4 fallback.
+                    dns(com.lagradost.nicehttp.Ipv6PreferredDns())
                 }
             }
             .connectTimeout(15, TimeUnit.SECONDS)
