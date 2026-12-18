@@ -3222,13 +3222,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dip(24), dip(28), dip(24), dip(24))
             background = roundedGradient(cardColors, 28, borderColor)
         }
-        // (v2.1.62 owner pick) Design-28 logo mark, centred, bigger
-        // (96dp, larger Z, dark tile kept) — same as Home/splash.
+        // (v2.1.62 owner pick; v2.6.9 bigger) Design-28 logo mark,
+        // centred, bigger (120dp, larger Z, dark tile kept).
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.ic_logo_splash)
             contentDescription = "Zayn Play"
         }
-        content.addView(logo, LinearLayout.LayoutParams(dip(96), dip(96)).apply {
+        content.addView(logo, LinearLayout.LayoutParams(dip(120), dip(120)).apply {
             gravity = Gravity.CENTER_HORIZONTAL
         })
         val titleView = TextView(this).apply {
