@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2405
-        versionName = "2.4.5"
+        versionCode = 2409
+        versionName = "2.4.9"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -269,6 +269,11 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
     implementation("androidx.media3:media3-common:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
+    // (v2.4.8 CloudStream engine) Cronet video datasource, same
+    // 1.4.1 line: CloudStream plays video through Cronet
+    // (HTTP/2, QUIC, Brotli, Chrome TLS fingerprint); Zayn now
+    // does the same inside its own player UI.
+    implementation("androidx.media3:media3-datasource-cronet:1.4.1")
     // (v1.0.29 item 7) FFmpeg AUDIO extension (lib-decoder-ffmpeg,
     // Media3 1.4.1, built from source in CI — see
     // scripts/build-ffmpeg-extension.sh). There is NO prebuilt
