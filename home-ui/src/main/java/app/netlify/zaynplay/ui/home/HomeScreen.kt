@@ -564,9 +564,9 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
     // (v2.3.7 owner correction of v2.3.5) -9dp pulled the
     // provider row TOO close under the wordmark on the phone.
-    // (2026-12-18 owner: gap too much) -9dp, light visible gap between ZAYN PLAY and
+    // -6dp keeps a light, visible gap between ZAYN PLAY and
     // the green dot + provider name — close, never touching.
-    Column(verticalArrangement = Arrangement.spacedBy((-9).dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy((-6).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
