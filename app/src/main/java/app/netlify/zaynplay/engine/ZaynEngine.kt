@@ -13,6 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.network.clearSharedHttpCache
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.AnimeLoadResponse
@@ -5393,7 +5394,23 @@ class ZaynEngine(
         }
     }
 
+    // (v2.1.97) Link resolution is the one context where a bare
+    // Cloudflare 403 (CNC mirror host net89.cc: "Your request was
+    // blocked.", no challenge markers) must trigger the WebView
+    // bypass, as in v2.1.93. Feed/details/poster traffic outside
+    // this wrapper keeps strict marker-only detection (v2.1.94),
+    // so content and posters can never be starved by solves.
     private suspend fun resolveLinks(
+        params: JSONObject,
+        repoId: String? = null,
+        graceMs: Long = 700L,
+        background: Boolean = false,
+    ): Pair<ResolvedLinks?, String?> =
+        CloudflareKiller.withLinkResolve {
+            resolveLinksInner(params, repoId, graceMs, background)
+        }
+
+    private suspend fun resolveLinksInner(
         params: JSONObject,
         repoId: String? = null,
         graceMs: Long = 700L,
