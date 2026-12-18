@@ -879,7 +879,8 @@ fun DetailsScreen(
             Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp)) {
                 // (v2.1.40 Design 1) Provider below the buttons
                 // (preview `.provider`, margin-top 20): 30dp tile
-                // radius 9, name 13.5 SemiBold, URL small below.
+                // radius 9, name 13.5 SemiBold. (v2.1.97) No URL
+                // under the provider name for any provider.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -905,20 +906,11 @@ fun DetailsScreen(
                         iconUrl = item.providerIconUrl.ifBlank { regProv?.iconUrl ?: "" },
                     )
                     Spacer(modifier = Modifier.width(9.dp))
-                    Column {
-                        Text(
-                            text = item.providerName, color = pal.ink, fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (item.mainUrl.isNotBlank()) {
-                            Text(
-                                text = item.mainUrl, color = pal.ink2, fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    Text(
+                        text = item.providerName, color = pal.ink, fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 // (v2.1.40 Design 1) Tag chips grouped exactly as
                 // the preview: Quality / Genre / Language, each
