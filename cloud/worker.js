@@ -636,7 +636,13 @@ async function readJsonBody(request) {
 // ---------------------------------------------------------------------------
 // Auth helper — verifies a Bearer token and its sessions row.
 // Returns { userId, sessionId, expiresAt } or null when invalid/revoked.
-// Single D1 query: SELECT revoked FROM sessions WHERE id = ?.
+// (v2.7.1 ban popup) A banned account is rejected here too, not only
+// via the session revocation the ban handler performs: if a session
+// row ever survives a ban (or a ban lands between issuance and use),
+// no authed route may serve that account. The one exception is
+// GET /me/status below, which is signature-only on purpose so the
+// app can learn it is banned and show the ban popup.
+// Single D1 query: session row joined with the owner's banned flag.
 // ---------------------------------------------------------------------------
 async function verifySession(request, env) {
   const auth = request.headers.get("Authorization") || "";
@@ -648,12 +654,15 @@ async function verifySession(request, env) {
   if (!parsed) return null;
   // Session id is the SHA-256 of the token — the plain token is never stored.
   const sessionId = await sha256Hex(token);
+  await ensureBannedColumn(env);
   const row = await env.DB.prepare(
-    "SELECT revoked FROM sessions WHERE id = ?",
+    `SELECT s.revoked AS revoked, u.banned AS banned
+       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+      WHERE s.id = ?`,
   )
     .bind(sessionId)
     .first();
-  if (!row || row.revoked) return null;
+  if (!row || row.revoked || row.banned) return null;
   return { userId: parsed.userId, sessionId, expiresAt: parsed.expiresAt };
 }
 
@@ -994,6 +1003,53 @@ async function handleMe(request, env) {
     photo_key: user.photo_key,
     sex: user.sex,
     photo_url: photoUrlFor(user.photo_key),
+  });
+}
+
+// GET /me/status — (v2.7.1 ban popup) account status for the app's
+// ban poll. SIGNATURE-ONLY auth, deliberately unlike every other
+// authed route: banning revokes all sessions, so a revoked-session
+// check here would make the ban unlearnable — the app would only
+// ever see 401 and sign out instead of showing the ban popup. A
+// token whose signature verifies and which has not expired gets
+// { banned: 0|1, name, session_active: 0|1 } even when its session
+// row is revoked; a forged or expired token gets 401, exactly like
+// any other route. session_active tells the app what an unban
+// means: banned 0 + session_active 0 (the normal post-unban state,
+// since unban does not un-revoke) -> clear the token and log in
+// again; banned 0 + session_active 1 -> carry on as normal. This
+// route returns no profile data beyond the display name the popup
+// greets, and it changes nothing.
+async function handleMeStatus(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  const match = /^Bearer\s+(.+)$/.exec(auth);
+  if (!match || !env.SESSION_SECRET) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  const token = match[1].trim();
+  const parsed = await verifySessionTokenSignature(token, env.SESSION_SECRET);
+  if (!parsed) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  await ensureBannedColumn(env);
+  const user = await env.DB.prepare(
+    "SELECT name, banned FROM users WHERE id = ?",
+  )
+    .bind(parsed.userId)
+    .first();
+  if (!user) {
+    return errorResponse(401, "unauthorized", "Invalid or expired session token.");
+  }
+  const sessionId = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    "SELECT revoked FROM sessions WHERE id = ?",
+  )
+    .bind(sessionId)
+    .first();
+  return jsonResponse(200, {
+    banned: user.banned ? 1 : 0,
+    name: user.name || "",
+    session_active: row && !row.revoked ? 1 : 0,
   });
 }
 
@@ -1633,6 +1689,7 @@ export default {
       if (method === "GET" && path === "/sync") return await handleSyncGet(request, env);
       if (method === "POST" && path === "/sync") return await handleSyncPost(request, env);
       if (method === "GET" && path === "/me") return await handleMe(request, env);
+      if (method === "GET" && path === "/me/status") return await handleMeStatus(request, env);
       if (method === "PATCH" && path === "/me") return await handleMePatch(request, env);
       if (method === "POST" && path === "/photo") return await handlePhoto(request, env);
       if (method === "GET" && path === "/admin") {
