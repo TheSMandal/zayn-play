@@ -509,20 +509,20 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                 fun armKey(action: String) = row.id + ":" + action
                                 when {
                                     row.fileMissing -> {
-                                        TextButton(onClick = { vm.redownload(row) }) {
-                                            Text(if (bn) "আবার ডাউনলোড" else "Re-download", color = spal.accentText, fontSize = 14.sp)
+                                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.redownload(row) }) {
+                                            Text(if (bn) "আবার ডাউনলোড" else "Re-download", color = spal.accentText, fontSize = 15.sp)
                                         }
                                     }
                                     row.status == "done" -> {
-                                        TextButton(onClick = { vm.openDownload(row.id) }) {
-                                            Text(if (bn) "খুলুন" else "Open", color = spal.accentText, fontSize = 14.sp)
+                                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.openDownload(row.id) }) {
+                                            Text(if (bn) "খুলুন" else "Open", color = spal.accentText, fontSize = 15.sp)
                                         }
                                     }
                                     row.status == "downloading" -> {
-                                        TextButton(onClick = { vm.downloadControl(row.id, "pause") }) {
-                                            Text(if (bn) "থামান" else "Pause", color = spal.accentText, fontSize = 14.sp)
+                                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "pause") }) {
+                                            Text(if (bn) "থামান" else "Pause", color = spal.accentText, fontSize = 15.sp)
                                         }
-                                        TextButton(onClick = {
+                                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                             if (armedAction == armKey("cancel")) {
                                                 armedAction = null
                                                 vm.downloadControl(row.id, "cancel")
@@ -536,22 +536,22 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                 } else {
                                                     if (bn) "বাতিল" else "Cancel"
                                                 },
-                                                color = spal.danger, fontSize = 14.sp,
+                                                color = spal.danger, fontSize = 15.sp,
                                             )
                                         }
                                     }
                                     row.status == "queued" || row.status == "paused" || row.status == "failed" -> {
                                         if (row.status == "paused") {
-                                            TextButton(onClick = { vm.downloadControl(row.id, "resume") }) {
-                                                Text(if (bn) "চালু করুন" else "Resume", color = spal.accentText, fontSize = 14.sp)
+                                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "resume") }) {
+                                                Text(if (bn) "চালু করুন" else "Resume", color = spal.accentText, fontSize = 15.sp)
                                             }
                                         }
                                         if (row.status == "failed") {
-                                            TextButton(onClick = { vm.downloadControl(row.id, "retry") }) {
-                                                Text(if (bn) "আবার চেষ্টা" else "Retry", color = spal.accentText, fontSize = 14.sp)
+                                            TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.downloadControl(row.id, "retry") }) {
+                                                Text(if (bn) "আবার চেষ্টা" else "Retry", color = spal.accentText, fontSize = 15.sp)
                                             }
                                         }
-                                        TextButton(onClick = {
+                                        TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                             if (armedAction == armKey("cancel")) {
                                                 armedAction = null
                                                 vm.downloadControl(row.id, "cancel")
@@ -565,12 +565,12 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                                 } else {
                                                     if (bn) "বাতিল" else "Cancel"
                                                 },
-                                                color = spal.danger, fontSize = 14.sp,
+                                                color = spal.danger, fontSize = 15.sp,
                                             )
                                         }
                                     }
                                 }
-                                TextButton(onClick = {
+                                TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                                     if (armedAction == armKey("delete")) {
                                         armedAction = null
                                         vm.downloadControl(row.id, "delete")
@@ -584,7 +584,7 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                                         } else {
                                             if (bn) "মুছুন" else "Delete"
                                         },
-                                        color = spal.danger, fontSize = 14.sp,
+                                        color = spal.danger, fontSize = 15.sp,
                                     )
                                 }
                             }
@@ -608,8 +608,8 @@ fun DownloadsScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Uni
                 muted = spal.muted,
                 glassCard = spal.card,
                 line = spal.border,
-                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF000000),
-                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF333333),
+                gradient1 = if (dark) tokens!!.redOrange1 else Color(0xFF333333),
+                gradient2 = if (dark) tokens!!.redOrange2 else Color(0xFF1A1A1A),
                 bn = bn,
             )
         }
@@ -808,7 +808,7 @@ fun UpdaterScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                 ) {
                     // (v2.1.62 owner pick) Bigger design-28 logo mark
                     // (larger Z, dark tile kept, not transparent).
-                    AccountGradientLogo(spal, 96.dp)
+                    AccountGradientLogo(spal, 120.dp)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         if (record != null && record.updateAvailable) {
