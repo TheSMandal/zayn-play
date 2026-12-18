@@ -99,7 +99,13 @@ object ZaynBackup {
                     .put("description", repo.description ?: JSONObject.NULL),
             )
         }
+        // (v2.7.3 account isolation) Stamp whose data this is, so a
+        // restore under a different account can be refused outright.
+        val owner = store.dataOwner()
+        val cloudEntry = store.accountEntry("cloud")
         return JSONObject()
+            .put("ownerId", owner?.str("id", "")?.ifBlank { cloudEntry?.str("userId", "") ?: "" } ?: (cloudEntry?.str("userId", "") ?: ""))
+            .put("ownerEmail", owner?.str("email", "")?.ifBlank { cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "") } ?: (cloudEntry?.str("email", "") ?: store.getSettingString("cloudEmail", "")))
             .put("format", FORMAT)
             .put("app", "Zayn Play")
             .put("version", "0.3.0")
