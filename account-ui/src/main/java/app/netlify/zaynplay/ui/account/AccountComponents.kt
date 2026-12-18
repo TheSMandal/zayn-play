@@ -284,9 +284,10 @@ fun AccountGradientDialog(
     }
 }
 
-/** Logo preview design 28 "White Teal TV" (owner pick
- * 2026-12-18): teal -> blue gradient TV glyph (#00D6A4 ->
- * #00C2A8 -> #0A5CFF) with a cut-out play triangle, on a
+/** Preview TV icon (owner pick 2026-12-18, exact preview
+ * artwork everywhere): separate antenna strokes #00C9B7,
+ * teal -> blue gradient TV (#00D6C0 -> #0A8FD6) with a sharp
+ * white play triangle, on a
  * TRANSPARENT background inside the app so it matches the Dark
  * and Light theme colours (owner order). Same artwork in Dark
  * and Light, on login/signup/OTP, profiles and update. The
