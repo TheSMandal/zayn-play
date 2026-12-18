@@ -72,6 +72,11 @@ class EngineStore(context: Context) : HomeSettings {
             instantly on reopen, even offline, until a /me/status
             poll proves the account unbanned. */
         private const val KEY_ACCOUNT_BANNED = "zayn/accountBanned"
+        /** (v2.7.3 account isolation) Which cloud account the local
+         * data belongs to {id,email}. Sign-out keeps local data for a
+         * same-account return, but a DIFFERENT account signing in must
+         * never inherit or upload it. Not a setting: never synced. */
+        private const val KEY_DATA_OWNER = "zayn/dataOwner"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
@@ -1614,7 +1619,96 @@ class EngineStore(context: Context) : HomeSettings {
 
     // ---- custom sites (Room, P17-23) ----
 
+    // ---- (v2.7.3) account isolation ----
+    fun dataOwner(): JSONObject? = try {
+        prefs.getWrapper(KEY_DATA_OWNER)?.let { JSONObject(it) }
+    } catch (e: Exception) { null }
+
+    fun setDataOwner(id: String, email: String) {
+        if (id.isBlank() && email.isBlank()) return
+        prefs.setWrapper(KEY_DATA_OWNER, JSONObject().put("id", id).put("email", email.lowercase()).toString())
+    }
+
+    /** Any account-scoped local data worth isolating? */
+    fun hasLocalAccountData(): Boolean =
+        getSettingString("profilePhoto", "").isNotBlank() ||
+        readJsonMap(KEY_LIBRARY).length() > 0 ||
+        readJsonMap(KEY_PROGRESS).length() > 0 ||
+        readJsonMap(KEY_DOWNLOADS).length() > 0 ||
+        providerOnCount() > 0 ||
+        customSitesMap().length() > 0 ||
+        getSettingString("cloudEmail", "").isNotBlank()
+
+    /** Wipe every account-scoped local store. Device choices
+     * (theme/language/DNS) stay; downloaded FILES stay on disk,
+     * only their in-app rows go. Cloud copy is untouched. */
+    fun wipeAccountData() {
+        val keep = setOf("theme", "appLang", "dns")
+        val entries = LinkedHashMap<String, String>()
+        for ((key, def) in SETTING_DEFAULTS) {
+            if (key in keep) continue
+            entries[SETTINGS_PREFIX + key] = JSONObject().put("v", def).toString()
+        }
+        prefs.setWrappersBatch(entries)
+        writeJsonMap(KEY_LIBRARY, JSONObject())
+        writeJsonMap(KEY_PROGRESS, JSONObject())
+        writeJsonMap(KEY_DOWNLOADS, JSONObject())
+        writeJsonMap(KEY_LAST_LINK, JSONObject())
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                ZaynDatabase.get(context).providerDao().delete(row.key)
+            }
+        }
+        setCustomSites(JSONObject())
+        for (k in listOf(KEY_PROVIDER_API_NAMES, KEY_REMOVED_PROVIDERS, "zayn/repoTombstones", "zayn/profiles")) {
+            prefs.removeWrapper(k)
+        }
+        try { java.io.File(context.filesDir, "feed-cache").deleteRecursively() } catch (e: Exception) {}
+        EngineLogger.log("store", "account data wiped for account switch")
+    }
+
     fun customSitesMap(): JSONObject = room.customSitesMap()
 
     fun setCustomSites(map: JSONObject) = room.setCustomSites(map)
+
+    // ---- (v2.7.4 admin remote control) applied-command versions ----
+
+    /** Per-account admin-control bookkeeping, one JSON map
+     * { "<email>": appliedVersion, "<email>#ack": ackedVersion }
+     * under "zayn/controlApplied". Deliberately NOT a setting: it
+     * must never ride backup/cloud sync, settings reset or the
+     * profile bundle, and wipeAccountData must NOT clear it — the
+     * whole point is that account A's applied version survives a
+     * sign-out / account switch, so A's commands are never
+     * re-applied (overwriting A's later manual changes) and B's
+     * commands are fetched with B's own version, never skipped
+     * by A's. Versions only move forward. */
+    private fun controlAppliedMap(): JSONObject = try {
+        prefs.getWrapper("zayn/controlApplied")?.let { JSONObject(it) } ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun controlAppliedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase(), 0L).coerceAtLeast(0L)
+    }
+
+    fun controlAckedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase() + "#ack", 0L).coerceAtLeast(0L)
+    }
+
+    /** Persist [version] as applied (or acked) for [email].
+     * @return true when the write landed (or was already >=). */
+    fun setControlVersion(email: String, version: Long, acked: Boolean): Boolean {
+        if (email.isBlank() || version <= 0L) return false
+        val key = email.lowercase() + (if (acked) "#ack" else "")
+        synchronized(sharedMapLock) {
+            val map = controlAppliedMap()
+            if (map.optLong(key, 0L) >= version) return true
+            map.put(key, version)
+            return prefs.setWrapper("zayn/controlApplied", map.toString())
+        }
+    }
 }
