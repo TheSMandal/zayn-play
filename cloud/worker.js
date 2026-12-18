@@ -1238,6 +1238,7 @@ async function handleAdminStats(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
   await ensureBannedColumn(env);
+  await ensureMessagesTable(env);
   await dropProviderTables(env);
   const now = nowSeconds();
   const day = now - 86400;
@@ -1274,7 +1275,9 @@ async function handleAdminStats(request, env) {
                       (length(coalesce(json_extract(b.snapshot, '$.settings.profilePhoto'),'')) > 100 OR
                        length(coalesce(json_extract(b.snapshot, '$.profiles.profiles[0].photo'),'')) > 100)
                  THEN 1 ELSE 0 END AS has_photo,
-            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
+            (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login,
+            (SELECT COUNT(*) FROM admin_messages m WHERE m.user_id = u.id
+               AND m.sender = 'user' AND m.read_at IS NULL) AS unread_replies
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
      ORDER BY u.created_at DESC LIMIT 1000`,
   ).all();
@@ -1309,6 +1312,7 @@ async function handleAdminStats(request, env) {
       // Photo itself is lazy-loaded via /admin/user/photo so stats
       // stays small/instant (data URLs can be ~200 KB per user).
       has_photo: r.has_photo ? 1 : 0,
+      unread_replies: r.unread_replies || 0,
     })),
     recent_logins: (recentLogins.results || []).map((r) => ({
       email: r.email,
@@ -1564,9 +1568,16 @@ function detailSearchHistory(settings) {
 }
 const DETAIL_SETTING_KEYS = [
   "theme", "appLang", "layout", "dns", "res", "dlQuality", "player",
-  "subLang", "audio1", "pipEnabled", "autoPlayNext", "skipIntro",
-  "softwareDecoding", "parallelDownloads", "jsdelivrProxy", "wifiOnly",
-  "playSpeed", "savedProvider", "profileName", "media",
+  "subLang", "subFilter", "subSize", "subColor", "subStyle",
+  "subPosV", "subPosH", "audio1", "audio2", "audio3", "mode",
+  "timeout", "reuseDur", "srcPrio", "extApp", "titleChars",
+  "showInfo", "resume", "reuse", "pipEnabled", "autoPlayNext",
+  "skipIntro", "softwareDecoding", "parallelDownloads",
+  "jsdelivrProxy", "wifiOnly", "playSpeed", "savedProvider",
+  "profileName", "media", "posterUI", "bottomTitles", "rowTrend",
+  "rowCW", "buffer", "bufDisk", "updNotify", "plugAutoUpd",
+  "backupFreq", "backupFolder", "gSwipeSeek", "gSwipeBV",
+  "gDtSeek", "gDtPause", "gHold2x", "seekAmt",
   // Admin Providers lock: surfaced when present in the synced
   // settings so the admin toggle shows the user's current state.
   "providersLocked",
@@ -1624,6 +1635,7 @@ async function handleAdminUserDetail(request, env) {
     const hist = detailHistory(bundle.progress);
     const prov = detailProvidersOn(bundle.provOn, bundle.provOnAt, repoNames);
     return {
+      id: detailStr(prof.id, 100),
       name: detailStr(prof.name, 120),
       is_active: detailStr(prof.id, 100) === activeId && activeId !== "",
       is_default: detailStr(prof.id, 100) === defaultId && defaultId !== "",
@@ -1634,6 +1646,8 @@ async function handleAdminUserDetail(request, env) {
       library_total: lib.total,
       history_total: hist.total,
       providers_on: prov.on,
+      providers_all: detailProvidersAll(bundle.provOn, bundle.provOnAt, repoNames),
+      settings: detailSettings(bundle.settings),
       search_history: detailSearchHistory(bundle.settings),
       library_items: lib.items.slice(0, 100),
       history_items: hist.items.slice(0, 100),
@@ -1821,6 +1835,11 @@ const CONTROL_NATIVE_LANGS = [
   "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
   "ગુજરાતી", "اردو", "ಕನ್ನಡ", "ଓଡ଼ିଆ", "മലയാളം",
 ];
+const CONTROL_MEDIA_TYPES = [
+  "Movie", "AnimeMovie", "TvSeries", "Cartoon", "Anime", "OVA",
+  "Torrent", "Documentary", "AsianDrama", "Live", "Others", "Music",
+  "AudioBook", "CustomMedia", "Audio", "Podcast", "Video", "NSFW",
+];
 const CONTROL_SETTING_RULES = {
   theme: ["system", "dark", "light"],
   appLang: CONTROL_APP_LANGS,
@@ -1829,22 +1848,46 @@ const CONTROL_SETTING_RULES = {
   res: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
   dlQuality: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
   player: ["internal", "external"],
-  subLang: [...CONTROL_NATIVE_LANGS, "Off"],
+  mode: ["auto", "manual"],
+  timeout: ["Instant", "5s", "10s", "15s", "30s", "Unlimited"],
+  reuseDur: ["1h", "6h", "24h", "7d"],
+  srcPrio: ["quality", "speed"],
+  extApp: ["VLC", "MX Player", "JustPlayer"],
+  titleChars: ["30", "50", "80", "120", "0"],
+  subLang: ["Off", ...CONTROL_NATIVE_LANGS],
+  subFilter: ["All", ...CONTROL_NATIVE_LANGS],
+  subSize: ["small", "medium", "large", "xlarge"],
+  subColor: ["সাদা", "হলুদ", "সবুজ", "আকাশি", "গোলাপি"],
+  subStyle: ["outline", "shadow", "raised", "depressed", "none"],
+  subPosV: ["top", "middle", "bottom"],
+  subPosH: ["left", "center", "right"],
   audio1: CONTROL_NATIVE_LANGS,
-  pipEnabled: true,
-  autoPlayNext: true,
-  skipIntro: true,
+  audio2: ["none", ...CONTROL_NATIVE_LANGS],
+  audio3: ["none", ...CONTROL_NATIVE_LANGS],
+  buffer: ["verylow", "low", "normal", "high", "veryhigh"],
+  bufDisk: ["100 MB", "250 MB", "500 MB", "1 GB"],
+  backupFreq: ["never", "daily", "weekly", "monthly"],
+  backupFolder: ["/Zayn Play/Backup", "/Download/Zayn Play Backup", "/Documents/Zayn Play"],
   softwareDecoding: ["auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio"],
   parallelDownloads: ["1", "2", "3", "4"],
-  jsdelivrProxy: true,
-  wifiOnly: true,
   playSpeed: ["0.5", "0.75", "1", "1.25", "1.5", "2"],
+  seekAmt: { number: [5, 60] },
+  media: { array: CONTROL_MEDIA_TYPES },
+  posterUI: { array: ["রেটিং", "সাল"] },
+  showInfo: true, resume: true, reuse: true,
+  pipEnabled: true, autoPlayNext: true, skipIntro: true,
+  jsdelivrProxy: true, wifiOnly: true,
+  bottomTitles: true, rowTrend: true, rowCW: true,
+  updNotify: true, plugAutoUpd: true,
+  gSwipeSeek: true, gSwipeBV: true, gDtSeek: true,
+  gDtPause: true, gHold2x: true,
   // Per-user admin lock (owner order 2026-12-19): true hides the
   // Providers option from that user's Settings entirely; only the
   // providers the admin added show on their Home. Default/absent =
   // false (user sees Providers as normal).
   providersLocked: true,
 };
+const CONTROL_APP_ACTIONS = ["clear_history", "clear_cache", "reset_settings"];
 
 // Validate + normalize ONE admin action. Returns the clean command
 // fields (without version/at) or null when invalid. Pure/exported so
@@ -1881,6 +1924,11 @@ export function validateControlAction(action) {
     if (on === null) return null;
     return { type, repo_id: repoId, name, on };
   }
+  if (type === "app_action") {
+    const act = typeof action.action === "string" ? action.action.trim() : "";
+    if (!CONTROL_APP_ACTIONS.includes(act)) return null;
+    return { type, action: act };
+  }
   if (type === "set_setting") {
     const key = typeof action.key === "string" ? action.key.trim() : "";
     if (!Object.prototype.hasOwnProperty.call(CONTROL_SETTING_RULES, key)) return null;
@@ -1888,6 +1936,22 @@ export function validateControlAction(action) {
     if (rule === true) {
       if (typeof action.value !== "boolean") return null;
       return { type, key, value: action.value };
+    }
+    if (rule && !Array.isArray(rule) && Array.isArray(rule.array)) {
+      if (!Array.isArray(action.value) || action.value.length > rule.array.length) return null;
+      const vals = [];
+      for (const v of action.value) {
+        if (typeof v !== "string" || !rule.array.includes(v)) return null;
+        if (!vals.includes(v)) vals.push(v);
+      }
+      return { type, key, value: vals };
+    }
+    if (rule && !Array.isArray(rule) && Array.isArray(rule.number)) {
+      const n = typeof action.value === "string" ? Number(action.value) : action.value;
+      if (typeof n !== "number" || !Number.isFinite(n)) return null;
+      const v = Math.round(n);
+      if (v < rule.number[0] || v > rule.number[1]) return null;
+      return { type, key, value: v };
     }
     // parallelDownloads / playSpeed may arrive as numbers; normalize
     // to the app's string form before checking the allowed list.
@@ -1946,6 +2010,11 @@ async function handleAdminUserControlPost(request, env) {
   const clean = [];
   for (const action of actions) {
     const validated = validateControlAction(action);
+    if (validated && typeof action.profile_id === "string" &&
+        action.profile_id.trim().length > 0 &&
+        action.profile_id.trim().length <= 100) {
+      validated.profile_id = action.profile_id.trim();
+    }
     if (!validated) {
       return errorResponse(400, "invalid_action", "One of the actions is invalid; nothing was sent.");
     }
