@@ -57,6 +57,13 @@ class EngineStore(context: Context) : HomeSettings {
             a setting: it is engine bookkeeping, not user configuration,
             so it stays out of SETTING_DEFAULTS / the settings UI. */
         private const val KEY_PROVIDER_API_NAMES = "zayn/providerApiNames"
+        /** (v2.6.4 removed-provider reconcile) Tombstones for providers
+            a successful repo manifest no longer lists: "<repoId>|<name>"
+            and "<repoId>|@<internalName>" -> removal time. A cloud/profile
+            snapshot taken before the removal must not resurrect the row
+            (owner: UHDmovies/CineFreak kept coming back in Providers).
+            Cleared when the manifest lists the provider again. */
+        private const val KEY_REMOVED_PROVIDERS = "zayn/removedProviders"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
@@ -894,6 +901,11 @@ class EngineStore(context: Context) : HomeSettings {
                 if (!k.contains("|")) continue
                 val incomingOn = on.optBoolean(k, false)
                 val incomingAt = at?.optLong(k, 0L) ?: 0L
+                // (v2.6.4) A snapshot from before a manifest removal
+                // must not resurrect a removed provider. A decision
+                // NEWER than the removal (provider re-added + toggled
+                // on another device) still applies.
+                if (isProviderTombstoned(k, incomingAt)) continue
                 val local = room.providerRow(k)
                 when {
                     local == null -> {
@@ -941,6 +953,9 @@ class EngineStore(context: Context) : HomeSettings {
             while (keys.hasNext()) {
                 val k = keys.next()
                 if (!k.contains("|")) continue
+                // (v2.6.4) Removed-from-manifest providers stay gone
+                // across profile switches too.
+                if (isProviderTombstoned(k, at.optLong(k, 0L))) continue
                 if (room.providerRow(k) == null) {
                     room.upsertProvider(
                         ProviderRow(
@@ -1039,6 +1054,55 @@ class EngineStore(context: Context) : HomeSettings {
         }
     }
 
+    /** (v2.6.4 removed-provider reconcile) Record tombstones for
+        provider keys a successful manifest no longer lists, so an
+        older cloud/profile snapshot cannot resurrect them. */
+    fun tombstoneProviderKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(mapLock) {
+            val obj = try {
+                JSONObject(prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: "{}")
+            } catch (e: Exception) { JSONObject() }
+            val now = System.currentTimeMillis()
+            for (k in keys) obj.put(k, now)
+            prefs.setWrapper(KEY_REMOVED_PROVIDERS, obj.toString())
+        }
+    }
+
+    /** (v2.6.4) Manifest lists these keys again: drop tombstones. */
+    fun clearProviderTombstones(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        synchronized(mapLock) {
+            val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: return
+            val obj = try { JSONObject(raw) } catch (e: Exception) { return }
+            var changed = false
+            for (k in keys) if (obj.has(k)) { obj.remove(k); changed = true }
+            if (changed) prefs.setWrapper(KEY_REMOVED_PROVIDERS, obj.toString())
+        }
+    }
+
+    /** True when [key] was removed from its repo manifest at/after
+        [incomingAt] (0 = untimestamped snapshot: tombstone wins). */
+    fun isProviderTombstoned(key: String, incomingAt: Long): Boolean {
+        val raw = prefs.getWrapper(KEY_REMOVED_PROVIDERS) ?: return false
+        val obj = try { JSONObject(raw) } catch (e: Exception) { return false }
+        val removedAt = obj.optLong(key, 0L)
+        return removedAt > 0L && incomingAt <= removedAt
+    }
+
+    /** (v2.6.4) Forget remembered MainAPI names of a removed plugin. */
+    fun forgetProviderApiNames(repoId: String, internalName: String) {
+        synchronized(mapLock) {
+            val obj = JSONObject(apiNamesObject().toString())
+            if (obj.has("$repoId|$internalName")) {
+                obj.remove("$repoId|$internalName")
+                prefs.setWrapper(KEY_PROVIDER_API_NAMES, obj.toString())
+                apiNamesCacheRaw = null
+                apiNamesCacheObj = null
+            }
+        }
+    }
+
     /** (repo-fix-2 OFF-2 closure) Last-known MainAPI names for one
         plugin, remembered while it was loaded. The manifest /
         last-good wrappers carry no per-API names (SitePlugin has no
@@ -1076,6 +1140,9 @@ class EngineStore(context: Context) : HomeSettings {
             val keys = incoming.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                // (v2.6.4) Removed plugin's remembered names stay gone.
+                val tombKey = k.substringBefore("|") + "|@" + k.substringAfter("|", "")
+                if (isProviderTombstoned(tombKey, 0L)) continue
                 val inc = incoming.optJSONArray(k) ?: continue
                 val names = LinkedHashSet<String>()
                 obj.optJSONArray(k)?.let { cur ->
