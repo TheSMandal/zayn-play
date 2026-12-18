@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -210,7 +211,7 @@ fun ProvidersGradientToggle(
     onChange: (Boolean) -> Unit,
 ) {
     Box(
-        modifier = Modifier.size(width = 52.dp, height = 32.dp)
+        modifier = Modifier.size(width = 56.dp, height = 34.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (checked && enabled) Brush.linearGradient(listOf(Color(0xFF30D158), Color(0xFF30D158))) else pal.gradientTrackBrush(),
@@ -222,7 +223,7 @@ fun ProvidersGradientToggle(
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Box(
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(28.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(
                     Brush.linearGradient(
@@ -251,18 +252,19 @@ fun ProvidersPrimaryButton(
 ) {
     Box(
         modifier = modifier
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (enabled) providersTileBrush(tileColors) else pal.gradientTrackBrush(),
                 RoundedCornerShape(999.dp),
             )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 22.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) Color.White else pal.muted,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
@@ -276,16 +278,17 @@ fun ProvidersSecondaryButton(
 ) {
     Box(
         modifier = modifier
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(pal.gradientCardBrush(), RoundedCornerShape(999.dp))
             .border(1.dp, pal.border, RoundedCornerShape(999.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 22.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text, color = if (enabled) pal.text else pal.muted,
-            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }
