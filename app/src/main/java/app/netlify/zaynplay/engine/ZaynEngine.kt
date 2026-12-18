@@ -2667,6 +2667,9 @@ class ZaynEngine(
         // codes, so the UI never silently shows an empty provider list.
         return when (val result = RepositoryManager.getRepoPluginsResult(repo)) {
             is RepoPluginsResult.Ok -> {
+                // (v2.6.5) Fresh manifest = fresh chance to load:
+                // clear this repo's ensure-load negative cache.
+                clearEnsureFailuresForRepo(repoId(repo.url))
                 val providers = providerEntries(repo, result.wrappers)
                 // (v2.6.4 removed-provider reconcile) A successful
                 // manifest is the truth: providers it no longer lists
@@ -3498,6 +3501,10 @@ class ZaynEngine(
         // the callee's repo_not_found path still runs.
         val canonicalId = canonicalRepoId(repoId)
         val key = canonicalProviderKey(canonicalId, providerName)
+        // (v2.6.5) A toggle is the user's explicit retry: drop any
+        // ensure-load negative cache for this provider at once.
+        ensureFailures.remove(key)
+        ensureFailures.remove("$canonicalId|$providerName")
         // (v2.1.29 E-34) Bound per-provider maps.
         if (providerSetOnLocks.size > 256) providerSetOnLocks.clear()
         if (providerEnsureLocks.size > 256) providerEnsureLocks.clear()
@@ -5747,7 +5754,7 @@ class ZaynEngine(
                 // effect at once — the next auto-backup uses the new
                 // cadence/folder instead of waiting for a restart.
                 if (key == "backupFreq" || key == "backupFolder") {
-                    ZaynBackupScheduler.schedule(activity)
+                    ZaynBackupScheduler.schedule(activity, store)
                 }
                 ok(JSONObject().put("key", key).put("value", value))
             }
@@ -5795,7 +5802,11 @@ class ZaynEngine(
         for (repo in RepositoryManager.getRepositories()) {
             val id = repoId(repo.url)
             val wrappers = when (val result = RepositoryManager.getRepoPluginsResult(repo, manual)) {
-                is RepoPluginsResult.Ok -> result.wrappers
+                is RepoPluginsResult.Ok -> {
+                    // (v2.6.5) Repo refresh clears ensure negative cache.
+                    clearEnsureFailuresForRepo(id)
+                    result.wrappers
+                }
                 // (v0.2.11) C-13: a dead repo is recorded, not silently
                 // skipped — the UI can mark it dead instead of showing
                 // stale providers with no marker.
@@ -6393,6 +6404,7 @@ class ZaynEngine(
         }
         try {
             var firstPlayableAtMs = 0L
+            var firstExactAtMs = 0L
             var lastNewLinkAtMs = 0L
             var lastDistinctCount = 0
             while (!job.isCompleted) {
@@ -6498,29 +6510,50 @@ class ZaynEngine(
                     // recovery) still need 2+ so their lists
                     // are not truncated to one mirror.
                     var cancelRule = ""
-                    // (v2.6.4 fast-play, owner order) No skip
-                    // button: as soon as the selected quality
-                    // (e.g. 1080p) plus a few servers at/below it
-                    // are in hand, start playing and let the rest
-                    // keep loading in the background. Above-cap
-                    // links never count toward the threshold
+                    // (v2.6.4 fast-play, owner rule 2026-12-18)
+                    // No skip button. Search FIRST for the set
+                    // resolution (e.g. 1080p): the moment an
+                    // exact-resolution server is in hand, play
+                    // (safe mode: if it is alone, wait at most
+                    // 800 ms for one backup at/below arriving
+                    // imminently, never the full collection).
+                    // If the set resolution does not arrive,
+                    // lower servers count: 2 lower/unknown
+                    // servers play after a brief exact-search
+                    // window (1.5 s from first playable, or
+                    // 800 ms quiet) so a missing exact
+                    // resolution never hangs the play. A single
+                    // lower server still plays via the quiet
+                    // rules below. Above-cap links NEVER count
                     // (quality cap respected); unknown-quality
-                    // manifest links count (player ABR cap still
-                    // applies). 3 at/below including one AT the
-                    // cap, or 4 at/below after a short wait when
-                    // no exact-cap server exists yet.
+                    // manifest links count as lower/backup
+                    // (player ABR cap still applies). Remaining
+                    // servers keep loading in background and
+                    // live-append for recovery/Sources. Auto
+                    // quality (no cap): 2 playable servers play.
                     val fastCap = qualityValue(store.getSettingString("res", "1080p"))
-                    val atOrBelow = playable.count { l ->
-                        fastCap <= 0 || l.quality <= 0 ||
-                            l.quality == Qualities.Unknown.value ||
-                            l.quality <= fastCap
+                    val exactCount = if (fastCap > 0) playable.count { it.quality == fastCap } else 0
+                    val lowerCount = if (fastCap > 0) playable.count { l ->
+                        (l.quality in 1 until fastCap) ||
+                            l.quality <= 0 ||
+                            l.quality == Qualities.Unknown.value
+                    } else playableCount
+                    val atOrBelow = exactCount + lowerCount
+                    if (exactCount > 0 && firstExactAtMs == 0L) {
+                        firstExactAtMs = now
                     }
-                    val atCap = fastCap > 0 && playable.any { it.quality == fastCap }
-                    val fastDone = fastPlay && !longGrace && (
-                        (atOrBelow >= 3 && (atCap || fastCap <= 0)) ||
-                            (atOrBelow >= 4 && elapsed >= 1_500L)
-                        )
-                    if (fastDone) cancelRule = "fast-play-threshold"
+                    val exactReady = exactCount >= 1 &&
+                        (lowerCount >= 1 || now - firstExactAtMs >= 800L)
+                    val lowerReady = exactCount == 0 && lowerCount >= 2 &&
+                        (elapsed >= 1_500L || quietMs >= 800L)
+                    val autoReady = fastCap <= 0 && playableCount >= 2
+                    val fastDone = fastPlay && !longGrace &&
+                        (exactReady || lowerReady || autoReady)
+                    if (fastDone) cancelRule = when {
+                        exactReady -> "fast-play-threshold-exact"
+                        lowerReady -> "fast-play-threshold-lower"
+                        else -> "fast-play-threshold-auto"
+                    }
                     val graceDone = fastDone || if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
                         // 700 ms manifest grace cancelled the
@@ -6580,7 +6613,7 @@ class ZaynEngine(
                         }
                     }
                     if (graceDone) {
-                        if (cancelRule == "fast-play-threshold") {
+                        if (fastPlay && !longGrace) {
                             // Hand the SAME job off: gate stays
                             // OPEN so late callbacks keep appending
                             // to foundLinks/foundSubs; the watcher
@@ -6591,7 +6624,7 @@ class ZaynEngine(
                                 job, foundLinks, liveSubs,
                                 api, providerName, cacheKey,
                             )
-                            EngineLogger.log("bridge", "fast-play threshold: playing now, remaining servers keep loading in background count=$playableCount atOrBelow=$atOrBelow cap=$fastCap elapsedMs=$elapsed provider=$providerName")
+                            EngineLogger.log("bridge", "fast-play threshold: playing now, remaining servers keep loading in background rule=$cancelRule count=$playableCount exact=$exactCount lower=$lowerCount atOrBelow=$atOrBelow cap=$fastCap elapsedMs=$elapsed provider=$providerName")
                             return EarlyLoadLinksResult(
                                 APIRepository.LoadLinksResult(true, null),
                                 earlyPartial = true,
@@ -9714,7 +9747,7 @@ class ZaynEngine(
             return ok(JSONObject().put("state", activeStateSnapshot()))
         }
         return when (action) {
-            "toggle", "pause", "resume", "seek", "rate", "volume", "mute" -> {
+            "toggle", "pause", "resume", "seek", "rate", "volume", "mute", "volumeBoost" -> {
                 val value = if (params.has("value") && !params.isNull("value")) params.optDouble("value") else null
                 val state = player.control(action, value)
                 ok(JSONObject().put("state", state))
@@ -10936,7 +10969,7 @@ class ZaynEngine(
             EngineLogger.log("bridge", "reset client rebuild failed: ${t.javaClass.simpleName}")
         }
         try {
-            ZaynBackupScheduler.schedule(activity)
+            ZaynBackupScheduler.schedule(activity, store)
         } catch (t: Throwable) {
             EngineLogger.log("bridge", "reset backup schedule failed: ${t.javaClass.simpleName}")
         }
@@ -11628,10 +11661,41 @@ class ZaynEngine(
     private val ensureDownloads =
         ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Triple<Boolean, String?, String?>>>()
 
+    // (v2.6.5 perf) Ensure-load failure negative cache: a provider
+    // whose .cs3 will not load/download used to re-run the whole
+    // ensure path (stored load up to 30 s + manifest + download wait
+    // up to 50 s) on EVERY feed/search/details resolve. A failure is
+    // now remembered for 60 s and resolves fail fast with the same
+    // provider_not_found; a toggle (providerSetOn) or a successful
+    // repo manifest refresh clears it at once, and if the plugin
+    // loads meanwhile resolveApi finds it before ensure is reached,
+    // so a heal is never masked. Keyed by canonicalProviderKey.
+    private val ensureFailures = ConcurrentHashMap<String, Long>()
+
+    private fun clearEnsureFailuresForRepo(canonicalId: String) {
+        val prefix = "$canonicalId|"
+        ensureFailures.keys.filter { it.startsWith(prefix) }
+            .forEach { ensureFailures.remove(it) }
+    }
+
     private suspend fun ensureProviderPluginLoaded(repoId: String?, providerName: String): Boolean {
         if (repoId.isNullOrBlank()) return false
-        val lock = providerEnsureLocks.getOrPut(canonicalProviderKey(repoId, providerName)) { Mutex() }
-        return lock.withLock { ensureProviderPluginLoadedLocked(repoId, providerName) }
+        val key = canonicalProviderKey(repoId, providerName)
+        ensureFailures[key]?.let { failedAt ->
+            if (SystemClock.elapsedRealtime() - failedAt < 60_000L) return false
+            ensureFailures.remove(key, failedAt)
+        }
+        val lock = providerEnsureLocks.getOrPut(key) { Mutex() }
+        val loaded = lock.withLock { ensureProviderPluginLoadedLocked(repoId, providerName) }
+        if (loaded) {
+            ensureFailures.remove(key)
+        } else if (findRepo(repoId) != null) {
+            // Repo-not-found is not cached: adding the repo must heal
+            // immediately, not after 60 s.
+            if (ensureFailures.size > 256) ensureFailures.clear()
+            ensureFailures[key] = SystemClock.elapsedRealtime()
+        }
+        return loaded
     }
 
     private suspend fun ensureProviderPluginLoadedLocked(repoId: String?, providerName: String): Boolean {
