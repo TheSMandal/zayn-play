@@ -299,7 +299,18 @@ class TitleEnricher(
             // visible-first (enqueue order = paint priority). The
             // old candidates.take(96) before filtering stranded
             // blanks past #96 forever on mostly-titled feeds.
-            val needsHeal = candidates.filter { item ->
+            // (v2.6.5 perf) Same filter -> distinct -> take(96)
+            // selection, but stop scanning once 96 distinct blanks
+            // are collected: scheduleEnrichment re-presents the
+            // WHOLE feed on every partial-section paint, and the
+            // old shape filtered + deduped every card each time
+            // only to keep the first 96 blanks. Candidates past
+            // the 96th blank were never considered by this pass
+            // before either (later derives re-present them).
+            val needsHeal = mutableListOf<HomeItem>()
+            val seenBlank = HashSet<String>()
+            for (item in candidates) {
+                if (needsHeal.size >= 96) break
                 // A literal "Untitled"/"null" from a provider is
                 // blank, not real — it must enrich too.
                 val blankTitle = item.title.isBlank() ||
@@ -307,10 +318,14 @@ class TitleEnricher(
                     item.title.trim().equals("null", ignoreCase = true)
                 val blankPoster = item.poster.isBlank() ||
                     item.poster.trim().equals("null", ignoreCase = true)
-                (blankTitle || blankPoster) &&
-                    item.url.isNotBlank() && item.providerName.isNotBlank()
-            }.distinctBy { it.id.ifBlank { "${it.providerName}|${it.url}" } }
-            for (item in needsHeal.take(96)) {
+                if ((blankTitle || blankPoster) &&
+                    item.url.isNotBlank() && item.providerName.isNotBlank() &&
+                    seenBlank.add(item.id.ifBlank { "${item.providerName}|${item.url}" })
+                ) {
+                    needsHeal.add(item)
+                }
+            }
+            for (item in needsHeal) {
                 if (pending.containsKey(item.id) || item.id in inFlight) continue
                 val last = lastAttemptAt[item.id]
                 if (last != null && now - last < RETRY_WINDOW_MS) continue
