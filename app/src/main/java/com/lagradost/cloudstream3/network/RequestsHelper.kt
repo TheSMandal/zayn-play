@@ -47,7 +47,24 @@ private fun sharedHttpCacheFor(context: Context): Cache =
         sharedHttpCache ?: Cache(
             directory = File(context.applicationContext.cacheDir, "http_cache"),
             maxSize = 20L * 1024L * 1024L, // (v2.1.90) 20 MiB, was 50
-        ).also { sharedHttpCache = it; try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { } }
+        ).also {
+            sharedHttpCache = it
+            try { if (it.size() > it.maxSize()) it.evictAll() } catch (e: Exception) { }
+            // (v2.3.0 CNC root fix) One-time eviction of the
+            // shared http_cache: playback used to read this same
+            // cache, and FORCE_CACHE plugin responses could store
+            // a manifest error page that every Retry replayed.
+            // Playback no longer uses it at all; clear the poison
+            // once so feed/plugin traffic starts clean too.
+            try {
+                val prefs = context.applicationContext
+                    .getSharedPreferences("zayn_cache_migration", Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("http_cache_evicted_v2300", false)) {
+                    it.evictAll()
+                    prefs.edit().putBoolean("http_cache_evicted_v2300", true).apply()
+                }
+            } catch (e: Exception) { }
+        }
     }
 
 private object RequestsHelperLock
