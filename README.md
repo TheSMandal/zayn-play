@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.9-00C2A8.svg" alt="Version 2.6.9" />
+  <img src="https://img.shields.io/badge/version-2.7.0-00C2A8.svg" alt="Version 2.7.0" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,7 +89,15 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.9
+## What's new in v2.7.0
+
+- The preview TV logo now shows on the Settings Update
+  page and every account screen in Dark mode too (a library
+  logo of the same name was covering it there).
+- Balanced spacing between the ZAYN PLAY wordmark and the
+  provider name under it on Home.
+
+### v2.6.9
 
 - Grey theme refined across the whole app, with a new
   Cinzel wordmark for ZAYN PLAY (the old Baloo font is
@@ -97,18 +105,11 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 - Bigger app icon and bigger buttons, including a larger
   logo in the update popup.
 
-### v2.6.8
-
 - New grey theme across the whole app: Dark mode is now a
   grey-to-black gradient and Light mode a white-to-grey
   gradient, on every screen. Layout and features are
   unchanged.
 
-### v2.6.7
-
-- Repository cards now show the repository's own icon from
-  its manifest, refreshed whenever the repository updates,
-  instead of the letter tile.
 
 <details>
 <summary><b>Recent highlights</b></summary>
