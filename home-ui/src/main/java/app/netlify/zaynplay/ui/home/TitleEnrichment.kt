@@ -15,6 +15,22 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
+ * (v2.4.7 buffering audit) ONE global home-feed section budget
+ * shared by Home + Browse, foreground + retry. Each loader used
+ * to own a Semaphore(10) (retry Semaphore(4)), so Home load +
+ * orphaned previous-provider loads + Browse load could run
+ * 20-30 section fetches at once against the same host (owner
+ * log 2026-12-18: same provider's 14 sections fetched 2-3x
+ * within seconds, ~21 s each, competing with resolve/playback).
+ * Total section concurrency now never exceeds one load's
+ * fan-out, however many loaders exist. Permits are acquired
+ * per section, never held across a whole feed.
+ */
+object FeedSectionGate {
+    val semaphore = Semaphore(10)
+}
+
+/**
  * (v2.1.30) Shared blank-title enrichment queue for Home + Browse.
  *
  * Why this exists: the old per-pass enrichment (Home v2.1.23 Fix 11,
