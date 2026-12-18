@@ -123,6 +123,7 @@ fun itemToJson(item: HomeItem): JSONObject {
         .put("repoId", item.repoId)
         .put("providerIconUrl", item.providerIconUrl)
         .put("providerPluginName", item.providerPluginName)
+        .put("backgroundPoster", item.backgroundPoster)
         .put("posterHeaders", headers)
 }
 
@@ -159,6 +160,7 @@ fun itemFromJson(o: JSONObject): HomeItem {
         repoId = cleanNullStr(o.str("repoId", "")),
         providerIconUrl = cleanNullStr(o.str("providerIconUrl", "")),
         providerPluginName = cleanNullStr(o.str("providerPluginName", "")),
+        backgroundPoster = if (o.isNull("backgroundPoster")) "" else cleanNullStr(o.str("backgroundPoster", "")),
     )
 }
 
@@ -167,16 +169,17 @@ fun itemFromJson(o: JSONObject): HomeItem {
  * since Phase 6 (was WebView localStorage `zayn-healed-titles`).
  * MainActivity implements this from the settings snapshot. */
 interface HealedTitlesBridge {
-    /** Whole store as JSON (`prov|url` → {t, s, ty, p, at}; `p`
-     * poster added v2.1.96, absent in older entries), or null. */
+    /** Whole store as JSON (`prov|url` → {t, s, ty, p, b, at}; `p`
+     * poster added v2.1.96, `b` backdrop added v2.2.6, both
+     * absent in older entries), or null. */
     suspend fun readAll(): JSONObject?
 
     /** Merge one entry (never stores a blank heal over a real value — the
      * merge runs in JS, mirroring saveHealedTitle). Fire-and-forget. */
-    fun write(provider: String, url: String, title: String, syn: String, type: String, poster: String = "")
+    fun write(provider: String, url: String, title: String, syn: String, type: String, poster: String = "", backdrop: String = "")
 }
 
-data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "")
+data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "", val backdrop: String = "")
 
 data class CastMember(val name: String, val image: String, val role: String)
 
