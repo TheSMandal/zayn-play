@@ -234,11 +234,12 @@ class ZaynEngine(
      * still marked applied and acked with a note: retrying it
      * forever would block every later command behind it.
      */
-    suspend fun pollAdminControl() {
-        if (!controlPollInFlight.compareAndSet(false, true)) return
+    suspend fun pollAdminControl(): Set<String> {
+        val appliedKeys = mutableSetOf<String>()
+        if (!controlPollInFlight.compareAndSet(false, true)) return appliedKeys
         try {
             val email = cloudEmail().lowercase()
-            if (email.isBlank() || cloudBannedRecord() != null) return
+            if (email.isBlank() || cloudBannedRecord() != null) return appliedKeys
             // (v2.7.5 admin lock) Reconcile the providersLocked
             // setting (Settings UI + sync mirror) from the
             // per-account lock map: after an account switch the
@@ -247,6 +248,7 @@ class ZaynEngine(
             store.providersLockedFor(email)?.let { locked ->
                 if (store.getSettingBoolean("providersLocked", false) != locked) {
                     store.setSetting("providersLocked", locked)
+                    appliedKeys.add("providersLocked")
                 }
             }
             // A previous ack that never landed is retried first,
@@ -263,12 +265,12 @@ class ZaynEngine(
             val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 cloud.controlCommands(appliedBefore, email)
             } ?: return
-            if (!reply.optBoolean("ok", false)) return
+            if (!reply.optBoolean("ok", false)) return appliedKeys
             // Account switched while fetching: these commands are
             // not for whoever is signed in now. Drop them; the
             // next poll fetches with the new account's version.
-            if (!cloudEmail().equals(email, ignoreCase = true)) return
-            val arr = reply.optJSONArray("commands") ?: return
+            if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
+            val arr = reply.optJSONArray("commands") ?: return appliedKeys appliedKeys
             val commands = (0 until arr.length())
                 .mapNotNull { arr.optJSONObject(it) }
                 .sortedBy { it.optLong("version", 0L) }
@@ -277,8 +279,16 @@ class ZaynEngine(
             for (cmd in commands) {
                 val version = cmd.optLong("version", 0L)
                 if (version <= applied) continue
-                if (!cloudEmail().equals(email, ignoreCase = true)) return
+                if (!cloudEmail().equals(email, ignoreCase = true)) return appliedKeys
                 val note = applyControlCommand(cmd, email)
+                // (v2.7.6 instant apply) Report what changed so
+                // MainActivity repaints live UI at once — writing
+                // the store alone left Settings/Home/providers
+                // showing the old state until an app restart.
+                appliedKeys.add(cmd.str("type", ""))
+                if (cmd.str("type", "") == "set_setting") {
+                    appliedKeys.add(cmd.str("key", ""))
+                }
                 if (note != null) notes.add("v$version $note")
                 if (!store.setControlVersion(email, version, acked = false)) {
                     // Applied but not persisted: do not ack, the
@@ -287,7 +297,7 @@ class ZaynEngine(
                     // server believing a version this device
                     // would forget on restart.
                     EngineLogger.log("cloud", "control v$version applied but version persist failed")
-                    return
+                    return appliedKeys
                 }
                 applied = version
                 EngineLogger.log("cloud", "control applied v$version ${cmd.str("type", "?")}")
@@ -302,10 +312,12 @@ class ZaynEngine(
                     EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
                 }
             }
+            return appliedKeys
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
+            return appliedKeys
         } finally {
             controlPollInFlight.set(false)
         }
