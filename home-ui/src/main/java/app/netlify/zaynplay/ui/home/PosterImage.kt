@@ -62,6 +62,7 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.TreeMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -75,13 +76,19 @@ import java.util.concurrent.TimeUnit
  * vendored `ImageLoader.kt:27-58` pattern, adapted to Compose.
  *
  * Own OkHttp disk cache (`cacheDir/compose-posters`, 100 MB cap,
- * 5 MB per file) in its own directory — a second Cache instance on
+ * 8 MB per file) in its own directory — a second Cache instance on
  * the same directory would corrupt its journal, so the client (and
- * its Cache) is a process-wide singleton here. In-memory cache is byte-bounded
- * (32 MB, LRU by bytes, cleared on memory pressure — D9) and bitmaps are
- * downsampled to at most 1200 px on the long edge. In-flight fetches are
- * deduplicated (D14). Failures render the grey placeholder, never a
- * broken glyph — same contract as the WebView poster fallback.
+ * its Cache) is a process-wide singleton here. In-memory cache is
+ * byte-bounded (64-128 MB by device heap class, LRU by bytes,
+ * cleared on memory pressure — D9) and bitmaps are decoded to the
+ * caller's size cap on the long edge. Known size-segment CDNs
+ * (TMDB, YouTube thumbs) are asked for the smallest size that
+ * still fills the cap instead of the provider's original. In-flight
+ * fetches are deduplicated (D14) and cancelled when their last
+ * waiter leaves composition, so a fast scroll never leaves stale
+ * downloads holding the fetch lane ahead of visible posters.
+ * Failures render the grey placeholder, never a broken glyph —
+ * same contract as the WebView poster fallback.
  */
 /** (v2.1.75) Poster headers with a real Referer fallback:
  * hotlink-protected poster CDNs 403 a bare request, and many
@@ -100,9 +107,33 @@ fun HomeItem.effectivePosterHeaders(): Map<String, String> =
 
 object PosterLoader {
 
-    // (v2.1.42 perf) 64 MB: at 32 MB only ~40 card posters stayed
-    // resident, so scrolling back re-decoded from disk constantly.
-    private const val MAX_MEM_BYTES = 64L * 1024L * 1024L
+    // (v2.6.5 perf, owner: larger poster cache) Memory cache
+    // scales with the device heap class instead of one fixed
+    // 64 MB: 64 MB on low-RAM / small-heap devices (unchanged,
+    // safe there), 96 MB at a 256 MB heap class, 128 MB at
+    // 512 MB+. Exact-size decode (below) makes each card bitmap
+    // bigger than the old power-of-two undershoot, so the extra
+    // room is what keeps scroll-back painting from memory
+    // instead of re-decoding from disk. Still cleared wholesale
+    // on TRIM_MEMORY_RUNNING_LOW (ensureTrimHook). Set once from
+    // the first Context seen; 96 MB until then.
+    @Volatile
+    private var maxMemBytes = 96L * 1024L * 1024L
+
+    private fun sizeMemCache(appContext: Context) {
+        try {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE)
+                as? android.app.ActivityManager ?: return
+            val mb = when {
+                am.isLowRamDevice -> 64L
+                am.memoryClass >= 512 -> 128L
+                am.memoryClass >= 256 -> 96L
+                else -> 64L
+            }
+            maxMemBytes = mb * 1024L * 1024L
+        } catch (t: Throwable) {
+        }
+    }
     // (v2.1.43) 8 MB: full-HD hero/backdrop posters over 5 MB
     // were skipped entirely (grey placeholder forever).
     private const val MAX_POSTER_BYTES = 8L * 1024L * 1024L
@@ -119,12 +150,16 @@ object PosterLoader {
     /** (v2.5.2 owner) CloudStream DNS-over-HTTPS mode, pushed in
      * from :app (EngineApp.dnsMode) at boot and on every DNS
      * settings change/reset — home-ui cannot import the engine.
-     * 0 None/system, 1 Google, 2 Cloudflare (fresh-install
-     * default), 4 AdGuard, 5 DNS.WATCH, 6 Quad9, 7 DNS.SB,
-     * 8 Canadian Shield. Posters no longer hardcode Cloudflare
-     * or fall back to system DNS behind the setting's back. */
+     * 0 None/system, 1 Google, 2 Cloudflare
+     * (fresh-install default, v2.6.0), 4 AdGuard,
+     * 5 DNS.WATCH, 6 Quad9, 7 DNS.SB, 8 Canadian Shield.
+     * The initial mode follows the fresh-install default;
+     * the saved choice is pushed in at boot via setDnsMode —
+     * posters never hardcode Cloudflare behind its back.
+     * (v2.5.7) Dual-stack exactly as CloudStream: IPv6 + IPv4
+     * answers kept in resolver order, nothing filtered. */
     @Volatile
-    private var dnsMode: Int = 2
+    private var dnsMode: Int = 2 // Cloudflare until boot push (v2.6.0)
 
     @Volatile
     private var clientDnsMode: Int = -1
@@ -141,7 +176,7 @@ object PosterLoader {
     /** The DNS behind [client], kept so a failed lookup can evict
      * that host's cached answer. */
     @Volatile
-    private var posterDns: PosterIpv4Dns? = null
+    private var posterDns: PosterCachedDns? = null
 
     /** (v2.1.43) Real concurrency bound. Fetches are synchronous
      * execute() calls, so the Dispatcher caps (64/24) never applied
@@ -157,6 +192,17 @@ object PosterLoader {
      * Their own small lane keeps them instant without unbounded
      * parallelism. */
     private val iconSemaphore = Semaphore(16)
+
+    /** (v2.6.5 perf) Decode lane, separate from the fetch lane:
+     * decode used to run inside the fetch permit, so a poster
+     * being decoded kept a network slot idle, and up to 12
+     * decodes ran at once thrashing the CPU. Now the fetch
+     * permit is released as soon as the bytes land and at most
+     * 4 card decodes (2 priority: hero/icon, tiny or single)
+     * run at once on Dispatchers.Default — network and decode
+     * pipeline instead of taking turns. */
+    private val decodeSemaphore = Semaphore(4)
+    private val priorityDecodeSemaphore = Semaphore(2)
 
     /** (cache audit) The disk Cache behind [client], kept so
      * [clearDiskCache] can evict it properly instead of the folder
@@ -184,6 +230,31 @@ object PosterLoader {
     private val memCache = LinkedHashMap<String, CachedBitmap>(128, 0.75f, true)
     private var memBytes = 0L // guarded by memCache's monitor
 
+    // (v2.6.5 perf) URL -> (decode size -> cache key) index, guarded
+    // by memCache's monitor and kept in step in memPut/clearMemCache.
+    // peek() used to scan EVERY cache entry (string-splitting each
+    // key) on the main thread for every card that composed — O(n)
+    // per poster. Now exact + smallest-sufficient are both O(1)-ish.
+    private val memIndex = HashMap<String, TreeMap<Int, String>>()
+
+    private fun indexAdd(key: String) {
+        val at = key.lastIndexOf('@')
+        if (at <= 0) return
+        val px = key.substring(at + 1).toIntOrNull() ?: return
+        memIndex.getOrPut(key.substring(0, at)) { TreeMap() }[px] = key
+    }
+
+    private fun indexRemove(key: String) {
+        val at = key.lastIndexOf('@')
+        if (at <= 0) return
+        val px = key.substring(at + 1).toIntOrNull() ?: return
+        val url = key.substring(0, at)
+        memIndex[url]?.let { sizes ->
+            if (sizes[px] == key) sizes.remove(px)
+            if (sizes.isEmpty()) memIndex.remove(url)
+        }
+    }
+
     /** D14: in-flight fetches, so N identical URLs share one network call. */
     // (v2.1.28 Fix 3) Handler: a poster fetch Error (OOM in decode)
     // must never kill the process.
@@ -191,7 +262,23 @@ object PosterLoader {
         Dispatchers.IO + SupervisorJob() +
             kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> },
     )
-    private val inFlight = mutableMapOf<String, Deferred<ImageBitmap?>>()
+    /** (v2.6.5 perf) One shared fetch + its live waiters. When
+     * the last waiter leaves (card scrolled off / disposed, hero
+     * rotated away) the fetch is cancelled for real — the OkHttp
+     * call is aborted and a still-queued fetch never starts —
+     * instead of finishing a download nobody is waiting for
+     * while visible posters queue behind it. A fetch with any
+     * waiter left (Details preload + the hero painting the same
+     * URL) is never cancelled. [waiters] is guarded by
+     * inFlight's monitor; [call]/[cancelled] cross threads. */
+    private class Flight {
+        lateinit var deferred: Deferred<ImageBitmap?>
+        var waiters = 0
+        @Volatile var call: okhttp3.Call? = null
+        @Volatile var cancelled = false
+    }
+
+    private val inFlight = mutableMapOf<String, Flight>()
 
     @Volatile
     private var trimHookRegistered = false
@@ -200,17 +287,19 @@ object PosterLoader {
         val bytes = image.asAndroidBitmap().allocationByteCount.toLong()
         synchronized(memCache) {
             val old = memCache.put(url, CachedBitmap(image, bytes))
+            if (old == null) indexAdd(url)
             memBytes += bytes - (old?.bytes ?: 0L)
-            while (memBytes > MAX_MEM_BYTES && memCache.isNotEmpty()) {
+            while (memBytes > maxMemBytes && memCache.isNotEmpty()) {
                 val eldest = memCache.entries.iterator().next()
                 memBytes -= eldest.value.bytes
                 memCache.remove(eldest.key)
+                indexRemove(eldest.key)
             }
         }
     }
 
     private fun clearMemCache() {
-        synchronized(memCache) { memCache.clear(); memBytes = 0L }
+        synchronized(memCache) { memCache.clear(); memIndex.clear(); memBytes = 0L }
     }
 
     /** D9: evict the in-memory cache under memory pressure. */
@@ -218,6 +307,7 @@ object PosterLoader {
         if (trimHookRegistered) return
         synchronized(this) {
             if (trimHookRegistered) return
+            sizeMemCache(appContext)
             appContext.registerComponentCallbacks(object : ComponentCallbacks2 {
                 override fun onTrimMemory(level: Int) {
                     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clearMemCache()
@@ -229,13 +319,15 @@ object PosterLoader {
         }
     }
 
-    /** (v2.5.2 owner) The selected CloudStream DNS category,
-     * IPv4-only (v2.5.0 owner order). Answers are cached per host
+    /** (v2.5.2 owner) The selected CloudStream DNS category.
+     * (v2.5.7) IPv6 + IPv4 dual-stack exactly as CloudStream —
+     * answers kept in resolver order, nothing filtered or
+     * re-sorted. Answers are cached per host
      * for 5 minutes: without this, every poster on a rail paid a
      * fresh DoH round-trip (OkHttp itself keeps no DNS cache).
      * No custom fallback to another resolver — the setting is
      * honoured exactly, like CloudStream. */
-    private class PosterIpv4Dns(private val primary: Dns) : Dns {
+    private class PosterCachedDns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
@@ -243,14 +335,8 @@ object PosterLoader {
             cache[hostname]?.let { (ips, ts) ->
                 if (now - ts < DNS_CACHE_MS) return ips
             }
-            val resolved = primary.lookup(hostname)
+            val ips = primary.lookup(hostname)
                 .ifEmpty { throw UnknownHostException(hostname) }
-            // IPv4 only — owner's order, IPv6 removed because much
-            // content would not load over it. Only IPv4 (A)
-            // addresses are kept/cached, so poster and hero loads
-            // can never open an IPv6 connection.
-            val ips = resolved.filter { it is java.net.Inet4Address }
-            if (ips.isEmpty()) throw UnknownHostException("No IPv4 address for $hostname")
             cache[hostname] = ips to now
             return ips
         }
@@ -268,7 +354,7 @@ object PosterLoader {
     private fun dnsForMode(mode: Int): Dns {
         val provider = when (mode) {
             1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
-            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
+            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
             4 -> "https://dns.adguard.com/dns-query" to listOf("94.140.14.140", "94.140.14.141")
             5 -> "https://resolver2.dns.watch/dns-query" to listOf("84.200.69.80", "84.200.70.40")
             6 -> "https://dns.quad9.net/dns-query" to listOf("9.9.9.9", "149.112.112.112")
@@ -294,7 +380,7 @@ object PosterLoader {
                 .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
                 .build()
         }
-        return PosterIpv4Dns(primary).also { posterDns = it }
+        return PosterCachedDns(primary).also { posterDns = it }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
@@ -312,7 +398,19 @@ object PosterLoader {
                 OkHttpClient.Builder()
                 .dns(dnsForMode(dnsMode))
                 .cache(
-                    Cache(File(context.cacheDir, "compose-posters"), 40L * 1024L * 1024L) // (v2.1.90) small cache: was 100 MB
+                    // (v2.6.5 perf, owner: larger poster cache)
+                    // 100 MB disk (was 40 MB since the v2.1.90
+                    // small-cache round; 100 MB is the size this
+                    // cache already ran at before that). At CDN
+                    // card sizes (~50-150 KB) that is roughly
+                    // 700-2000 posters resident instead of
+                    // 270-800, so revisits/scroll-back hit disk
+                    // instead of the network. It lives in
+                    // cacheDir: Android may purge it under
+                    // storage pressure and Settings Clear cache
+                    // evicts it; the tradeoff is up to ~60 MB
+                    // more cache storage on the phone.
+                    Cache(File(context.cacheDir, "compose-posters"), 100L * 1024L * 1024L)
                         .also {
                             diskCache = it
                             // One-time trim of an over-cap old cache.
@@ -327,7 +425,14 @@ object PosterLoader {
                     maxRequests = 64
                     maxRequestsPerHost = 24
                 })
-                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                // (v2.6.5 perf) 24 idle keep-alive connections
+                // (was 16): the fetch+icon lanes can hold 28
+                // calls at once across several poster hosts, and
+                // an evicted idle connection means a fresh
+                // TCP+TLS handshake on the next rail. HTTP/2
+                // hosts multiplex on one connection either way
+                // (OkHttp default protocols, unchanged).
+                .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
                 // (v2.1.38 perf) Many poster CDNs send no-cache/no-store,
                 // forcing a network revalidate for every poster on
                 // every visit. Poster URLs are effectively immutable:
@@ -354,6 +459,11 @@ object PosterLoader {
                 }
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
+                // (v2.6.5 perf) Whole-call cap: a trickling poster
+                // host could hold a fetch permit far past the read
+                // timeout (each drip resets it). 20 s total, then the
+                // placeholder/retry path takes over as before.
+                .callTimeout(20, TimeUnit.SECONDS)
                 .build()
                 .also { client = it; clientDnsMode = dnsMode }
             }
@@ -374,14 +484,9 @@ object PosterLoader {
             // size-keyed cache used to re-fetch/re-decode the
             // same URL at every size. Smallest sufficient wins;
             // a smaller decode is never upscaled for a bigger ask.
-            memCache[cacheKey(u, maxPx)]?.image ?: memCache.entries
-                .mapNotNull { (k, v) ->
-                    val at = k.lastIndexOf('@')
-                    if (at <= 0 || k.substring(0, at) != u) null
-                    else k.substring(at + 1).toIntOrNull()
-                        ?.takeIf { it > maxPx }?.let { it to v.image }
-                }
-                .minByOrNull { it.first }?.second
+            memCache[cacheKey(u, maxPx)]?.image
+                ?: memIndex[u]?.higherEntry(maxPx)?.value
+                    ?.let { memCache[it]?.image }
         }
     }
 
@@ -731,6 +836,87 @@ object PosterLoader {
         return null
     }
 
+    /** (v2.6.5 perf) Ask known size-segment CDNs for the
+     * smallest size that still fills [maxPx] instead of
+     * whatever the provider returned. Providers commonly hand
+     * back TMDB `original` (poster up to 2000x3000, backdrop up
+     * to 3840x2160, several MB) for a 512px card / 1200px hero:
+     * that was the single biggest poster cost — bytes, decode
+     * and disk-cache eviction — for pixels that were thrown
+     * away. Only ever rewrites DOWN (a provider's smaller size
+     * is kept exactly), only on hosts whose size scheme is
+     * fixed and documented, and the 1920px player backdrop
+     * keeps the original. The memory/flight key stays the
+     * provider URL, so a hero decode still serves the card via
+     * peek()'s larger-entry reuse; if a sized variant is not
+     * served (400/404/410) the caller falls back to the
+     * provider URL once. Unknown CDNs are untouched — their
+     * URL parameters are not guessed at. */
+    private fun cdnSizedUrl(url: String, maxPx: Int): String {
+        if (maxPx >= MAX_DIMENSION_PX) return url
+        val tmdbPrefix = "https://image.tmdb.org/t/p/"
+        if (url.startsWith(tmdbPrefix)) {
+            val rest = url.removePrefix(tmdbPrefix)
+            val slash = rest.indexOf('/')
+            if (slash > 0) {
+                val size = rest.substring(0, slash)
+                val currentWidth = when {
+                    size == "original" -> Int.MAX_VALUE
+                    size.startsWith("w") -> size.drop(1).toIntOrNull()
+                    // h632 (profile): treat its height as the
+                    // comparable edge; w500 still beats it for
+                    // cards, a hero keeps it.
+                    size.startsWith("h") -> size.drop(1).toIntOrNull()
+                    else -> null
+                }
+                if (currentWidth != null) {
+                    // Width that fills the cap for both shapes:
+                    // a portrait poster's long edge is 1.5x its
+                    // width, a backdrop's is its width.
+                    val want = when {
+                        maxPx <= 192 -> 185 // icon/logo
+                        maxPx <= 256 -> 300 // cast/download thumb
+                        maxPx <= 512 -> 500 // card + episode thumb
+                        else -> 1280 // hero/details backdrop
+                    }
+                    if (want < currentWidth) {
+                        return tmdbPrefix + "w" + want + rest.substring(slash)
+                    }
+                }
+            }
+            return url
+        }
+        val ytPrefix = "https://i.ytimg.com/vi/"
+        if (url.startsWith(ytPrefix)) {
+            val rest = url.removePrefix(ytPrefix)
+            val slash = rest.indexOf('/')
+            if (slash > 0) {
+                val file = rest.substring(slash + 1)
+                val currentWidth = when {
+                    file.startsWith("maxresdefault") -> 1280
+                    file.startsWith("sddefault") -> 640
+                    file.startsWith("hqdefault") -> 480
+                    file.startsWith("mqdefault") -> 320
+                    file.startsWith("default") -> 120
+                    else -> null
+                }
+                if (currentWidth != null) {
+                    val (wantName, wantWidth) = when {
+                        maxPx <= 192 -> "mqdefault" to 320
+                        maxPx <= 512 -> "hqdefault" to 480
+                        else -> "maxresdefault" to 1280
+                    }
+                    if (wantWidth < currentWidth) {
+                        val dot = file.indexOf('.')
+                        val ext = if (dot >= 0) file.substring(dot) else ".jpg"
+                        return ytPrefix + rest.substring(0, slash + 1) + wantName + ext
+                    }
+                }
+            }
+        }
+        return url
+    }
+
     /** Returns the bitmap for [url], or null on any failure.
      * D8: [CancellationException] is rethrown (a cancelled load must not swallow cancellation).
      * D14: concurrent loads of the same URL share one fetch. */
@@ -750,31 +936,57 @@ object PosterLoader {
         // them differently); the memory key stays URL+size.
         val flightKey = key + "|" + headers.entries
             .sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }.hashCode()
-        val deferred: Deferred<ImageBitmap?>
+        val flight: Flight
         synchronized(inFlight) {
             val existing = inFlight[flightKey]
-            if (existing != null) {
-                deferred = existing
+            if (existing != null && !existing.cancelled) {
+                flight = existing
             } else {
-                deferred = fetchScope.async { doFetch(context.applicationContext, url, maxPx, headers, priority) }
-                inFlight[flightKey] = deferred
+                flight = Flight()
+                flight.deferred = fetchScope.async {
+                    doFetch(context.applicationContext, url, maxPx, headers, priority, flight)
+                }
+                inFlight[flightKey] = flight
             }
+            flight.waiters++
         }
         return try {
-            deferred.await()
+            flight.deferred.await()
         } finally {
-            synchronized(inFlight) { if (inFlight[flightKey] === deferred) inFlight.remove(flightKey) }
+            // (v2.6.5 perf) Last waiter gone = nobody paints
+            // this poster: cancel the real download (or the
+            // queued fetch that never started) so visible
+            // posters get the lane. Bytes already in the disk
+            // cache stay there for a scroll-back.
+            synchronized(inFlight) {
+                flight.waiters--
+                if (flight.waiters <= 0) {
+                    if (inFlight[flightKey] === flight) inFlight.remove(flightKey)
+                    if (!flight.deferred.isCompleted) {
+                        flight.cancelled = true
+                        flight.call?.cancel()
+                        flight.deferred.cancel()
+                    }
+                }
+            }
         }
     }
 
-    /** One fetch: disk cache → 8 MB bound → downsampled decode → memory cache. */
-    private suspend fun doFetch(appContext: Context, url: String, maxPx: Int, headers: Map<String, String>, priority: Boolean = false): ImageBitmap? {
+    /** One fetch: disk cache → 8 MB bound → exact-size decode → memory cache. */
+    private suspend fun doFetch(
+        appContext: Context,
+        url: String,
+        maxPx: Int,
+        headers: Map<String, String>,
+        priority: Boolean,
+        flight: Flight,
+    ): ImageBitmap? {
         return try {
             // (v2.1.42 perf) data: posters decode locally — OkHttp
             // cannot fetch them, so they always failed (plus a
             // pointless retry) before. No network, no permit.
             if (url.startsWith("data:")) {
-                return withContext(Dispatchers.IO) {
+                return withContext(Dispatchers.Default) {
                     val comma = url.indexOf(',')
                     if (comma < 0) return@withContext null
                     val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
@@ -783,117 +995,211 @@ object PosterLoader {
                     image
                 }
             }
-            // (v2.1.43) Permit first (suspending, holds no thread),
-            // then the blocking execute() on IO — at most 12 poster
-            // fetches block threads / use the wire at once.
-            (if (priority) iconSemaphore else fetchSemaphore).withPermit {
-                withContext(Dispatchers.IO) { fetchNetwork(appContext, url, maxPx, headers) }
+            val sizedUrl = cdnSizedUrl(url, maxPx)
+            val first = fetchAndDecode(
+                appContext, sizedUrl, url, maxPx, headers, priority, flight,
+            )
+            if (first.image != null) return first.image
+            // (v2.6.5 perf) The sized CDN variant is not served
+            // for this file: fall back to the provider's own URL
+            // once. Only a definitive not-served answer earns
+            // this — a transient failure keeps the existing
+            // one-retry-after-700ms behaviour in PosterImage,
+            // and a cancelled flight stays cancelled.
+            if (sizedUrl != url && !flight.cancelled &&
+                first.httpCode in intArrayOf(400, 404, 410)
+            ) {
+                return fetchAndDecode(
+                    appContext, url, url, maxPx, headers, priority, flight,
+                ).image
             }
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             // (v2.1.28 Fix 3) Includes decode OOM (an Error): a poster
             // must never crash the app — placeholder instead.
+            // A cancelled OkHttp call lands here as IOException;
+            // the cancelled deferred discards the null.
             null
         }
     }
 
-    /** Blocking network fetch (call on IO, under [fetchSemaphore]).
-     * [url] is already normalized (https). */
-    private fun fetchNetwork(
+    private class FetchOutcome(val image: ImageBitmap?, val httpCode: Int)
+
+    /** Fetch [fetchUrl] and decode it; the bitmap is cached
+     * under [memUrl] (the provider URL) so peek() reuse across
+     * sizes keeps working when the CDN size was rewritten.
+     * Fetch permit and decode permit are taken separately so
+     * the two stages pipeline (see decodeSemaphore). */
+    private suspend fun fetchAndDecode(
         appContext: Context,
-        url: String,
+        fetchUrl: String,
+        memUrl: String,
         maxPx: Int,
         headers: Map<String, String>,
-    ): ImageBitmap? {
-        // (v2.1.34) Browser UA + Accept + provider poster headers
-        // (Referer): hotlink-protected poster CDNs 403'd the bare
-        // OkHttp request.
-        fun buildRequest(forceNetwork: Boolean): Request {
-            val b = Request.Builder().url(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
-                )
-                // (v2.1.43) Explicit decodable types only — no
-                // image/* tail: it let CDNs serve AVIF/SVG, which
-                // BitmapFactory cannot decode (grey forever).
-                .header("Accept", "image/webp,image/jpeg,image/png,image/gif")
-            if (forceNetwork) b.cacheControl(CacheControl.FORCE_NETWORK)
-            for ((k, v) in headers) {
-                if (k.isBlank() || v.isBlank()) continue
-                // (v2.1.43) Never let provider headers break the
-                // transport: Accept-Encoding disables OkHttp's
-                // transparent gzip decompression, Host/Content-Length
-                // corrupt routing/framing, Accept re-opens AVIF/SVG.
-                when (k.trim().lowercase()) {
-                    "accept-encoding", "host", "content-length", "accept" -> continue
-                }
-                try { b.header(k, v) } catch (e: IllegalArgumentException) { }
-            }
-            return b.build()
-        }
-
-        // One attempt, plus (v2.1.43) a single FORCE_NETWORK retry
-        // when the undecodable bytes came from the disk cache — a
-        // poisoned entry (HTML/AVIF pinned by the old any-200
-        // force-cache) must heal instead of failing for 7 days.
+        priority: Boolean,
+        flight: Flight,
+    ): FetchOutcome {
+        // One attempt, plus (v2.1.43) a single FORCE_NETWORK
+        // retry when the undecodable bytes came from the disk
+        // cache — a poisoned entry (HTML/AVIF pinned by the old
+        // any-200 force-cache) must heal instead of failing for
+        // 7 days.
         var forceNetwork = false
+        var httpCode = -1
         while (true) {
-            val resp = executeRequest(appContext, buildRequest(forceNetwork))
-            var retryFromNetwork = false
-            var evictAfterClose = false
-            val image = resp.use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val fromCache = resp.cacheResponse != null
-                val body = resp.body ?: return@use null
-                // Bound the read: a poster larger than 8 MB is skipped.
-                val bytes: ByteArray? = body.byteStream().use { stream ->
-                    val buf = ByteArrayOutputStreamCapped(MAX_POSTER_BYTES)
-                    val tmp = ByteArray(8192)
-                    while (true) {
-                        val n = stream.read(tmp)
-                        if (n < 0) break
-                        if (!buf.writeCapped(tmp, 0, n)) return@use null
+            if (flight.cancelled) return FetchOutcome(null, httpCode)
+            // (v2.1.43) Permit first (suspending, holds no
+            // thread), then the blocking execute() on IO — at
+            // most 12 poster fetches (16 priority icons/heroes)
+            // block threads / use the wire at once.
+            val fetched = (if (priority) iconSemaphore else fetchSemaphore).withPermit {
+                withContext(Dispatchers.IO) {
+                    fetchBytesOnce(appContext, fetchUrl, headers, forceNetwork, flight)
+                }
+            }
+            httpCode = fetched.httpCode
+            val bytes = fetched.bytes ?: return FetchOutcome(null, httpCode)
+            // Nobody waits for this poster any more: skip the
+            // decode CPU. Cacheable bytes are already in the
+            // disk cache, so a scroll-back re-decodes locally.
+            if (flight.cancelled) return FetchOutcome(null, httpCode)
+            val image = (if (priority) priorityDecodeSemaphore else decodeSemaphore)
+                .withPermit {
+                    if (flight.cancelled) null
+                    else withContext(Dispatchers.Default) {
+                        decodeDownsampled(bytes, maxPx)
                     }
-                    buf.toByteArray()
                 }
-                if (bytes == null) return@use null
-                val decoded = decodeDownsampled(bytes, maxPx)
-                if (decoded == null) {
-                    // Undecodable bytes must not stay cached. Evict
-                    // whatever is on disk for this URL after the
-                    // response closes (OkHttp will not remove an
-                    // entry whose cache editor is still open, i.e.
-                    // the one this very response is writing); retry
-                    // from network once only when the bad bytes came
-                    // from cache — fresh undecodable bytes would
-                    // just repeat.
-                    evictAfterClose = true
-                    retryFromNetwork = fromCache && !forceNetwork
-                }
-                decoded
-            }
-            if (evictAfterClose) evictDiskEntry(url)
             if (image != null) {
-                memPut(cacheKey(url, maxPx), image)
-                return image
+                memPut(cacheKey(memUrl, maxPx), image)
+                return FetchOutcome(image, httpCode)
             }
-            if (!retryFromNetwork) return null
-            forceNetwork = true
+            if (flight.cancelled) return FetchOutcome(null, httpCode)
+            // Undecodable bytes must not stay cached. The
+            // response is already closed here, so OkHttp can
+            // remove the entry (it will not remove one whose
+            // cache editor is still open). Retry from network
+            // once only when the bad bytes came from cache —
+            // fresh undecodable bytes would just repeat.
+            evictDiskEntry(fetchUrl)
+            if (fetched.fromCache && !forceNetwork) {
+                forceNetwork = true
+                continue
+            }
+            return FetchOutcome(null, httpCode)
         }
     }
 
-    /** execute() on the selected-DNS client. A failed lookup
-     * evicts that host's cached answer so the next poster retries
-     * fresh; no silent switch to another resolver (v2.5.2). */
-    private fun executeRequest(appContext: Context, request: Request): okhttp3.Response {
+    private class FetchedBytes(
+        val bytes: ByteArray?,
+        val fromCache: Boolean,
+        val httpCode: Int,
+    )
+
+    /** Blocking network fetch of the raw bytes (call on IO,
+     * under the fetch permit). [url] is already normalized
+     * (https) and CDN-sized. Decode happens afterwards under
+     * the decode permit, never inside the fetch permit. */
+    private fun fetchBytesOnce(
+        appContext: Context,
+        url: String,
+        headers: Map<String, String>,
+        forceNetwork: Boolean,
+        flight: Flight,
+    ): FetchedBytes {
+        // (v2.1.34) Browser UA + Accept + provider poster headers
+        // (Referer): hotlink-protected poster CDNs 403'd the bare
+        // OkHttp request.
+        val b = Request.Builder().url(url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+            )
+            // (v2.1.43) Explicit decodable types only — no
+            // image/* tail: it let CDNs serve AVIF/SVG, which
+            // BitmapFactory cannot decode (grey forever).
+            .header("Accept", "image/webp,image/jpeg,image/png,image/gif")
+        if (forceNetwork) b.cacheControl(CacheControl.FORCE_NETWORK)
+        for ((k, v) in headers) {
+            if (k.isBlank() || v.isBlank()) continue
+            // (v2.1.43) Never let provider headers break the
+            // transport: Accept-Encoding disables OkHttp's
+            // transparent gzip decompression, Host/Content-Length
+            // corrupt routing/framing, Accept re-opens AVIF/SVG.
+            when (k.trim().lowercase()) {
+                "accept-encoding", "host", "content-length", "accept" -> continue
+            }
+            try { b.header(k, v) } catch (e: IllegalArgumentException) { }
+        }
+        val resp = executeRequest(appContext, b.build(), flight)
+        return resp.use { resp ->
+            if (!resp.isSuccessful) {
+                return@use FetchedBytes(null, false, resp.code)
+            }
+            val fromCache = resp.cacheResponse != null
+            val type = resp.header("Content-Type")
+                ?.substringBefore(';')?.trim()?.lowercase()
+            if (type == "image/svg+xml" || type == "image/avif") {
+                // (v2.6.5 perf) BitmapFactory cannot decode
+                // these: do not download the body at all. Empty
+                // bytes route through the undecodable path, so
+                // a cached entry is still evicted/healed exactly
+                // as before.
+                return@use FetchedBytes(ByteArray(0), fromCache, resp.code)
+            }
+            val body = resp.body
+                ?: return@use FetchedBytes(null, fromCache, resp.code)
+            val declared = body.contentLength()
+            if (declared > MAX_POSTER_BYTES) {
+                // (v2.6.5 perf) Known-doomed poster: the old
+                // flow downloaded a full 8 MB before the cap
+                // rejected it, holding the fetch permit the
+                // whole time. Same grey placeholder, sooner,
+                // and the lane frees for visible posters.
+                return@use FetchedBytes(null, fromCache, resp.code)
+            }
+            var overflow = false
+            val bytes = body.byteStream().use { stream ->
+                val buf = ByteArrayOutputStreamCapped(MAX_POSTER_BYTES, declared)
+                val tmp = ByteArray(32768)
+                while (true) {
+                    val n = stream.read(tmp)
+                    if (n < 0) break
+                    if (!buf.writeCapped(tmp, 0, n)) {
+                        overflow = true
+                        break
+                    }
+                }
+                buf.toByteArray()
+            }
+            if (overflow) FetchedBytes(null, fromCache, resp.code)
+            else FetchedBytes(bytes, fromCache, resp.code)
+        }
+    }
+
+    /** execute() on the selected-DNS client, registered on the
+     * flight so the last waiter leaving can abort it. A failed
+     * lookup evicts that host's cached answer so the next
+     * poster retries fresh; no silent switch to another
+     * resolver (v2.5.2). */
+    private fun executeRequest(
+        appContext: Context,
+        request: Request,
+        flight: Flight,
+    ): okhttp3.Response {
+        val call = clientFor(appContext).newCall(request)
+        flight.call = call
+        if (flight.cancelled) call.cancel()
         return try {
-            clientFor(appContext).newCall(request).execute()
+            call.execute()
         } catch (e: Exception) {
             if (e is UnknownHostException) posterDns?.evict(request.url.host)
             throw e
+        } finally {
+            if (flight.call === call) flight.call = null
         }
     }
 
@@ -909,8 +1215,27 @@ object PosterLoader {
         }
     }
 
-    /** D9 + (v2.1.29 P5): two-pass decode — downsample so the long
-     * edge is at most [maxPx] (512 cards / 1200 hero+details). */
+    /** D9 + (v2.1.29 P5): two-pass decode to the [maxPx] cap
+     * (512 cards / 1200 hero+details).
+     *
+     * (v2.6.5 perf) inSampleSize alone is power-of-two only, so
+     * the old decode landed anywhere in (cap/2, cap]: a w500
+     * poster (500x750) became 250x375 for a ~345x483 card and a
+     * w1280 backdrop became 640x360 for a ~1200px hero — both
+     * upscaled on screen, visibly soft, and the reason CDN
+     * downsizing alone would have lost quality. When the
+     * sampled size would undershoot the cap by more than 20%
+     * (10% for hero-size caps, where one decode is cheap next
+     * to the network), decode one sample step less and let
+     * BitmapFactory's density scaling land on the cap exactly
+     * — the same exact-size result Coil/Glide produce, in the
+     * decode pass itself. Near-cap sources keep the cheap
+     * sampled decode unchanged. Bitmaps grow versus the old
+     * undershoot (that is the sharpness); the larger memory
+     * cache above is sized for it, and the LRU accounts real
+     * allocation bytes either way. If a decoder ignored the
+     * density scale the bitmap would simply be under 2x cap —
+     * still correct, just larger in the LRU. */
     private fun decodeDownsampled(bytes: ByteArray, maxPx: Int): ImageBitmap? {
         val cap = maxPx.coerceIn(64, MAX_DIMENSION_PX)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -918,9 +1243,21 @@ object PosterLoader {
         val w = bounds.outWidth
         val h = bounds.outHeight
         if (w <= 0 || h <= 0) return null
+        val longEdge = maxOf(w, h)
         var sample = 1
-        while (maxOf(w, h) / sample > cap) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        while (longEdge / sample > cap) sample *= 2
+        val sampled = longEdge / sample
+        val exactThreshold = if (cap >= 1024) cap * 9 / 10 else cap * 4 / 5
+        val opts = BitmapFactory.Options().apply {
+            if (sampled >= exactThreshold || sample == 1) {
+                inSampleSize = sample
+            } else {
+                inSampleSize = sample / 2
+                inDensity = longEdge / (sample / 2)
+                inTargetDensity = cap
+                inScaled = true
+            }
+        }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         return bitmap.asImageBitmap()
     }
@@ -933,23 +1270,23 @@ object PosterLoader {
             val comma = dataUrl.indexOf(',')
             if (!dataUrl.startsWith("data:image/") || comma < 0) return null
             val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val w = bounds.outWidth
-            val h = bounds.outHeight
-            if (w <= 0 || h <= 0) return null
-            var sample = 1
-            while (maxOf(w, h) / sample > 256) sample *= 2
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            decodeDownsampled(bytes, 256)
         } catch (t: Throwable) {
             null
         }
     }
 
-    /** Byte sink that refuses to grow past [cap] (returns false on overflow). */
-    private class ByteArrayOutputStreamCapped(private val cap: Long) {
-        private val out = java.io.ByteArrayOutputStream()
+    /** Byte sink that refuses to grow past [cap] (returns false
+     * on overflow). Presized to the declared length (or 64 KB)
+     * so a poster body is not copied through repeated doubling
+     * growth from a 32-byte buffer. */
+    private class ByteArrayOutputStreamCapped(
+        private val cap: Long,
+        declaredLength: Long = -1L,
+    ) {
+        private val out = java.io.ByteArrayOutputStream(
+            if (declaredLength in 1..cap) declaredLength.toInt() else 64 * 1024,
+        )
         fun writeCapped(b: ByteArray, off: Int, len: Int): Boolean {
             if (out.size().toLong() + len > cap) return false
             out.write(b, off, len)
