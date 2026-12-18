@@ -58,6 +58,7 @@ class PlayerViewModel(
         episodeTitle: String?,
         artworkUrl: String?,
         isSeries: Boolean,
+        playUrl: String = "",
     ) {
         runtime.setMetadata(
             title = title,
@@ -69,6 +70,7 @@ class PlayerViewModel(
             episodeTitle = episodeTitle,
             artworkUrl = artworkUrl,
             isSeries = isSeries,
+            playUrl = playUrl,
         )
     }
 
@@ -145,6 +147,13 @@ class PlayerViewModel(
 
     fun pausePlayback() {
         runtime.pausePlayback()
+    }
+
+    /** (v2.6.5 playback) Player exit: drop any volume boost
+     *  back to plain system volume (engine stop does the same;
+     *  this keeps the gesture level truthful for the next play). */
+    fun resetVolumeBoost() {
+        runtime.gestureController?.resetVolumeBoost()
     }
 
     val isPlaying: Boolean get() = runtime.snapshot.isPlaying
