@@ -379,6 +379,9 @@ data class ZaynPlayerLink(
     val url: String,
     val qualityLabel: String,
     val type: String,
+    // (v2.2.7) Numeric quality for explicit-pick identity
+    // (linkUrl + linkSource + linkQuality), not index alone.
+    val quality: Int = 0,
 )
 
 /** One row of the Episodes panel. Fed only when the page supplies an
