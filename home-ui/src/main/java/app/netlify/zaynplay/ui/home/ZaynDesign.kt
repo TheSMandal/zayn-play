@@ -411,13 +411,15 @@ val ZaynPlayGradientColors = listOf(
 )
 
 /**
- * (v2.2.6 owner pick) Wordmark font preview design 3: Baloo 2
- * ExtraBold, bundled in-app (res/font) so the wordmark paints in
- * its real typeface on the first frame with no download. Used by
- * the Home wordmark and the player watermark only.
+ * (owner pick) "Cinzel Luxury" wordmark: Cinzel Bold (700) and
+ * Black (900), bundled in-app (res/font) so the wordmark paints
+ * in its real typeface on the first frame with no download.
+ * Cinzel is SIL OFL 1.1 (Google Fonts). Used by the Home
+ * wordmark and the player watermark only; both render in Black.
  */
 val ZaynWordmarkFontFamily = FontFamily(
-    Font(app.netlify.zaynplay.homeui.R.font.baloo2_extrabold, FontWeight.ExtraBold),
+    Font(app.netlify.zaynplay.homeui.R.font.cinzel_bold, FontWeight.Bold),
+    Font(app.netlify.zaynplay.homeui.R.font.cinzel_black, FontWeight.Black),
 )
 
 /**
@@ -439,16 +441,17 @@ fun ZaynWordmark(
             ),
         ) { append("PLAY") }
     }
-    // (v2.2.9 owner: gap under ZAYN PLAY too big) Baloo 2's
-    // natural line box is 1.602em, much taller than the caps,
-    // with empty space below the glyphs. Pin lineHeight to
-    // the font size and trim the font padding so the provider
-    // row sits close under the wordmark at any wordmark size.
+    // (v2.2.9 owner: gap under ZAYN PLAY too big) Cinzel's
+    // natural line box is 1.348em, much taller than its caps
+    // (0.70em), with empty space below the glyphs. Pin
+    // lineHeight to the font size and trim the font padding
+    // so the provider row sits close under the wordmark at
+    // any wordmark size. Tight luxury tracking: -0.02em.
     val wordmarkStyle = TextStyle(
         fontSize = fontSize,
         fontFamily = ZaynWordmarkFontFamily,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = 0.sp,
+        fontWeight = FontWeight.Black,
+        letterSpacing = (fontSize.value * -0.02f).sp,
         lineHeight = fontSize,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(
@@ -538,12 +541,14 @@ fun ZaynVerifiedBadge(size: Dp = 18.dp, modifier: Modifier = Modifier) {
 
 /**
  * Player watermark wordmark. (v2.1.63 owner correction) Same
- * colours as the Home header wordmark: "ZAYN" solid white
- * #FFFFFF, "PLAY" in the shared logo design 28 teal -> blue gradient
+ * colours and Cinzel Luxury typeface as the Home header
+ * wordmark: "ZAYN" solid white #FFFFFF, "PLAY" in the shared
+ * logo design 28 teal -> blue gradient
  * [ZaynPlayGradientColors] (#00D6A4 -> #00C2A8 -> #0A5CFF),
- * both CAPITAL, weight 900, letter-spacing .015em, .34em gap
- * between the words. The optional badge (unused by the
- * watermark since v2.1.55) keeps its design-14 colours.
+ * both CAPITAL, Cinzel Black weight 900, tight letter-spacing
+ * -0.02em, .34em gap between the words. The optional badge
+ * (unused by the watermark since v2.1.55) keeps its
+ * design-14 colours.
  */
 @Composable
 fun ZaynLogo14(
@@ -610,8 +615,8 @@ fun ZaynLogo14(
         val baseStyle = TextStyle(
             fontSize = fontSize,
             fontFamily = ZaynWordmarkFontFamily,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = (fontSize.value * -0.02f).sp,
             shadow = textShadow,
         )
         Box {
