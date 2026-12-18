@@ -72,6 +72,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
     val baseClient = OkHttpClient.Builder()
         // (v2.1.81) AntiDPI fragmentation socket (live flag check per write)
         .socketFactory(ZaynAntiDpi.socketFactory)
+        .addInterceptor(CloudflareKiller()) // (v2.1.93) real CF bypass for mirror providers
         .followRedirects(true)
         .followSslRedirects(true)
         // (combined fix) OkHttp's default Dispatcher caps 5 requests per
