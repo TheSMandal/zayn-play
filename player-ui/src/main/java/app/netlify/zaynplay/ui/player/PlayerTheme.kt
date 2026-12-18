@@ -98,10 +98,10 @@ internal val ZaynPlayerTokens = PlayerTokens(
 
 internal val PlayerRadiusXl = 16.dp
 internal val PlayerBorderThin = 1.dp
-internal val PlayerIconLg = 24.dp
-internal val PlayerIconMd = 20.dp
-internal val PlayerIconXl = 32.dp
-internal val PlayerIconXxl = 40.dp
+internal val PlayerIconLg = 26.dp
+internal val PlayerIconMd = 22.dp
+internal val PlayerIconXl = 34.dp
+internal val PlayerIconXxl = 44.dp
 
 @Composable
 internal fun PlayerTheme(content: @Composable () -> Unit) {
@@ -180,8 +180,8 @@ internal fun PlayerBackButton(
     modifier: Modifier = Modifier,
     containerColor: Color = Color.Black.copy(alpha = 0.35f),
     contentColor: Color = Color.White,
-    buttonSize: Dp = 48.dp,
-    iconSize: Dp = 24.dp,
+    buttonSize: Dp = 52.dp,
+    iconSize: Dp = 26.dp,
     contentDescription: String = PlayerStrings.CLOSE_PLAYER,
 ) {
     Box(
@@ -281,7 +281,7 @@ internal object PlayerIcons {
         )
     }
     val back by lazy {
-        previewVector("preview-back", strokePaths = listOf("M15 5l-7 7 7 7"), strokeWidth = 2.4f)
+        previewVector("preview-back", strokePaths = listOf("M16 4l-8 8 8 8"), strokeWidth = 3.0f)
     }
     val play by lazy {
         previewVector(
