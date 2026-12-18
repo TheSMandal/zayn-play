@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Zayn Play tokens (preview). Light values here; dark in values-night. -->
-    <color name="colorPrimary">#000000</color>
-    <color name="colorPrimaryDark">#000000</color>
-    <color name="colorAccent">#000000</color>
+    <color name="colorPrimary">#333333</color>
+    <color name="colorPrimaryDark">#262626</color>
+    <color name="colorAccent">#333333</color>
 
-    <color name="app_bg">#FFFFFF</color>
+    <color name="app_bg">#F2F2F2</color>
 
     <!-- Splash (owner pick: design 4, Light) -->
     <color name="splash_wm">#0A0A0B</color>
