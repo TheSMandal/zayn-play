@@ -274,7 +274,7 @@ fun DetailsScreen(
         kotlinx.coroutines.coroutineScope {
             firstThumbUrls.map { url ->
                 async {
-                    PosterLoader.load(appContext, url, 384, item.posterHeaders)
+                    PosterLoader.load(appContext, url, 384, item.posterHeaders, priority = true)
                 }
             }.forEach { it.await() }
         }
@@ -292,10 +292,19 @@ fun DetailsScreen(
         kotlinx.coroutines.delay(1_500L)
         revealed = true
     }
+    // (v2.2.9 owner order: Details FIRST, then server) Only
+    // once the page has revealed together may the CNC mirror
+    // warm start; download polling likewise waits for reveal
+    // instead of doing invisible work behind the skeleton.
+    LaunchedEffect(revealed, details.item.id) {
+        if (revealed) {
+            viewModel.onDetailsRevealed(details.item.id)
+            viewModel.startDetailsDownloadPolling()
+        }
+    }
 
     // (v2.1.38) Live per-episode/movie download states while visible.
     DisposableEffect(details.item.id) {
-        viewModel.startDetailsDownloadPolling()
         onDispose { viewModel.stopDetailsDownloadPolling() }
     }
 
