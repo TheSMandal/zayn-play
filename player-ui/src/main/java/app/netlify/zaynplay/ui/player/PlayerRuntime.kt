@@ -79,6 +79,20 @@ internal class ZaynPlayerRuntime(
     // loaded with the other player settings (loadPlayerSettings).
     var isBengaliUi by mutableStateOf(false)
     var initialLoadCompleted by mutableStateOf(false)
+    // (v2.2.1 opening handoff, owner order) The server-loading
+    // screen owns the whole start: the player interface opens
+    // only when the video is DIRECTLY playing, with no second
+    // loading spinner on the player. First frame alone is not
+    // enough (the old gate lifted on first frame OR playing,
+    // then the controls showed their buffering spinner while
+    // playback caught up), and playing alone is not enough
+    // either (audio pipeline running, no frame yet). Both real
+    // signals are required; see completeInitialLoadIfReady().
+    private var firstFrameReceived = false
+    // Fallback only, for a missed first-frame event: consecutive
+    // playing snapshots with a known stream. Reset whenever
+    // playback is not actually playing.
+    private var playingSnapshotsWithoutFirstFrame = 0
     // (v2.1.41 Glass Ring loading) Real opening progress 0f..1f for
     // the loading ring: advanced ONLY by real engine milestones
     // (player open -> buffering -> tracks known -> buffered ahead ->
@@ -424,13 +438,40 @@ internal class ZaynPlayerRuntime(
             isEnded = false
             // (v2.1.54) Playing proves the session is alive: a stale
             // final-failure event from a previous session/recovery
-            // must not leave a full-screen error over playing video,
-            // and the opening overlay must lift even if the
-            // first-frame event was missed (audio-only/black case).
+            // must not leave a full-screen error over playing video.
             errorMessage = null
             deadSessionLatched = false
-            initialLoadCompleted = true
-            openingProgress = 1f
+            // (v2.2.1) Playing alone no longer lifts the opening
+            // screen: the first frame must also have rendered, so
+            // the player interface opens on directly-playing
+            // video, never on a second loading spinner. A missed
+            // first-frame event (audio-only/black case) is covered
+            // by the consecutive-playing-snapshots fallback: the
+            // engine ticker pushes state every second while
+            // playing, so two in a row with a known stream and
+            // data buffered ahead prove playback is really
+            // running even if the event never arrived.
+            if (!firstFrameReceived && !initialLoadCompleted) {
+                playingSnapshotsWithoutFirstFrame++
+                if (playingSnapshotsWithoutFirstFrame >= 2 &&
+                    (videoW > 0 || durMs > 0L) && bufferedMs > posMs
+                ) {
+                    firstFrameReceived = true
+                }
+            }
+            completeInitialLoadIfReady()
+        } else {
+            playingSnapshotsWithoutFirstFrame = 0
+            // (v2.2.1) Playback stopped again during the ring's
+            // final sweep to 100% (stall/lifecycle pause): drop
+            // back to 99% and keep the opening screen up until
+            // it is directly playing again — the interface must
+            // never open onto a loading spinner. First frame
+            // stays earned; only the playing signal is re-earned.
+            if (initialLoadCompleted && !openingAnimationCompleted && !isEnded) {
+                initialLoadCompleted = false
+                openingProgress = 0.99f
+            }
         }
         // (v2.1.41 Glass Ring) Real milestones only (see
         // openingProgress). Buffered-ahead counts only after the
@@ -440,10 +481,13 @@ internal class ZaynPlayerRuntime(
             // (v2.1.74) Even 1-100 mapping of REAL progress:
             // open 1% -> buffering 18% -> tracks 45% -> buffered
             // ahead continuous 45-87% (0-8 s ahead) -> playing
-            // 94% -> first frame 100%. The old 5/30/60/75/85 steps
-            // sat stuck then jumped; buffered-ahead now moves the
-            // ring continuously between milestones. Monotonic:
-            // never backwards, never past a real signal.
+            // 94% -> first frame + playing 100%. The old
+            // 5/30/60/75/85 steps sat stuck then jumped;
+            // buffered-ahead now moves the ring continuously
+            // between milestones. Monotonic: never backwards,
+            // never past a real signal. (v2.2.1) 100% is reserved
+            // for the ready handoff (first frame AND playing);
+            // either signal alone caps at 99%.
             var target = openingProgress
             if (buffering) target = maxOf(target, 0.18f)
             if (target >= 0.45f) {
@@ -452,13 +496,59 @@ internal class ZaynPlayerRuntime(
                 target = maxOf(target, 0.45f + 0.42f * aheadFrac)
             }
             if (playing) target = maxOf(target, 0.94f)
-            openingProgress = target
+            if (playing || firstFrameReceived) target = maxOf(target, 0.99f)
+            openingProgress = target.coerceAtMost(0.99f)
         }
         // (v2.1.29) Next-episode card: manual tap only (no autoplay
         // countdown), shown in the last 30 s when a next episode
         // exists and the user has not dismissed it for this play.
         showNextEpisodeCard = durMs > 0L && durMs - posMs <= 30_000L &&
             nextEpisodeInfo != null && !nextEpisodeDismissed
+    }
+
+    /** (v2.2.1 opening handoff) The ONE place the initial load
+     *  completes: first frame rendered AND actually playing.
+     *  Until both are true the opening (server-loading) screen
+     *  stays up and the player interface is not composed at all
+     *  (ZaynPlayerScreen gates controls/watermark/subtitles on
+     *  it), so there is no second loading spinner on the player:
+     *  when the interface appears, the video is already playing
+     *  and snapshot.isLoading is false. */
+    private fun completeInitialLoadIfReady() {
+        if (initialLoadCompleted || !firstFrameReceived || !snapshot.isPlaying) return
+        initialLoadCompleted = true
+        openingProgress = 1f
+        errorMessage = null
+        deadSessionLatched = false
+        pausedOverlayVisible = false
+        serverSwitching = false
+        // The snapshot that proved readiness still carries the
+        // pre-handoff isOpening flag; refresh it so nothing
+        // downstream can paint an opening/loading state.
+        snapshot = snapshot.copy(isLoading = false, isOpening = false)
+    }
+
+    /** (v2.2.1) The ring has visibly counted to 100% and the
+     *  opening screen lifts: open the player interface now, on
+     *  already-playing video, with controls shown (the auto-hide
+     *  timer re-arms from this tick). */
+    fun completeOpeningAnimation() {
+        if (openingAnimationCompleted) return
+        openingAnimationCompleted = true
+        controlsVisible = true
+        controlsActivityTick++
+    }
+
+    /** (v2.2.1) Re-arm the opening gate for a genuinely new
+     *  attempt (new play / retry / recovery before first play):
+     *  both ready signals must be earned again. */
+    private fun resetOpeningGate() {
+        initialLoadCompleted = false
+        firstFrameReceived = false
+        playingSnapshotsWithoutFirstFrame = 0
+        openingProgress = 0.01f
+        openingAnimationCompleted = false
+        openingSession++
     }
 
     /** (v2.1.29 seek-error) Show the error overlay with the REAL
@@ -521,10 +611,7 @@ internal class ZaynPlayerRuntime(
         selectedServerUrl = null
         serverSwitching = false
         subtitleCueText = ""
-        initialLoadCompleted = false
-        openingProgress = 0.01f
-        openingAnimationCompleted = false
-        openingSession++
+        resetOpeningGate()
         controlsVisible = true
         val retry = onRetryPlayback
         if (retry != null) retry() else engineCall("retry")
@@ -553,13 +640,28 @@ internal class ZaynPlayerRuntime(
             "playerRetry" -> {
                 errorMessage = null
                 deadSessionLatched = false
+                // (v2.2.1) Recovery BEFORE the first play is still
+                // server loading: it stays on the opening screen
+                // and both ready signals must be earned again by
+                // the recovering attempt, so a stale first frame
+                // from the failed attempt can never open the
+                // player onto a buffering spinner. Recovery after
+                // playback started keeps the player interface.
+                if (!initialLoadCompleted) resetOpeningGate()
             }
             "playerFirstFrame" -> {
-                openingProgress = 1f
-                initialLoadCompleted = true
+                // (v2.2.1) First frame alone does not open the
+                // player: cap the ring at 99% until playback is
+                // actually playing too (completeInitialLoadIfReady
+                // is the only 100% / interface-open path).
+                firstFrameReceived = true
+                if (!initialLoadCompleted) {
+                    openingProgress = maxOf(openingProgress, 0.99f)
+                }
                 errorMessage = null
                 deadSessionLatched = false
-                serverSwitching = false
+                if (initialLoadCompleted) serverSwitching = false
+                completeInitialLoadIfReady()
             }
             "playerEnded" -> {
                 isEnded = true
@@ -1419,12 +1521,11 @@ internal class ZaynPlayerRuntime(
         // behind the overlay again — no second first frame will come
         // to lift it.
         if (!initialLoadCompleted || !snapshot.isPlaying) {
-            initialLoadCompleted = false
             // (v2.1.41 Glass Ring) A genuinely new play restarts the
             // real-milestone percentage from the player-open step.
-            openingProgress = 0.01f
-            openingAnimationCompleted = false
-            openingSession++
+            // (v2.2.1) Both ready signals (first frame + playing)
+            // must be earned again before the interface opens.
+            resetOpeningGate()
         }
         errorMessage = null
         deadSessionLatched = false
