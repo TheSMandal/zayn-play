@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.3.5-00C2A8.svg" alt="Version 2.3.5" />
+  <img src="https://img.shields.io/badge/version-2.3.6-00C2A8.svg" alt="Version 2.3.6" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,18 +89,20 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.3.5
+## What's new in v2.3.6
 
-- The selected provider name now sits close under the ZAYN PLAY
-  wordmark on Home — the extra empty gap is gone.
-- Portrait (vertical) videos now play filling the screen
-  horizontally instead of sitting between black bars. Only
-  portrait videos change; every other video plays exactly as
-  before, and the resize button still gives you the final say.
+- Netflix and the other CNC Verse providers buffer far less
+  during play: segments no longer churn through the disk cache,
+  playback gets its own connection pool, and adaptive quality
+  may use the lower-bitrate encode the server offers.
+- This README is now short and organised (the old one had grown
+  to hundreds of lines of stacked release notes).
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.3.5** — Provider name close under the wordmark; portrait
+  videos fill the screen horizontally.
 - **v2.3.4** — This README redesigned: much shorter and organised.
 - **v2.3.3** — ZAYN PLAY wordmark a little bigger on Home and in the
   player watermark, with no quality loss.
