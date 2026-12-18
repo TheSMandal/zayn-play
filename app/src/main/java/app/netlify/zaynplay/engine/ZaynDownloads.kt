@@ -1109,6 +1109,10 @@ class ZaynDownloads(
                     it is com.lagradost.cloudstream3.network.CloudflareKiller
                 }
             }
+            // (v2.3.0) No shared http_cache for downloads either:
+            // a FORCE_CACHE error page must never be served as a
+            // segment/manifest (see ZaynPlayer.playerHttpClient).
+            .cache(null)
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
 
