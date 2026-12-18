@@ -203,8 +203,8 @@ internal fun OpeningOverlay(
                 .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
             containerColor = Color.Black.copy(alpha = 0.45f),
             contentColor = Color.White,
-            buttonSize = 44.dp,
-            iconSize = 24.dp,
+            buttonSize = 52.dp,
+            iconSize = 26.dp,
             contentDescription = PlayerStrings.CLOSE_PLAYER,
         )
 
