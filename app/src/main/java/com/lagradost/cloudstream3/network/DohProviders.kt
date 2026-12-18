@@ -1,28 +1,70 @@
 package com.lagradost.cloudstream3.network
 
-import com.lagradost.nicehttp.Ipv4OnlyDns
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * (v2.6.3) 5-minute DNS answer cache for the base client,
+ * mirroring PosterImage's PosterCachedDns: OkHttp keeps no
+ * DNS cache, so without this every feed/details/resolve
+ * request paid a fresh DoH (or system) lookup round-trip.
+ * Answers are returned in resolver order, unfiltered
+ * (dual-stack parity); only successful non-empty answers
+ * are cached, failures retry on the next request.
+ */
+class CachedDns(private val primary: Dns) : Dns {
+    private val cache =
+        ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        cache[hostname]?.let { (ips, ts) ->
+            if (now - ts < DNS_CACHE_MS) return ips
+        }
+        val ips = primary.lookup(hostname)
+            .ifEmpty { throw UnknownHostException(hostname) }
+        cache[hostname] = ips to now
+        return ips
+    }
+
+    private companion object {
+        const val DNS_CACHE_MS = 5L * 60L * 1000L
+    }
+}
 
 /**
  * Based on https://github.com/tachiyomiorg/tachiyomi/blob/master/app/src/main/java/eu/kanade/tachiyomi/network/DohProviders.kt
  */
 
-// (v2.5.2 owner) CloudStream's DoH construction exactly — no
-// custom system-DNS fallback wrapper. The only Zayn difference
-// is the owner's IPv4-only order (v2.5.0): answers and bootstrap
-// hosts are filtered to IPv4.
 fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
-    Ipv4OnlyDns(
+    CachedDns(
         DnsOverHttps
             .Builder()
-            .client(build())
+            // (v2.6.3) Dedicated bootstrap client, NOT build()
+            // on this builder: build() inherited the base
+            // client's CloudflareKiller interceptor (a DoH
+            // query could be intercepted / WebView-solved),
+            // its disk cache and dispatcher. Hard 3 s
+            // timeouts, like PosterImage's bootstrap, so one
+            // dead DoH endpoint cannot stall every lookup
+            // for OkHttp's ~10 s defaults.
+            .client(
+                OkHttpClient.Builder()
+                    .connectTimeout(3, TimeUnit.SECONDS)
+                    .readTimeout(3, TimeUnit.SECONDS)
+                    .writeTimeout(3, TimeUnit.SECONDS)
+                    .callTimeout(3, TimeUnit.SECONDS)
+                    .build()
+            )
             .url(url.toHttpUrl())
             .bootstrapDnsHosts(
                 ips.map { InetAddress.getByName(it) }
-                    .filter { it is java.net.Inet4Address }
             )
             .build()
     )
@@ -44,6 +86,8 @@ fun OkHttpClient.Builder.addCloudFlareDns() = (
             listOf(
                 "1.1.1.1",
                 "1.0.0.1",
+                "2606:4700:4700::1111",
+                "2606:4700:4700::1001"
             )
         ))
 
@@ -55,6 +99,8 @@ fun OkHttpClient.Builder.addCloudFlareDns() = (
 //            listOf(
 //                "208.67.222.222",
 //                "208.67.220.220",
+//                "2620:119:35::35",
+//                "2620:119:53::53",
 //            )
 //        ))
 
