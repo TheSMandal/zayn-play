@@ -75,7 +75,7 @@ object ZaynTiles {
     val language = Color(0xFF4FC3F7) to Color(0xFF2563EB)
     val update = Color(0xFF5BE584) to Color(0xFF16A34A)
     val backup = Color(0xFF8B8BF5) to Color(0xFF4F46E5)
-    val about = Color(0xFFC9C9CF) to Color(0xFF8E8E93)
+    val about = Color(0xFFD9D9D9) to Color(0xFF8A8A8A)
 
 
     /** Facebook-style verified blue. */
@@ -459,7 +459,7 @@ fun ZaynWordmark(
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = "ZAYN",
-            color = if (darkBackground) Color.White else Color(0xFF14141C),
+            color = if (darkBackground) Color.White else Color(0xFF1A1A1A),
             style = wordmarkStyle,
             maxLines = 1,
         )
@@ -559,7 +559,7 @@ fun ZaynLogo14(
     val logoText = buildAnnotatedString {
         withStyle(
             SpanStyle(
-                color = (if (darkBackground) Color.White else Color(0xFF14141C))
+                color = (if (darkBackground) Color.White else Color(0xFF1A1A1A))
                     .copy(alpha = alpha),
             ),
         ) { append("ZAYN") }
