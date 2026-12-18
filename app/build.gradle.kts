@@ -41,8 +41,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2198
-        versionName = "2.1.98"
+        versionCode = 2199
+        versionName = "2.1.99"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -386,11 +386,6 @@ dependencies {
     // (v1.0.18 P17-16) WorkManager for scheduled auto-backup.
     // 2.9.0 is the last release built for Kotlin 1.9.24 / compileSdk 34.
     implementation("androidx.work:work-runtime-ktx:2.9.0")
-    // (v2.1.77 Network) WebView Proxy toggle: ProxyController /
-    // ProxyConfig / WebViewFeature proxy override for the
-    // extractor WebView. 1.11.0 is a Java artifact built for the
-    // frozen Kotlin 1.9.24 / compileSdk 36 toolchain.
-    implementation("androidx.webkit:webkit:1.11.0")
 }
 
 // Force the frozen stdlib: ksoup's transitive deps would otherwise
