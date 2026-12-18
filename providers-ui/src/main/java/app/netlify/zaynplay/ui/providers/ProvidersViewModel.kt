@@ -434,23 +434,29 @@ class ProvidersViewModel(
                 // repoProviders in parallel chunks of 4 (rebuildCatalogInner, HTML:10969-10979).
                 val byRepo = mutableMapOf<String, List<ProviderRow>>()
                 val dead = mutableSetOf<String>()
+                // (v2.6.7 repo icon) repoProviders replies carry the
+                // fresh repo record (manifest name/icon); merge it so
+                // the Added Repos card shows the photo in THIS load.
+                val freshRepos = mutableMapOf<String, RepoItem>()
                 for (chunk in repos.chunked(REPO_PROVIDERS_CHUNK)) {
                     val results = chunk.map { repo ->
                         async {
                             try {
-                                repo.id to parseProviders(repo.id, callData("repoProviders", JSONObject().put("repoId", repo.id)))
+                                val data = callData("repoProviders", JSONObject().put("repoId", repo.id))
+                                Triple(repo.id, parseProviders(repo.id, data), parseRepoItem(data.optJSONObject("repo")))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                repo.id to null
+                                Triple(repo.id, null, null)
                             }
                         }
                     }.awaitAll()
-                    for ((id, rows) in results) {
+                    for ((id, rows, fresh) in results) {
                         if (rows == null) dead.add(id) else byRepo[id] = rows
+                        if (fresh != null) freshRepos[id] = fresh
                     }
                 }
-                applyCatalog(repos, byRepo, dead, seq)
+                applyCatalog(repos.map { freshRepos[it.id] ?: it }, byRepo, dead, seq)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -470,21 +476,26 @@ class ProvidersViewModel(
 
     /** `repos` arm reply -> repo cards (shared by the local paint
      *  and the network catalog load). */
+    private fun parseRepoItem(r: JSONObject?): RepoItem? {
+        if (r == null) return null
+        val item = RepoItem(
+            id = r.str("id", ""),
+            catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
+            name = r.str("name", ""),
+            url = r.str("url", ""),
+            iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
+            description = if (r.isNull("description")) null else r.str("description"),
+            providerCount = r.optInt("providerCount", 0),
+            providersOn = r.optInt("providersOn", 0),
+        )
+        return item.takeIf { it.id.isNotBlank() }
+    }
+
     private fun parseRepos(data: JSONObject): List<RepoItem> {
         val reposArr = data.optJSONArray("repos") ?: JSONArray()
         return (0 until reposArr.length()).mapNotNull { i ->
-            val r = reposArr.optJSONObject(i) ?: return@mapNotNull null
-            RepoItem(
-                id = r.str("id", ""),
-                catalogueId = if (r.isNull("catalogueId")) null else r.str("catalogueId"),
-                name = r.str("name", ""),
-                url = r.str("url", ""),
-                iconUrl = if (r.isNull("iconUrl")) null else r.str("iconUrl"),
-                description = if (r.isNull("description")) null else r.str("description"),
-                providerCount = r.optInt("providerCount", 0),
-                providersOn = r.optInt("providersOn", 0),
-            )
-        }.filter { it.id.isNotBlank() }.distinctBy { it.id }
+            parseRepoItem(reposArr.optJSONObject(i))
+        }.distinctBy { it.id }
     }
 
     /** Snapshot paint for loadCatalog (see call site). Best-effort:
