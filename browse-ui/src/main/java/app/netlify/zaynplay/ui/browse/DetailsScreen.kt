@@ -173,7 +173,10 @@ fun DetailsScreen(
     // different image. Once chosen, the hero is locked for this
     // title, so a stale-refresh backdrop can never swap it.
     val backdropUrl = details.backgroundPoster
-        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: item.backgroundPoster
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: ""
     var heroUrl by remember(details.item.id) {
         mutableStateOf<String?>(backdropUrl.ifBlank { null })
     }
