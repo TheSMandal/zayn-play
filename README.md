@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.7.0-00C2A8.svg" alt="Version 2.7.0" />
+  <img src="https://img.shields.io/badge/version-2.7.2-00C2A8.svg" alt="Version 2.7.2" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,7 +89,11 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.7.0
+## What's new in v2.7.2
+
+- Scheduled maintenance, bug fixes and improvements.
+
+### v2.7.0
 
 - New grey theme across the whole app: Dark mode is a
   grey-to-black gradient and Light mode a white-to-grey
@@ -101,12 +105,6 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
   and bigger buttons across the app.
 - Balanced spacing between the wordmark and the provider
   name under it on Home.
-
-### v2.6.7
-
-- Provider repository name and icon now refresh in the app
-  when they change, without re-adding the repository.
-
 
 <details>
 <summary><b>Recent highlights</b></summary>
