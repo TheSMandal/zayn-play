@@ -1015,9 +1015,12 @@ async function handleMe(request, env) {
 // { banned: 0|1, name, session_active: 0|1 } even when its session
 // row is revoked; a forged or expired token gets 401, exactly like
 // any other route. session_active tells the app what an unban
-// means: banned 0 + session_active 0 (the normal post-unban state,
-// since unban does not un-revoke) -> clear the token and log in
-// again; banned 0 + session_active 1 -> carry on as normal. This
+// means: banned 0 + session_active 1 -> carry on as normal, same
+// page, never logged out (owner rule). A session a ban revoked
+// (ban_revoked=1) is restored right here once the account is no
+// longer banned, so unban returns the user to exactly where they
+// were; banned 0 + session_active 0 now only means a real
+// sign-out / expired session. This
 // route returns no profile data beyond the display name the popup
 // greets, and it changes nothing.
 async function handleMeStatus(request, env) {
@@ -1042,14 +1045,24 @@ async function handleMeStatus(request, env) {
   }
   const sessionId = await sha256Hex(token);
   const row = await env.DB.prepare(
-    "SELECT revoked FROM sessions WHERE id = ?",
+    "SELECT revoked, ban_revoked FROM sessions WHERE id = ?",
   )
     .bind(sessionId)
     .first();
+  let sessionActive = row && !row.revoked ? 1 : 0;
+  if (!user.banned && row && row.revoked && row.ban_revoked) {
+    // (v2.7.2) Unbanned: restore the very session the ban revoked.
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE id = ?",
+    )
+      .bind(sessionId)
+      .run();
+    sessionActive = 1;
+  }
   return jsonResponse(200, {
     banned: user.banned ? 1 : 0,
     name: user.name || "",
-    session_active: row && !row.revoked ? 1 : 0,
+    session_active: sessionActive,
   });
 }
 
@@ -1142,7 +1155,8 @@ async function handleMePatch(request, env) {
 async function handleSignout(request, env) {
   const { session, response } = await requireAuth(request, env);
   if (!session) return response;
-  await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE id = ?")
+  await ensureBannedColumn(env);
+  await env.DB.prepare("UPDATE sessions SET revoked = 1, ban_revoked = 0 WHERE id = ?")
     .bind(session.sessionId)
     .run();
   return jsonResponse(200, { ok: true });
@@ -1321,6 +1335,25 @@ async function ensureBannedColumn(env) {
   } catch {
     // Column already exists — nothing to do.
   }
+  // (v2.7.2) sessions.ban_revoked marks sessions a BAN revoked, so
+  // unban can restore exactly those and the account never logs out
+  // (owner rule: ban/unban must never log the user out). Legacy
+  // migration, once, when the column is first added: every session
+  // revoked before this column existed is marked ban_revoked, so
+  // accounts the old ban handler signed out also come back on
+  // unban / next /me/status poll instead of hitting the login page.
+  // Sessions revoked after this (real sign-out) keep ban_revoked=0
+  // and are never restored.
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE sessions ADD COLUMN ban_revoked INTEGER NOT NULL DEFAULT 0",
+    ).run();
+    await env.DB.prepare(
+      "UPDATE sessions SET ban_revoked = 1 WHERE revoked = 1",
+    ).run();
+  } catch {
+    // Column already exists — migration already done.
+  }
 }
 
 // V2.1.11: drop the provider tables. They held only re-derivable
@@ -1343,8 +1376,11 @@ async function dropProviderTables(env) {
 }
 
 // POST /admin/user/ban { email, banned } — owner-only. banned must be
-// 0 or 1. Banning also revokes every session of that user, so a banned
-// account is signed out everywhere at once. Unknown email -> 404.
+// 0 or 1. Banning revokes every session of that user BUT marks them
+// ban_revoked, and unbanning restores exactly those sessions — the
+// account is never logged out by a ban/unban (owner rule v2.7.2);
+// while banned, verifySession rejects the account on every route
+// anyway. Unknown email -> 404.
 async function handleAdminUserBan(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -1364,7 +1400,13 @@ async function handleAdminUserBan(request, env) {
   }
   await env.DB.prepare("UPDATE users SET banned = ? WHERE email = ?").bind(banned, email).run();
   if (banned === 1) {
-    await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE user_id = ?").bind(user.id).run();
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 1, ban_revoked = 1 WHERE user_id = ? AND revoked = 0",
+    ).bind(user.id).run();
+  } else {
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE user_id = ? AND ban_revoked = 1",
+    ).bind(user.id).run();
   }
   return jsonResponse(200, { ok: true, email: user.email, banned });
 }
