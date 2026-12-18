@@ -109,17 +109,17 @@ data class SmokyBrowseTokens(
 
 /** The preview's exact dark Smoky tokens. Call only in dark mode. */
 fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
-    meshBase = Color(0xFF000000),
-    blobEmber = Color(0xFF151519),
-    blobDeep = Color(0xFF000000),
-    blobDark = Color(0xFF000000),
+    meshBase = Color(0xFF1F1F1F),
+    blobEmber = Color(0xFF333333),
+    blobDeep = Color(0xFF1F1F1F),
+    blobDark = Color(0xFF0A0A0A),
     ink = Color(0xFFFFFFFF),
-    muted = Color(0xFFA7A7B0),
-    desc = Color(0xFFA7A7B0),
-    glassCard = Color(0xFF0B0B0D),
-    line = Color(0xFF222228),
-    lineStrong = Color(0xFF222228),
-    line20 = Color(0xFF222228),
+    muted = Color(0xFFB8B8B8),
+    desc = Color(0xFFB8B8B8),
+    glassCard = Color(0xFF2E2E2E),
+    line = Color(0xFF4A4A4A),
+    lineStrong = Color(0xFF4A4A4A),
+    line20 = Color(0xFF4A4A4A),
     amber = Color(0xFFFFFFFF),
     amber2 = Color(0xFFFFFFFF),
     redOrange1 = Color(0xFFFFFFFF),
@@ -127,16 +127,16 @@ fun smokyBrowseTokens(): SmokyBrowseTokens = SmokyBrowseTokens(
     badgeRed2 = Color(0xFFFFFFFF),
     solidRed = Color(0xFFFFFFFF),
     star = Color(0xFFFFFFFF),
-    providerBlue = Color(0xFF26262C),
+    providerBlue = Color(0xFF333333),
 )
 
 /** The Smoky colours as a BrowsePalette (dark mode only). bg is
  * Transparent: the mesh is drawn behind the screen. */
 fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
     BrowsePalette(
-        bg = Color(0xFF000000),
+        bg = Color(0xFF1F1F1F),
         panel = tokens.glassCard,
-        panel2 = Color(0xFF151519),
+        panel2 = Color(0xFF383838),
         line = tokens.line,
         ink = tokens.ink,
         ink2 = tokens.muted,
@@ -144,10 +144,10 @@ fun smokyBrowsePalette(tokens: SmokyBrowseTokens): BrowsePalette =
         // (v2.1.23 Fix 7) Home's dark value (White .18), NOT
         // tokens.lineStrong (.16) — the pill must match Home's
         // SearchButton border exactly.
-        lineStrong = Color(0xFF222228),
+        lineStrong = Color(0xFF4A4A4A),
         gradient1 = tokens.redOrange1,
         gradient2 = Color.White,
-        onGradient = Color(0xFF000000),
+        onGradient = Color(0xFF0A0A0A),
     )
 
 // (v2.6.5 perf) SmokyBrowseMeshBackground deleted: both glow colours
@@ -191,20 +191,26 @@ val BrowsePalette.isDarkGrad: Boolean get() = ink.red > 0.5f
 private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
     val c = { hex: Long -> Color(hex) }
     return when (kind) {
-        "bg" -> if (dark) arrayOf(0f to c(0xFF000000), 1f to c(0xFF000000))
-            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
-        "card" -> if (dark) arrayOf(0f to c(0xFF0B0B0D), 1f to c(0xFF0B0B0D))
-            else arrayOf(0f to c(0xFFF5F5F7), 1f to c(0xFFF5F5F7))
-        "chip" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF151519))
-            else arrayOf(0f to c(0xFFECECF0), 1f to c(0xFFECECF0))
-        "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
-            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF141419), 1f to Color(0xFF141419))
-            else arrayOf(0f to Color.White, 1f to Color.White)
-        "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
-            else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
-        "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
-            else arrayOf(0f to Color(0xFF787880).copy(alpha = 0.32f), 1f to Color(0xFF787880).copy(alpha = 0.32f))
+// (v2.6.8 owner-approved grey theme, preview
+// zayn-play-home-grey-preview) Dark bg gradient #333333 -> #0A0A0A,
+// Light bg gradient #FFFFFF -> #E2E2E2; cards/chips/nav/sheets in
+// matching neutral-grey tones, subtle grey borders, white text on
+// Dark / near-black text on Light. Brand accents (PLAY teal-blue
+// gradient, green dot, provider icons, hero tag) unchanged.
+        "bg" -> if (dark) arrayOf(0f to c(0xFF333333), 1f to c(0xFF0A0A0A))
+            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFE2E2E2))
+        "card" -> if (dark) arrayOf(0f to c(0xFF3A3A3A), 1f to c(0xFF262626))
+            else arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFEDEDED))
+        "chip" -> if (dark) arrayOf(0f to c(0xFF454545), 1f to c(0xFF333333))
+            else arrayOf(0f to c(0xFFF2F2F2), 1f to c(0xFFE2E2E2))
+        "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFE2E2E2))
+            else arrayOf(0f to c(0xFF333333), 1f to c(0xFF1A1A1A))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF2E2E2E), 1f to Color(0xFF1C1C1C))
+            else arrayOf(0f to Color(0xFFFFFFFF), 1f to Color(0xFFE8E8E8))
+        "tile" -> if (dark) arrayOf(0f to c(0xFF3D3D3D), 1f to c(0xFF2B2B2B))
+            else arrayOf(0f to c(0xFF333333), 1f to c(0xFF262626))
+        "track" -> if (dark) arrayOf(0f to Color(0xFFA6A6A6).copy(alpha = 0.40f), 1f to Color(0xFFA6A6A6).copy(alpha = 0.40f))
+            else arrayOf(0f to Color(0xFF787878).copy(alpha = 0.32f), 1f to Color(0xFF787878).copy(alpha = 0.32f))
         else -> arrayOf(0f to Color.Transparent, 1f to Color.Transparent)
     }
 }
@@ -215,7 +221,9 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
 private val gradBrushCache = java.util.concurrent.ConcurrentHashMap<String, Brush>()
 private fun gradBrush(dark: Boolean, kind: String): Brush =
     gradBrushCache.getOrPut("$dark|$kind") {
-        Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
+        // (v2.6.8 grey theme) Screen background top -> bottom.
+        if (kind == "bg") Brush.verticalGradient(*gradStops(dark, kind))
+        else Brush.linearGradient(*gradStops(dark, kind), start = Offset.Zero, end = Offset.Infinite)
     }
 
 fun gradBgBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush = gradBrush(forceDark || pal.isDarkGrad, "bg")
@@ -236,8 +244,8 @@ fun gradSheetBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush {
     // posters stay readable: Dark #2b2b31, Light white.
     val dark = forceDark || pal.isDarkGrad
     return Brush.linearGradient(
-        if (dark) listOf(Color(0xFF0B0B0D), Color(0xFF0B0B0D))
-        else listOf(Color.White, Color.White),
+        if (dark) listOf(Color(0xFF333333), Color(0xFF222222))
+        else listOf(Color(0xFFFFFFFF), Color(0xFFF0F0F0)),
         start = Offset.Zero, end = Offset.Infinite,
     )
 }
@@ -245,9 +253,9 @@ fun gradSheetBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush {
 /** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
 fun gradAvatarRingBrush(pal: BrowsePalette): Brush = Brush.sweepGradient(
     if (pal.isDarkGrad) listOf(
-        Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1),
+        Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2), Color(0xFFE2E2E2),
     ) else listOf(
-        Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C),
+        Color(0xFF555555), Color(0xFF555555), Color(0xFF555555), Color(0xFF555555), Color(0xFF555555),
     ),
 )
 
@@ -264,7 +272,7 @@ fun gradHeadingStyle(
         *(if (forceDark || pal.isDarkGrad) arrayOf(
             0f to Color.White, 1f to Color.White,
         ) else arrayOf(
-            0f to Color(0xFF0A0A0C), 1f to Color(0xFF0A0A0C),
+            0f to Color(0xFF1A1A1A), 1f to Color(0xFF1A1A1A),
         )),
     ),
     fontSize = size,
@@ -274,8 +282,8 @@ fun gradHeadingStyle(
 /** Muted companion gradient (preview .gm) for the PLAY wordmark half. */
 fun gradMutedStyle(pal: BrowsePalette, size: TextUnit, weight: FontWeight): TextStyle = TextStyle(
     brush = Brush.verticalGradient(
-        if (pal.isDarkGrad) listOf(Color(0xFFA7A7B0), Color(0xFFA7A7B0))
-        else listOf(Color(0xFF55555F), Color(0xFF55555F)),
+        if (pal.isDarkGrad) listOf(Color(0xFFB8B8B8), Color(0xFFB8B8B8))
+        else listOf(Color(0xFF555555), Color(0xFF555555)),
     ),
     fontSize = size,
     fontWeight = weight,
@@ -451,10 +459,10 @@ fun SmokyBrowseDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF141419) else Color.White
-    val dockBorder = if (dark) Color(0xFF26262F) else Color(0xFFE3E3EA)
-    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
-        else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
+    val dockBg = if (dark) Color(0xFF2E2E2E) else Color(0xFFF7F7F7)
+    val dockBorder = if (dark) Color(0xFF4A4A4A) else Color(0xFFCFCFCF)
+    val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFE2E2E2)))
+        else Brush.verticalGradient(listOf(Color(0xFF333333), Color(0xFF1A1A1A)))
     Box(
         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
     ) {
@@ -478,7 +486,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -500,7 +508,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -522,7 +530,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -544,7 +552,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -566,7 +574,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
+                        else if (dark) Color(0xFFEDEDED) else Color(0xFF333333),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
