@@ -1165,9 +1165,34 @@ object PluginManager {
                 // blocks without suspending cannot be pre-empted — the
                 // bound bites when load() suspends/cooperates (the common
                 // network case).
+                // (v2.6.3 MLSBD) Allowlist exception to the
+                // application-context starvation above: MLSBD's
+                // own captcha solver shows an AlertDialog from
+                // the context stored at load(), which can never
+                // show on an application context (BadToken /
+                // no window), so its feed/play stayed stuck.
+                // Load ONLY MLSBDProvider (exact internalName)
+                // with the real Activity when the caller passed
+                // one; every other plugin keeps the starved
+                // application context exactly as before. The
+                // MainActivity donation-fragment backstop still
+                // suppresses any donation dialog this enables.
+                val activityContextPlugins = setOf("MLSBDProvider")
+                val loadContext =
+                    if (data.internalName in activityContextPlugins &&
+                        context is Activity
+                    ) {
+                        EngineLogger.log(
+                            "load",
+                            "plugin ${data.internalName} loaded with Activity context (own captcha solver allowlist)",
+                        )
+                        context
+                    } else {
+                        context.applicationContext
+                    }
                 val loadFinished = withTimeoutOrNull(30_000) {
                     try {
-                        pluginInstance.load(context.applicationContext)
+                        pluginInstance.load(loadContext)
                     } catch (e: ClassCastException) {
                         APIHolder.apis.filter { api -> api.sourcePlugin == filePath }.forEach {
                             removePluginMapping(it)
