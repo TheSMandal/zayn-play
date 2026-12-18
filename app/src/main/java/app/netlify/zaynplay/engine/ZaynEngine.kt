@@ -469,6 +469,10 @@ class ZaynEngine(
     // TTL 150 s, consumed by the matching foreground play/links
     // call (awaited if still running), cancelled by a mismatched
     // foreground resolve so it never competes with a real play.
+    // (v2.5.8 audit) The TTL runs from COMPLETION, not creation:
+    // a mirror warm that legitimately takes ~120 s used to leave
+    // only ~30 s of usable slot (or none) for the Play tap.
+    // completedAtMs is 0 while the warm is still running.
     private data class LinkPrefetchSlot(
         val key: String,
         val providerName: String,
@@ -476,8 +480,18 @@ class ZaynEngine(
         val url: String,
         val ep: String,
         val createdAtMs: Long,
+        val completedAtMs: java.util.concurrent.atomic.AtomicLong,
         val deferred: kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>,
-    )
+    ) {
+        /** Slot age for TTL/staleness: from completion once the
+         * warm has finished, else from creation (still running). */
+        fun ageMs(nowMs: Long): Long {
+            val done = completedAtMs.get()
+            return nowMs - if (done > 0L) done else createdAtMs
+        }
+        fun isFresh(nowMs: Long): Boolean =
+            completedAtMs.get() == 0L || ageMs(nowMs) < 150_000L
+    }
     @Volatile private var linkPrefetchSlot: LinkPrefetchSlot? = null
     // (v2.4.3) The warm work tracked independently of the slot:
     // an earlier foreground resolve or player stop can null the
@@ -621,7 +635,7 @@ class ZaynEngine(
         // left (attempts=1)"). When the list is exhausted but attempts
         // remain, re-resolve links for a NEW ranked list instead — a retry
         // of the same URL after a transient transport drop is worth it too.
-        player.onPlaybackError = errorHook@{ error ->
+        player.onPlaybackError = errorHook@{ error, stallIntent ->
             // (v2.1.50 click/seek error) A new error being handled
             // means the session was alive (or a rebuild/recovery
             // re-prepared it): the dead-session latch from an
@@ -752,11 +766,19 @@ class ZaynEngine(
             // it here poisoned the fresh re-resolve and the manual
             // Retry for 10 minutes.
             // (v2.1.84) STALLED is deliberately NOT same-source: the
-            // watchdog already waited 12-30 s with no progress on
-            // this link (dead server, or a decoder that cannot
-            // advance this encode), so re-preparing the same link
-            // twice only repeats the stall. It routes to the next
-            // ranked link / fresh resolve below instead.
+            // watchdog already waited with no progress on this
+            // link (dead server, or a decoder that cannot advance
+            // this encode), so re-preparing the same link twice
+            // only repeats the stall. It routes to the next ranked
+            // link / fresh resolve below instead. (v2.5.8 audit)
+            // That intent was lost in practice: the synthetic
+            // stall timeout classifies NETWORK_TIMEOUT, so
+            // mid-play stalls earned up to 2 same-source
+            // re-prepares and audio-no-video's skipSameSource was
+            // negated. The player now passes stallIntent
+            // explicitly; stall recovery's same-source limit is 0
+            // below. Genuine transient network errors
+            // (stallIntent=false) keep their existing behaviour.
             val transientClass = !rateLimited && (errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_HTTP ||
@@ -770,6 +792,9 @@ class ZaynEngine(
             // transients get ONE same-source try; mid-playback
             // transients keep two (the server proved itself).
             val sameSourceLimit = when {
+                // (v2.5.8 audit) Watchdog stall / audio-no-video /
+                // first-frame deadline: straight to next link.
+                stallIntent -> 0
                 incidentPosSec <= 0 &&
                     errorClass ==
                     ZaynPlayer.PlaybackErrorClass.NETWORK_TIMEOUT -> 0
@@ -5581,7 +5606,7 @@ class ZaynEngine(
             }
             val existing = linkPrefetchSlot
             if (existing != null && existing.key == prefetchKey &&
-                System.currentTimeMillis() - existing.createdAtMs < 150_000L
+                existing.isFresh(System.currentTimeMillis())
             ) {
                 return ok(JSONObject().put("warming", true))
             }
@@ -5592,6 +5617,7 @@ class ZaynEngine(
             existing?.deferred?.cancel()
             val paramsCopy = JSONObject(params.toString())
             val warmT0 = System.currentTimeMillis()
+            val warmCompletedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
             val deferred = bridgeScope.async {
                 try {
                     val r = resolveLinks(paramsCopy, background = true)
@@ -5603,6 +5629,10 @@ class ZaynEngine(
                     )
                     r
                 } finally {
+                    // (v2.5.8 audit) TTL anchor: completion time
+                    // (success, failure or cancellation alike, so
+                    // a dead warm still ages out of the slot).
+                    warmCompletedAtMs.set(System.currentTimeMillis())
                     warmLinksActive.set(false)
                 }
             }
@@ -5610,6 +5640,7 @@ class ZaynEngine(
             // may not execute, so clear the flag on completion
             // of any kind.
             deferred.invokeOnCompletion {
+                warmCompletedAtMs.compareAndSet(0L, System.currentTimeMillis())
                 warmLinksActive.set(false)
                 if (warmDeferred === deferred) {
                     warmDeferred = null
@@ -5625,6 +5656,7 @@ class ZaynEngine(
                 url = params.str("url", ""),
                 ep = params.str("ep", ""),
                 createdAtMs = System.currentTimeMillis(),
+                completedAtMs = warmCompletedAtMs,
                 deferred = deferred,
             )
             EngineLogger.log("bridge", "warmLinks started provider=$providerName slot=true")
@@ -5962,6 +5994,22 @@ class ZaynEngine(
                         path.endsWith(".m3u8") || path.endsWith(".mpd")
                     }
                     val elapsed = now - firstPlayableAtMs
+                    // (v2.5.8 audit) graceMs is a FLOOR for the
+                    // long-grace callers (manual server list /
+                    // download 3.5 s, recovery 8 s): the old
+                    // 3-links+400 ms manifest rule (and the
+                    // direct-file count/quiet rules) cancelled
+                    // the plugin long before their grace, so
+                    // those lists were truncated to the first
+                    // burst exactly like auto play. Auto play
+                    // (700 ms) no longer cancels at 3 links +
+                    // 400 ms either: it waits for a 900 ms quiet
+                    // window after the last new link (the
+                    // existing direct-file quiet value), capped
+                    // at 4 s so a trickling provider cannot hold
+                    // the play. A provider that simply finishes
+                    // exits the loop at once — no added wait.
+                    val longGrace = graceMs > 700L
                     val graceDone = if (mirror) {
                         // (v2.2.7) CNC Verse intermittent: the
                         // 700 ms manifest grace cancelled the
@@ -5982,18 +6030,26 @@ class ZaynEngine(
                         playableCount >= 2 &&
                             now - lastNewLinkAtMs >= 8_000L
                     } else if (hasManifest) {
-                        elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)
-                    } else {
-                        // Collect real alternatives: 12 distinct
-                        // mirrors, or 6+ with a quiet 1.5 s (the
-                        // burst is over), or 6 s at most. A manual
-                        // long grace (graceMs > 700) still wins.
-                        playableCount >= 8 ||
-                            elapsed >= maxOf(graceMs, 4_000L) ||
-                            (playableCount >= 3 && elapsed >= 1_800L &&
+                        if (longGrace) {
+                            elapsed >= graceMs
+                        } else {
+                            (elapsed >= graceMs &&
                                 now - lastNewLinkAtMs >= 900L) ||
-                            (elapsed >= 2_800L &&
-                                now - lastNewLinkAtMs >= 1_800L)
+                                elapsed >= 4_000L
+                        }
+                    } else {
+                        // Collect real alternatives: 8 distinct
+                        // mirrors, or 3+ with a quiet 900 ms (the
+                        // burst is over), or 4 s at most. A long
+                        // grace (manual/download/recovery) is a
+                        // floor under every count/quiet rule.
+                        elapsed >= maxOf(graceMs, 4_000L) ||
+                            ((!longGrace || elapsed >= graceMs) &&
+                                (playableCount >= 8 ||
+                                    (playableCount >= 3 && elapsed >= 1_800L &&
+                                        now - lastNewLinkAtMs >= 900L) ||
+                                    (elapsed >= 2_800L &&
+                                        now - lastNewLinkAtMs >= 1_800L)))
                     }
                     if (graceDone) {
                         closeGate()
@@ -6097,7 +6153,7 @@ class ZaynEngine(
                         params.str("url", "") == slot.url &&
                         params.str("ep", "") == slot.ep
                 }
-                val fresh = System.currentTimeMillis() - slot.createdAtMs < 150_000L
+                val fresh = slot.isFresh(System.currentTimeMillis())
                 linkPrefetchSlot = null
                 if (matches && fresh) {
                     val prefetched = try {
@@ -6119,7 +6175,10 @@ class ZaynEngine(
                         null
                     }
                     val pre = prefetched?.first
-                    val preAgeMs = System.currentTimeMillis() - slot.createdAtMs
+                    // (v2.5.8 audit) Link age from warm
+                    // completion (when the links were minted),
+                    // not from slot creation.
+                    val preAgeMs = slot.ageMs(System.currentTimeMillis())
                     // (v2.1.87 playback audit) A PARTIAL prefetch is
                     // the early dead burst, and signed links age
                     // out: consuming either stale sent play to
@@ -6251,7 +6310,6 @@ class ZaynEngine(
                 withTimeoutOrNull(2_000L) { warm.join() } != null
             EngineLogger.log("bridge", "warmLinks cancelled — real link resolution started joined=$joined")
         }
-        val resolveStartMs = System.currentTimeMillis()
         val providerName = params.str("providerName", "")
         // (audit P1 #15) Repo-scoped when the caller sends repoId
         // (links dispatch passes it); null keeps the global fallback
@@ -6264,6 +6322,11 @@ class ZaynEngine(
         // an unloaded/plugin-named/wrong-repo provider showed content
         // everywhere yet failed only at play (provider_not_found).
         val api = resolveApiWithLoad(repoIdEff, providerName) ?: return null to "provider_not_found"
+        // (v2.5.8 audit) Anchor the resolve deadline AFTER the
+        // plugin load: it used to start before resolveApiWithLoad,
+        // so a cold plugin load ate the whole budget and legMs()
+        // could shrink to ~1 ms before loadLinks even ran.
+        val resolveStartMs = System.currentTimeMillis()
         var resolvedApi: MainAPI = api
         // (v1.0.23 D) Cold-probe classification (TRACE-1.0.23-LOADLINKS
         // §2a/§8.3): for a CNC mirror provider with no fresh cached API
@@ -7998,12 +8061,21 @@ class ZaynEngine(
                         it.trim().startsWith("#EXT-X-STREAM-INF") ||
                             it.trim().startsWith("#EXT-X-I-FRAME-STREAM-INF")
                     }
+                    // (v2.5.8 audit) A valid #EXTM3U body wins
+                    // over a text/html content-type (top-level
+                    // parity, validateManifestFetch): the old
+                    // order rejected genuine playlists from
+                    // misconfigured origins on the header alone.
+                    val childBodyIsManifest = fetch.body
+                        .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                        .startsWith("#EXTM3U")
                     val basicFailure = when {
                         fetch.status != 200 ->
                             "child ${redactUrlForLog(childUrl)} HTTP ${fetch.status} contentType=${fetch.contentType}"
-                        fetch.contentType.startsWith("text/html") ->
+                        fetch.contentType.startsWith("text/html") &&
+                            !childBodyIsManifest ->
                             "child ${redactUrlForLog(childUrl)} HTML error page status=${fetch.status}"
-                        !fetch.body.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U") ->
+                        !childBodyIsManifest ->
                             "child ${redactUrlForLog(childUrl)} not an M3U8 manifest"
                         !childDeclaresVariants && !fetch.body.contains("#EXTINF") && !fetch.body.contains("#EXT-X-TARGETDURATION") ->
                             run {
@@ -8020,7 +8092,17 @@ class ZaynEngine(
                             }
                         else -> null
                     }
-                    if (basicFailure != null) return@async basicFailure
+                    if (basicFailure != null) {
+                        // (v2.5.8 audit) Transient/auth child HTTP
+                        // (401/403/429/5xx) is marked, not fatal
+                        // by itself — see the fatal selection
+                        // below. Top level already treats these
+                        // as UNPROVEN, never DEAD.
+                        val transientChild = fetch.status == 401 ||
+                            fetch.status == 403 || fetch.status == 429 ||
+                            fetch.status >= 500
+                        return@async basicFailure to transientChild
+                    }
                     // (v1.0.13 P7 fix-forward D-2) The checks above never
                     // parse the child body — a master + malformed child
                     // passed validation while ExoPlayer rejected it. Parse
@@ -8037,16 +8119,16 @@ class ZaynEngine(
                         try {
                             HlsPlaylistParser.parse(childUrl, body)
                         } catch (e: Exception) {
-                            return@async "child ${redactUrlForLog(childUrl)} parser: ${redactUrlForLog(e.message)}"
+                            return@async ("child ${redactUrlForLog(childUrl)} parser: ${redactUrlForLog(e.message)}" to false)
                         }
                         // parse() returns null only for non-multivariant
                         // input, which the STREAM-INF check above excludes;
                         // a null here is not a failure.
-                        null
+                        null to false
                     } else {
                         malformedExtinfLine(body)?.let { reason ->
-                            "child ${redactUrlForLog(childUrl)} $reason"
-                        }
+                            "child ${redactUrlForLog(childUrl)} $reason" to false
+                        } ?: (null to false)
                     }
                 } catch (e: Exception) {
                     // (v1.0.14 C2) Fail-OPEN on transient child failures:
@@ -8058,24 +8140,46 @@ class ZaynEngine(
                     when {
                         e is TimeoutCancellationException -> {
                             EngineLogger.log("player", "child unchecked transient (timeout) source=${link.source} child=${redactUrlForLog(childUrl)}")
-                            null
+                            null to true
                         }
                         e is kotlinx.coroutines.CancellationException -> throw e
                         e is java.io.IOException -> {
                             EngineLogger.log("player", "child unchecked transient (transport) source=${link.source} child=${redactUrlForLog(childUrl)} reason=${redactUrlForLog(e.message)}")
-                            null
+                            null to true
                         }
-                        else -> "child ${redactUrlForLog(childUrl)} fetch failed: ${redactUrlForLog(e.message)}"
+                        else -> "child ${redactUrlForLog(childUrl)} fetch failed: ${redactUrlForLog(e.message)}" to false
                     }
                 }
             }
         }.awaitAll()
         // Rendition failures are non-fatal (see validateHls).
-        val fatal = toCheck.zip(results)
-            .firstOrNull { (child, failure) -> failure != null && child in variantUrls }
-            ?.second
-        val nonFatal = toCheck.zip(results)
-            .firstOrNull { (child, failure) -> failure != null && child !in variantUrls }
+        // (v2.5.8 audit) A transient variant-child failure
+        // (401/403/429/5xx) is non-fatal when another variant
+        // checked OK — ExoPlayer plays one variant, and the
+        // probe's headers/cookies earning a transient refusal on
+        // one rendition must not kill a proven link. When NO
+        // variant is OK the transient failure stays the verdict,
+        // and validateManifestLink converts it to UNPROVEN
+        // (fail-open), exactly like a top-level transient.
+        val checked = toCheck.zip(results)
+        val anyVariantOk = checked.any { (child, result) ->
+            child in variantUrls && result.first == null
+        }
+        val fatal = checked
+            .firstOrNull { (child, result) ->
+                result.first != null && child in variantUrls &&
+                    !(result.second && anyVariantOk)
+            }
+            ?.second?.first
+        val transientNonFatal = checked.any { (child, result) ->
+            result.first != null && result.second &&
+                child in variantUrls && anyVariantOk
+        }
+        if (transientNonFatal) {
+            EngineLogger.log("player", "manifest variant child transient failure (non-fatal, another variant ok) source=${link.source}")
+        }
+        val nonFatal = checked
+            .firstOrNull { (child, result) -> result.first != null && child !in variantUrls }
         if (nonFatal != null) {
             EngineLogger.log("player", "manifest rendition child failed (non-fatal) source=${link.source}")
         }
