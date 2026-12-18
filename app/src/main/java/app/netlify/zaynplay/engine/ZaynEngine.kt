@@ -1489,7 +1489,7 @@ class ZaynEngine(
                 "playerAspect" -> playerAspect(params)
                 "playerZoom" -> playerZoom(params)
                 "playerState" -> ok(activeStateSnapshot())
-                "externalPlay" -> withTimeout(90_000) { externalPlay(params) }
+                "externalPlay" -> withTimeout(outerCapMs(params)) { externalPlay(params) }
                 "playerStage" -> playerStage(params)
                 // ---- Phase C: subtitles (E17–E18) ----
                 // (audit P2 #37 / W7-8) Bound to the JS 30 s wait: the
@@ -1566,7 +1566,7 @@ class ZaynEngine(
                 // its 30 s bound is real.
                 "downloads" -> withTimeout(30_000) { ok(enrichProviderIcons(downloads.downloads())) }
                 "storageInfo" -> withTimeout(30_000) { ok(downloads.storageInfo()) }
-                "downloadStart" -> withTimeout(90_000) { downloadStart(params) }
+                "downloadStart" -> withTimeout(outerCapMs(params)) { downloadStart(params) }
                 "downloadControl" -> ok(
                     downloads.control(
                         params.str("id", ""),
@@ -2251,6 +2251,8 @@ class ZaynEngine(
 
     private suspend fun repoProviders(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
+        // (v2.2.0 profile isolation) Hidden in active profile = absent.
+        if (repoId(repo.url) in store.hiddenRepoIds()) return err("repo_not_found", "Repository not found")
         val lock = repoProvidersLocks.getOrPut(repoId(repo.url)) { Mutex() }
         // A dispatch-timeout kill of a waiter cancels only its wait —
         // the holder's fetch runs on. A kill of the holder releases
@@ -2489,6 +2491,7 @@ class ZaynEngine(
     private fun repoProvidersLocal(repoId: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         val rid = repoId(repo.url)
+        if (rid in store.hiddenRepoIds()) return err("repo_not_found", "Repository not found")
         val rows = snapshotRowsFor(repo)
         // (v2.1.38 perf) One batched Room read for the whole repo:
         // providerRowSnapshot per snapshot row was one query per
@@ -2938,6 +2941,7 @@ class ZaynEngine(
 
     private suspend fun providerSetOnLocked(repoId: String, providerName: String, on: Boolean, key: String): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
+        if (on && repoId(repo.url) in store.hiddenRepoIds()) return err("repo_not_found", "Repository not found")
         // Identify the plugin WITHOUT a network fetch when it is already
         // loaded or downloaded (stored .cs3). Only a never-downloaded
         // provider falls back to findWrapper (manifest fetch, 15-min
@@ -4607,6 +4611,13 @@ class ZaynEngine(
             if (repoId != null && repoId in store.hiddenRepoIds()) {
                 return err("provider_not_found", "Provider not found")
             }
+            // (v2.2.0) Single search only for a provider ON in the
+            // active profile (stale selection of another profile).
+            if (repoId != null && !store.isProviderOn(repoId, providerName) &&
+                store.providerOnPairs().none { it.first == repoId && it.second == providerName }
+            ) {
+                return err("provider_not_found", "Provider not found")
+            }
             val api = resolveApiWithLoad(repoId, providerName)
                 ?: return err("provider_not_found", "Provider not found")
             val res = try {
@@ -5091,6 +5102,14 @@ class ZaynEngine(
         return false
     }
 
+    // (v2.2.0) CNC mirror family by provider name — fallback for
+    // the class-name match above (a plugin rename/obfuscation
+    // would silently drop the mirror budget back to generic
+    // 30 s/45 s) and the key the resolveLinks wrapper can check
+    // before the api is resolved.
+    private fun isMirrorProviderName(name: String): Boolean =
+        name in MIRROR_PROVIDER_NAMES
+
     /** True when the provider's shared API-base cache is absent or
      * stale (the same 24 h rule resolveApiUrl uses: fresh iff
      * now - timestamp < 86_400_000). Reads the plugin's own
@@ -5527,18 +5546,25 @@ class ZaynEngine(
     }
 
     // (v2.1.97) Link resolution is the one context where a bare
-    // Cloudflare 403 (CNC mirror host net89.cc: "Your request was
-    // blocked.", no challenge markers) must trigger the WebView
-    // bypass, as in v2.1.93. Feed/details/poster traffic outside
-    // this wrapper keeps strict marker-only detection (v2.1.94),
-    // so content and posters can never be starved by solves.
+    // Cloudflare 403 must trigger the WebView bypass for
+    // providers that rely on the host killer. Feed/details/
+    // poster traffic outside this wrapper keeps strict
+    // marker-only detection (v2.1.94), so content and posters
+    // can never be starved by solves.
+    // (v2.2.0) CNC mirror family is the exception: the plugin
+    // runs its own bypass and CloudStream's base client has no
+    // killer intercepting it, so those resolves pass through
+    // untouched (pluginOwnBypass) — see CloudflareKiller.
     private suspend fun resolveLinks(
         params: JSONObject,
         repoId: String? = null,
         graceMs: Long = 700L,
         background: Boolean = false,
     ): Pair<ResolvedLinks?, String?> =
-        CloudflareKiller.withLinkResolve {
+        CloudflareKiller.withLinkResolve(
+            pluginOwnBypass =
+                isMirrorProviderName(params.str("providerName", "")),
+        ) {
             resolveLinksInner(params, repoId, graceMs, background)
         }
 
@@ -5645,7 +5671,8 @@ class ZaynEngine(
         // base, a timeout means the play died inside the provider's
         // mirror-probe loop before anything was cached — a distinct
         // cause from a generic timeout. Read once, at play start.
-        val coldProbe = isMirrorProvider(api) && isMirrorApiBaseCold()
+        val coldProbe = (isMirrorProvider(api) ||
+            isMirrorProviderName(providerName)) && isMirrorApiBaseCold()
         // (v1.0.13 P2-C P1) Provider Loaded.
         providerDiag("P1", "Provider Loaded", "provider=$providerName", providerName)
         // (v2.1.74) TOTAL resolve deadline, scaling with the
@@ -5654,23 +5681,25 @@ class ZaynEngine(
         // many minutes). Every leg below is capped by the
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
-        val mirror = isMirrorProvider(api)
+        val mirror = isMirrorProvider(api) || isMirrorProviderName(providerName)
         // (v2.1.98) Mirror foreground budget must cover the whole
-        // job in ONE leg: Cloudflare WebView solve (60 s window)
-        // + mirror probe + extractor stages. Owner log v2.1.97:
-        // api base was cached (<24 h) so coldProbe was false and
-        // the play got the generic 30 s leg / 45 s deadline — the
-        // leg timeout cancelled loadLinks mid-solve, then the
-        // identical retry restarted and blocked on the still-held
-        // solve lock, links=0 at 45 s every time. Background
-        // warming that used to absorb this is OFF (v2.1.95 owner
-        // order), so foreground mirror resolve gets the same
-        // 60 s leg / 120 s deadline coldProbe already had.
+        // job in ONE leg. Owner log v2.1.97: api base was cached
+        // (<24 h) so coldProbe was false and the play got the
+        // generic 30 s leg / 45 s deadline — links=0 at 45 s
+        // every time. Background warming that used to absorb
+        // this is OFF (v2.1.95 owner order).
+        // (v2.2.0) CloudStream gives loadLinks one uninterrupted
+        // 120 s inner timeout with no leg/deadline/retry caps.
+        // Zayn's 60 s leg still cut the plugin's own sequential
+        // mirror probe + bypass + otp/player stages in half, so
+        // the mirror leg floor is now 100 s inside a 150 s
+        // resolve deadline (outer play budget raised to match
+        // in playBudgetMs / dispatch caps).
         val timeoutSecEarly = params.optInt("timeoutSec", settingSecEarly).coerceIn(1, 300)
-            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 60) else it }
+            .let { if (background && !mirror) minOf(it, 15) else if (mirror) maxOf(it, 100) else it }
         val resolveDeadlineAtMs = resolveStartMs +
             (timeoutSecEarly * 1_500L).coerceIn(10_000L, 450_000L)
-                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (mirror || coldProbe) maxOf(it, 120_000L) else it }
+                .let { if (background && !mirror) minOf(it, 20_000L) else if (background) maxOf(it, 90_000L) else if (mirror || coldProbe) maxOf(it, 150_000L) else it }
         fun legMs(): Long = minOf(
             timeoutSecEarly * 1000L,
             resolveDeadlineAtMs - System.currentTimeMillis(),
@@ -7417,8 +7446,26 @@ class ZaynEngine(
      *  probing headroom, floor 90 s. */
     private fun playBudgetMs(params: JSONObject): Long {
         val timeoutSec = params.optInt("timeoutSec", 30).coerceIn(1, 300)
-        return maxOf(90_000L, timeoutSec * 2_000L + 60_000L)
+        val base = maxOf(90_000L, timeoutSec * 2_000L + 60_000L)
+        // (v2.2.0) Mirror resolve deadline is 150 s; the outer
+        // budget must leave headroom for ranking/probe after it
+        // instead of equalling/cutting it (was exactly 120 s at
+        // the default setting, 90 s floor at small settings).
+        return if (isMirrorProviderName(params.str("providerName", ""))) {
+            maxOf(base, 180_000L)
+        } else {
+            base
+        }
     }
+
+    /** (v2.2.0) Dispatch cap for externalPlay/downloadStart:
+     * 90 s cut the 150 s mirror resolve deadline off. */
+    private fun outerCapMs(params: JSONObject): Long =
+        if (isMirrorProviderName(params.str("providerName", ""))) {
+            180_000L
+        } else {
+            90_000L
+        }
 
     private suspend fun play(params: JSONObject, requestId: String? = null): JSONObject {
         // (v1.0.14 P4 rank 4) Bounded one-use dedup (see field comment):
@@ -8616,6 +8663,9 @@ class ZaynEngine(
         // mergeImported below; account-level data still merges.
         val hasProfilesDoc =
             (json.optJSONObject("profiles")?.optJSONArray("profiles")?.length() ?: 0) > 0
+        // (v2.2.0) Pre-profiles snapshot must not merge profile data
+        // into whichever profile is active in a multi-profile install.
+        val skipProfileData = hasProfilesDoc || profiles.count() > 1
         var settingsApplied = 0
         var settingsSkippedInvalid = 0
         if (settingsObj != null) {
@@ -8643,7 +8693,7 @@ class ZaynEngine(
                 val k = keys.next()
                 if (k in invalidSet) { settingsSkippedInvalid++; continue }
                 if (keepLocalOrder && (k == "providerOrder" || k == "providerOrderAt")) continue
-                if (hasProfilesDoc && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
+                if (skipProfileData && k in ZaynProfiles.PROFILE_SETTING_KEYS) continue
                 if (store.setSetting(k, settingsObj.opt(k)) == null) settingsApplied++
             }
         }
@@ -8654,7 +8704,7 @@ class ZaynEngine(
         // user decision — an imported autoOff=true must never hide a
         // provider that is ON after the decision merge (both Home
         // paths skip autoOff rows, so a stale snapshot blanked Home).
-        val appliedDecisions = if (hasProfilesDoc) {
+        val appliedDecisions = if (skipProfileData) {
             emptyList()
         } else {
             store.mergeProviderDecisionsApplied(
@@ -8663,7 +8713,7 @@ class ZaynEngine(
             )
         }
         val provOnMerged = appliedDecisions.size
-        val provAutoOffMerged = if (hasProfilesDoc) {
+        val provAutoOffMerged = if (skipProfileData) {
             0
         } else {
             mergeProviderMap(
@@ -8673,9 +8723,9 @@ class ZaynEngine(
         }
         val provHealthMerged = mergeProviderMap("zayn/provHealth", json.optJSONObject("provHealth"))
         val provHealthDetailMerged = mergeProviderMap("zayn/provHealthDetail", json.optJSONObject("provHealthDetail"))
-        val libraryMerged = if (hasProfilesDoc) 0 else
+        val libraryMerged = if (skipProfileData) 0 else
             mergeRowMap(EngineStore.KEY_LIBRARY, json.optJSONObject("library"))
-        val progressMerged = if (hasProfilesDoc) 0 else
+        val progressMerged = if (skipProfileData) 0 else
             mergeRowMap(EngineStore.KEY_PROGRESS, json.optJSONObject("progress"))
         val downloadsMerged = mergeRowMap(EngineStore.KEY_DOWNLOADS, json.optJSONObject("downloads"))
         // (v2.1.29 E-06) Custom sites union-merge (never delete local)
@@ -10118,6 +10168,12 @@ class ZaynEngine(
     companion object {
         /** (cache audit) Legacy cacheDir/posters sweep: once/process. */
         private val legacyPosterCacheSwept = AtomicBoolean(false)
+
+        /** (v2.2.0) CNC Verse inner providers (plugin-own bypass). */
+        private val MIRROR_PROVIDER_NAMES = setOf(
+            "Netflix", "Prime Video", "Hotstar", "Disney",
+            "Marvel", "Star Wars", "Pixar",
+        )
 
         fun repoId(url: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
