@@ -245,10 +245,10 @@ private class PosterFastestFamilyEventListener : EventListener() {
     @Volatile
     private var connectIsV6: Boolean = false
 
-    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy?) {
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
         try {
             // With a proxy the address is the proxy's, not the origin's.
-            if (proxy != null) {
+            if (proxy.type() != Proxy.Type.DIRECT) {
                 connectHost = null
                 return
             }
@@ -263,7 +263,7 @@ private class PosterFastestFamilyEventListener : EventListener() {
     override fun connectEnd(
         call: Call,
         inetSocketAddress: InetSocketAddress,
-        proxy: Proxy?,
+        proxy: Proxy,
         protocol: Protocol?,
     ) {
         try {
@@ -280,7 +280,7 @@ private class PosterFastestFamilyEventListener : EventListener() {
     override fun connectFailed(
         call: Call,
         inetSocketAddress: InetSocketAddress,
-        proxy: Proxy?,
+        proxy: Proxy,
         protocol: Protocol?,
         ioe: IOException,
     ) {
