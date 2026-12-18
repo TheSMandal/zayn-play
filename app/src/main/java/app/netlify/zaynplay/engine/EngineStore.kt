@@ -167,12 +167,20 @@ class EngineStore(context: Context) : HomeSettings {
             // Download / Zayn Play folder.
             "dlQuality" to "Auto",
             "wifiOnly" to false,
-            // (v2.5.8 audit) Fresh-install default is system DNS
-            // (None), exactly CloudStream's default — supersedes
-            // the v1.0.24 Cloudflare-DoH default. A saved choice
-            // (stored value) is untouched; only installs with no
-            // stored "dns" key, and settings reset, get system.
-            "dns" to "system",
+            // (v2.6.0 owner-log fix) Fresh-install default is
+            // Cloudflare DoH again — the owner's standing order
+            // since v1.0.24. The v2.5.8 audit silently moved
+            // installs with no stored "dns" key to system DNS;
+            // on the owner's ISP the download-host domains the
+            // direct-file providers (HDHub4U/4K HDHUB/
+            // MultiMovies/CineFreak) scrape in loadLinks are
+            // DNS-blocked, so loadLinks returned false with
+            // zero links while feed/details (rotating mirror
+            // domains) and CNC mirror providers still worked
+            // (owner log 2026-12-18 15:44). A saved choice is
+            // untouched; only no-stored-key installs and
+            // settings reset get Cloudflare.
+            "dns" to "cloudflare",
             // (v1.0.18 P17-25) Profile, persisted (was in-memory).
             "profileName" to "Zayn",
             "profileBg" to "linear-gradient(135deg,#ff5147,#b3000c)",
