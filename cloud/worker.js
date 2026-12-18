@@ -1530,6 +1530,9 @@ const DETAIL_SETTING_KEYS = [
   "subLang", "audio1", "pipEnabled", "autoPlayNext", "skipIntro",
   "softwareDecoding", "parallelDownloads", "jsdelivrProxy", "wifiOnly",
   "playSpeed", "savedProvider", "profileName", "media",
+  // Admin Providers lock: surfaced when present in the synced
+  // settings so the admin toggle shows the user's current state.
+  "providersLocked",
 ];
 function detailSettings(settings) {
   const src = detailObj(settings);
@@ -1796,6 +1799,11 @@ const CONTROL_SETTING_RULES = {
   jsdelivrProxy: true,
   wifiOnly: true,
   playSpeed: ["0.5", "0.75", "1", "1.25", "1.5", "2"],
+  // Per-user admin lock (owner order 2026-12-19): true hides the
+  // Providers option from that user's Settings entirely; only the
+  // providers the admin added show on their Home. Default/absent =
+  // false (user sees Providers as normal).
+  providersLocked: true,
 };
 
 // Validate + normalize ONE admin action. Returns the clean command
