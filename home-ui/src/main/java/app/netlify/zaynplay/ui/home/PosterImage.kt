@@ -122,7 +122,9 @@ object PosterLoader {
      * 0 None/system, 1 Google, 2 Cloudflare (fresh-install
      * default), 4 AdGuard, 5 DNS.WATCH, 6 Quad9, 7 DNS.SB,
      * 8 Canadian Shield. Posters no longer hardcode Cloudflare
-     * or fall back to system DNS behind the setting's back. */
+     * or fall back to system DNS behind the setting's back.
+     * (v2.5.7) Dual-stack exactly as CloudStream: IPv6 + IPv4
+     * answers kept in resolver order, nothing filtered. */
     @Volatile
     private var dnsMode: Int = 2
 
@@ -141,7 +143,7 @@ object PosterLoader {
     /** The DNS behind [client], kept so a failed lookup can evict
      * that host's cached answer. */
     @Volatile
-    private var posterDns: PosterIpv4Dns? = null
+    private var posterDns: PosterCachedDns? = null
 
     /** (v2.1.43) Real concurrency bound. Fetches are synchronous
      * execute() calls, so the Dispatcher caps (64/24) never applied
@@ -229,13 +231,15 @@ object PosterLoader {
         }
     }
 
-    /** (v2.5.2 owner) The selected CloudStream DNS category,
-     * IPv4-only (v2.5.0 owner order). Answers are cached per host
+    /** (v2.5.2 owner) The selected CloudStream DNS category.
+     * (v2.5.7) IPv6 + IPv4 dual-stack exactly as CloudStream —
+     * answers kept in resolver order, nothing filtered or
+     * re-sorted. Answers are cached per host
      * for 5 minutes: without this, every poster on a rail paid a
      * fresh DoH round-trip (OkHttp itself keeps no DNS cache).
      * No custom fallback to another resolver — the setting is
      * honoured exactly, like CloudStream. */
-    private class PosterIpv4Dns(private val primary: Dns) : Dns {
+    private class PosterCachedDns(private val primary: Dns) : Dns {
         private val cache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
 
         override fun lookup(hostname: String): List<InetAddress> {
@@ -243,14 +247,8 @@ object PosterLoader {
             cache[hostname]?.let { (ips, ts) ->
                 if (now - ts < DNS_CACHE_MS) return ips
             }
-            val resolved = primary.lookup(hostname)
+            val ips = primary.lookup(hostname)
                 .ifEmpty { throw UnknownHostException(hostname) }
-            // IPv4 only — owner's order, IPv6 removed because much
-            // content would not load over it. Only IPv4 (A)
-            // addresses are kept/cached, so poster and hero loads
-            // can never open an IPv6 connection.
-            val ips = resolved.filter { it is java.net.Inet4Address }
-            if (ips.isEmpty()) throw UnknownHostException("No IPv4 address for $hostname")
             cache[hostname] = ips to now
             return ips
         }
@@ -268,7 +266,7 @@ object PosterLoader {
     private fun dnsForMode(mode: Int): Dns {
         val provider = when (mode) {
             1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
-            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
+            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
             4 -> "https://dns.adguard.com/dns-query" to listOf("94.140.14.140", "94.140.14.141")
             5 -> "https://resolver2.dns.watch/dns-query" to listOf("84.200.69.80", "84.200.70.40")
             6 -> "https://dns.quad9.net/dns-query" to listOf("9.9.9.9", "149.112.112.112")
@@ -294,7 +292,7 @@ object PosterLoader {
                 .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
                 .build()
         }
-        return PosterIpv4Dns(primary).also { posterDns = it }
+        return PosterCachedDns(primary).also { posterDns = it }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
