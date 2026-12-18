@@ -222,8 +222,8 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
             else arrayOf(0f to c(0xFFECECF0), 1f to c(0xFFECECF0))
         "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
             else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF1E1E22).copy(alpha = 0.55f), 1f to Color(0xFF1E1E22).copy(alpha = 0.55f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.55f), 1f to Color.White.copy(alpha = 0.55f))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF17171B).copy(alpha = 0.88f), 1f to Color(0xFF17171B).copy(alpha = 0.88f))
+            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.92f))
         "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
             else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
         "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
@@ -268,7 +268,7 @@ fun gradSheetBrush(pal: BrowsePalette, forceDark: Boolean = false): Brush {
 /** Profile-avatar conic ring (preview .ava), Dark/Light inverse. */
 fun gradAvatarRingBrush(pal: BrowsePalette): Brush = Brush.sweepGradient(
     if (pal.isDarkGrad) listOf(
-        Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF), Color(0xFFC9C9CF),
+        Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1), Color(0xFFECECF1),
     ) else listOf(
         Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C), Color(0xFF55555C),
     ),
@@ -474,8 +474,8 @@ fun SmokyBrowseDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF1E1E22).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.22f)
+    val dockBg = if (dark) Color(0xFF17171B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
     val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
         else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
@@ -501,7 +501,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -523,7 +523,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -545,7 +545,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -567,7 +567,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -589,7 +589,7 @@ fun SmokyBrowseDock(
                 run {
                     val fg by animateColorAsState(
                         if (current == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (current == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
