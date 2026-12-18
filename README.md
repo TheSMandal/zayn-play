@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.2.0-FF3B30.svg" alt="Version 2.2.0" />
+  <img src="https://img.shields.io/badge/version-2.2.1-FF3B30.svg" alt="Version 2.2.1" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,11 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.2.1
+
+- Full audit fixes: CNC Verse stream/probe requests no longer pass through the Cloudflare interceptor, plugin insecure client initialised like CloudStream, deleted repos cannot return from a background manifest fetch, every settings change syncs, posters retry less, and update checks fetch fewer releases.
+- Server loading now finishes entirely on the opening screen: the player interface opens only when the video is directly playing (first frame rendered and playback running), so there is no second loading spinner on the player.
 
 ## What's new in v2.2.0
 
