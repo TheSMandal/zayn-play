@@ -59,7 +59,6 @@ object EngineApp {
         val s = store ?: return
         jsdelivrProxy = s.getSettingBoolean("jsdelivrProxy", false)
         dnsMode = dnsStringToInt(s.getSettingString("dns", "cloudflare"))
-        ZaynAntiDpi.enabled = s.getSettingBoolean("antiDpiMode", false)
     }
 
     /** jsDelivr proxy flag, read by RepositoryManager.convertRawGitUrl. */
