@@ -230,6 +230,18 @@ class ZaynPlayer(
     @Volatile private var lastVideoW = 0
     @Volatile private var lastVideoH = 0
     @Volatile private var aspectMode = "fill"
+    // (v2.3.5 owner: portrait video plays horizontal, ONLY such
+    // videos) A portrait (taller-than-wide) video in the saved Fit
+    // mode pillarboxed with big black sides in the landscape
+    // player. For portrait videos only, Fit is treated as Fill so
+    // the picture fills the screen horizontally (whole frame, no
+    // crop — Zoom would crop away most of a 9:16 frame). Landscape
+    // and square videos are untouched. The moment the user taps
+    // the resize button this play, their explicit choice wins for
+    // the rest of the play (setAspectRatio explicit=true); the
+    // saved-mode restore at play start is not explicit and does
+    // not disable it. Re-armed on every new play.
+    @Volatile private var portraitHorizontalFill = true
     // (v2.1.53 pinch zoom) Owner report: pinch zoom did nothing —
     // proven: no transform gesture existed anywhere in the player,
     // so a two-finger pinch fell into the single-finger drag. The
@@ -1514,13 +1526,17 @@ class ZaynPlayer(
     }
 
     // (v1.0.22 C ITEM 7) Aspect ratio on the live ExoPlayer frame.
-    fun setAspectRatio(mode: String): Boolean {
+    fun setAspectRatio(mode: String, explicit: Boolean = false): Boolean {
         val m = mode.lowercase()
         if (m != "fit" && m != "fill" && m != "zoom" && m != "stretch" && m != "169" && m != "43") {
             EngineLogger.log("player", "setAspectRatio rejected unknown mode=$mode")
             return false
         }
         aspectMode = m
+        // (v2.3.5) An explicit resize-button tap ends the portrait
+        // auto-fill for this play: the user's mode is then exact,
+        // including a deliberate Fit with black sides.
+        if (explicit) portraitHorizontalFill = false
         // (v2.1.53 pinch zoom) The resize button is the reset: a
         // fresh aspect mode starts un-zoomed.
         userZoom = 1f
@@ -1577,12 +1593,17 @@ class ZaynPlayer(
                 return@post
             }
             val matrix = Matrix()
+            // (v2.3.5 owner) Portrait video only: saved Fit becomes
+            // Fill so it plays filling the screen horizontally
+            // instead of pillarboxed. Every other video/mode exact.
+            val effectiveMode =
+                if (portraitHorizontalFill && aspectMode == "fit" && cw < ch) "fill" else aspectMode
             // (v1.0.26) Fill is the IDENTITY — the default stretch already fills
             // the view with 0 crop; Zoom owns the uniform cover scale,
             // divided back by the default stretch (sx=cw*k/vw).
             var sx = 1f
             var sy = 1f
-            when (aspectMode) {
+            when (effectiveMode) {
                 "fill", "169", "43" -> {
                     // (v1.0.26) Identity: the view is already the wanted
                     // aspect (page sized it) and the default stretch
@@ -1627,7 +1648,7 @@ class ZaynPlayer(
             val frameH = vh * sy
             val cropX = maxOf(0f, frameW - vw)
             val cropY = maxOf(0f, frameH - vh)
-            EngineLogger.log("player", "aspect transform mode=$aspectMode video=${lastVideoW}x${lastVideoH} view=${vw.toInt()}x${vh.toInt()} sx=$sx sy=$sy frame=${frameW.toInt()}x${frameH.toInt()} crop=${cropX.toInt()}x${cropY.toInt()}")
+            EngineLogger.log("player", "aspect transform mode=$aspectMode effective=$effectiveMode video=${lastVideoW}x${lastVideoH} view=${vw.toInt()}x${vh.toInt()} sx=$sx sy=$sy frame=${frameW.toInt()}x${frameH.toInt()} crop=${cropX.toInt()}x${cropY.toInt()}")
             tv.setTransform(matrix)
         }
     }
@@ -2042,6 +2063,10 @@ class ZaynPlayer(
             // transform, never the stale one.
             lastVideoW = 0
             lastVideoH = 0
+            // (v2.3.5) A new play re-arms the portrait-only
+            // horizontal fill; an explicit resize tap in the
+            // previous play does not carry over.
+            portraitHorizontalFill = true
             // (v2.1.53 pinch zoom) A new play starts un-zoomed.
             userZoom = 1f
             applyAspectTransform()
