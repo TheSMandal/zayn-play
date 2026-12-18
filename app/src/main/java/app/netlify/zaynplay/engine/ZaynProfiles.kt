@@ -116,6 +116,30 @@ class ZaynProfiles(context: Context, private val store: EngineStore) {
         return doc
     }
 
+    fun activeProfileId(): String = synchronized(LOCK) {
+        docLocked().str("activeId", "")
+    }
+
+    /** (v2.7.7 admin) Edit a NON-active profile's bundle in place
+     * (owner remote control; PIN never blocks the owner). The edit
+     * receives the bundle {settings, library, progress, provOn,
+     * provOnAt}; returning false / unknown id = no change. The
+     * active profile is refused here — its live stores are the
+     * truth and the normal command path handles it. */
+    fun adminEditProfile(profileId: String, edit: (JSONObject) -> Unit): Boolean =
+        synchronized(LOCK) {
+            val doc = docLocked()
+            if (profileId.isBlank() || profileId == doc.str("activeId", "")) {
+                return@synchronized false
+            }
+            val profile = find(doc, profileId) ?: return@synchronized false
+            val bundle = profile.optJSONObject("bundle") ?: JSONObject()
+                .also { profile.put("bundle", it) }
+            edit(bundle)
+            profile.put("updatedAt", System.currentTimeMillis())
+            saveDoc(doc)
+        }
+
     private fun profilesOf(doc: JSONObject): JSONArray =
         doc.optJSONArray("profiles") ?: JSONArray().also { doc.put("profiles", it) }
 
