@@ -50,6 +50,14 @@ object ZaynHeaderManager {
             "in", "sign", "signature", "token", "auth", "expires",
             "t", "exp", "expiry", "hash",
             "x-amz-signature", "x-amz-credential", "x-goog-signature",
+            // (v2.6.1) More signed shapes the probe/TTFB used to
+            // fetch (and burn) because they were not recognised:
+            // Akamai hdnts/hdnea, CloudFront policy/key-pair-id,
+            // and the common sig/key/authkey/verify/secure/st/e/
+            // download_token/access_token family.
+            "sig", "key", "authkey", "hdnts", "hdnea", "verify",
+            "secure", "st", "e", "download_token", "access_token",
+            "policy", "key-pair-id",
         )
         return query.split("&").any { part ->
             part.substringBefore("=").lowercase() in signedKeys
