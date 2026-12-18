@@ -98,7 +98,7 @@ object ZaynTiles {
 
 enum class ZaynGlyph {
     HOME, SEARCH, LIBRARY, DOWNLOAD, SETTINGS, SLIDERS, GRID,
-    PLAY, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, UPDATE,
+    PLAY, FILM, EYE, GLOBE, INFO, USERS, MOON, SUN, AUTO, UPDATE,
     BACKUP, CHECK, STAR, HEART, PLUS, X, BELL, LOCK, MAIL,
     PHONE, CALENDAR, LIST, CLOCK, SHARE, TRASH, EDIT, SERVER, CHEVRON_RIGHT, WIFI,
 }
@@ -174,6 +174,12 @@ private fun glyphPath(kind: ZaynGlyph): GlyphPath = when (kind) {
     )
     ZaynGlyph.MOON -> GlyphPath(
         fill = "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z",
+    )
+    // (v2.4.1 owner: System theme) Half-filled circle — half
+    // Dark, half Light — same path pattern as MOON/SUN above.
+    ZaynGlyph.AUTO -> GlyphPath(
+        stroke = "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0z",
+        fill = "M12 3.5a8.5 8.5 0 0 1 0 17z",
     )
     ZaynGlyph.SUN -> GlyphPath(
         stroke = "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0z M12 2.5v2.2 M12 19.3v2.2 " +
