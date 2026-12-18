@@ -1229,6 +1229,11 @@ const OWNER_EMAILS = new Set([
   "zaynplayofficial@gmail.com",
 ]);
 
+function validPhotoData(v) {
+  return (typeof v === "string" && v.length <= 210000 &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/.test(v)) ? v : null;
+}
+
 async function handleAdminStats(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -1263,7 +1268,12 @@ async function handleAdminStats(request, env) {
   ]);
   const latest = await env.DB.prepare(
     `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
-            u.banned, b.updated_at AS last_sync,
+            u.banned, u.photo_key, b.updated_at AS last_sync,
+            CASE WHEN u.photo_key IS NOT NULL THEN 1
+                 WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot) AND
+                      (length(coalesce(json_extract(b.snapshot, '$.settings.profilePhoto'),'')) > 100 OR
+                       length(coalesce(json_extract(b.snapshot, '$.profiles.profiles[0].photo'),'')) > 100)
+                 THEN 1 ELSE 0 END AS has_photo,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
      ORDER BY u.created_at DESC LIMIT 1000`,
@@ -1296,6 +1306,9 @@ async function handleAdminStats(request, env) {
       last_login: r.last_login,
       last_sync: r.last_sync,
       banned: r.banned ? 1 : 0,
+      // Photo itself is lazy-loaded via /admin/user/photo so stats
+      // stays small/instant (data URLs can be ~200 KB per user).
+      has_photo: r.has_photo ? 1 : 0,
     })),
     recent_logins: (recentLogins.results || []).map((r) => ({
       email: r.email,
@@ -1385,6 +1398,28 @@ async function dropProviderTables(env) {
       // Already gone, or the live DB never had them — nothing to do.
     }
   }
+}
+
+
+// GET /admin/user/photo?email= — owner-only, lazy single photo.
+// Real photo lives in the account-private cloud snapshot as a data
+// URL (settings.profilePhoto / profiles doc); R2 photo_key deferred.
+async function handleAdminUserPhoto(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
+  if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
+  const row = await env.DB.prepare(
+    `SELECT u.photo_key,
+            CASE WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot)
+                 THEN json_extract(b.snapshot, '$.settings.profilePhoto') END AS photo_data,
+            CASE WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot)
+                 THEN json_extract(b.snapshot, '$.profiles.profiles[0].photo') END AS profile_photo_data
+     FROM users u LEFT JOIN backups b ON b.user_id = u.id WHERE u.email = ?`,
+  ).bind(email).first();
+  if (!row) return errorResponse(404, "user_not_found", "No account exists for that email.");
+  const photo = validPhotoData(row.photo_data) || validPhotoData(row.profile_photo_data) || photoUrlFor(row.photo_key);
+  return jsonResponse(200, { ok: true, email, photo });
 }
 
 // POST /admin/user/ban { email, banned } — owner-only. banned must be
@@ -1668,7 +1703,7 @@ function renderUsers(){
   var rows='';
   list.forEach(function(u){
     var phone=u.mobile_number||'';
-    rows+='<div class="user-card"><div class="user-row" style="border:0;padding:0"><div class="avatar">'+esc(initial(u))+'</div><div class="grow"><b style="font-size:17px">'+esc(u.name||'—')+'</b>'+(u.banned?' <span class="badge-banned">BAN করা</span>':'')+'</div></div>'
+    rows+='<div class="user-card"><div class="user-row" style="border:0;padding:0">'+(u.has_photo?'<img class="avatar user-photo" style="object-fit:cover" data-email="'+esc(u.email)+'" alt="">':'<div class="avatar">'+esc(initial(u))+'</div>')+'<div class="grow"><b style="font-size:17px">'+esc(u.name||'—')+'</b>'+(u.banned?' <span class="badge-banned">BAN করা</span>':'')+'</div></div>'
     +'<div class="detail"><b>ইমেইল:</b> <a href="mailto:'+esc(u.email)+'">'+escEmail(u.email)+'</a></div>'
     +'<div class="detail"><b>মোবাইল:</b> '+(phone?'<a href="tel:'+esc(phone)+'">'+esc(phone)+'</a>':'—')+'</div>'
     +'<div class="detail"><b>লিঙ্গ / জন্ম:</b> '+esc(u.sex||'—')+' · '+esc(u.birth_date||'—')+esc(ageOf(u.birth_date))+'</div>'
@@ -1678,6 +1713,10 @@ function renderUsers(){
     +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button></div></div>';
   });
   $('usersBody').innerHTML=rows||'<p class="muted">কোনো ইউজার পাওয়া যায়নি।</p>';
+  document.querySelectorAll('img.user-photo').forEach(function(img){
+    fetch('/admin/user/photo?email='+encodeURIComponent(img.dataset.email),{headers:{'Authorization':'Bearer '+token}})
+      .then(function(r){return r.json()}).then(function(j){ if(j.photo) img.src=j.photo; }).catch(function(){});
+  });
 }
 $('userSearch').addEventListener('input',renderUsers);
 document.querySelectorAll('.fbtn').forEach(function(b){ b.onclick=function(){ userFilter=b.getAttribute('data-f'); document.querySelectorAll('.fbtn').forEach(function(x){x.classList.toggle('on',x===b);}); renderUsers(); }; });
@@ -1752,6 +1791,7 @@ export default {
         });
       }
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
+      if (method === "GET" && path === "/admin/user/photo") return await handleAdminUserPhoto(request, env);
       if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
