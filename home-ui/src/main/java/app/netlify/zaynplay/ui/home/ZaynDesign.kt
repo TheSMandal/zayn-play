@@ -321,7 +321,7 @@ fun ZaynIconTile(
     kind: ZaynGlyph, colors: Pair<Color, Color>,
     modifier: Modifier = Modifier, size: Dp = 32.dp,
 ) {
-    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 30.dp -> 11.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
+    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 36.dp -> 13.dp; size >= 30.dp -> 11.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
     Box(
         modifier = modifier
             .size(size)
@@ -471,7 +471,7 @@ fun ZaynLetterTile(
     modifier: Modifier = Modifier, size: Dp = 32.dp,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 30.dp -> 11.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
+    val shape = RoundedCornerShape(when { size >= 40.dp -> 15.dp; size >= 36.dp -> 13.dp; size >= 30.dp -> 11.dp; size >= 26.dp -> 9.dp; else -> 8.dp })
     Box(
         modifier = modifier
             .size(size)
