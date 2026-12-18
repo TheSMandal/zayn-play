@@ -473,6 +473,15 @@ class ZaynEngine(
         val deferred: kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>,
     )
     @Volatile private var linkPrefetchSlot: LinkPrefetchSlot? = null
+    // (v2.4.3) The warm work tracked independently of the slot:
+    // an earlier foreground resolve or player stop can null the
+    // slot while the blocking plugin loadLinks keeps running,
+    // and the next play then raced it with no handle to join
+    // (owner Netflix log 2026-12-18 13:28 — mismatch vs
+    // slot-null could not be told apart, both were silent).
+    @Volatile private var warmDeferred:
+        kotlinx.coroutines.Deferred<Pair<ResolvedLinks?, String?>>? = null
+    @Volatile private var warmProviderName: String = ""
 
     private fun linkPrefetchKey(params: JSONObject): String? {
         val data = params.str("episodeData", "").ifBlank { params.str("data", "") }
@@ -5487,7 +5496,15 @@ class ZaynEngine(
             // Cancelled before it ever ran: the finally above
             // may not execute, so clear the flag on completion
             // of any kind.
-            deferred.invokeOnCompletion { warmLinksActive.set(false) }
+            deferred.invokeOnCompletion {
+                warmLinksActive.set(false)
+                if (warmDeferred === deferred) {
+                    warmDeferred = null
+                    warmProviderName = ""
+                }
+            }
+            warmDeferred = deferred
+            warmProviderName = providerName
             linkPrefetchSlot = LinkPrefetchSlot(
                 key = prefetchKey,
                 providerName = providerName,
@@ -5937,8 +5954,25 @@ class ZaynEngine(
             val slot = linkPrefetchSlot
             if (slot != null) {
                 val wantKey = linkPrefetchKey(params)
+                // (v2.4.3 owner Netflix log 2026-12-18 13:28) The
+                // slot missed and foreground ran a SECOND loadLinks
+                // concurrently with the warm (warm done 13:28:05
+                // links=1 discarded, foreground done 13:28:13
+                // links=1, manifest then never started). Exact-key
+                // identity included the ep LABEL: warm and play can
+                // carry the same loadLinks data under different ep
+                // labels (movie warm ep="" vs play ep key, resume
+                // vs first-episode label), and the miss silently
+                // re-minted. The data hash IS the loadLinks input
+                // identity — same provider + same data hash is the
+                // same play target whatever the ep label says.
+                val wantData = params.str("episodeData", "")
+                    .ifBlank { params.str("data", "") }
+                val dataHashMatches = wantData.isNotBlank() &&
+                    params.str("providerName", "") == slot.providerName &&
+                    sha256Hex16(wantData) == slot.key.substringAfterLast('|')
                 val matches = if (wantKey != null) {
-                    wantKey == slot.key
+                    wantKey == slot.key || dataHashMatches
                 } else {
                     // No data in hand (fresh-load play): same
                     // provider + page + episode identity only.
@@ -5998,7 +6032,48 @@ class ZaynEngine(
                     }
                     EngineLogger.log("bridge", "link prefetch empty — resolving fresh provider=${slot.providerName}")
                 } else {
-                    slot.deferred.cancel()
+                    // (v2.4.3) Mismatch is no longer silent, and a
+                    // same-provider warm is JOINED, never raced:
+                    // cancelling the deferred does not stop a
+                    // blocking plugin loadLinks (owner log: warm
+                    // completed links=1 three seconds after the
+                    // "cancel"), so foreground minting in parallel
+                    // is two concurrent loadLinks against one
+                    // provider — the exact competition v2.1.43
+                    // banned, plus a second token mint. Wait for
+                    // the warm to finish (bounded by the mirror
+                    // leg), discard its links, then resolve once.
+                    val sameProvider =
+                        params.str("providerName", "") == slot.providerName
+                    EngineLogger.log(
+                        "bridge",
+                        "link prefetch mismatch provider=${slot.providerName} " +
+                            "sameProvider=$sameProvider fresh=$fresh " +
+                            "dataHashMatch=$dataHashMatches " +
+                            "slotEp=${slot.ep} wantEp=${params.str("ep", "")} — " +
+                            if (sameProvider) "joining warm before foreground resolve"
+                            else "cancelling warm",
+                    )
+                    if (sameProvider && !slot.deferred.isCompleted) {
+                        val joinT0 = System.currentTimeMillis()
+                        val joinedWarm = try {
+                            withTimeoutOrNull(
+                                if (isMirrorProviderName(slot.providerName)) 120_000L else 8_000L,
+                            ) { slot.deferred.await() } != null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            true
+                        }
+                        if (!joinedWarm) slot.deferred.cancel()
+                        EngineLogger.log(
+                            "bridge",
+                            "link prefetch warm joined provider=${slot.providerName} " +
+                                "joined=$joinedWarm waitMs=${System.currentTimeMillis() - joinT0}",
+                        )
+                    } else if (!sameProvider) {
+                        slot.deferred.cancel()
+                    }
                 }
             }
         }
@@ -6013,7 +6088,48 @@ class ZaynEngine(
         // exact competition this was meant to stop) until it noticed.
         // The join is bounded so a warm job stuck in a blocking plugin
         // call can never hang the play.
-        if (!background && (warmLinksActive.get() || warmLinksJob?.isActive == true)) {
+        // (v2.4.3) Orphan warm: slot already taken/nulled (an
+        // earlier foreground resolve or player stop) while the
+        // warm loadLinks still runs. Same provider => join it
+        // before minting again; never two concurrent loadLinks
+        // against one provider. Matched/mismatched slot paths
+        // above already awaited it, so this only fires when
+        // the slot was gone.
+        if (!background) {
+            val orphan = warmDeferred
+            if (orphan != null && !orphan.isCompleted &&
+                warmProviderName.isNotBlank() &&
+                warmProviderName == params.str("providerName", "")
+            ) {
+                val joinT0 = System.currentTimeMillis()
+                EngineLogger.log(
+                    "bridge",
+                    "link prefetch orphan warm — joining before foreground " +
+                        "resolve provider=$warmProviderName",
+                )
+                val joinedOrphan = try {
+                    withTimeoutOrNull(
+                        if (isMirrorProviderName(warmProviderName)) 120_000L else 8_000L,
+                    ) { orphan.await() } != null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    true
+                }
+                if (!joinedOrphan) orphan.cancel()
+                EngineLogger.log(
+                    "bridge",
+                    "link prefetch orphan warm joined provider=$warmProviderName " +
+                        "joined=$joinedOrphan waitMs=${System.currentTimeMillis() - joinT0}",
+                )
+            }
+        }
+        // (v2.4.3) Legacy warm job only: the slot warm has no
+        // warmLinksJob, so the old condition logged a false
+        // "warmLinks cancelled joined=true" while the slot warm
+        // kept running into the foreground resolve (owner log
+        // 2026-12-18 13:28). Slot warm is consumed/joined above.
+        if (!background && warmLinksJob?.isActive == true) {
             val warm = warmLinksJob
             warm?.cancel()
             val joined = warm == null ||
