@@ -673,6 +673,14 @@ class BrowseViewModel(
      * Library with an empty provider list. Local paints instantly;
      * the network loadProviders() refresh follows. Also re-run on
      * Search/Library entry so toggles reflect immediately. */
+    /** (v2.7.6 instant apply) Admin change landed in the store
+     * while the app is open: re-read display settings + the local
+     * ON provider list at once, navigation/search untouched. */
+    fun refreshFromStore() {
+        refreshDisplaySettings()
+        loadProvidersLocal()
+    }
+
     fun loadProvidersLocal() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
