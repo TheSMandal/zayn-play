@@ -656,13 +656,25 @@ async function verifySession(request, env) {
   const sessionId = await sha256Hex(token);
   await ensureBannedColumn(env);
   const row = await env.DB.prepare(
-    `SELECT s.revoked AS revoked, u.banned AS banned
+    `SELECT s.revoked AS revoked, s.ban_revoked AS ban_revoked, u.banned AS banned
        FROM sessions s LEFT JOIN users u ON u.id = s.user_id
       WHERE s.id = ?`,
   )
     .bind(sessionId)
     .first();
-  if (!row || row.revoked || row.banned) return null;
+  if (!row || row.banned) return null;
+  if (row.revoked) {
+    // (v2.7.2 owner rule) A session a BAN revoked comes back by itself
+    // once the account is unbanned — on every authed route, not only
+    // /me/status — so ban/unban never logs anyone out anywhere
+    // (including the owner's admin app after a self-ban test).
+    if (!row.ban_revoked) return null;
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE id = ?",
+    )
+      .bind(sessionId)
+      .run();
+  }
   return { userId: parsed.userId, sessionId, expiresAt: parsed.expiresAt };
 }
 
@@ -1015,9 +1027,12 @@ async function handleMe(request, env) {
 // { banned: 0|1, name, session_active: 0|1 } even when its session
 // row is revoked; a forged or expired token gets 401, exactly like
 // any other route. session_active tells the app what an unban
-// means: banned 0 + session_active 0 (the normal post-unban state,
-// since unban does not un-revoke) -> clear the token and log in
-// again; banned 0 + session_active 1 -> carry on as normal. This
+// means: banned 0 + session_active 1 -> carry on as normal, same
+// page, never logged out (owner rule). A session a ban revoked
+// (ban_revoked=1) is restored right here once the account is no
+// longer banned, so unban returns the user to exactly where they
+// were; banned 0 + session_active 0 now only means a real
+// sign-out / expired session. This
 // route returns no profile data beyond the display name the popup
 // greets, and it changes nothing.
 async function handleMeStatus(request, env) {
@@ -1042,14 +1057,24 @@ async function handleMeStatus(request, env) {
   }
   const sessionId = await sha256Hex(token);
   const row = await env.DB.prepare(
-    "SELECT revoked FROM sessions WHERE id = ?",
+    "SELECT revoked, ban_revoked FROM sessions WHERE id = ?",
   )
     .bind(sessionId)
     .first();
+  let sessionActive = row && !row.revoked ? 1 : 0;
+  if (!user.banned && row && row.revoked && row.ban_revoked) {
+    // (v2.7.2) Unbanned: restore the very session the ban revoked.
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE id = ?",
+    )
+      .bind(sessionId)
+      .run();
+    sessionActive = 1;
+  }
   return jsonResponse(200, {
     banned: user.banned ? 1 : 0,
     name: user.name || "",
-    session_active: row && !row.revoked ? 1 : 0,
+    session_active: sessionActive,
   });
 }
 
@@ -1142,7 +1167,8 @@ async function handleMePatch(request, env) {
 async function handleSignout(request, env) {
   const { session, response } = await requireAuth(request, env);
   if (!session) return response;
-  await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE id = ?")
+  await ensureBannedColumn(env);
+  await env.DB.prepare("UPDATE sessions SET revoked = 1, ban_revoked = 0 WHERE id = ?")
     .bind(session.sessionId)
     .run();
   return jsonResponse(200, { ok: true });
@@ -1203,6 +1229,11 @@ const OWNER_EMAILS = new Set([
   "zaynplayofficial@gmail.com",
 ]);
 
+function validPhotoData(v) {
+  return (typeof v === "string" && v.length <= 210000 &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/.test(v)) ? v : null;
+}
+
 async function handleAdminStats(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -1237,7 +1268,12 @@ async function handleAdminStats(request, env) {
   ]);
   const latest = await env.DB.prepare(
     `SELECT u.email, u.name, u.mobile_number, u.sex, u.birth_date, u.created_at,
-            u.banned, b.updated_at AS last_sync,
+            u.banned, u.photo_key, b.updated_at AS last_sync,
+            CASE WHEN u.photo_key IS NOT NULL THEN 1
+                 WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot) AND
+                      (length(coalesce(json_extract(b.snapshot, '$.settings.profilePhoto'),'')) > 100 OR
+                       length(coalesce(json_extract(b.snapshot, '$.profiles.profiles[0].photo'),'')) > 100)
+                 THEN 1 ELSE 0 END AS has_photo,
             (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login
      FROM users u LEFT JOIN backups b ON b.user_id = u.id
      ORDER BY u.created_at DESC LIMIT 1000`,
@@ -1270,6 +1306,9 @@ async function handleAdminStats(request, env) {
       last_login: r.last_login,
       last_sync: r.last_sync,
       banned: r.banned ? 1 : 0,
+      // Photo itself is lazy-loaded via /admin/user/photo so stats
+      // stays small/instant (data URLs can be ~200 KB per user).
+      has_photo: r.has_photo ? 1 : 0,
     })),
     recent_logins: (recentLogins.results || []).map((r) => ({
       email: r.email,
@@ -1321,6 +1360,25 @@ async function ensureBannedColumn(env) {
   } catch {
     // Column already exists — nothing to do.
   }
+  // (v2.7.2) sessions.ban_revoked marks sessions a BAN revoked, so
+  // unban can restore exactly those and the account never logs out
+  // (owner rule: ban/unban must never log the user out). Legacy
+  // migration, once, when the column is first added: every session
+  // revoked before this column existed is marked ban_revoked, so
+  // accounts the old ban handler signed out also come back on
+  // unban / next /me/status poll instead of hitting the login page.
+  // Sessions revoked after this (real sign-out) keep ban_revoked=0
+  // and are never restored.
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE sessions ADD COLUMN ban_revoked INTEGER NOT NULL DEFAULT 0",
+    ).run();
+    await env.DB.prepare(
+      "UPDATE sessions SET ban_revoked = 1 WHERE revoked = 1",
+    ).run();
+  } catch {
+    // Column already exists — migration already done.
+  }
 }
 
 // V2.1.11: drop the provider tables. They held only re-derivable
@@ -1342,9 +1400,34 @@ async function dropProviderTables(env) {
   }
 }
 
+
+// GET /admin/user/photo?email= — owner-only, lazy single photo.
+// Real photo lives in the account-private cloud snapshot as a data
+// URL (settings.profilePhoto / profiles doc); R2 photo_key deferred.
+async function handleAdminUserPhoto(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
+  if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
+  const row = await env.DB.prepare(
+    `SELECT u.photo_key,
+            CASE WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot)
+                 THEN json_extract(b.snapshot, '$.settings.profilePhoto') END AS photo_data,
+            CASE WHEN b.snapshot IS NOT NULL AND json_valid(b.snapshot)
+                 THEN json_extract(b.snapshot, '$.profiles.profiles[0].photo') END AS profile_photo_data
+     FROM users u LEFT JOIN backups b ON b.user_id = u.id WHERE u.email = ?`,
+  ).bind(email).first();
+  if (!row) return errorResponse(404, "user_not_found", "No account exists for that email.");
+  const photo = validPhotoData(row.photo_data) || validPhotoData(row.profile_photo_data) || photoUrlFor(row.photo_key);
+  return jsonResponse(200, { ok: true, email, photo });
+}
+
 // POST /admin/user/ban { email, banned } — owner-only. banned must be
-// 0 or 1. Banning also revokes every session of that user, so a banned
-// account is signed out everywhere at once. Unknown email -> 404.
+// 0 or 1. Banning revokes every session of that user BUT marks them
+// ban_revoked, and unbanning restores exactly those sessions — the
+// account is never logged out by a ban/unban (owner rule v2.7.2);
+// while banned, verifySession rejects the account on every route
+// anyway. Unknown email -> 404.
 async function handleAdminUserBan(request, env) {
   const { session, response } = await requireOwner(request, env);
   if (!session) return response;
@@ -1364,9 +1447,50 @@ async function handleAdminUserBan(request, env) {
   }
   await env.DB.prepare("UPDATE users SET banned = ? WHERE email = ?").bind(banned, email).run();
   if (banned === 1) {
-    await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE user_id = ?").bind(user.id).run();
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 1, ban_revoked = 1 WHERE user_id = ? AND revoked = 0",
+    ).bind(user.id).run();
+  } else {
+    await env.DB.prepare(
+      "UPDATE sessions SET revoked = 0, ban_revoked = 0 WHERE user_id = ? AND ban_revoked = 1",
+    ).bind(user.id).run();
   }
   return jsonResponse(200, { ok: true, email: user.email, banned });
+}
+
+// POST /admin/user/delete { email, confirm_email } — owner-only,
+// PERMANENT account delete (owner order 2026-12-19): removes the user
+// row plus every related row (sessions, sync backup incl. profile
+// photo, pending OTP) from the database in one D1 batch. Irreversible;
+// the email must be typed again in confirm_email (must match exactly,
+// case-insensitive) so a stray tap can never delete anyone. The owner
+// account itself can never be deleted. Unknown email -> 404.
+async function handleAdminUserDelete(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const body = await readJsonBody(request);
+  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const confirm = body && typeof body.confirm_email === "string" ? body.confirm_email.trim().toLowerCase() : "";
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  if (confirm !== email) {
+    return errorResponse(400, "confirm_mismatch", "Type the user's email exactly to confirm permanent deletion.");
+  }
+  if (OWNER_EMAILS.has(email)) {
+    return errorResponse(403, "owner_protected", "The owner account cannot be deleted.");
+  }
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM backups WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+    env.DB.prepare("DELETE FROM otp_codes WHERE email = ?").bind(email),
+    env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
+  ]);
+  return jsonResponse(200, { ok: true, email: user.email, deleted: true });
 }
 
 // GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
@@ -1472,6 +1596,7 @@ td{padding:8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;
 .actions{display:flex;gap:8px;margin-top:12px}
 .actions button{flex:1;padding:12px;border-radius:10px;font-weight:800;font-size:15px;cursor:pointer}
 .btn-unban{background:#14532d;color:#fff;border:0}
+.btn-delete{background:transparent;color:#ff6b61;border:2px solid #b3000c}
 @media(max-width:640px){.stat-charts{grid-template-columns:repeat(2,1fr)}.wrap{padding:10px 8px 40px}.dash-body{padding:10px}.stat-num{font-size:24px}}
 </style>
 </head>
@@ -1614,16 +1739,21 @@ function renderUsers(){
   var rows='';
   list.forEach(function(u){
     var phone=u.mobile_number||'';
-    rows+='<div class="user-card"><div class="user-row" style="border:0;padding:0"><div class="avatar">'+esc(initial(u))+'</div><div class="grow"><b style="font-size:17px">'+esc(u.name||'—')+'</b>'+(u.banned?' <span class="badge-banned">BAN করা</span>':'')+'</div></div>'
+    rows+='<div class="user-card"><div class="user-row" style="border:0;padding:0">'+(u.has_photo?'<img class="avatar user-photo" style="object-fit:cover" data-email="'+esc(u.email)+'" alt="">':'<div class="avatar">'+esc(initial(u))+'</div>')+'<div class="grow"><b style="font-size:17px">'+esc(u.name||'—')+'</b>'+(u.banned?' <span class="badge-banned">BAN করা</span>':'')+'</div></div>'
     +'<div class="detail"><b>ইমেইল:</b> <a href="mailto:'+esc(u.email)+'">'+escEmail(u.email)+'</a></div>'
     +'<div class="detail"><b>মোবাইল:</b> '+(phone?'<a href="tel:'+esc(phone)+'">'+esc(phone)+'</a>':'—')+'</div>'
     +'<div class="detail"><b>লিঙ্গ / জন্ম:</b> '+esc(u.sex||'—')+' · '+esc(u.birth_date||'—')+esc(ageOf(u.birth_date))+'</div>'
     +'<div class="detail"><b>যোগ দিয়েছেন:</b> '+fmt(u.created_at)+'</div>'
     +'<div class="detail"><b>শেষ লগইন:</b> '+(u.last_login?fmt(u.last_login):'কখনো নয়')+'</div>'
     +'<div class="detail"><b>শেষ Sync:</b> '+(u.last_sync?fmt(u.last_sync):'হয়নি')+'</div>'
-    +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button></div></div>';
+    +'<div class="actions"><button class="'+(u.banned?'btn-unban':'btn-danger')+'" data-ban-email="'+esc(u.email)+'" data-ban-to="'+(u.banned?0:1)+'">'+(u.banned?'Unban করুন (চালু করুন)':'Ban করুন')+'</button>'
+    +'<button class="btn-delete" data-delete-email="'+esc(u.email)+'" data-delete-name="'+esc(u.name||u.email)+'">স্থায়ীভাবে ডিলিট</button></div></div>';
   });
   $('usersBody').innerHTML=rows||'<p class="muted">কোনো ইউজার পাওয়া যায়নি।</p>';
+  document.querySelectorAll('img.user-photo').forEach(function(img){
+    fetch('/admin/user/photo?email='+encodeURIComponent(img.dataset.email),{headers:{'Authorization':'Bearer '+token}})
+      .then(function(r){return r.json()}).then(function(j){ if(j.photo) img.src=j.photo; }).catch(function(){});
+  });
 }
 $('userSearch').addEventListener('input',renderUsers);
 document.querySelectorAll('.fbtn').forEach(function(b){ b.onclick=function(){ userFilter=b.getAttribute('data-f'); document.querySelectorAll('.fbtn').forEach(function(x){x.classList.toggle('on',x===b);}); renderUsers(); }; });
@@ -1640,7 +1770,20 @@ async function authedPost(path, body){
   return {ok: r.ok, status: r.status, data: d};
 }
 $('usersBody').addEventListener('click', async function(ev){
-  var b = ev.target.closest('button'); if(!b || !b.hasAttribute('data-ban-email')) return;
+  var b = ev.target.closest('button'); if(!b) return;
+  if(b.hasAttribute('data-delete-email')){
+    var dem = b.getAttribute('data-delete-email');
+    var dname = b.getAttribute('data-delete-name');
+    var typed = window.prompt('সতর্কতা: '+dname+'-এর অ্যাকাউন্ট স্থায়ীভাবে ডিলিট হয়ে যাবে।\\nডাটাবেস থেকে সব তথ্য (লগইন, সিঙ্ক, ছবি) মুছে যাবে — এটা আর ফেরানো যাবে না!\\n\\nনিশ্চিত করতে ইউজারের ইমেইলটি হুবহু লিখুন:\\n'+dem);
+    if(typed === null) return;
+    if(typed.trim().toLowerCase() !== dem.toLowerCase()){ msg('statsMsg','ইমেইল মেলেনি — ডিলিট হয়নি।', true); return; }
+    if(!window.confirm('শেষ সতর্কতা: '+dem+' স্থায়ীভাবে ডিলিট করবেন? এটা ফেরানো যাবে না।')) return;
+    var dres = await authedPost('/admin/user/delete', {email: dem, confirm_email: typed.trim()});
+    if(!dres.ok) msg('statsMsg', dres.data.message || dres.data.error || 'ডিলিট হয়নি।', true);
+    else { msg('statsMsg', dem+' স্থায়ীভাবে ডিলিট হয়েছে।'); loadStats(); }
+    return;
+  }
+  if(!b.hasAttribute('data-ban-email')) return;
   var em = b.getAttribute('data-ban-email');
   var to = Number(b.getAttribute('data-ban-to'));
   if(!window.confirm(to===1?('Ban করবেন '+em+' ?\nতিনি সব জায়গা থেকে logout হয়ে যাবেন এবং Unban না করা পর্যন্ত আর login করতে পারবেন না।'):('Unban করবেন '+em+' ?\nতিনি আবার login করতে পারবেন।'))) return;
@@ -1698,7 +1841,9 @@ export default {
         });
       }
       if (method === "GET" && path === "/admin/stats") return await handleAdminStats(request, env);
+      if (method === "GET" && path === "/admin/user/photo") return await handleAdminUserPhoto(request, env);
       if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
+      if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
