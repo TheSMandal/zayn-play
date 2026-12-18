@@ -206,6 +206,7 @@ class EngineStore(context: Context) : HomeSettings {
             "cloudSex" to "",
             "cloudBirthDate" to "",
             "cloudLastBackup" to "",
+            "cloudSyncDirtyAt" to "",
             // Engine-only keys (kept native-side; the UI does not show them).
             "providerOrder" to emptyList<String>(),
             // (v2.1.38 profile provider delete) Repo ids deleted
@@ -369,6 +370,7 @@ class EngineStore(context: Context) : HomeSettings {
             "cloudSex" to { v -> isPick(v, "", "male", "female") },
             "cloudBirthDate" to { v -> v is String && v.length <= 10 },
             "cloudLastBackup" to { v -> v is String },
+            "cloudSyncDirtyAt" to { v -> v is String && v.length <= 20 },
             "providerOrder" to { v ->
                 v is JSONArray && (0 until v.length()).all { v.opt(it) is String }
             },
@@ -638,7 +640,7 @@ class EngineStore(context: Context) : HomeSettings {
         val excluded = setOf(
             "profileName", "profilePhoto", "profilePhotoSource", "profileBg",
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
-            "cloudBirthDate", "cloudLastBackup",
+            "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
             "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme", "hiddenRepos",
             "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
         )
