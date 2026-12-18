@@ -238,8 +238,13 @@ class MainActivity : AppCompatActivity() {
     // already navigated away) the result is kept pending and shown
     // when Home next becomes visible (showHome), instead of being
     // dropped for the whole launch.
-    private var updatePopupCheckStarted = false
-    private var updatePopupShownThisLaunch = false
+    // (v2.7.2) Update popup watcher: checks on every app open /
+    // resume and every 5 minutes while the app stays open, on any
+    // page. "Later" snoozes that version for 1 hour, then it pops
+    // again if still not updated; a cold open always pops again.
+    private var updatePopupJob: Job? = null
+    private val updatePopupCheckInFlight = AtomicBoolean(false)
+    @Volatile private var updatePopupSnoozedUntilMs = 0L
     private var pendingUpdatePopupVersion: String? = null
     private var pendingUpdatePopupChangelog: String = ""
     // (v2.1.33) Full update record for the popup's Install button:
@@ -1474,6 +1479,7 @@ class MainActivity : AppCompatActivity() {
         // (v2.7.1 ban popup) Stop the ban watcher while paused;
         // onResume restarts it with an immediate poll.
         stopBanPolling()
+        stopUpdatePopupWatcher()
         // (v1.0.14 G2) Remember whether playback was playing BEFORE
         // pausing, so onResume can surface the paused state.
         wasPlayingAtPause = ::zaynPlayer.isInitialized && zaynPlayer.isPlaying()
@@ -1494,6 +1500,7 @@ class MainActivity : AppCompatActivity() {
         // (v2.7.1 ban popup) Ban watcher: immediate poll now, then
         // every 15 s while resumed (signed-in accounts only).
         startBanPolling()
+        startUpdatePopupWatcher()
         startSystemVolumeObserver()
         // (v0.2.6) Re-point CommonActivity at this activity on every
         // resume, so plugins always see the live one.
@@ -3345,52 +3352,77 @@ class MainActivity : AppCompatActivity() {
      * network — runs on engineScope (IO); nothing here waits on the
      * UI path, so tab opening is never slowed by it.
      */
+    /** (v2.7.2) Splash-end entry: one immediate check + show. */
     private fun maybeShowUpdatePopup() {
-        if (updatePopupCheckStarted) return
-        updatePopupCheckStarted = true
-        engineScope.launch {
-            // (v2.1.27 Fix 6) The "Update notifications" toggle
-            // (Settings → Backup & Restore): off means no auto popup.
-            // The system notification reads the same setting
-            // (ZaynUpdater.notifyUpdateFound). A manual check
-            // (Settings → Update) still works, and the Home banner
-            // still shows. Default ON, so the popup still appears
-            // unless the user turns the toggle off. (v2.1.28) Read
-            // here on IO, not on the UI thread in onCreate.
-            if (!updateNotificationsEnabled()) return@launch
+        engineScope.launch { checkUpdatePopupOnce() }
+    }
+
+    /** Watcher while resumed: immediate check, then every
+     * 5 minutes — a release published while the app is open pops
+     * up on whatever page is showing, without reopening the app. */
+    private fun startUpdatePopupWatcher() {
+        if (updatePopupJob?.isActive == true) return
+        updatePopupJob = engineScope.launch {
+            while (true) {
+                checkUpdatePopupOnce()
+                delay(5 * 60_000L)
+            }
+        }
+    }
+
+    private fun stopUpdatePopupWatcher() {
+        updatePopupJob?.cancel()
+        updatePopupJob = null
+    }
+
+    private suspend fun checkUpdatePopupOnce() {
+        if (!::zaynEngine.isInitialized) return
+        if (!updatePopupCheckInFlight.compareAndSet(false, true)) return
+        try {
+            if (!updateNotificationsEnabled()) return
             val data = runCatching {
                 val reply = zaynEngine.call("appUpdateCheck", JSONObject().put("manual", false), null)
                 if (!reply.optBoolean("ok", false)) null else reply.optJSONObject("data")
-            }.getOrNull() ?: return@launch
-            if (!data.optBoolean("updateAvailable", false)) return@launch
+            }.getOrNull() ?: return
+            if (!data.optBoolean("updateAvailable", false)) {
+                withContext(Dispatchers.Main) {
+                    pendingUpdatePopupVersion = null
+                    pendingUpdatePopupChangelog = ""
+                    pendingUpdatePopupRecord = null
+                }
+                return
+            }
             val version = data.str("version", data.str("latestVersion", "")).trim()
-            if (version.isBlank()) return@launch
+            if (version.isBlank()) return
             val changelog = ZaynUpdater.cleanChangelog(data.str("changelog", ""))
-            runOnUiThread {
+            withContext(Dispatchers.Main) {
+                if (pendingUpdatePopupVersion != version) {
+                    // A newer version than the snoozed one pops now.
+                    updatePopupSnoozedUntilMs = 0L
+                }
                 pendingUpdatePopupVersion = version
                 pendingUpdatePopupChangelog = changelog
                 pendingUpdatePopupRecord = data
                 tryShowPendingUpdatePopup()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+        } finally {
+            updatePopupCheckInFlight.set(false)
         }
     }
 
-    /** (v2.1.28) Show the pending launch popup when Home is visible;
-     * called when the check lands and again from showHome(), so a
-     * check that finished over boot login / another tab still pops
-     * on the next Home entry — once per launch. */
+    /** Show the pending update popup on any page (v2.7.2), unless
+     * banned overlay / splash owns the screen or "Later" snoozed
+     * this version within the last hour. Pending is kept, so the
+     * hourly repeat needs no new check result. */
     private fun tryShowPendingUpdatePopup() {
-        // (v2.7.1 ban popup) Never pop the update dialog over (or
-        // under) the banned overlay; it stays pending.
         if (bannedShowing) return
-        if (updatePopupShownThisLaunch) return
+        if (splashOverlay?.visibility == View.VISIBLE) return
+        if (System.currentTimeMillis() < updatePopupSnoozedUntilMs) return
         val version = pendingUpdatePopupVersion ?: return
-        if (showUpdatePopup(version, pendingUpdatePopupChangelog, pendingUpdatePopupRecord)) {
-            updatePopupShownThisLaunch = true
-            pendingUpdatePopupVersion = null
-            pendingUpdatePopupChangelog = ""
-            pendingUpdatePopupRecord = null
-        }
+        showUpdatePopup(version, pendingUpdatePopupChangelog, pendingUpdatePopupRecord)
     }
 
     /** (v2.1.27 Fix 5; restyled v2.1.36) The auto popup itself.
@@ -3415,7 +3447,7 @@ class MainActivity : AppCompatActivity() {
         if (bannedShowing) return false // (v2.7.1) ban overlay owns the screen
         if (isFinishing || isDestroyed) return false
         if (updatePopupDialog?.isShowing == true) return false
-        if (!::composeHomeView.isInitialized || composeHomeView.visibility != View.VISIBLE || bootLoginActive) return false
+        if (splashOverlay?.visibility == View.VISIBLE) return false
         // Popup language follows the update notification
         // (ZaynUpdater.notifyUpdateFound): Bengali when the app
         // language is Bengali, English otherwise — never invent a
@@ -3606,7 +3638,7 @@ class MainActivity : AppCompatActivity() {
         // = primary (accent fill, onAccent bold, 16dp radius, 52dp
         // tall); Later = secondary outlined below it.
         val installButton = TextView(this).apply {
-            text = if (isBn) "ইনস্টল করুন" else "Install"
+            text = if (isBn) "এখনই আপডেট করুন" else "Update now"
             setTextColor(onAccent)
             textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -3636,9 +3668,13 @@ class MainActivity : AppCompatActivity() {
             .setView(content)
             .create()
         // (v2.1.28) No dismiss pref: dismissing silences the popup
-        // only for this launch (updatePopupShownThisLaunch); the
+        // for 1 hour (updatePopupSnoozedUntilMs); the
         // next launch pops again while the update is uninstalled.
         dialog.setOnDismissListener {
+            // (v2.7.2) Later / dismiss: repeat after 1 hour if the
+            // update is still not installed (watcher re-pops it);
+            // every cold app open pops again regardless.
+            updatePopupSnoozedUntilMs = System.currentTimeMillis() + 60 * 60_000L
             updatePopupDialog = null
             updatePopupProgressBar = null
             updatePopupProgressText = null
