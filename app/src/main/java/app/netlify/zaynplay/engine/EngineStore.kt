@@ -72,6 +72,11 @@ class EngineStore(context: Context) : HomeSettings {
             instantly on reopen, even offline, until a /me/status
             poll proves the account unbanned. */
         private const val KEY_ACCOUNT_BANNED = "zayn/accountBanned"
+        /** (v2.7.3 account isolation) Which cloud account the local
+         * data belongs to {id,email}. Sign-out keeps local data for a
+         * same-account return, but a DIFFERENT account signing in must
+         * never inherit or upload it. Not a setting: never synced. */
+        private const val KEY_DATA_OWNER = "zayn/dataOwner"
 
         // (v2.1.29 E-57) Shared across EngineStore instances (worker vs
         // engine read-modify-write was unprotected with a per-instance lock).
@@ -300,6 +305,26 @@ class EngineStore(context: Context) : HomeSettings {
             // software fallback, the previous behaviour by default.
             "softwareDecoding" to "auto",
             "parallelDownloads" to "2",
+            // (v2.7.5 Providers lock, v2.8.0 sync desired-state)
+            // Providers locked for THIS account: Settings hides
+            // Providers entirely and only the providers recorded
+            // in the synced provider configuration show on Home.
+            // Default false (visible/unlocked) for everyone. The
+            // account sync snapshot is the only writer (bridge
+            // settingsSet refuses these keys and a file restore
+            // never applies them); the *At stamps say when the
+            // synced configuration last changed so a stale pull
+            // can never unlock or re-lock the account.
+            "providersLocked" to false,
+            "providersLockedAt" to 0L,
+            // Provider keys / repo ids the synced configuration
+            // allows while locked, plus their change stamp.
+            "providerConfigKeys" to emptyList<String>(),
+            "providerConfigRepos" to emptyList<String>(),
+            "providerConfigAt" to 0L,
+            // (v2.8.0) When hiddenRepos last changed in the
+            // active profile, so profile bundles merge by time.
+            "hiddenReposAt" to 0L,
         )
 
         /** Phase C stores (Room tables + encrypted accounts). */
@@ -441,6 +466,18 @@ class EngineStore(context: Context) : HomeSettings {
             "skipIntro" to { v -> isBool(v) },
             "softwareDecoding" to { v -> isPick(v, "auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio") },
             "parallelDownloads" to { v -> isPick(v, "1", "2", "3", "4") },
+            "providersLocked" to { v -> isBool(v) },
+            "providersLockedAt" to { v -> v is Number && v.toLong() >= 0L },
+            "providerConfigKeys" to { v ->
+                v is JSONArray && v.length() <= 500 &&
+                    (0 until v.length()).all { v.opt(it) is String }
+            },
+            "providerConfigRepos" to { v ->
+                v is JSONArray && v.length() <= 200 &&
+                    (0 until v.length()).all { v.opt(it) is String }
+            },
+            "providerConfigAt" to { v -> v is Number && v.toLong() >= 0L },
+            "hiddenReposAt" to { v -> v is Number && v.toLong() >= 0L },
         )
     }
 
@@ -452,6 +489,7 @@ class EngineStore(context: Context) : HomeSettings {
         migrateFromPhaseA()
         ZaynMigration.runIfNeeded(context, prefs, room, secure)
         removeWarpLeftovers()
+        migrateProviderConfig()
     }
 
     /** (v2.1.86, narrowed v2.1.99) WARP stays removed; Profiles are
@@ -679,7 +717,26 @@ class EngineStore(context: Context) : HomeSettings {
         // err("unknown", "Could not save <key>"), so the failure is
         // surfaced to the caller instead of silently reverting on the
         // next launch.
+        // (v2.8.0) hiddenRepos merges across profile bundles by
+        // change time; stamp it here, the single writer, whenever
+        // the list really changes. The stamp key itself and the
+        // backup-import path (which writes the stamp from the
+        // snapshot right after) must not restamp to import time
+        // in a way that outranks the snapshot: import sets
+        // hiddenReposAt explicitly after hiddenRepos, and that
+        // later write wins.
+        val hiddenChanged = key == "hiddenRepos" &&
+            getSettingStringList("hiddenRepos", emptyList()) !=
+            (value as? JSONArray)?.let { arr ->
+                (0 until arr.length()).map { arr.str(it) }
+            }
         if (!prefs.setWrapper(SETTINGS_PREFIX + key, wrapped)) return "write_failed"
+        if (hiddenChanged) {
+            prefs.setWrapper(
+                SETTINGS_PREFIX + "hiddenReposAt",
+                JSONObject().put("v", System.currentTimeMillis()).toString(),
+            )
+        }
         // The theme has ONE derived cache for the pre-onCreate splash
         // read (ThemePrefs, file `zaynplay`): mirror the source value
         // into it here, the single writer. The DataStore value is the
@@ -705,7 +762,9 @@ class EngineStore(context: Context) : HomeSettings {
             "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
             "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
             "providerOrder", "providerOrderAt", "providerPin", "savedProvider", "healedTitles", "theme", "hiddenRepos",
-            "repoIdRemap", "lastBackup", "lastBackupFolder", "benene",
+            "repoIdRemap", "lastBackup", "lastBackupFolder", "benene", "providersLocked",
+            "providersLockedAt", "providerConfigKeys", "providerConfigRepos",
+            "providerConfigAt", "hiddenReposAt",
         )
         val entries = LinkedHashMap<String, String>()
         for ((key, def) in SETTING_DEFAULTS) {
@@ -845,6 +904,9 @@ class EngineStore(context: Context) : HomeSettings {
             .filter { it.on && it.key.contains("|") }
             .map { it.key.substringBefore("|") to it.key.substringAfter("|") }
             .filter { it.first !in hidden }
+            // (v2.7.5 Providers lock) Locked: only configured
+            // providers are visible/searchable anywhere.
+            .filter { adminProviderVisible(it.first, it.second) }
     }
 
     /** Names of all providers currently ON, across all repos. */
@@ -856,6 +918,12 @@ class EngineStore(context: Context) : HomeSettings {
                 !it.key.contains("|") ||
                     it.key.substringBefore("|") !in hidden
             }
+            .filter {
+                adminProviderVisible(
+                    it.key.substringBefore("|", ""),
+                    it.key.substringAfter("|", it.key),
+                )
+            }
             .map { it.key.substringAfter("|", it.key) }
             .toSet()
     }
@@ -864,7 +932,11 @@ class EngineStore(context: Context) : HomeSettings {
         val hidden = hiddenRepoIds()
         return room.providerRows().count {
             it.on && (!it.key.contains("|") ||
-                it.key.substringBefore("|") !in hidden)
+                it.key.substringBefore("|") !in hidden) &&
+                adminProviderVisible(
+                    it.key.substringBefore("|", ""),
+                    it.key.substringAfter("|", it.key),
+                )
         }
     }
 
@@ -1614,7 +1686,361 @@ class EngineStore(context: Context) : HomeSettings {
 
     // ---- custom sites (Room, P17-23) ----
 
+    // ---- (v2.7.3) account isolation ----
+    fun dataOwner(): JSONObject? = try {
+        prefs.getWrapper(KEY_DATA_OWNER)?.let { JSONObject(it) }
+    } catch (e: Exception) { null }
+
+    fun setDataOwner(id: String, email: String) {
+        if (id.isBlank() && email.isBlank()) return
+        prefs.setWrapper(KEY_DATA_OWNER, JSONObject().put("id", id).put("email", email.lowercase()).toString())
+    }
+
+    /** Any account-scoped local data worth isolating? */
+    fun hasLocalAccountData(): Boolean =
+        getSettingString("profilePhoto", "").isNotBlank() ||
+        readJsonMap(KEY_LIBRARY).length() > 0 ||
+        readJsonMap(KEY_PROGRESS).length() > 0 ||
+        readJsonMap(KEY_DOWNLOADS).length() > 0 ||
+        providerOnCount() > 0 ||
+        customSitesMap().length() > 0 ||
+        getSettingString("cloudEmail", "").isNotBlank()
+
+    /** Wipe every account-scoped local store. Device choices
+     * (theme/language/DNS) stay; downloaded FILES stay on disk,
+     * only their in-app rows go. Cloud copy is untouched. */
+    fun wipeAccountData() {
+        val keep = setOf("theme", "appLang", "dns")
+        val entries = LinkedHashMap<String, String>()
+        for ((key, def) in SETTING_DEFAULTS) {
+            if (key in keep) continue
+            entries[SETTINGS_PREFIX + key] = JSONObject().put("v", def).toString()
+        }
+        prefs.setWrappersBatch(entries)
+        writeJsonMap(KEY_LIBRARY, JSONObject())
+        writeJsonMap(KEY_PROGRESS, JSONObject())
+        writeJsonMap(KEY_DOWNLOADS, JSONObject())
+        writeJsonMap(KEY_LAST_LINK, JSONObject())
+        synchronized(mapLock) {
+            for (row in room.providerRows()) {
+                ZaynDatabase.get(context).providerDao().delete(row.key)
+            }
+        }
+        setCustomSites(JSONObject())
+        for (k in listOf(KEY_PROVIDER_API_NAMES, KEY_REMOVED_PROVIDERS, "zayn/repoTombstones", "zayn/profiles")) {
+            prefs.removeWrapper(k)
+        }
+        try { java.io.File(context.filesDir, "feed-cache").deleteRecursively() } catch (e: Exception) {}
+        EngineLogger.log("store", "account data wiped for account switch")
+    }
+
     fun customSitesMap(): JSONObject = room.customSitesMap()
 
     fun setCustomSites(map: JSONObject) = room.setCustomSites(map)
+
+    // ---- (v2.8.0) synced provider configuration ----
+
+    /** Per-account provider configuration, one JSON map
+     * { "<email>": {"locked":bool, "lockedAt":ms,
+     * "keys":["<repoId>|<name>"], "repos":["<repoId>"],
+     * "configAt":ms} } under "zayn/adminLock". NOT a
+     * setting and NOT cleared by wipeAccountData: it must
+     * survive sign-out/account switch so the lock state of
+     * account A is still enforced when A returns, before the
+     * next sync pull lands. The providersLocked /
+     * providerConfig* SETTINGS mirror it for the Settings UI
+     * and ride the account sync snapshot; this map is the
+     * enforcement truth on this device. "keys"/"repos" record
+     * the providers/repos the synced configuration allows —
+     * while locked, only those providers are visible on
+     * Home/search. Written only from the account sync pull
+     * (applySyncedProviderConfig) and the multi-API expansion
+     * recorder below; never from user input. */
+    private fun adminLockMap(): JSONObject = try {
+        prefs.getWrapper("zayn/adminLock")?.let { JSONObject(it) } ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    private fun currentCloudEmail(): String =
+        try {
+            accountEntry("cloud")?.str("email", "")?.lowercase() ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+
+    private fun adminLockEntry(email: String): JSONObject? =
+        if (email.isBlank()) null else adminLockMap().optJSONObject(email.lowercase())
+
+    // 2 s snapshot: providerOnPairs()/providersLocal check every
+    // ON row, and the email read decrypts the secure store —
+    // never per row. Mutations below invalidate it at once.
+    @Volatile private var lockSnapAt = 0L
+    @Volatile private var lockSnapEntry: JSONObject? = null
+    @Volatile private var lockSnapSetting = false
+
+    private fun lockSnapshot(): JSONObject? {
+        val now = System.currentTimeMillis()
+        if (now - lockSnapAt < 2_000L) return lockSnapEntry
+        lockSnapEntry = adminLockEntry(currentCloudEmail())
+        lockSnapSetting = getSettingBoolean("providersLocked", false)
+        lockSnapAt = now
+        return lockSnapEntry
+    }
+
+    /** Effective lock for the signed-in account. The per-account
+     * map wins when it has an entry; the synced setting is the
+     * fallback (fresh device before the first sync pull, or
+     * signed out). Default false — visible/unlocked. */
+    fun providersLocked(): Boolean {
+        val entry = lockSnapshot()
+        if (entry != null && entry.has("locked")) return entry.optBoolean("locked", false)
+        return lockSnapSetting
+    }
+
+    private fun mutateAdminLock(email: String, mutate: (JSONObject) -> Unit) {
+        if (email.isBlank()) return
+        synchronized(sharedMapLock) {
+            val map = adminLockMap()
+            val entry = map.optJSONObject(email.lowercase()) ?: JSONObject()
+            mutate(entry)
+            map.put(email.lowercase(), entry)
+            prefs.setWrapper("zayn/adminLock", map.toString())
+            lockSnapAt = 0L
+        }
+    }
+
+    /** Apply the provider configuration carried by an account
+     * sync snapshot (cloud source only — the caller enforces
+     * that). Each half applies only when its stamp is present
+     * (> 0) and at least as new as the local stamp: a legacy
+     * snapshot with no stamps changes nothing, a stale pull
+     * cannot unlock, and re-applying the same snapshot is a
+     * no-op. The settings mirror is written alongside so the
+     * Settings UI and the next upload carry the same state. */
+    fun applySyncedProviderConfig(
+        locked: Boolean?,
+        lockedAt: Long,
+        keys: List<String>?,
+        repos: List<String>?,
+        configAt: Long,
+    ) {
+        val email = currentCloudEmail()
+        if (email.isBlank()) return
+        val entry = adminLockEntry(email)
+        val localLockedAt = entry?.optLong("lockedAt", 0L) ?: 0L
+        val localConfigAt = entry?.optLong("configAt", 0L) ?: 0L
+        val takeLock = locked != null && lockedAt > 0L && lockedAt >= localLockedAt
+        val takeConfig = keys != null && repos != null &&
+            configAt > 0L && configAt >= localConfigAt
+        if (!takeLock && !takeConfig) return
+        mutateAdminLock(email) { e ->
+            if (takeLock) {
+                e.put("locked", locked)
+                e.put("lockedAt", lockedAt)
+            }
+            if (takeConfig) {
+                e.put("keys", JSONArray(keys!!.takeLast(500)))
+                e.put("repos", JSONArray(repos!!.takeLast(200)))
+                e.put("configAt", configAt)
+            }
+        }
+        if (takeLock) {
+            setSetting("providersLocked", locked)
+            setSetting("providersLockedAt", lockedAt)
+        }
+        if (takeConfig) {
+            setSetting("providerConfigKeys", JSONArray(keys!!.takeLast(500)))
+            setSetting("providerConfigRepos", JSONArray(repos!!.takeLast(200)))
+            setSetting("providerConfigAt", configAt)
+        }
+    }
+
+    /** Mirror the per-account configuration into the settings
+     * when they disagree (account switch wiped the settings,
+     * or an older install wrote only the map). Cheap no-op
+     * when already in step; called by the sync watcher and
+     * after a cloud import. */
+    fun reconcileProviderConfigSetting() {
+        val email = currentCloudEmail()
+        val entry = adminLockEntry(email) ?: return
+        if (entry.has("locked") &&
+            getSettingBoolean("providersLocked", false) != entry.optBoolean("locked", false)
+        ) {
+            setSetting("providersLocked", entry.optBoolean("locked", false))
+            setSetting("providersLockedAt", entry.optLong("lockedAt", 0L))
+        }
+        val keys = entry.optJSONArray("keys")
+        val repos = entry.optJSONArray("repos")
+        if (keys != null && repos != null &&
+            getSettingLong("providerConfigAt", 0L) < entry.optLong("configAt", 0L)
+        ) {
+            setSetting("providerConfigKeys", keys)
+            setSetting("providerConfigRepos", repos)
+            setSetting("providerConfigAt", entry.optLong("configAt", 0L))
+        }
+    }
+
+    private fun recordProviderConfigProvider(email: String, repoId: String, name: String) {
+        recordAdminProvider(email, repoId, name, true)
+    }
+
+    /** Was this provider/repo recorded in the synced
+     * configuration (regardless of the current lock state)?
+     * Used to record multi-API expansions of a configured
+     * plugin under their API names. */
+    fun isAdminProviderRecorded(repoId: String, name: String): Boolean {
+        val entry = lockSnapshot() ?: return false
+        val repos = entry.optJSONArray("repos")
+        if (repos != null) {
+            for (i in 0 until repos.length()) if (repos.str(i) == repoId) return true
+        }
+        val keys = entry.optJSONArray("keys")
+        if (keys != null) {
+            for (i in 0 until keys.length()) if (keys.str(i) == "$repoId|$name") return true
+        }
+        return false
+    }
+
+    fun recordAdminProviderCurrent(repoId: String, name: String) {
+        recordProviderConfigProvider(currentCloudEmail(), repoId, name)
+    }
+
+    /** While locked, only configured providers are visible.
+     * Unlocked (the default for everyone): everything visible. */
+    fun adminProviderVisible(repoId: String, name: String): Boolean {
+        if (!providersLocked()) return true
+        val entry = lockSnapshot() ?: return false
+        val repos = entry.optJSONArray("repos")
+        if (repos != null) {
+            for (i in 0 until repos.length()) if (repos.str(i) == repoId) return true
+        }
+        val keys = entry.optJSONArray("keys")
+        if (keys != null) {
+            for (i in 0 until keys.length()) if (keys.str(i) == "$repoId|$name") return true
+        }
+        return false
+    }
+
+    /** (v2.8.1) One-time migration: a provider-configuration map
+     * written by an interim build moves into the per-account
+     * admin-lock map (same shape) when that map is absent. The
+     * per-account applied-version map (zayn/controlApplied) is
+     * deliberately KEPT — it is what stops one account's
+     * commands being re-applied or another account's being
+     * skipped. Idempotent; runs from init. */
+    fun migrateProviderConfig() {
+        try {
+            if (prefs.getWrapper("zayn/adminLock") == null) {
+                prefs.getWrapper("zayn/providerConfig")?.let { legacy ->
+                    prefs.setWrapper("zayn/adminLock", legacy)
+                }
+            }
+            prefs.removeWrapper("zayn/providerConfig")
+        } catch (e: Exception) {
+            EngineLogger.log("store", "provider config migration failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    // ---- (v2.7.4 admin remote control) applied-command versions ----
+
+    /** Per-account admin-control bookkeeping, one JSON map
+     * { "<email>": appliedVersion, "<email>#ack": ackedVersion }
+     * under "zayn/controlApplied". Deliberately NOT a setting: it
+     * must never ride backup/cloud sync, settings reset or the
+     * profile bundle, and wipeAccountData must NOT clear it — the
+     * whole point is that account A's applied version survives a
+     * sign-out / account switch, so A's commands are never
+     * re-applied (overwriting A's later manual changes) and B's
+     * commands are fetched with B's own version, never skipped
+     * by A's. Versions only move forward. */
+    private fun controlAppliedMap(): JSONObject = try {
+        prefs.getWrapper("zayn/controlApplied")?.let { JSONObject(it) } ?: JSONObject()
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    fun controlAppliedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase(), 0L).coerceAtLeast(0L)
+    }
+
+    fun controlAckedVersion(email: String): Long {
+        if (email.isBlank()) return 0L
+        return controlAppliedMap().optLong(email.lowercase() + "#ack", 0L).coerceAtLeast(0L)
+    }
+
+    /** Persist [version] as applied (or acked) for [email].
+     * @return true when the write landed (or was already >=). */
+    fun setControlVersion(email: String, version: Long, acked: Boolean): Boolean {
+        if (email.isBlank() || version <= 0L) return false
+        val key = email.lowercase() + (if (acked) "#ack" else "")
+        synchronized(sharedMapLock) {
+            val map = controlAppliedMap()
+            if (map.optLong(key, 0L) >= version) return true
+            map.put(key, version)
+            return prefs.setWrapper("zayn/controlApplied", map.toString())
+        }
+    }
+
+    fun providersLockedFor(email: String): Boolean? {
+        val entry = adminLockEntry(email) ?: return null
+        return if (entry.has("locked")) entry.optBoolean("locked", false) else null
+    }
+
+    /** Write the lock for [email] (admin command path): the
+     * per-account map is the enforcement truth; the settings
+     * mirror (with its change stamp) is what the Settings UI
+     * reads and the account sync snapshot carries, so a fresh
+     * device learns the lock from its first sync pull. */
+    fun setProvidersLockedFor(email: String, locked: Boolean, atMs: Long) {
+        val stamp = if (atMs > 0L) atMs else System.currentTimeMillis()
+        mutateAdminLock(email) { e ->
+            e.put("locked", locked)
+            e.put("lockedAt", stamp)
+        }
+        if (email.equals(currentCloudEmail(), ignoreCase = true)) {
+            setSetting("providersLocked", locked)
+            setSetting("providersLockedAt", stamp)
+        }
+    }
+
+    /** Record an admin provider decision in the lock map and
+     * mirror the allowed set into the synced settings (stamped),
+     * so the configuration survives reinstall / a second device
+     * through the account snapshot alone. */
+    fun recordAdminProvider(email: String, repoId: String, name: String, on: Boolean) {
+        if (repoId.isBlank() || name.isBlank()) return
+        mutateAdminLock(email) { entry ->
+            val keys = entry.optJSONArray("keys") ?: JSONArray()
+            val kept = (0 until keys.length()).map { keys.str(it) }
+                .filter { it.isNotBlank() && it != "$repoId|$name" }
+            val next = if (on) kept + "$repoId|$name" else kept
+            entry.put("keys", JSONArray(next.takeLast(500)))
+            entry.put("configAt", System.currentTimeMillis())
+        }
+        mirrorProviderConfigSettings(email)
+    }
+
+    fun recordAdminRepo(email: String, repoId: String) {
+        if (repoId.isBlank()) return
+        mutateAdminLock(email) { entry ->
+            val repos = entry.optJSONArray("repos") ?: JSONArray()
+            val kept = (0 until repos.length()).map { repos.str(it) }
+                .filter { it.isNotBlank() && it != repoId }
+            entry.put("repos", JSONArray((kept + repoId).takeLast(200)))
+            entry.put("configAt", System.currentTimeMillis())
+        }
+        mirrorProviderConfigSettings(email)
+    }
+
+    private fun mirrorProviderConfigSettings(email: String) {
+        if (!email.equals(currentCloudEmail(), ignoreCase = true)) return
+        val entry = adminLockEntry(email) ?: return
+        val keys = entry.optJSONArray("keys") ?: JSONArray()
+        val repos = entry.optJSONArray("repos") ?: JSONArray()
+        setSetting("providerConfigKeys", keys)
+        setSetting("providerConfigRepos", repos)
+        setSetting("providerConfigAt", entry.optLong("configAt", System.currentTimeMillis()))
+    }
 }
