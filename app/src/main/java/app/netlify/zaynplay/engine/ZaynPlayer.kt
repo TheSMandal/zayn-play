@@ -353,6 +353,13 @@ class ZaynPlayer(
     // fired. Armed with the watchdog at prepare; cleared on the
     // first rendered frame.
     private var firstFrameArmedAtMs = 0L
+    // (v2.6.1) First-frame deadline progress exemption: buffered
+    // position sampled by the watchdog; while it advances
+    // materially the 20 s deadline defers in 10 s steps to a
+    // 60 s hard cap (a slow-but-downloading first frame is not
+    // a dead link). Reset wherever the deadline re-arms.
+    private var firstFrameDeadlineMs = 20_000L
+    private var firstFrameLastBufferedMs = -1L
     private var stallLastProgressAtMs = 0L
     private var stallLastPosMs = -1L
     private var stallLastBufferedMs = -1L
@@ -383,6 +390,10 @@ class ZaynPlayer(
     // fire straight to the next ranked link.
     private var noFrameReadySinceMs = 0L
     private var noFrameReadyStartPosMs = -1L
+    // (v2.6.1) Previous READY sample position: the audio-no-
+    // video clock starts only once the position is actually
+    // advancing, not on the first READY sample.
+    private var noFramePrevPosMs = -1L
     private val stallWatchdog = object : Runnable {
         override fun run() {
             if (!stallWatchdogRunning) return
@@ -394,6 +405,8 @@ class ZaynPlayer(
     private fun armStallWatchdog() {
         if (awaitingFirstFrame) {
             firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+            firstFrameDeadlineMs = 20_000L
+            firstFrameLastBufferedMs = -1L
         }
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = -1L
@@ -402,6 +415,7 @@ class ZaynPlayer(
         readyFrozenPosMs = -1L
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFramePrevPosMs = -1L
         if (stallWatchdogRunning) return
         stallWatchdogRunning = true
         mainHandler.postDelayed(stallWatchdog, 2_000)
@@ -439,7 +453,31 @@ class ZaynPlayer(
         ) {
             val waitedMs =
                 android.os.SystemClock.elapsedRealtime() - firstFrameArmedAtMs
-            if (waitedMs >= 20_000L) {
+            // (v2.6.1) Progress exemption: buffered position
+            // advancing materially (>=1 s of media per watchdog
+            // sample) means the first frame is downloading, not
+            // dead — defer the deadline in 10 s steps to a 60 s
+            // hard cap, logging bufferedMs. No advance, or the
+            // hard cap reached, and the deadline fires as before.
+            val bufferedNowMs = p.bufferedPosition.coerceAtLeast(0)
+            val bufferedAdvancing = firstFrameLastBufferedMs >= 0L &&
+                bufferedNowMs >= firstFrameLastBufferedMs + 1_000L
+            if (bufferedNowMs > firstFrameLastBufferedMs) {
+                firstFrameLastBufferedMs = bufferedNowMs
+            }
+            if (waitedMs >= firstFrameDeadlineMs && bufferedAdvancing &&
+                firstFrameDeadlineMs < 60_000L && !recoveryInFlight
+            ) {
+                firstFrameDeadlineMs =
+                    minOf(60_000L, firstFrameDeadlineMs + 10_000L)
+                EngineLogger.log(
+                    "player",
+                    "first-frame deadline deferred (buffered advancing) " +
+                        "waitedMs=$waitedMs bufferedMs=$bufferedNowMs " +
+                        "newDeadlineMs=$firstFrameDeadlineMs",
+                )
+            }
+            if (waitedMs >= firstFrameDeadlineMs) {
                 if (recoveryInFlight && waitedMs < 170_000L) return
                 EngineLogger.log(
                     "player",
@@ -447,9 +485,12 @@ class ZaynPlayer(
                         "state=${p.playbackState} playWhenReady=${p.playWhenReady} " +
                         "suppression=${p.playbackSuppressionReason} " +
                         "playerError=${p.playerError != null} " +
-                        "posMs=${p.currentPosition.coerceAtLeast(0)}",
+                        "posMs=${p.currentPosition.coerceAtLeast(0)} " +
+                        "bufferedMs=$bufferedNowMs",
                 )
                 firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+                firstFrameDeadlineMs = 20_000L
+                firstFrameLastBufferedMs = -1L
                 // (v2.4.7) Audio already advanced well past the
                 // start/seek target with no frame: re-preparing
                 // the same link only repeats it — next link.
@@ -483,8 +524,16 @@ class ZaynPlayer(
             // (MKV cues fetch) is never burned by this path.
             if (awaitingFirstFrame) {
                 if (noFrameReadySinceMs == 0L) {
-                    noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
-                    noFrameReadyStartPosMs = pos
+                    // (v2.6.1) Start the clock only when the
+                    // position is actually advancing between
+                    // samples — a READY-but-frozen start (decoder
+                    // still warming) must not count toward the
+                    // audio-no-video verdict.
+                    if (noFramePrevPosMs >= 0L && pos > noFramePrevPosMs + 500L) {
+                        noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
+                        noFrameReadyStartPosMs = noFramePrevPosMs
+                    }
+                    noFramePrevPosMs = pos
                 } else {
                     val noFrameMs =
                         android.os.SystemClock.elapsedRealtime() - noFrameReadySinceMs
@@ -503,6 +552,7 @@ class ZaynPlayer(
             } else {
                 noFrameReadySinceMs = 0L
                 noFrameReadyStartPosMs = -1L
+                noFramePrevPosMs = -1L
             }
             val dur = p.duration
             if (dur > 0 && pos >= dur - 1_000) {
@@ -531,6 +581,7 @@ class ZaynPlayer(
         // counts continuous READY-advancing time.
         noFrameReadySinceMs = 0L
         noFrameReadyStartPosMs = -1L
+        noFramePrevPosMs = -1L
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
             // Playing, paused, ended or idle: not a stall. Keep the
             // progress clock fresh so a later buffering spell is
@@ -1373,6 +1424,8 @@ class ZaynPlayer(
             // re-report see the surface already visible.
             awaitingFirstFrame = false
             firstFrameArmedAtMs = 0L
+            firstFrameDeadlineMs = 20_000L
+            firstFrameLastBufferedMs = -1L
             // (v2.5.9) First frame rendered: the engine-driven
             // resume marker has done its job — clear it so a
             // later failure can never consume it as a user seek.
@@ -1698,7 +1751,15 @@ class ZaynPlayer(
      * exactly as in CloudStream (see renderersFactoryFor).
      */
     private val codecSelector = MediaCodecSelector { mimeType, secure, tunneling ->
-        when (mimeType) {
+        // (v2.6.1 SonyLIV parity) A secure (DRM) decoder request
+        // always gets the stock decoder list: returning no
+        // MediaCodec for AC-3/E-AC-3/etc. forced those tracks to
+        // the clear FFmpeg renderer, which cannot decrypt — a
+        // DRM title with E-AC-3 audio could never start. Clear
+        // (non-secure) requests keep the FFmpeg forcing below.
+        if (secure) {
+            MediaCodecUtil.getDecoderInfos(mimeType, true, tunneling)
+        } else when (mimeType) {
             MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3,
             MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD,
             MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_FLAC,
@@ -2295,11 +2356,20 @@ class ZaynPlayer(
         // token validation. Non-mirror signed links keep the
         // re-attach their CDNs were proven to need.
         val mirrorLink = ZaynHeaderManager.isMirrorSource(link.source)
+        // (v2.6.1 SonyLIV parity bundle) A DRM link plays exactly
+        // like upstream CloudStream: no child-token re-attach
+        // (children resolve untouched), no disk cache (below),
+        // and no pre-play probe (engine probeVerdict). Scoped to
+        // link.drm != null only — clear links are unchanged.
+        val drmLink = link.drm != null
+        if (drmLink) {
+            EngineLogger.log("player", "play DRM parity: child token re-attach OFF, disk cache bypass source=${link.source}")
+        }
         if (mirrorLink && ZaynHeaderManager.isSignedUrl(link.url)) {
             EngineLogger.log("player", "play child token re-attach OFF (mirror parity) source=${link.source}")
         }
         val playFactory: DataSource.Factory =
-            if (!mirrorLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
+            if (!mirrorLink && !drmLink && !link.disableTokenReattach && ZaynHeaderManager.isSignedUrl(link.url)) {
                 EngineLogger.log("player", "play child token re-attach enabled source=${link.source} url=${redactUrlForLog(link.url)}")
                 TokenReattachingDataSourceFactory(httpFactory, link.url) { rewritten ->
                     val redacted = redactUrlForLog(rewritten)
@@ -2336,7 +2406,7 @@ class ZaynPlayer(
         // themselves still bypass via ManifestBypass below).
         val cachedFactory: DataSource.Factory =
             if (cache != null && link.type != ExtractorLinkType.VIDEO &&
-                !link.bypassDiskCache
+                !link.bypassDiskCache && !drmLink
             ) {
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(cache!!)
@@ -3226,6 +3296,8 @@ class ZaynPlayer(
                     if (awaitingFirstFrame) {
                         firstFrameArmedAtMs =
                             android.os.SystemClock.elapsedRealtime()
+                        firstFrameDeadlineMs = 20_000L
+                        firstFrameLastBufferedMs = -1L
                     }
                     p?.play()
                 }
@@ -3237,6 +3309,8 @@ class ZaynPlayer(
                     if (awaitingFirstFrame) {
                         firstFrameArmedAtMs =
                             android.os.SystemClock.elapsedRealtime()
+                        firstFrameDeadlineMs = 20_000L
+                        firstFrameLastBufferedMs = -1L
                     }
                     p?.play()
                 }
