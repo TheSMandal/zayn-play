@@ -323,6 +323,13 @@ class ZaynEngine(
         // (v2.1.29 E-01) Concurrent tried set + retry in-flight guard.
         var triedUrls: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val retryInFlight: AtomicBoolean = AtomicBoolean(false),
+        // (v2.5.9 dropped-retry audit) Set by playRetryLink /
+        // same-source recovery when a launched retry actually
+        // starts media. launchRetry fails the session honestly
+        // if a retry block finishes with this still false while
+        // the session is active — a suppressed error with no
+        // retry outcome was silent infinite loading.
+        @Volatile var retryStartedMedia: Boolean = false,
         // (v2.1.29 seek-error) Bounded same-source recoveries spent on
         // the CURRENT incident, and where that incident happened. A
         // failure after real progress past the last incident is a new
@@ -668,6 +675,13 @@ class ZaynEngine(
             // e.g. 0:12 (or backwards) after start-up retries were
             // spent failed straight to the overlay, and recovery
             // resumed at the stale pre-seek position.
+            // (v2.5.9 unbounded-recovery audit) consume returns
+            // non-null ONLY for an explicit user seek during
+            // playback. Engine-driven prepares (initial resume,
+            // retry links, same-source recovery) arm position
+            // memory only and can no longer replenish attempts /
+            // deadline / triedUrls — that re-arm on every retry
+            // cycled mirrors forever behind the opening screen.
             val seekTargetMs = player.consumeSeekAwaitingPlaybackMs()
             if (seekTargetMs != null) {
                 if (ap != null) {
@@ -838,7 +852,9 @@ class ZaynEngine(
                 val launch: suspend () -> Unit = {
                     delay(700L * attemptNo)
                     if (ap == null || activePlay === ap) {
-                        if (!player.recoverCurrent(recoverPosMs, recoverPlay)) {
+                        if (player.recoverCurrent(recoverPosMs, recoverPlay)) {
+                            ap?.retryStartedMedia = true
+                        } else {
                             // Nothing loaded any more: end honestly
                             // instead of leaving a silent dead player.
                             if (ap != null) {
@@ -857,7 +873,7 @@ class ZaynEngine(
                         }
                     }
                 }
-                if (ap != null) launchRetry(ap, launch) else bridgeScope.launch { launch() }
+                if (ap != null) launchRetryOrFail(ap, stallIntent, launch) else bridgeScope.launch { launch() }
                 return@errorHook true
             }
             if (ap != null) ap.lastIncidentPosSec = incidentPosSec
@@ -889,17 +905,15 @@ class ZaynEngine(
                 when {
                     otherHost && ap.attempts < maxPlayAttemptsFor(ap) -> {
                         EngineLogger.log("player", "recovery errorClass=RATE_LIMITED action=next-host attempts=${ap.attempts} session=${ap.session}")
-                        launchRetry(ap) { retryNextLink(ap, skipHost = currentHost) }
-                        true
+                        launchRetryOrFail(ap, stallIntent) { retryNextLink(ap, skipHost = currentHost) }
                     }
                     !ap.rateReresolved -> {
                         ap.rateReresolved = true
                         EngineLogger.log("player", "recovery errorClass=RATE_LIMITED action=delayed-fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                        launchRetry(ap) {
+                        launchRetryOrFail(ap, stallIntent) {
                             delay(10_000)
                             if (activePlay === ap) reresolveAndRetry(ap)
                         }
-                        true
                     }
                     else -> {
                         if (activePlay === ap) activePlay = null
@@ -942,8 +956,7 @@ class ZaynEngine(
                 // attempt budget still caps it all.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 } else if (!ap.malformedVariantSpent) {
                     // (v2.2.9 Hotstar log) MALFORMED on the ONLY
                     // link: a fresh re-resolve returned the same
@@ -956,8 +969,7 @@ class ZaynEngine(
                     // manifest fetch actually starts #EXTM3U.
                     ap.malformedVariantSpent = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=malformed-variant attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { malformedVariantRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { malformedVariantRetry(ap) }
                 } else {
                     // (v2.1.13) MALFORMED on the last link: a fresh re-resolve
                     // may still find a new list (different URLs), so spend
@@ -966,8 +978,7 @@ class ZaynEngine(
                     // reresolveAndRetry fails the session when nothing
                     // playable comes back.
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { reresolveAndRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.MANIFEST_AUTH) {
                 // (v1.0.13 P4-B) AUTH (401/403 — token/Referer rejected):
@@ -991,14 +1002,12 @@ class ZaynEngine(
                 }
                 if (hasUntriedMirror) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 } else if (!ap.authReresolved) {
                     ap.authReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
                     EngineLogger.log("player", "error ${error.errorCodeName} errorClass=$errorClass — auth rejected, re-resolving fresh once (attempts=${ap.attempts} session=${ap.session})")
-                    launchRetry(ap) { reresolveAndRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
                 } else {
                     // (v2.1.13) The fresh re-resolve failed the same way: do
                     // NOT banner while ranked links are still untried — fall
@@ -1006,8 +1015,7 @@ class ZaynEngine(
                     // budget. The attempt budget still caps it all, and
                     // retryNextLink fails the session when no link is left.
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DECODE_ERROR ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.UNSUPPORTED_FORMAT
@@ -1019,8 +1027,7 @@ class ZaynEngine(
                 // decoder). Then fail. The per-server budget still caps it.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 } else if (!ap.decodeReresolved) {
                     // (v2.1.38 playback-error audit) Last ranked link
                     // failed to decode: a fresh re-resolve may return a
@@ -1029,8 +1036,7 @@ class ZaynEngine(
                     // failing while the attempt budget remains.
                     ap.decodeReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { reresolveAndRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
                 } else {
                     if (activePlay === ap) activePlay = null
                     playbackFailed = true
@@ -1052,8 +1058,7 @@ class ZaynEngine(
                 // next ranked mirror; fresh re-resolve stays for
                 // LINK_EXPIRED and for a list with nothing left.
                 EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                launchRetry(ap) { retryNextLink(ap) }
-                true
+                launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.SOURCE_NOT_FOUND ||
                 errorClass == ZaynPlayer.PlaybackErrorClass.LINK_EXPIRED
             ) {
@@ -1065,16 +1070,14 @@ class ZaynEngine(
                 if (!ap.sourceReresolved) {
                     ap.sourceReresolved = true
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { reresolveAndRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
                 } else {
                     // (v2.1.13) The fresh re-resolve failed the same way: do
                     // NOT banner while ranked links are still untried — fall
                     // through to the next ranked link with the remaining
                     // budget (same shape as the AUTH second failure above).
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 }
             } else if (errorClass == ZaynPlayer.PlaybackErrorClass.DRM_ERROR) {
                 // (v2.1.38 playback-error audit) DRM used to fail fast,
@@ -1085,12 +1088,10 @@ class ZaynEngine(
                 // overlay show — with the DRM reason.
                 if (ap.index + 1 < ap.ranked.size) {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { retryNextLink(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
                 } else {
                     EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                    launchRetry(ap) { reresolveAndRetry(ap) }
-                    true
+                    launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
                 }
             } else if (ap.index + 1 < ap.ranked.size) {
                 // (v1.0.13 P4-B / v2.1.12) MANIFEST_HTTP / NETWORK /
@@ -1099,12 +1100,10 @@ class ZaynEngine(
                 // — next ranked link, else a fresh re-resolve. DRM_ERROR
                 // alone fails fast above.
                 EngineLogger.log("player", "recovery errorClass=$errorClass action=next-link attempts=${ap.attempts} session=${ap.session}")
-                launchRetry(ap) { retryNextLink(ap) }
-                true
+                launchRetryOrFail(ap, stallIntent) { retryNextLink(ap) }
             } else {
                 EngineLogger.log("player", "recovery errorClass=$errorClass action=fresh-resolve attempts=${ap.attempts} session=${ap.session}")
-                launchRetry(ap) { reresolveAndRetry(ap) }
-                true
+                launchRetryOrFail(ap, stallIntent) { reresolveAndRetry(ap) }
             }
         }
 
@@ -1115,12 +1114,25 @@ class ZaynEngine(
     // frozen/seek fixes live in ZaynPlayer's extractor, decoder
     // selection and recovery). playActive prepares and plays.
     /** (v2.1.29 E-29) One retry at a time per session; a throwing
-     * retry fails the session honestly instead of dying silently. */
-    private fun launchRetry(ap: ActivePlay, block: suspend () -> Unit) {
-        if (!ap.retryInFlight.compareAndSet(false, true)) return
+     * retry fails the session honestly instead of dying silently.
+     * (v2.5.9 dropped-retry audit) Returns false when a retry is
+     * already in flight instead of silently dropping the call:
+     * the error hook had already suppressed playerError, and a
+     * dropped retry left silent infinite loading (watchdog
+     * blind while playerError was set). A launched retry also
+     * guarantees an outcome: if its block finishes while the
+     * session is still active without starting media (early
+     * return in a retry path), the session fails honestly
+     * instead of stranding behind the opening screen. */
+    private fun launchRetry(ap: ActivePlay, block: suspend () -> Unit): Boolean {
+        if (!ap.retryInFlight.compareAndSet(false, true)) return false
+        ap.retryStartedMedia = false
+        player.setRecoveryInFlight(true)
         retryJob = bridgeScope.launch {
+            var completed = false
             try {
                 block()
+                completed = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -1128,8 +1140,44 @@ class ZaynEngine(
                 if (activePlay === ap) failPlaySession(ap, "retry failed: ${t.javaClass.simpleName}")
             } finally {
                 ap.retryInFlight.set(false)
+                // Do not clear a newer session's in-flight flag;
+                // play()/stopPlayback() clear it on supersede.
+                if (activePlay === ap || activePlay == null) {
+                    player.setRecoveryInFlight(false)
+                }
+                if (completed && activePlay === ap && !ap.retryStartedMedia) {
+                    failPlaySession(ap, "retry finished without starting media — failing honestly session=${ap.session}")
+                }
             }
         }
+        return true
+    }
+
+    /** (v2.5.9) Launch a recovery retry from the error hook, or
+     *  fail honestly when one is already in flight. A duplicate
+     *  watchdog stall while recovery is running is the one
+     *  honest suppression: the in-flight retry owns the outcome
+     *  (launchRetry guarantees play-or-fail), so killing the
+     *  session would abort a live probe/re-resolve. A real
+     *  player error that cannot launch must never be suppressed
+     *  into silence — fail the session and surface the error. */
+    private fun launchRetryOrFail(
+        ap: ActivePlay,
+        stallIntent: Boolean,
+        block: suspend () -> Unit,
+    ): Boolean {
+        if (launchRetry(ap, block)) return true
+        if (stallIntent) {
+            EngineLogger.log("player", "retry already in flight — stall error suppressed, in-flight recovery owns session=${ap.session}")
+            return true
+        }
+        EngineLogger.log("player", "retry already in flight — failing session honestly instead of suppressing error session=${ap.session}")
+        if (activePlay === ap) {
+            failPlaySession(ap, "retry could not launch — recovery already in flight session=${ap.session}")
+        }
+        // failPlaySession already fired playerError; suppress the
+        // player's duplicate event.
+        return true
     }
 
     private fun playActive(
@@ -1225,6 +1273,7 @@ class ZaynEngine(
         }
         // (v1.0.12 §8) Retries keep the session id.
         player.diagSessionId = ap.session
+        ap.retryStartedMedia = true
         playActive(
             ZaynPlayer.PlayLink(
                 url = link.url,
