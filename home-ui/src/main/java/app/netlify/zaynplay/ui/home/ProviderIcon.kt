@@ -100,7 +100,7 @@ private fun localProviderIconRes(name: String, pluginName: String): Int? {
         hit("pixar") -> app.netlify.zaynplay.homeui.R.drawable.provider_pixar
         hit("rogmovies") -> app.netlify.zaynplay.homeui.R.drawable.provider_rogmovies
         hit("castle", "castletv") -> app.netlify.zaynplay.homeui.R.drawable.provider_castle
-        hit("moviebox") -> app.netlify.zaynplay.homeui.R.drawable.provider_moviebox
+        hit("moviebox", "movieboxin", "movieboxproviderin") -> app.netlify.zaynplay.homeui.R.drawable.provider_moviebox
         hit("4khdhub", "fourkhdhub") -> app.netlify.zaynplay.homeui.R.drawable.provider_4khdhub
         hit("hdhub4u") -> app.netlify.zaynplay.homeui.R.drawable.provider_hdhub4u
         hit("mlsbd") -> app.netlify.zaynplay.homeui.R.drawable.provider_mlsbd
