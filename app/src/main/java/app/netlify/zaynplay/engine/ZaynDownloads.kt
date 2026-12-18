@@ -96,7 +96,9 @@ class ZaynDownloads(
         private const val NOTIF_BASE = 3100
         /** (v1.0.16 P10-07) Version of the unified download contract. */
         const val CONTRACT_VERSION = 1
-        /** (v1.0.16 P10-08) Max simultaneous downloads; the rest queue. */
+        /** (v1.0.16 P10-08) Default max simultaneous downloads;
+            the rest queue. (v2.5.1) The parallelDownloads setting
+            (CloudStream parallelDownloads) overrides it live. */
         const val MAX_CONCURRENT = 2
         /** (repo-fix-3 B5) Orphan-sweep recursion bounds: max depth
             below a top-level entry, and max total entries sized in
@@ -161,6 +163,12 @@ class ZaynDownloads(
     // delete bump the generation so a stale job can never write status,
     // resurrect a row, or remove a newer job from the map.
     private val launchLock = Any()
+
+    /** (v2.5.1 owner) CloudStream parallelDownloads setting,
+        read live so a change applies to the next pump/start. */
+    private fun maxConcurrent(): Int =
+        store.getSettingString("parallelDownloads", "2").toIntOrNull()
+            ?.coerceIn(1, 4) ?: MAX_CONCURRENT
     private val generations = ConcurrentHashMap<String, Long>()
     private fun generationOf(id: String): Long = generations[id] ?: 0L
     private fun bumpGeneration(id: String): Long =
@@ -726,7 +734,7 @@ class ZaynDownloads(
         }
         synchronized(launchLock) {
             if (jobs.containsKey(id)) return
-            if (jobs.size >= MAX_CONCURRENT) return
+            if (jobs.size >= maxConcurrent()) return
             launchFromEntryLocked(id)
         }
     }
@@ -754,7 +762,7 @@ class ZaynDownloads(
     }
 
     private fun pumpQueueLocked() {
-        if (jobs.size >= MAX_CONCURRENT) return
+        if (jobs.size >= maxConcurrent()) return
         val map = store.readJsonMap(EngineStore.KEY_DOWNLOADS)
         val queued = mutableListOf<Pair<Long, String>>()
         val keys = map.keys()
@@ -769,7 +777,7 @@ class ZaynDownloads(
             }
         }
         queued.sortedBy { it.first }.forEach { (_, id) ->
-            if (jobs.size < MAX_CONCURRENT) launchFromEntryLocked(id)
+            if (jobs.size < maxConcurrent()) launchFromEntryLocked(id)
         }
     }
 
