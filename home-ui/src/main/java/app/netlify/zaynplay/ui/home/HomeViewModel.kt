@@ -555,6 +555,12 @@ class HomeViewModel(
             if (!forceNew && existing != null && existing.isActive) {
                 existing
             } else {
+                // (v2.4.7 buffering audit) A force load SUPERSEDES
+                // the in-flight fetch: cancel it instead of
+                // orphaning it. The orphan kept downloading all
+                // sections alongside the new fetch (owner log:
+                // same provider fetched 2-3x within seconds).
+                existing?.cancel()
                 val gen = bumpFeedGen(provider.key)
                 val created = viewModelScope.async(Dispatchers.IO) {
                     withTimeout(FEED_TIMEOUT_MS) { fetchFeed(provider, gen) }
@@ -1403,6 +1409,15 @@ class HomeViewModel(
         feedJob?.cancel()
         diskFeedJob?.cancel()
         providerPrefetchJob?.cancel()
+        // (v2.4.7 buffering audit) Switching provider cancels the
+        // OTHER providers' section fetches + retries too. The
+        // shared deferreds are deliberately detached from feedJob,
+        // so cancelling feedJob alone left A and B downloading to
+        // completion (up to the 60 s cap) alongside C, competing
+        // with resolve/playback. Caches are kept: returning to a
+        // tab still paints instantly.
+        feedInFlight.entries.filter { it.key != key }.forEach { it.value.cancel() }
+        feedRetryJobs.entries.filter { it.key != key }.forEach { it.value.cancel() }
         val cached = feedMem[key]
         _uiState.update {
             it.copy(
@@ -1492,7 +1507,11 @@ class HomeViewModel(
 
     fun retryFeed() {
         val key = _uiState.value.selectedKey ?: return
-        loadFeed(key, force = true)
+        // (v2.4.7 buffering audit) Try Again while a load is
+        // already running joins it; forcing a second fan-out
+        // was one of the duplicate-fetch paths in the log.
+        val running = feedInFlight[key]?.isActive == true
+        loadFeed(key, force = !running)
     }
 
     private fun loadFeed(key: String, force: Boolean, background: Boolean = false) {
@@ -1504,6 +1523,18 @@ class HomeViewModel(
                 // no error, old feed still on screen). Say so, honestly.
                 _uiState.update { it.copy(feedLoading = false, refreshing = false, feedError = feedErrorText("provider_not_found", null)) }
                 return@launch
+            }
+            // (v2.4.7 buffering audit) A background stale-refresh
+            // parks for the WHOLE play before it starts fetching
+            // (same rule as the section retry since v2.3.7): the
+            // main section loads never checked playback, so a
+            // refresh triggered around Play ran a 10-wide fan-out
+            // against segment download. Foreground taps proceed
+            // (user intent, not playing). Parking sits outside
+            // the 60 s whole-feed cap, so a long video cannot
+            // turn the parked refresh into a timeout banner.
+            if (background) {
+                while (TitleEnricher.playbackActive) delay(400L)
             }
             _uiState.update { it.copy(feedLoading = true, feedError = null) }
             try {
@@ -1649,7 +1680,7 @@ class HomeViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.38 perf) sections paint sooner
+                val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
                 val jobs = (0 until sectionCount).map { i ->
                     async {
                         sem.withPermit {
@@ -1802,7 +1833,7 @@ class HomeViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(4)
+                val sem = FeedSectionGate.semaphore
                 missing.map { i ->
                     async { sem.withPermit { retrySection(i) } }
                 }.forEach { it.await() }
