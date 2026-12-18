@@ -130,6 +130,10 @@ object ZaynBackup {
                 ),
             )
             .put("repoTombstones", store.readJsonMap("zayn/repoTombstones"))
+            // (v2.6.4) Removed-provider tombstones travel with the
+            // snapshot so other devices/profiles cannot re-seed a
+            // provider the manifest no longer lists.
+            .put("provTombstones", store.readJsonMap("zayn/removedProviders"))
             .put("savedAt", System.currentTimeMillis())
         // NOTE: account tokens are deliberately NOT exported — a backup
         // file can be shared, and tokens are secrets.
