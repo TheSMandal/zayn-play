@@ -28,6 +28,9 @@ import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.cronet.CronetDataSource
+import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
+import org.chromium.net.CronetEngine
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer.DecoderInitializationException
@@ -136,6 +139,10 @@ class ZaynPlayer(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    // (v2.4.8) Shared Cronet engine + its single-thread executor
+    // (CloudStream keeps one engine for the player).
+    @Volatile private var cronetEngineInstance: CronetEngine? = null
+    private val cronetExecutor = Executors.newSingleThreadExecutor()
     // (v1.0.14 CAUSE-1) player is read off the main thread by
     // hasActiveMedia() (bridge IO thread) — it must be volatile.
     @Volatile private var player: ExoPlayer? = null
@@ -312,6 +319,17 @@ class ZaynPlayer(
     // cues/edit-list stalls without spending a mirror; a second
     // freeze at the same target goes to engine recovery.
     private var seekRecoveryTriedForMs = -1L
+    // (v2.4.7 buffering audit) Audio-advancing-but-no-frame
+    // clock: READY + position moving + awaitingFirstFrame.
+    // Owner log 2026-12-18 (4K HDHUB MKV): audio played, no
+    // video frame ever rendered, UNHEALTHY was log-only and
+    // the only recovery was the 20 s deadline followed by a
+    // same-source re-prepare + another 20 s — 40 s+ of
+    // audio-only before the next link. Six seconds of
+    // advancing audio with zero frames is that shape proven;
+    // fire straight to the next ranked link.
+    private var noFrameReadySinceMs = 0L
+    private var noFrameReadyStartPosMs = -1L
     private val stallWatchdog = object : Runnable {
         override fun run() {
             if (!stallWatchdogRunning) return
@@ -329,6 +347,8 @@ class ZaynPlayer(
         stallLastBufferedMs = -1L
         readyFrozenSinceMs = 0L
         readyFrozenPosMs = -1L
+        noFrameReadySinceMs = 0L
+        noFrameReadyStartPosMs = -1L
         if (stallWatchdogRunning) return
         stallWatchdogRunning = true
         mainHandler.postDelayed(stallWatchdog, 2_000)
@@ -363,11 +383,18 @@ class ZaynPlayer(
                         "state=${p.playbackState} posMs=${p.currentPosition.coerceAtLeast(0)}",
                 )
                 firstFrameArmedAtMs = android.os.SystemClock.elapsedRealtime()
+                // (v2.4.7) Audio already advanced well past the
+                // start/seek target with no frame: re-preparing
+                // the same link only repeats it — next link.
+                val posNow = p.currentPosition.coerceAtLeast(0)
+                val audioAdvanced = p.playbackState == Player.STATE_READY &&
+                    posNow > maxOf(seekAwaitingPlaybackMs, 0L) + 3_000L
                 fireStallWatchdog(
                     p,
-                    p.currentPosition.coerceAtLeast(0),
+                    posNow,
                     p.bufferedPosition.coerceAtLeast(0),
                     waitedMs,
+                    skipSameSource = audioAdvanced,
                 )
                 return
             }
@@ -381,6 +408,34 @@ class ZaynPlayer(
         ) {
             val pos = p.currentPosition.coerceAtLeast(0)
             val buffered = p.bufferedPosition.coerceAtLeast(0)
+            // (v2.4.7 buffering audit) Fast audio-no-video
+            // recovery (see noFrameReadySinceMs): counted from
+            // READY with the position actually advancing, so a
+            // slow-but-legit first frame still in BUFFERING
+            // (MKV cues fetch) is never burned by this path.
+            if (awaitingFirstFrame) {
+                if (noFrameReadySinceMs == 0L) {
+                    noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
+                    noFrameReadyStartPosMs = pos
+                } else {
+                    val noFrameMs =
+                        android.os.SystemClock.elapsedRealtime() - noFrameReadySinceMs
+                    if (noFrameMs >= 6_000L && pos > noFrameReadyStartPosMs + 3_000L) {
+                        EngineLogger.log(
+                            "player",
+                            "audio-no-video recovery fired noFrameMs=$noFrameMs " +
+                                "posMs=$pos bufferedMs=$buffered",
+                        )
+                        noFrameReadySinceMs = android.os.SystemClock.elapsedRealtime()
+                        noFrameReadyStartPosMs = pos
+                        fireStallWatchdog(p, pos, buffered, noFrameMs, skipSameSource = true)
+                        return
+                    }
+                }
+            } else {
+                noFrameReadySinceMs = 0L
+                noFrameReadyStartPosMs = -1L
+            }
             val dur = p.duration
             if (dur > 0 && pos >= dur - 1_000) {
                 readyFrozenSinceMs = 0L
@@ -404,6 +459,10 @@ class ZaynPlayer(
         }
         readyFrozenSinceMs = 0L
         readyFrozenPosMs = -1L
+        // (v2.4.7) Not READY: the audio-no-video clock only
+        // counts continuous READY-advancing time.
+        noFrameReadySinceMs = 0L
+        noFrameReadyStartPosMs = -1L
         if (p.playbackState != Player.STATE_BUFFERING || !p.playWhenReady) {
             // Playing, paused, ended or idle: not a stall. Keep the
             // progress clock fresh so a later buffering spell is
@@ -431,7 +490,13 @@ class ZaynPlayer(
     // the READY frozen-position watchdog: same synthetic timeout
     // through the engine recovery hook (STALLED routes to the
     // next ranked link, never the same link again).
-    private fun fireStallWatchdog(p: ExoPlayer, pos: Long, buffered: Long, stalledMs: Long) {
+    private fun fireStallWatchdog(
+        p: ExoPlayer,
+        pos: Long,
+        buffered: Long,
+        stalledMs: Long,
+        skipSameSource: Boolean = false,
+    ) {
         // Give the recovery a full new window before any re-fire.
         stallLastProgressAtMs = android.os.SystemClock.elapsedRealtime()
         stallLastPosMs = pos
@@ -443,8 +508,8 @@ class ZaynPlayer(
             "stall watchdog fired stalledMs=$stalledMs posMs=$pos bufferedMs=$buffered uri=${redactUrlForLog(currentLink?.url)} errorClass=STALLED",
         )
         val seekTarget = seekAwaitingPlaybackMs
-        if (seekTarget >= 0 && seekTarget != seekRecoveryTriedForMs &&
-            currentLink != null
+        if (!skipSameSource && seekTarget >= 0 &&
+            seekTarget != seekRecoveryTriedForMs && currentLink != null
         ) {
             seekRecoveryTriedForMs = seekTarget
             EngineLogger.log(
@@ -1523,6 +1588,43 @@ class ZaynPlayer(
         }
     }
 
+    // (v2.4.8 CloudStream engine) CloudStream plays video through
+    // Cronet by default (CS3IPlayer.createVideoSource): HTTP/2,
+    // QUIC, Brotli, Chrome TLS fingerprint, system DNS with its
+    // own happy-eyeballs, scoped cookies, own disk HTTP cache.
+    // Zayn played everything through OkHttp — the proven
+    // divergence behind Netflix buffering here while the same
+    // link plays smooth in CloudStream on the same phone.
+    // The player UI, events, TextureView, recovery, quality cap,
+    // H.264 preference and cache policy above this factory are
+    // unchanged; only the inner network engine is CloudStream's.
+    // Provider video interceptors still force OkHttp, exactly
+    // like CloudStream. Engine creation failure falls back to
+    // OkHttp, so playback can never break on Cronet alone.
+    private fun cronetEngine(): CronetEngine? {
+        cronetEngineInstance?.let { return it }
+        return try {
+            val dir = File(context.cacheDir, "CronetEngine")
+            if (!dir.exists()) dir.mkdirs()
+            CronetEngine.Builder(context)
+                .enableBrotli(true)
+                .enableHttp2(true)
+                .enableQuic(true)
+                .setStoragePath(dir.absolutePath)
+                .enableHttpCache(
+                    CronetEngine.Builder.HTTP_CACHE_DISK,
+                    32L * 1024 * 1024,
+                )
+                .build().also {
+                    cronetEngineInstance = it
+                    EngineLogger.log("player", "CronetEngine created (CloudStream engine)")
+                }
+        } catch (t: Throwable) {
+            EngineLogger.log("player", "CronetEngine failed, OkHttp fallback: ${t.javaClass.simpleName}")
+            null
+        }
+    }
+
     private fun ensurePlayer(cacheSizeBytes: Long) {
         if (player != null) return
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient())
@@ -1579,6 +1681,15 @@ class ZaynPlayer(
             )
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheFactory, extractorsFactory()))
             .setLoadControl(loadControlFor(pendingBufferLevel))
+            // (v2.4.8 CloudStream engine) CS3IPlayer live speed
+            // control: live streams drift back to the live edge
+            // gently instead of rebuffering.
+            .setLivePlaybackSpeedControl(
+                DefaultLivePlaybackSpeedControl.Builder()
+                    .setFallbackMaxPlaybackSpeed(1.03f)
+                    .setFallbackMinPlaybackSpeed(0.97f)
+                    .build(),
+            )
             // (v2.1.64 seek-restart) +-0.3 s seek tolerance
             // (CloudStream parity): land on the nearest sync sample
             // instead of forcing an exact-frame seek, which on
@@ -1586,6 +1697,7 @@ class ZaynPlayer(
             // to trip recovery.
             .setSeekParameters(SeekParameters(300_000L, 300_000L))
             .build()
+        exo.setHandleAudioBecomingNoisy(true)
         exo.addListener(listener)
         exo.addAnalyticsListener(analyticsListener)
         // (v1.0.18 P17-02) Subtitle cues have somewhere to go: the bare
@@ -1965,9 +2077,27 @@ class ZaynPlayer(
         val restHeaders = headers.filterKeys {
             !it.equals("user-agent", ignoreCase = true)
         }
-        val httpFactory = OkHttpDataSource.Factory(playerHttpClient(link))
-            .setUserAgent(providerUa ?: USER_AGENT)
-            .setDefaultRequestProperties(restHeaders)
+        // (v2.4.8 CloudStream engine) Video source exactly like
+        // CS3IPlayer.createVideoSource: Cronet by default
+        // (15s connect/read, reset timeout on redirects, scoped
+        // cookie handling), OkHttp only when the provider
+        // supplies a video interceptor or Cronet is unavailable.
+        val cronet = if (link.videoInterceptor == null) cronetEngine() else null
+        val httpFactory: HttpDataSource.Factory = if (cronet != null) {
+            EngineLogger.log("player", "play engine=Cronet (CloudStream parity) source=${link.source}")
+            CronetDataSource.Factory(cronet, cronetExecutor)
+                .setUserAgent(providerUa ?: USER_AGENT)
+                .setConnectionTimeoutMs(15_000)
+                .setReadTimeoutMs(15_000)
+                .setResetTimeoutOnRedirects(true)
+                .setHandleSetCookieRequests(true)
+                .setDefaultRequestProperties(restHeaders)
+        } else {
+            EngineLogger.log("player", "play engine=OkHttp source=${link.source} interceptor=${link.videoInterceptor != null}")
+            OkHttpDataSource.Factory(playerHttpClient(link))
+                .setUserAgent(providerUa ?: USER_AGENT)
+                .setDefaultRequestProperties(restHeaders)
+        }
         // (v2.3.0) Fresh cookie state for this play's host: a
         // WAF/session cookie captured by an earlier failed attempt
         // must not be replayed into this one (see
@@ -2178,6 +2308,11 @@ class ZaynPlayer(
             }
             // (v1.0.12 §8/§9) Fresh per-play diagnostics + recovery budget.
             diagVisibleLogged = false
+            // (v2.4.7 buffering audit) Same-source seek recovery
+            // budget is per play; it used to leak across titles,
+            // so a later title resuming at the same position
+            // silently skipped its same-source attempt.
+            seekRecoveryTriedForMs = -1L
             bufferingEntriesThisPlay = 0
             lastLoggedVideoFormat = ""
             surfaceAvailableEmitted = false
