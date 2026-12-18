@@ -81,7 +81,7 @@ data class AccountPalette(
     // (Settings redesign preview) card2 = icon-tile/chip surface,
     // faint = section titles/chevrons.
     val card2: Color = Color(0xFF383838),
-    val faint: Color(0xFF9A9A9A),
+    val faint: Color = Color(0xFF9A9A9A),
     // (Gradient look) Which preview token set the brushes below use.
     val dark: Boolean = true,
 )
