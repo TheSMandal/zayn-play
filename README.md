@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.6.4-00C2A8.svg" alt="Version 2.6.4" />
+  <img src="https://img.shields.io/badge/version-2.6.5-00C2A8.svg" alt="Version 2.6.5" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,11 +89,34 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.6.4
+## What's new in v2.6.5
 
-- Fast play: playback now starts as soon as your selected
-  quality (for example 1080p) and a few servers at or below
-  it are ready — no skip button needed. The remaining
+- Playback only; the UI is unchanged. External subtitles in
+  ASS/SSA and TTML/DFXP formats are now recognised correctly
+  (including signed URLs), instead of being treated as SRT.
+- Downloadable subtitles are searched in your subtitle
+  language first, then English, using the release year.
+- The volume and brightness swipes now go up to 200%:
+  volume adds real extra gain above 100%, and both reset
+  when you leave the player.
+- Live streams start at the live edge and no longer save a
+  resume position.
+- Faster everywhere, with the same UI: the selected provider
+  loads first at startup, search stops wasting time on the
+  previous query, posters and provider lists load with less
+  repeated work, and scrolling, the bottom bar, Settings and
+  Downloads do less work per frame.
+
+<details>
+<summary><b>Recent highlights</b></summary>
+
+- **v2.6.4** — Fast play and removed-provider cleanup.
+
+
+- Fast play: your selected quality (for example 1080p) is
+  searched for first and playback starts as soon as it is
+  found; if it is not available, playback starts from the
+  best lower servers instead — no skip button needed. The remaining
   servers keep loading in the background while the video
   plays and appear in the Sources list as they arrive; if
   the playing server fails, recovery can use them too.
@@ -103,9 +126,6 @@ this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
   the Providers list and Home after the repository refreshes,
   and older account snapshots cannot bring them back.
 - The Zayn Play UI, theme, login and profiles are unchanged.
-
-<details>
-<summary><b>Recent highlights</b></summary>
 
 - **v2.6.3** — MLSBD captcha works; faster Home feed and
   play start; DNS answers cached.
