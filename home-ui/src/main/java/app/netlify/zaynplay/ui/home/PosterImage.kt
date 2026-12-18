@@ -969,6 +969,11 @@ fun PosterImage(
     // (Netflix arrived off-centre / badly fitted).
     centerIconContent: Boolean = false,
     priority: Boolean = false,
+    // (v2.2.7) Details reveal gate: episode/cast photos are
+    // already loaded behind the gate (or fill in after it), so
+    // they paint at full alpha — no 180 ms fade making a loaded
+    // page still look like it is loading piece by piece.
+    noFade: Boolean = false,
     // (v2.1.96) Photoless tile: when there is no poster (or it
     // failed), show the REAL title and/or provider name over a
     // film glyph instead of a blank gradient box. Optional with
@@ -1018,7 +1023,7 @@ fun PosterImage(
     // an already-loaded hero still look like it was loading.
     val imageAlpha by animateFloatAsState(
         targetValue = if (current != null) 1f else 0f,
-        animationSpec = if (priority) tween(0)
+        animationSpec = if (priority || noFade) tween(0)
             else tween(180, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)),
         label = "posterFade",
     )
