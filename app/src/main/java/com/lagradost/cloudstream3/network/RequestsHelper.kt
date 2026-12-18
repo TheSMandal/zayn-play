@@ -115,8 +115,10 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 6 -> addQuad9Dns()
                 7 -> addDnsSbDns()
                 8 -> addCanadianShieldDns()
-                // (v2.5.0) System DNS, IPv4 only.
-                else -> dns(com.lagradost.nicehttp.Ipv4OnlyDns())
+                // 0/None = system DNS exactly as CloudStream:
+                // no dns() override, resolver order untouched
+                // (IPv6 + IPv4 dual-stack, v2.5.7 owner order).
+                else -> Unit
             }
         }
         // Needs to be build as otherwise the other builders will change this object
