@@ -1895,7 +1895,7 @@ const CONTROL_APP_ACTIONS = ["clear_history", "clear_cache", "reset_settings"];
 export function validateControlAction(action) {
   if (!action || typeof action !== "object" || Array.isArray(action)) return null;
   const type = typeof action.type === "string" ? action.type.trim() : "";
-  if (type === "add_repo") {
+  if (type === "add_repo" || type === "delete_repo") {
     const url = typeof action.url === "string" ? action.url.trim() : "";
     if (!url || url.length > 500 || /\s/.test(url)) return null;
     if (/^https:\/\//i.test(url)) {
