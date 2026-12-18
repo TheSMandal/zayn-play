@@ -191,6 +191,7 @@ object ProvidersStrings {
         "load_class_missing" -> " — file is broken"
         "load_failed" -> " — load failed"
         "plugin_only" -> " — adds repos, no video"
+        "load_no_api" -> " — loaded, no provider registered"
         "load_no_manifest" -> " — file is missing its manifest"
         "bad_zip" -> " — file is damaged"
         "file_missing" -> " — file not found"
