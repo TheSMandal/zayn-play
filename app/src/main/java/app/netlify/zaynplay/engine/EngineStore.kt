@@ -1573,12 +1573,14 @@ class EngineStore(context: Context) : HomeSettings {
 
     /** The persisted banned record {name, email, at}, or null when
      * the account is not known-banned on this device. */
-    fun accountBannedRecord(): JSONObject? = try {
-        val raw = prefs.getWrapper(KEY_ACCOUNT_BANNED) ?: return null
-        val obj = JSONObject(raw)
-        if (obj.optBoolean("banned", false)) obj else null
-    } catch (e: Exception) {
-        null
+    fun accountBannedRecord(): JSONObject? {
+        return try {
+            val raw = prefs.getWrapper(KEY_ACCOUNT_BANNED) ?: return null
+            val obj = JSONObject(raw)
+            if (obj.optBoolean("banned", false)) obj else null
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun setAccountBanned(name: String, email: String) {
