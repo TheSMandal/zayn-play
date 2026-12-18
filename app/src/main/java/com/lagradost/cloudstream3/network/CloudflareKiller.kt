@@ -133,6 +133,20 @@ class CloudflareKiller : Interceptor {
         if (pluginOwnBypassDepth.get() > 0) {
             return@runBlocking chain.proceed(request)
         }
+        // (v2.3.0) Mirror-family hosts pass through in EVERY
+        // phase, not only inside link resolution. Feed/details/
+        // search traffic to these hosts still went through the
+        // killer: saved-cookie replay overwrote the UA and a
+        // failed replay EXPIRED cf_clearance in CookieManager —
+        // deleting the plugin's own bypass state before the
+        // protected resolve even started. Hosts are the proven
+        // ones from the owner log / v2.1.97 live check.
+        val reqHost = request.url.host.lowercase()
+        if (reqHost == "net89.cc" || reqHost.endsWith(".net89.cc") ||
+            reqHost == "imgcdn.kim" || reqHost.endsWith(".imgcdn.kim")
+        ) {
+            return@runBlocking chain.proceed(request)
+        }
         val host = request.url.host
         val saved = savedCookies[host]
         val response = if (saved != null) {
@@ -222,7 +236,15 @@ class CloudflareKiller : Interceptor {
         request: Request,
         cookies: Map<String, String>,
     ): Response {
-        val ua = WebViewResolver.getWebViewUserAgent()
+        // (v2.3.0) WebView UA only when a cf_clearance is being
+        // replayed (it is UA-bound). Overwriting the UA for any
+        // saved cookie changed the request identity vs the
+        // plugin's crafted headers for no reason.
+        val ua = if (cookies.keys.any { it.equals("cf_clearance", true) }) {
+            WebViewResolver.getWebViewUserAgent()
+        } else {
+            null
+        }
         val builder = request.newBuilder()
         if (ua != null) builder.header("user-agent", ua)
         val existing = request.header("Cookie")
