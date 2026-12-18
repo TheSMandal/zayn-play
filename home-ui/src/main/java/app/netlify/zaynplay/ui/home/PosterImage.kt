@@ -49,24 +49,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.Call
 import okhttp3.Cache
 import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Dns
-import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.dnsoverhttps.DnsOverHttps
-import java.io.IOException
 import java.net.ConnectException
-import java.net.Inet6Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.io.File
@@ -106,198 +99,6 @@ fun HomeItem.effectivePosterHeaders(): Map<String, String> =
     } else {
         posterHeaders + ("Referer" to mainUrl)
     }
-
-/**
- * (v2.4.9) fastest-family smart ordering, local copy for posters
- * (home-ui cannot import the engine's FastestFamily): whichever of
- * IPv6/IPv4 connects faster for a host goes first, interleaved
- * one-by-one so a dead first family costs at most one connect
- * timeout. IPv6 is the tie-break preference; IPv4 leads only when
- * proven >25% faster, when IPv6 failed recently for this host,
- * when the device has no global IPv6, or during a global IPv6
- * outage (>=3 distinct hosts failing in 5 min while IPv4 succeeds),
- * which ages out by itself so IPv6 is reprobed automatically.
- * This replaces the v2.4.4 all-AAAA-first order that made poster
- * loading slower on slow/dead IPv6 routes.
- */
-private object PosterFastestFamily {
-    private const val FAILURE_MEMORY_MS = 10L * 60L * 1000L
-    private const val GLOBAL_WINDOW_MS = 5L * 60L * 1000L
-    private const val GLOBAL_V6_FAILURE_HOSTS = 3
-    private const val EMA_ALPHA = 0.3
-    private const val MAX_TRACKED_HOSTS = 1024
-
-    private class HostRecord {
-        @Volatile var emaV4Ms: Double? = null
-        @Volatile var emaV6Ms: Double? = null
-        @Volatile var lastFailureV4AtMs: Long = 0L
-        @Volatile var lastFailureV6AtMs: Long = 0L
-        @Volatile var lastSeenAtMs: Long = 0L
-    }
-
-    private val hosts = ConcurrentHashMap<String, HostRecord>()
-    private val recentV6FailureHosts = ConcurrentHashMap<String, Long>()
-
-    @Volatile
-    private var lastV4SuccessAtMs: Long = 0L
-
-    fun recordSuccess(host: String, isV6: Boolean, connectMs: Long) {
-        try {
-            val now = System.currentTimeMillis()
-            val record = hosts.getOrPut(host) { HostRecord() }
-            synchronized(record) {
-                val sample = connectMs.coerceAtLeast(1L).toDouble()
-                if (isV6) {
-                    record.emaV6Ms = record.emaV6Ms?.let { it + EMA_ALPHA * (sample - it) } ?: sample
-                } else {
-                    record.emaV4Ms = record.emaV4Ms?.let { it + EMA_ALPHA * (sample - it) } ?: sample
-                }
-                record.lastSeenAtMs = now
-            }
-            if (isV6) recentV6FailureHosts.remove(host) else lastV4SuccessAtMs = now
-            trimIfNeeded(now)
-        } catch (t: Throwable) {
-            // Learning must never break a poster load.
-        }
-    }
-
-    fun recordFailure(host: String, isV6: Boolean) {
-        try {
-            val now = System.currentTimeMillis()
-            val record = hosts.getOrPut(host) { HostRecord() }
-            synchronized(record) {
-                if (isV6) record.lastFailureV6AtMs = now else record.lastFailureV4AtMs = now
-                record.lastSeenAtMs = now
-            }
-            if (isV6) recentV6FailureHosts[host] = now
-            trimIfNeeded(now)
-        } catch (t: Throwable) {
-            // Learning must never break a poster load.
-        }
-    }
-
-    /** True = try IPv6 first for [host]; false = IPv4 first. */
-    fun preferV6First(host: String, deviceHasV6: Boolean): Boolean {
-        if (!deviceHasV6) return false
-        val now = System.currentTimeMillis()
-        val record = hosts[host]
-        if (record != null) {
-            val v6FailedRecently = record.lastFailureV6AtMs != 0L &&
-                now - record.lastFailureV6AtMs < FAILURE_MEMORY_MS
-            val v4FailedRecently = record.lastFailureV4AtMs != 0L &&
-                now - record.lastFailureV4AtMs < FAILURE_MEMORY_MS
-            if (v6FailedRecently && !v4FailedRecently) return false
-            if (v4FailedRecently && !v6FailedRecently) return true
-            val emaV4 = record.emaV4Ms
-            val emaV6 = record.emaV6Ms
-            if (emaV4 != null && emaV6 != null) {
-                // Faster first; IPv4 needs >25% to take the lead,
-                // near-equal keeps IPv6 first (owner tie-break).
-                return emaV4 >= emaV6 * 0.75
-            }
-            // Only one family measured (e.g. IPv4 known fast,
-            // IPv6 unknown): still probe IPv6 first once —
-            // interleaving bounds the cost to one connect timeout.
-        }
-        // Global demotion until the failures age out (reprobe).
-        if (lastV4SuccessAtMs != 0L && now - lastV4SuccessAtMs < GLOBAL_WINDOW_MS) {
-            var recentFailures = 0
-            for ((failedHost, atMs) in recentV6FailureHosts) {
-                if (now - atMs < GLOBAL_WINDOW_MS) {
-                    recentFailures++
-                } else {
-                    recentV6FailureHosts.remove(failedHost, atMs)
-                }
-            }
-            if (recentFailures >= GLOBAL_V6_FAILURE_HOSTS) return false
-        }
-        return true
-    }
-
-    private fun trimIfNeeded(now: Long) {
-        if (hosts.size <= MAX_TRACKED_HOSTS) return
-        for ((host, record) in hosts) {
-            if (now - record.lastSeenAtMs >= FAILURE_MEMORY_MS) hosts.remove(host, record)
-        }
-    }
-}
-
-/** Alternates [first] and [second] one-by-one, keeping each list's order. */
-private fun <T> interleavePosterFamilies(first: List<T>, second: List<T>): List<T> {
-    val out = ArrayList<T>(first.size + second.size)
-    var i = 0
-    while (i < first.size || i < second.size) {
-        if (i < first.size) out.add(first[i])
-        if (i < second.size) out.add(second[i])
-        i++
-    }
-    return out
-}
-
-/** (v2.4.9) Feeds poster connect outcomes into [PosterFastestFamily]. Never throws. */
-private class PosterFastestFamilyEventListener : EventListener() {
-    @Volatile
-    private var connectStartNanos: Long = 0L
-
-    @Volatile
-    private var connectHost: String? = null
-
-    @Volatile
-    private var connectIsV6: Boolean = false
-
-    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
-        try {
-            // With a proxy the address is the proxy's, not the origin's.
-            if (proxy.type() != Proxy.Type.DIRECT) {
-                connectHost = null
-                return
-            }
-            connectStartNanos = System.nanoTime()
-            connectHost = call.request().url.host
-            connectIsV6 = inetSocketAddress.address is Inet6Address
-        } catch (t: Throwable) {
-            connectHost = null
-        }
-    }
-
-    override fun connectEnd(
-        call: Call,
-        inetSocketAddress: InetSocketAddress,
-        proxy: Proxy,
-        protocol: Protocol?,
-    ) {
-        try {
-            val host = connectHost ?: return
-            val elapsedMs = (System.nanoTime() - connectStartNanos) / 1_000_000L
-            PosterFastestFamily.recordSuccess(host, connectIsV6, elapsedMs)
-        } catch (t: Throwable) {
-            // Never break a poster load for bookkeeping.
-        } finally {
-            connectHost = null
-        }
-    }
-
-    override fun connectFailed(
-        call: Call,
-        inetSocketAddress: InetSocketAddress,
-        proxy: Proxy,
-        protocol: Protocol?,
-        ioe: IOException,
-    ) {
-        try {
-            val host = connectHost ?: return
-            PosterFastestFamily.recordFailure(host, connectIsV6)
-        } catch (t: Throwable) {
-            // Never break a poster load for bookkeeping.
-        } finally {
-            connectHost = null
-        }
-    }
-
-    companion object Factory : EventListener.Factory {
-        override fun create(call: Call): EventListener = PosterFastestFamilyEventListener()
-    }
-}
 
 object PosterLoader {
 
@@ -435,26 +236,12 @@ object PosterLoader {
             } catch (e: Exception) {
                 Dns.SYSTEM.lookup(hostname)
             }
-            // (v2.4.9) fastest-family smart ordering — same rule
-            // as the engine's Ipv6PreferredDns (home-ui cannot
-            // import it): fastest proven family first, families
-            // interleaved so a dead first family costs at most one
-            // connect timeout; IPv6 preferred when equal/unknown.
-            // The ordered answer is cached 5 min below, so a newly
-            // learned preference can lag at most that long for a
-            // host already cached (acceptable; evict() on connect
-            // failure clears it sooner).
-            val ips = if (resolved.size > 1) {
-                val (v6, rest) = resolved.partition { it is Inet6Address }
-                when {
-                    v6.isEmpty() || rest.isEmpty() -> resolved
-                    PosterFastestFamily.preferV6First(hostname, deviceHasGlobalIpv6()) ->
-                        interleavePosterFamilies(v6, rest)
-                    else -> interleavePosterFamilies(rest, v6)
-                }
-            } else {
-                resolved
-            }
+            // (v2.5.0) IPv4 only — owner's order, IPv6 removed
+            // because much content would not load over it. Only
+            // IPv4 (A) addresses are kept/cached, so poster and
+            // hero loads can never open an IPv6 connection.
+            val ips = resolved.filter { it is java.net.Inet4Address }
+            if (ips.isEmpty()) throw UnknownHostException("No IPv4 address for $hostname")
             if (ips.isNotEmpty()) cache[hostname] = ips to now
             return ips
         }
@@ -466,52 +253,14 @@ object PosterLoader {
         private companion object {
             const val DNS_CACHE_MS = 5L * 60L * 1000L
 
-            @Volatile
-            private var ipv6CheckedAtMs: Long = 0L
-
-            @Volatile
-            private var ipv6Cached: Boolean = false
-
-            fun deviceHasGlobalIpv6(): Boolean {
-                val now = System.currentTimeMillis()
-                if (now - ipv6CheckedAtMs < 30_000L) return ipv6Cached
-                val found = try {
-                    val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
-                    var has = false
-                    while (!has && interfaces.hasMoreElements()) {
-                        val iface = interfaces.nextElement()
-                        if (!iface.isUp || iface.isLoopback) continue
-                        val addrs = iface.inetAddresses
-                        while (addrs.hasMoreElements()) {
-                            val addr = addrs.nextElement()
-                            if (addr is java.net.Inet6Address &&
-                                !addr.isLinkLocalAddress &&
-                                !addr.isLoopbackAddress &&
-                                !addr.isAnyLocalAddress
-                            ) {
-                                has = true
-                                break
-                            }
-                        }
-                    }
-                    has
-                } catch (e: Exception) {
-                    false
-                }
-                ipv6Cached = found
-                ipv6CheckedAtMs = now
-                return found
-            }
         }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
         return client ?: synchronized(this) {
             client ?: OkHttpClient.Builder()
-                // (v2.4.9) fastest-family learning for poster hosts;
                 // the bootstrap DoH client inside apply{} is NOT
                 // wired (its connects are to the DoH endpoint).
-                .eventListenerFactory(PosterFastestFamilyEventListener.Factory)
                 .apply {
                     // (v2.1.43) NOTE: the Secure DNS setting itself is
                     // not readable from home-ui (it lives in :app's
@@ -536,7 +285,7 @@ object PosterLoader {
                                 .client(bootstrap)
                                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
                                 .bootstrapDnsHosts(
-                                    listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+                                    listOf("1.1.1.1", "1.0.0.1")
                                         .map { InetAddress.getByName(it) },
                                 )
                                 .build(),
