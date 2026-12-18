@@ -148,44 +148,49 @@ data class HomePalette(
     val onGradient: Color,
 )
 
+// (v2.4.4) Home design 1 "Balanced Premium" (owner pick
+// 2026-12-18 from the 10-design Home preview): preview base
+// tokens verbatim — 16dp side pad, pill search/filter/nav,
+// 42dp header, 53dp provider tiles, 16:9 Edge Fade hero,
+// 48dp Watch radius 15, poster radius 15, inverted active nav.
 // (v2.1.22) Dark is now Smoky Noir (see SmokyNoir.kt): glass panels
 // rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
 // is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
 private val DarkPalette = HomePalette(
     bg = Color(0xFF000000),
-    panel = Color(0xFF0B0B0D),
-    panel2 = Color(0xFF151519),
-    line = Color(0xFF222228),
+    panel = Color(0xFF141419),
+    panel2 = Color(0xFF1C1C22),
+    line = Color(0xFF26262F),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFA7A7B0),
-    cardBorder = Color(0xFF222228),
-    dockBg = Color(0xFF1E1E22).copy(alpha = 0.55f),
-    sheetBg = Color(0xFF0B0B0D),
+    ink2 = Color(0xFFA8A8B4),
+    cardBorder = Color(0xFF26262F),
+    dockBg = Color(0xFF141419),
+    sheetBg = Color(0xFF141419),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
     amber = Color(0xFFFFFFFF),
     seeAll = Color(0xFFFFFFFF),
-    lineStrong = Color(0xFF222228),
-    dotInactive = Color(0xFF76767F),
+    lineStrong = Color(0xFF26262F),
+    dotInactive = Color(0xFF1C1C22),
     onGradient = Color(0xFF000000),
 )
 
 private val LightPalette = HomePalette(
     bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF5F5F7),
-    panel2 = Color(0xFFECECF0),
-    line = Color(0xFFE2E2E8),
-    ink = Color(0xFF0A0A0C),
-    ink2 = Color(0xFF55555F),
-    cardBorder = Color(0xFFE2E2E8),
-    dockBg = Color.White.copy(alpha = 0.55f),
+    panel = Color(0xFFF3F3F7),
+    panel2 = Color(0xFFECECF1),
+    line = Color(0xFFE3E3EA),
+    ink = Color(0xFF121218),
+    ink2 = Color(0xFF5D5D68),
+    cardBorder = Color(0xFFE3E3EA),
+    dockBg = Color.White,
     sheetBg = Color(0xFFFFFFFF),
-    gradient1 = Color(0xFF0A0A0C),
-    gradient2 = Color(0xFF0A0A0C),
-    amber = Color(0xFF000000),
-    seeAll = Color(0xFF000000),
-    lineStrong = Color(0xFFE2E2E8),
-    dotInactive = Color(0xFF8A8A94),
+    gradient1 = Color(0xFF121218),
+    gradient2 = Color(0xFF121218),
+    amber = Color(0xFF121218),
+    seeAll = Color(0xFF121218),
+    lineStrong = Color(0xFFE3E3EA),
+    dotInactive = Color(0xFFECECF1),
     onGradient = Color(0xFFFFFFFF),
 )
 
@@ -212,7 +217,7 @@ private class FormSizes(
 private fun sizesFor(form: String): FormSizes = when (form) {
     "tablet" -> FormSizes(22.dp, 288.dp, 128.dp, 181.dp, 13.dp)
     "tv" -> FormSizes(30.dp, 264.dp, 158.dp, 224.dp, 16.dp)
-    else -> FormSizes(14.dp, 238.dp, 112.dp, 158.dp, 11.dp)
+    else -> FormSizes(16.dp, 238.dp, 115.dp, 161.dp, 11.dp)
 }
 
 @Composable
@@ -592,7 +597,7 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(pal.onGradient.copy(alpha = 0.12f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 7.dp),
         )
     }
 }
@@ -622,19 +627,19 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
                 Box(
                     modifier = Modifier.size(12.dp).clip(CircleShape)
-                        .background(Color(0xFF22E06C).copy(alpha = 0.28f)),
+                        .background(Color(0xFF22C55E).copy(alpha = 0.28f)),
                 )
                 Box(
                     modifier = Modifier.size(7.dp).clip(CircleShape)
-                        .background(Color(0xFF22E06C)),
+                        .background(Color(0xFF22C55E)),
                 )
             }
             Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = providerName,
                 color = pal.ink2,
-                fontSize = 11.sp,
-                lineHeight = 11.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -650,7 +655,7 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 0.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -664,14 +669,14 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
                 contentDescription = "Zayn Play logo",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(50.dp),
+                modifier = Modifier.size(42.dp),
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
             // PLAY in the teal -> blue gradient.
             // (v2.3.3 owner: wordmark a little bigger, not much)
             // 21sp -> 23sp; native text rendering, no quality loss.
-            WordmarkWithProvider(pal, state, fontSize = 23.sp)
+            WordmarkWithProvider(pal, state, fontSize = 21.sp)
         }
         // L13: avatar photo if set, else the profile's first letter (WebView rule).
         AvatarPhoto(pal, state, viewModel)
@@ -693,11 +698,11 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
     // left logo and right profile boxes equal), 3dp ring.
     Box(
         modifier = Modifier
-            .size(50.dp)
+            .size(42.dp)
             .clip(CircleShape)
-            .background(gradAvatarRingBrush(pal))
+            .background(pal.line)
             .clickable { viewModel.openProfile() }
-            .padding(3.dp),
+            .padding(2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -706,7 +711,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
-                        listOf(ZaynTiles.profiles.first, ZaynTiles.profiles.second),
+                        listOf(Color(0xFF0F766E), Color(0xFF134E4A)),
                         start = Offset.Zero, end = Offset.Infinite,
                     ),
                 ),
@@ -721,7 +726,7 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
                     contentScale = ContentScale.Crop,
                 )
             } else {
-                Text(text = state.avatarLetter, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text(text = state.avatarLetter, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
             }
         }
     }
@@ -794,7 +799,7 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -804,18 +809,18 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .background(gradCardBrush(pal))
                 .border(1.dp, pal.lineStrong, RoundedCornerShape(999.dp))
                 .clickable { viewModel.openSearch() }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(start = 5.dp, end = 15.dp, top = 5.dp, bottom = 5.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ZaynIconTile(ZaynGlyph.SEARCH, ZaynTiles.language, size = 28.dp)
-                Spacer(modifier = Modifier.width(8.dp))
+                ZaynIconTile(ZaynGlyph.SEARCH, ZaynTiles.language, size = 38.dp)
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = label, color = pal.ink2, fontSize = 14.sp,
+                    text = label, color = pal.ink2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(9.dp))
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -826,15 +831,15 @@ private fun SearchButton(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                     RoundedCornerShape(999.dp),
                 )
                 .clickable { viewModel.setFilterVisible(true) }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 5.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media, size = 24.dp)
-                Spacer(modifier = Modifier.width(7.dp))
+                ZaynIconTile(ZaynGlyph.SLIDERS, ZaynTiles.media, size = 38.dp)
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Filter",
                     color = if (state.appliedFilter.isActive) pal.onGradient else pal.ink,
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
                 )
                 if (state.appliedFilter.isActive) {
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1093,14 +1098,14 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 14.dp, bottom = 2.dp),
+            .padding(top = 14.dp, bottom = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LazyRow(
             state = tabsState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(state.providers, key = { it.key }, contentType = { "provider" }) { provider ->
                 val selected = provider.key == state.selectedKey
@@ -1111,7 +1116,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 // hint, hero tag and the provider picker.
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(53.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .border(
                             width = when {
@@ -1132,7 +1137,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                         .padding(2.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ProviderIconTile(provider, size = 50.dp)
+                    ProviderIconTile(provider, size = 47.dp)
                     if (provider.healthBad) {
                         Box(
                             modifier = Modifier
@@ -1149,8 +1154,8 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
         // Provider picker (grid) button.
         Box(
             modifier = Modifier
-                .padding(end = 14.dp)
-                .size(56.dp)
+                .padding(end = 16.dp)
+                .size(53.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(gradCardBrush(pal))
                 .border(1.dp, pal.line, RoundedCornerShape(16.dp))
@@ -1158,7 +1163,7 @@ private fun ProviderTabs(pal: HomePalette, state: HomeUiState, viewModel: HomeVi
                 .clickable { viewModel.setPickerVisible(true) },
             contentAlignment = Alignment.Center,
         ) {
-            ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 44.dp)
+            ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 42.dp)
         }
     }
 }
@@ -1184,7 +1189,7 @@ private fun Hero(
     // follows the preview's 16:12.5 frame, and the image's top
     // and bottom edges fade into the page background instead of
     // ending in a hard cut. Tablet/TV keep their hero height.
-    Column(modifier = Modifier.padding(top = 10.dp)) {
+    Column(modifier = Modifier.padding(top = 16.dp)) {
         // (v2.1.29 P6) Hero rotation crossfades 300 ms (was a cut).
         Crossfade(targetState = hero, animationSpec = tween(240, easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)), label = "hero") { h ->
             val resumeSecH = viewModel.resumeSecFor(h)
@@ -1192,7 +1197,7 @@ private fun Hero(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (sizes.sidePad <= 14.dp) Modifier.aspectRatio(16f / 12.5f)
+                    if (sizes.sidePad <= 16.dp) Modifier.aspectRatio(16f / 9f)
                     else Modifier.height(sizes.heroH),
                 )
                 .pointerInput(h.id) {
@@ -1221,9 +1226,9 @@ private fun Hero(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.09f to Color.Black,
-                                0.82f to Color.Black,
-                                1f to Color.Transparent,
+                                0.11f to Color.Black,
+                                0.68f to Color.Black,
+                                0.99f to Color.Transparent,
                                 startY = 0f,
                                 endY = size.height,
                             ),
@@ -1267,23 +1272,23 @@ private fun Hero(
                             .clip(RoundedCornerShape(999.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(ZaynTiles.playback.first, ZaynTiles.playback.second),
+                                    listOf(Color(0xFFF43F5E), Color(0xFFF43F5E)),
                                     start = Offset.Zero, end = Offset.Infinite,
                                 ),
                             )
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
                         ZaynGlyphIcon(ZaynGlyph.FILM, Color.White, size = 13.dp)
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = tagH,
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.sp,
+                            letterSpacing = 0.7.sp,
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(9.dp))
                 }
                 // (v2.1.22) Preview h-compact title: 21px, line-height 1.15.
                 // The hero HEIGHT stays 238dp (the preview's 165px clips
@@ -1298,27 +1303,27 @@ private fun Hero(
                 } else Text(
                     text = h.title,
                     color = Color.White,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = 24.sp,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 30.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 val meta = buildList {
                     if (h.year.isNotBlank()) add(h.year)
                     if (h.rating != null) add("★ %.1f".format(h.rating))
                     add(h.type.replaceFirstChar { it.uppercase() })
                 }.joinToString("  •  ")
-                Text(text = meta, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(10.dp))
+                Text(text = meta, color = Color.White.copy(alpha = 0.85f), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(13.dp))
                 Row {
                     // Watch Now / Resume (initial TV focus target, like #h-hero-play).
                     var playFocused by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .height(48.dp)
                             // (v2.1.39) High contrast in both modes
                             // (owner screenshot, Light mode): near-solid
                             // black/white gradient + shadow + a border
@@ -1326,13 +1331,13 @@ private fun Hero(
                             // poster/scrim behind it — white edge on the
                             // black Light button, dark edge on the white
                             // Dark button.
-                            .shadow(10.dp, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
+                            .shadow(10.dp, RoundedCornerShape(15.dp))
+                            .clip(RoundedCornerShape(15.dp))
                             .background(gradHeroWatchBrush(pal))
                             .border(
                                 1.5.dp,
                                 if (pal.isDarkGrad) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.9f),
-                                RoundedCornerShape(12.dp),
+                                RoundedCornerShape(15.dp),
                             )
                             .then(if (isTv) Modifier.border(if (playFocused) 3.dp else 0.dp, if (playFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { playFocused = it.isFocused }
@@ -1345,13 +1350,13 @@ private fun Hero(
                             ZaynGlyphIcon(
                                 ZaynGlyph.PLAY,
                                 if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
-                                size = 20.dp,
+                                size = 17.dp,
                             )
-                            Spacer(modifier = Modifier.width(7.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (resumeSecH > 0) "Resume • ${mmss(resumeSecH)}" else "Watch Now",
                                 color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.2.sp,
                             )
@@ -1364,17 +1369,17 @@ private fun Hero(
                     // rgba(255,255,255,.16), 1.5px rgba(255,255,255,.55), 22px.
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(if (added) gradSelectedBrush(pal) else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.08f))))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                            .background(if (added) gradSelectedBrush(pal) else gradCardBrush(pal))
+                            .border(1.dp, pal.line, CircleShape)
                             .then(if (isTv) Modifier.border(if (ghostFocused) 3.dp else 0.dp, if (ghostFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp)) else Modifier)
                             .onFocusChanged { ghostFocused = it.isFocused }
                             .focusable(enabled = isTv)
                             .clickable { viewModel.togglePlanToWatch(h) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        ZaynGlyphIcon(if (added) ZaynGlyph.CHECK else ZaynGlyph.PLUS, if (added) pal.onGradient else Color.White, size = 22.dp)
+                        ZaynGlyphIcon(if (added) ZaynGlyph.CHECK else ZaynGlyph.PLUS, if (added) pal.onGradient else pal.ink, size = 20.dp)
                     }
                 }
             }
@@ -1382,8 +1387,8 @@ private fun Hero(
         }
         // Hero dots.
         Row(
-            modifier = Modifier.padding(start = sizes.sidePad, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(start = sizes.sidePad + 2.dp, top = 15.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             state.heroItems.forEachIndexed { index, _ ->
                 val active = index == heroIndex
@@ -1391,7 +1396,7 @@ private fun Hero(
                 // amber #fb923c (dark) / red (light), margin 12/0/4.
                 Box(
                     modifier = Modifier
-                        .size(width = if (active) 22.dp else 7.dp, height = 7.dp)
+                        .size(width = if (active) 24.dp else 7.dp, height = 7.dp)
                         .clip(RoundedCornerShape(99.dp))
                         .background(if (active) pal.amber else pal.dotInactive)
                         .clickable { viewModel.setHeroIndex(index) },
@@ -1406,7 +1411,7 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = sizes.sidePad + 2.dp, end = sizes.sidePad + 2.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = sizes.sidePad, end = sizes.sidePad, top = 18.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1418,11 +1423,11 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
             title.contains("Trend", ignoreCase = true) -> ZaynGlyph.STAR to ZaynTiles.media
             else -> ZaynGlyph.GRID to ZaynTiles.forName(title)
         }
-        ZaynIconTile(glyph, tile)
+        ZaynIconTile(glyph, tile, size = 38.dp)
         Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = title,
-            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
+            style = gradHeadingStyle(pal, 17.5.sp, FontWeight.ExtraBold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1431,14 +1436,14 @@ private fun RailHead(pal: HomePalette, sizes: FormSizes, title: String, onSeeAll
             Text(
                 text = "See All",
                 color = pal.seeAll,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(gradChipBrush(pal))
                     .border(1.dp, pal.line, RoundedCornerShape(999.dp))
                     .clickable { onSeeAll() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
             )
         }
     }
@@ -1507,7 +1512,7 @@ private fun ContentCard(
                 if (isTv) Modifier.border(
                     if (focused) 3.dp else 0.dp,
                     if (focused) Color.White else Color.Transparent,
-                    RoundedCornerShape(13.dp),
+                    RoundedCornerShape(15.dp),
                 ) else Modifier,
             )
             .onFocusChanged { focused = it.isFocused }
@@ -1525,13 +1530,13 @@ private fun ContentCard(
             contentDescription = item.title.ifBlank { "Poster" },
             modifier = Modifier
                 .size(width = sizes.cardW, height = sizes.posterH)
-                .clip(RoundedCornerShape(13.dp))
-                .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+                .clip(RoundedCornerShape(15.dp))
+                .border(1.dp, pal.cardBorder, RoundedCornerShape(15.dp)),
             fallbackTitle = item.title,
             fallbackProvider = item.providerName,
         )
         if (showTitle) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             if (item.title.isBlank()) {
                 BlankTitleSkeleton(
                     pal.ink2.copy(alpha = 0.28f),
@@ -1540,11 +1545,11 @@ private fun ContentCard(
             } else Text(
                 text = limitTitleChars(item.title, titleMaxChars),
                 color = pal.ink,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 15.sp,
+                lineHeight = 17.sp,
             )
             val small = buildList {
                 if (showYear && item.year.isNotBlank()) add(item.year)
@@ -1573,7 +1578,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                         if (isTv) Modifier.border(
                             if (focused) 3.dp else 0.dp,
                             if (focused) Color.White else Color.Transparent,
-                            RoundedCornerShape(13.dp),
+                            RoundedCornerShape(15.dp),
                         ) else Modifier,
                     )
                     .onFocusChanged { focused = it.isFocused }
@@ -1588,7 +1593,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                 Box(
                     modifier = Modifier
                         .size(width = sizes.cardW, height = sizes.posterH)
-                        .clip(RoundedCornerShape(13.dp)),
+                        .clip(RoundedCornerShape(15.dp)),
                 ) {
                     PosterImage(
                         url = entry.poster,
@@ -1618,7 +1623,7 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 val ep = if (entry.ep.isNotBlank()) " • ${entry.ep}" else ""
                 Text(
                     // (v2.1.27 Fix 6) "Title max length" applies here
@@ -1626,11 +1631,11 @@ private fun CwRail(pal: HomePalette, sizes: FormSizes, state: HomeUiState, viewM
                     // cards (they show the position instead).
                     text = limitTitleChars(entry.title, state.titleMaxChars) + ep,
                     color = pal.ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 15.sp,
+                    lineHeight = 17.sp,
                 )
                 Text(
                     text = mmss(entry.posSec) + if (entry.durSec > 0) " / ${mmss(entry.durSec)}" else "",
@@ -1663,9 +1668,9 @@ private fun SkeletonHero(pal: HomePalette, sizes: FormSizes) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp)
+            .padding(top = 16.dp)
             .then(
-                if (sizes.sidePad <= 14.dp) Modifier.aspectRatio(16f / 12.5f)
+                if (sizes.sidePad <= 16.dp) Modifier.aspectRatio(16f / 9f)
                 else Modifier.height(sizes.heroH),
             )
             .graphicsLayer { alpha = shimmer.value }
@@ -1680,7 +1685,7 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
         Text(
             text = title,
             // (v2.1.29 C7) 18sp like the real RailHead (was 17, titles jumped).
-            style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold),
+            style = gradHeadingStyle(pal, 17.5.sp, FontWeight.ExtraBold),
             modifier = Modifier.padding(start = sizes.sidePad + 2.dp, bottom = 10.dp),
         )
         LazyRow(
@@ -1693,10 +1698,10 @@ private fun SkeletonRail(pal: HomePalette, sizes: FormSizes, title: String) {
                         modifier = Modifier
                             .size(width = sizes.cardW, height = sizes.posterH)
                             .graphicsLayer { alpha = shimmer.value }
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(15.dp))
                             .background(gradChipBrush(pal)),
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.8f)
@@ -1722,7 +1727,7 @@ private fun EmptyState(pal: HomePalette, viewModel: HomeViewModel) {
         ZaynIconTile(ZaynGlyph.GRID, ZaynTiles.providers, size = 48.dp)
         Spacer(modifier = Modifier.height(16.dp))
         Text(text = "No provider selected", style = gradHeadingStyle(pal, 18.sp, FontWeight.Bold))
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(9.dp))
         Text(
             text = "Turn a provider on from Settings → Provider — its content will appear here.",
             color = pal.ink2,
@@ -2173,7 +2178,7 @@ private fun HomeLpRow(pal: HomePalette, label: String, onClick: () -> Unit) {
             label.contains("Remove", ignoreCase = true) -> ZaynGlyph.TRASH to ZaynTiles.playback
             else -> ZaynGlyph.PLAY to ZaynTiles.playback
         }
-        ZaynIconTile(glyph, tile)
+        ZaynIconTile(glyph, tile, size = 38.dp)
         Spacer(modifier = Modifier.width(11.dp))
         Text(
             text = label,
