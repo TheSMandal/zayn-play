@@ -533,6 +533,7 @@ class MainActivity : AppCompatActivity() {
             false,
         )
         app.initClient(this)
+        com.lagradost.cloudstream3.insecureApp.initClient(this, ignoreSSL = true)
         setContext(applicationContext)
         // Phase C: the headless player + downloads, owned here. Their
         // events flow back into the page via pushEngineEvent.
