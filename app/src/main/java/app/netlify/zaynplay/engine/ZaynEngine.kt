@@ -214,6 +214,207 @@ class ZaynEngine(
             JSONObject().put("outcome", "unreachable")
         }
 
+    // ---- (v2.7.4 admin remote control) ----
+
+    private val controlPollInFlight = AtomicBoolean(false)
+
+    /**
+     * One admin-control poll, driven by MainActivity's 15 s ban
+     * watcher on its "active" outcome (never while banned — the
+     * session is revoked then and /me/control would 401 anyway).
+     * Commands are one-time and version-ordered: fetch
+     * GET /me/control?since=<this account's last applied>, apply
+     * each newer command exactly once in version order, persist
+     * the applied version PER ACCOUNT (EngineStore
+     * "zayn/controlApplied", survives sign-out/account switch)
+     * after each command, then ack. A later manual change by the
+     * user is never overwritten — the version has moved past the
+     * command, so it can never fire again. A command that fails
+     * (repo add unreachable, invalid setting, unknown type) is
+     * still marked applied and acked with a note: retrying it
+     * forever would block every later command behind it.
+     */
+    suspend fun pollAdminControl() {
+        if (!controlPollInFlight.compareAndSet(false, true)) return
+        try {
+            val email = cloudEmail().lowercase()
+            if (email.isBlank() || cloudBannedRecord() != null) return
+            // A previous ack that never landed is retried first,
+            // even when no new commands are waiting — otherwise
+            // the admin panel shows pending forever while this
+            // device (correctly) never re-applies.
+            val appliedBefore = store.controlAppliedVersion(email)
+            if (appliedBefore > store.controlAckedVersion(email)) {
+                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cloud.controlAck(appliedBefore, "", email)
+                }
+                if (acked) store.setControlVersion(email, appliedBefore, acked = true)
+            }
+            val reply = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                cloud.controlCommands(appliedBefore, email)
+            } ?: return
+            if (!reply.optBoolean("ok", false)) return
+            // Account switched while fetching: these commands are
+            // not for whoever is signed in now. Drop them; the
+            // next poll fetches with the new account's version.
+            if (!cloudEmail().equals(email, ignoreCase = true)) return
+            val arr = reply.optJSONArray("commands") ?: return
+            val commands = (0 until arr.length())
+                .mapNotNull { arr.optJSONObject(it) }
+                .sortedBy { it.optLong("version", 0L) }
+            var applied = appliedBefore
+            val notes = mutableListOf<String>()
+            for (cmd in commands) {
+                val version = cmd.optLong("version", 0L)
+                if (version <= applied) continue
+                if (!cloudEmail().equals(email, ignoreCase = true)) return
+                val note = applyControlCommand(cmd)
+                if (note != null) notes.add("v$version $note")
+                if (!store.setControlVersion(email, version, acked = false)) {
+                    // Applied but not persisted: do not ack, the
+                    // next poll re-fetches and re-applies (every
+                    // command type is idempotent) instead of the
+                    // server believing a version this device
+                    // would forget on restart.
+                    EngineLogger.log("cloud", "control v$version applied but version persist failed")
+                    return
+                }
+                applied = version
+                EngineLogger.log("cloud", "control applied v$version ${cmd.str("type", "?")}")
+            }
+            if (applied > appliedBefore) {
+                val acked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cloud.controlAck(applied, notes.joinToString("; "), email)
+                }
+                if (acked) {
+                    store.setControlVersion(email, applied, acked = true)
+                } else {
+                    EngineLogger.log("cloud", "control ack v$applied failed — will retry next poll")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control poll failed: ${e.javaClass.simpleName}")
+        } finally {
+            controlPollInFlight.set(false)
+        }
+    }
+
+    /** Apply ONE admin command. @return a short failure note for
+     * the ack, or null when it applied cleanly. Never throws
+     * (except cancellation): a bad command must not block the
+     * versions behind it. */
+    private suspend fun applyControlCommand(cmd: JSONObject): String? {
+        return try {
+            when (cmd.str("type", "")) {
+                "add_repo" -> {
+                    val url = cmd.str("url", "").trim()
+                    if (url.isBlank()) {
+                        "add_repo:missing_url"
+                    } else {
+                        // The exact user path: shortcode/URL parse,
+                        // dedupe, tombstone clear, profile isolation,
+                        // background manifest fill.
+                        val result = withTimeoutOrNull(120_000) { repoAdd(url) }
+                        when {
+                            result == null -> "add_repo:timeout"
+                            result.optBoolean("ok", false) -> null
+                            else -> "add_repo:${result.str("code", "failed")}"
+                        }
+                    }
+                }
+                "set_provider" -> {
+                    val name = cmd.str("name", "").trim()
+                    if (name.isBlank() || !cmd.has("on")) {
+                        "set_provider:invalid"
+                    } else {
+                        val on = cmd.optBoolean("on", false)
+                        // repo_id may be any id form the app emits
+                        // (hash / catalogue / URL) or blank, in
+                        // which case resolve by provider name.
+                        val rawRepoId = cmd.str("repo_id", "").trim()
+                        val rid = canonicalRepoId(rawRepoId).ifBlank {
+                            repoIdForProviderName(name)
+                                ?: store.providerDecisionMap().keys().asSequence()
+                                    .firstOrNull { it.substringAfter("|", "") == name }
+                                    ?.substringBefore("|")
+                                ?: ""
+                        }
+                        if (rid.isBlank()) {
+                            "set_provider:repo_not_found"
+                        } else {
+                            // Server `at` is epoch SECONDS; the
+                            // decision row carries epoch ms. The
+                            // command's own time (not apply time)
+                            // is the decision time, so a newer
+                            // manual toggle on another device
+                            // still wins the sync merge.
+                            val atSec = cmd.optLong("at", 0L)
+                            val atMs = if (atSec in 1..9_999_999_999L) atSec * 1000L else atSec
+                            store.setProviderOnAt(rid, name, on, atMs)
+                            if (on) {
+                                store.setProviderAutoOff(rid, name, false)
+                                // Turning ON implies visible here,
+                                // same as re-adding the repo.
+                                if (findRepo(rid) != null) unhideRepo(rid)
+                            }
+                            // Same load/unload job a manual toggle
+                            // or a cloud restore starts, without
+                            // rewriting the decision row above.
+                            // If the repo was only just added by
+                            // the previous command its manifest
+                            // may still be filling — the ON row
+                            // stands regardless and the provider
+                            // loads on next use / restore.
+                            restoreProviderPlugins(listOf("$rid|$name"))
+                            null
+                        }
+                    }
+                }
+                "set_setting" -> {
+                    val key = cmd.str("key", "").trim()
+                    // Identity/session bookkeeping is not a user
+                    // setting — never remotely writable. Every
+                    // other key goes through the EngineStore
+                    // whitelist validators (validateSetting is
+                    // the same check setSetting runs).
+                    val blocked = key in setOf(
+                        "cloudEmail", "cloudName", "cloudMobile", "cloudSex",
+                        "cloudBirthDate", "cloudLastBackup", "cloudSyncDirtyAt",
+                    )
+                    when {
+                        key.isBlank() || !cmd.has("value") -> "set_setting:invalid"
+                        blocked -> "set_setting:blocked_key"
+                        else -> {
+                            val code = store.validateSetting(key, cmd.opt("value"))
+                            if (code != null) {
+                                "set_setting:$code"
+                            } else {
+                                // settingsSet (not the raw store)
+                                // so dns/jsdelivr rebuild, backup
+                                // reschedule and providerOrderAt
+                                // stamping behave exactly as a
+                                // manual Settings change.
+                                val result = settingsSet(
+                                    JSONObject().put("key", key).put("value", cmd.opt("value")),
+                                )
+                                if (result.optBoolean("ok", false)) null
+                                else "set_setting:${result.str("code", "failed")}"
+                            }
+                        }
+                    }
+                }
+                else -> "unknown_type:${cmd.str("type", "")}"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EngineLogger.log("cloud", "control command failed: ${e.javaClass.simpleName}")
+            "error:${e.javaClass.simpleName}"
+        }
+    }
+
     /** (v2.7.1) Persisted banned record {name,email,at} or null —
      * synchronous, no HTTP: the popup shows instantly on reopen. */
     fun cloudBannedRecord(): JSONObject? =
@@ -236,6 +437,9 @@ class ZaynEngine(
     /** (v2.7.1) Real sign-out for the unban path (record already
      * cleared by the caller, so ZaynCloud's banned guard passes). */
     fun cloudSignOutNow() {
+        // (v2.7.3) Tag local data with its owner before the token
+        // goes, so a different account signing in wipes it first.
+        try { store.setDataOwner("", cloudEmail()) } catch (e: Exception) { }
         try { cloud.signOut() } catch (e: Exception) { }
     }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
@@ -2014,6 +2218,13 @@ class ZaynEngine(
                 }
                 "cloudStatus" -> ok(cloud.status())
                 "cloudSignOut" -> ok(cloud.signOut())
+                // (v2.7.3 account isolation) Called right after OTP
+                // verify, BEFORE applyUser/restore/upload.
+                "accountIsolate" -> ok(accountIsolate(params.str("id", ""), params.str("email", ""), params.optBoolean("adoptIfUnknown", false)))
+                "accountMarkOwner" -> {
+                    store.setDataOwner(params.str("id", ""), params.str("email", ""))
+                    ok(JSONObject().put("marked", true))
+                }
                 // ---- (v2.1.36) Sub-profiles ----
                 // Replies carry {ok, state} (public state only — PIN
                 // hashes and bundles never cross into Compose). A
@@ -2094,12 +2305,12 @@ class ZaynEngine(
                 )
                 // ---- Phase C: backup / cache / log (E35–E38) ----
                 "backupExport" -> withTimeout(60_000) { ok(backupExport()) }
-                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
+                "backupImport" -> withTimeout(120_000) { backupImport(params.str("json", ""), params.str("source", "file")) }
                 // (v1.0.18 P16-04) Native backup: JS calls backupSave, the
                 // file is written natively into backupFolder. The old
                 // blob-click path cannot save in this WebView at all.
                 "backupSave" -> withTimeout(60_000) { backupSave() }
-                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", "")) }
+                "backupRestore" -> withTimeout(120_000) { backupImport(params.str("json", ""), "file") }
                 "cacheClear" -> withTimeout(60_000) { ok(cacheClear()) }
                 // (v1.0.18 P16-06) Real cache sizes (never the old 248 MB).
                 "cacheSize" -> ok(cacheSize())
@@ -10199,7 +10410,52 @@ class ZaynEngine(
     // (v1.0.18 P16-04) Format 0.3.0 adds provHealthDetail; tokens are
     // still never exported. The JSON is built by ZaynBackup so the
     // manual save and the scheduled worker write the identical file.
+    /** (v2.7.3) Same account: keep local data. Different account
+     * (or legacy local data with no owner): wipe local account data
+     * first, so restore merges only the new account's snapshot and
+     * a 404 upload can never send the previous account's photo /
+     * providers / library into the new account. */
+    private suspend fun accountIsolate(id: String, email: String, adoptIfUnknown: Boolean = false): JSONObject {
+        val owner = store.dataOwner()
+        val ownerId = owner?.str("id", "") ?: ""
+        val ownerEmail = owner?.str("email", "") ?: ""
+        val same = owner != null &&
+            ((id.isNotBlank() && id == ownerId) ||
+                (email.isNotBlank() && email.lowercase() == ownerEmail))
+        if (same) {
+            store.setDataOwner(id, email)
+            return JSONObject().put("wiped", false)
+        }
+        // Cold start already signed in with a legacy install (no
+        // owner marker yet): the live token proves this device's
+        // data is this account's — adopt it, never wipe it.
+        if (owner == null && adoptIfUnknown) {
+            store.setDataOwner(id, email)
+            return JSONObject().put("wiped", false)
+        }
+        val hadData = store.hasLocalAccountData() ||
+            RepositoryManager.getRepositories().isNotEmpty()
+        if (owner != null || hadData) {
+            for (repo in RepositoryManager.getRepositories().toList()) {
+                try { RepositoryManager.removeRepository(activity, repo) } catch (e: Exception) {}
+            }
+            store.wipeAccountData()
+        }
+        store.setDataOwner(id, email)
+        return JSONObject().put("wiped", owner != null || hadData)
+    }
+
     private fun backupExport(): JSONObject {
+        // (v2.7.3) Never upload local data under a different account.
+        val owner = store.dataOwner()
+        val tokenEmail = store.accountEntry("cloud")?.str("email", "") ?: ""
+        if (owner != null && tokenEmail.isNotBlank() &&
+            owner.str("email", "").isNotBlank() &&
+            owner.str("email", "") != tokenEmail.lowercase()
+        ) {
+            EngineLogger.log("backup", "export refused: local data owner != signed-in account")
+            return JSONObject().put("json", "").put("fileName", ZaynBackup.backupFileName())
+        }
         // Cloud-sync snapshot only (sole caller: AccountViewModel
         // cloudBackupNow) — account-private, so the profile photo
         // rides along and survives reinstall+login. The shareable
@@ -10253,7 +10509,7 @@ class ZaynEngine(
      * skipped + counted — it never fails the whole import. Accepts
      * 0.3.0 and 0.2.0, plus the legacy 0.1.7 shape.
      */
-    private suspend fun backupImport(jsonText: String): JSONObject {
+    private suspend fun backupImport(jsonText: String, source: String = "file"): JSONObject {
         val json = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
@@ -10262,6 +10518,39 @@ class ZaynEngine(
         val format = json.str("format", "")
         if (format != ZaynBackup.FORMAT && format != "zaynplay-backup-0.2.0" && !json.has("installed")) {
             return err("invalid_backup", "That file is not a Zayn Play backup")
+        }
+        // (v2.7.3 account isolation) Cross-account restore is
+        // refused BEFORE anything merges: photo, details,
+        // providers, library, settings, profiles, progress —
+        // nothing from another account may enter this one.
+        // Cloud snapshots are keyed server-side to the signed-in
+        // account, so a legacy cloud snapshot (no owner stamp) is
+        // trusted; a legacy FILE has no provable owner and is
+        // refused while signed in.
+        val snapOwnerId = json.str("ownerId", "")
+        val snapOwnerEmail = json.str("ownerEmail", "").lowercase()
+        val cloudEntry = store.accountEntry("cloud")
+        val curId = cloudEntry?.str("userId", "") ?: ""
+        val curEmail = (cloudEntry?.str("email", "") ?: "").lowercase()
+        val hasOwner = snapOwnerId.isNotBlank() || snapOwnerEmail.isNotBlank()
+        if (hasOwner && (curId.isNotBlank() || curEmail.isNotBlank())) {
+            val same = (snapOwnerId.isNotBlank() && snapOwnerId == curId) ||
+                (snapOwnerEmail.isNotBlank() && snapOwnerEmail == curEmail)
+            if (!same) {
+                EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
+                return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
+            }
+        }
+        if (!hasOwner && source != "cloud" && curEmail.isNotBlank()) {
+            EngineLogger.log("backup", "restore refused: legacy backup with no owner while signed in")
+            return err("account_mismatch", "This backup does not say which account it belongs to, so it cannot be restored while signed in")
+        }
+        // Tag local data with its owner so a later different-account
+        // sign-in wipes it first (signed-out file restore included).
+        when {
+            hasOwner -> store.setDataOwner(snapOwnerId, snapOwnerEmail)
+            source == "cloud" && curEmail.isNotBlank() -> store.setDataOwner(curId, curEmail)
+            curEmail.isBlank() -> store.setDataOwner("unknown", "unknown@local")
         }
         // Validate settings FIRST: nothing is applied until the whole
         // file's known keys check out.
