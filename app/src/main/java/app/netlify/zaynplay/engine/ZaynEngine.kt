@@ -1938,6 +1938,8 @@ class ZaynEngine(
                 val parsed = RepositoryManager.parseRepository(url)
                 if (parsed != null) {
                     val filled = RepositoryData(parsed.iconUrl, parsed.name, url, parsed.description)
+                    // (v2.2.1 sync audit) Deleted while manifest fetched: do not resurrect.
+                    if (RepositoryManager.getRepositories().none { RepositoryManager.canonicalRepoUrl(it.url) == RepositoryManager.canonicalRepoUrl(url) }) return@launch
                     RepositoryManager.addRepository(filled)
                     RepositoryManager.getRepoPlugins(filled)
                     EngineLogger.log("bridge", "repoAdd manifest filled ${parsed.name}")
@@ -6677,6 +6679,7 @@ class ZaynEngine(
      */
     private fun probeClient(timeoutMs: Long) =
         com.lagradost.cloudstream3.app.baseClient.newBuilder()
+            .apply { interceptors().removeAll { it is com.lagradost.cloudstream3.network.CloudflareKiller } }
             .connectTimeout(minOf(timeoutMs, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
