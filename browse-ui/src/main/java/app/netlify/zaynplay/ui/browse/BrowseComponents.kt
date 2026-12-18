@@ -71,6 +71,7 @@ import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeProvider
 import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.ui.home.effectivePosterHeaders
+import app.netlify.zaynplay.ui.home.BlankTitleSkeleton
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.limitTitleChars
 import app.netlify.zaynplay.ui.home.ZaynGlyph
@@ -247,11 +248,18 @@ fun BrowseContentCard(
                 .size(width = sizes.cardW, height = sizes.posterH)
                 .clip(RoundedCornerShape(13.dp))
                 .border(1.dp, pal.cardBorder, RoundedCornerShape(13.dp)),
+            fallbackTitle = item.title,
+            fallbackProvider = item.providerName,
         )
         if (showTitle) {
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = limitTitleChars(item.title.ifBlank { "Untitled" }, titleMaxChars),
+            if (item.title.isBlank()) {
+                BlankTitleSkeleton(
+                    pal.ink2.copy(alpha = 0.28f),
+                    Modifier.fillMaxWidth(0.82f).height(15.dp),
+                )
+            } else Text(
+                text = limitTitleChars(item.title, titleMaxChars),
                 color = pal.ink,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1073,6 +1081,8 @@ fun LongPressMenu(
                                     .aspectRatio(2f / 3f)
                                     .shadow(18.dp, RoundedCornerShape(24.dp))
                                     .clip(RoundedCornerShape(24.dp)),
+                                fallbackTitle = item.title,
+                                fallbackProvider = item.providerName,
                             )
                             Text(
                                 text = item.title,
@@ -1203,6 +1213,8 @@ private fun CwMenuCard(item: HomeItem, cw: CwEntry) {
             headers = item.effectivePosterHeaders(),
             contentDescription = item.title,
             modifier = Modifier.fillMaxSize(),
+            fallbackTitle = item.title,
+            fallbackProvider = item.providerName,
         )
         if (cw.durSec > 0 && remaining > 0) {
             Text(
