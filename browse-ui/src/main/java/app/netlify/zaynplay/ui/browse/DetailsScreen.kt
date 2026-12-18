@@ -6,12 +6,14 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
@@ -136,11 +141,40 @@ fun DetailsScreen(
     // Bounded reveal gate: a brief full-page skeleton, then the
     // whole page together. Reveal when details settled AND the
     // one locked hero bitmap is loaded AND (series) the first
-    // episode thumbs are loaded — capped 1500 ms after settle,
-    // then reveal anyway. Cached/instant data reveals with no
+    // episode thumbs are loaded — capped 700 ms after settle,
+    // then reveal anyway. Known/instant data reveals with no
     // artificial delay; cast never gates. Once revealed for a
-    // title it never re-gates (stale refresh updates in place).
-    var revealed by remember(details.item.id) { mutableStateOf(false) }
+    // title it never re-gates (fresh data updates in place).
+    // (details speed, owner order) Instant paint from known
+    // data: a real known title (card / fresh cache / healed
+    // store) paints the page on the first frame — title/meta/
+    // buttons real, missing sections keep their matched
+    // skeletons. A known tapped-card image (backdrop, else
+    // poster) also reveals at once and paints immediately
+    // while the full details load behind it — click shows the
+    // image first, then the rest arrives. Only a blank/
+    // "Untitled" title with NO known image keeps the
+    // reveal-together gate below, because there is no real
+    // text or image to paint yet.
+    val knownTitle = details.item.title.trim()
+        .takeIf {
+            it.isNotBlank() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.equals("Untitled", ignoreCase = true)
+        }
+    val knownBackdrop = details.backgroundPoster
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: details.item.backgroundPoster
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: ""
+    val knownPoster = details.item.poster
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: ""
+    var revealed by remember(details.item.id) {
+        mutableStateOf(
+            knownTitle != null || knownBackdrop.isNotBlank() || knownPoster.isNotBlank(),
+        )
+    }
     var heroReady by remember(details.item.id) { mutableStateOf(false) }
     var thumbsReady by remember(details.item.id) { mutableStateOf(false) }
     // Progress rows landing recompose resume/watch state.
@@ -153,8 +187,15 @@ fun DetailsScreen(
     // different moments. Real data already known (feed title,
     // poster, healed synopsis) still paints instantly — only the
     // missing sections skeleton.
-    val skeletonAlpha = rememberDetailsSkeletonAlpha(details.loading || !revealed)
-    val skeletonColor = pal.ink2.copy(alpha = 0.16f + 0.22f * skeletonAlpha)
+    // (details speed) Alpha as State, read only in graphicsLayer
+    // (draw phase) inside DetailsSkeletonBox / hero skeleton:
+    // reading the animated Float here recomposed this whole
+    // screen every animation frame while gated (VM scans +
+    // episode filters included), competing with the reveal
+    // frame. Colour is the pulse maximum; the layer alpha
+    // scales it to the exact same 0.16..0.38 pulse as before.
+    val skeletonAlphaState = rememberDetailsSkeletonAlpha(details.loading || !revealed)
+    val skeletonColor = pal.ink2.copy(alpha = 0.38f)
     val item = details.item
     val provider = viewModel.selectedProvider()
     val isPtw = viewModel.isPlanToWatch(item)
@@ -176,83 +217,94 @@ fun DetailsScreen(
     val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
     val appContext = LocalContext.current.applicationContext
-    // (v2.2.3 owner order) ONE hero image, and it is the later,
-    // better wide backdrop from the start: the card poster is
-    // NEVER painted first and then swapped for the backdrop
-    // (owner screenshot: poster, then a different image). While
-    // details are still loading (backdrop not known yet) the
-    // hero stays on its skeleton; the poster is used only when
-    // details settled with no backdrop, or the backdrop itself
-    // failed to load — skeleton -> one image, never image ->
-    // different image. Once chosen, the hero is locked for this
-    // title, so a stale-refresh backdrop can never swap it.
+    // (v2.2.3 owner order, instant-image order) ONE hero image,
+    // locked at open from what is already known about the
+    // tapped card: the wide backdrop when known, else the card
+    // poster — painted immediately (below) while the full
+    // details load. A backdrop that only arrives with the
+    // details reply never swaps a poster that already painted,
+    // and a poster never swaps a known backdrop: one locked
+    // image, no image -> different image. The only switch is
+    // a load FAILURE of an image that never painted, which
+    // falls back to the other known image. When nothing is
+    // known at open, the first image the reply/heal supplies
+    // is adopted and locked the same way.
     val backdropUrl = details.backgroundPoster
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         ?: item.backgroundPoster
             .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         ?: ""
+    val posterUrl = item.poster
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        ?: ""
     var heroUrl by remember(details.item.id) {
-        mutableStateOf<String?>(backdropUrl.ifBlank { null })
+        mutableStateOf<String?>(
+            knownBackdrop.ifBlank { knownPoster }.ifBlank { null },
+        )
     }
-    var heroLocked by remember(details.item.id) { mutableStateOf(false) }
-    LaunchedEffect(details.item.id, backdropUrl, item.poster, details.loading, details.error) {
-        if (heroLocked) return@LaunchedEffect
-        val poster = item.poster
-            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
-        if (backdropUrl.isNotBlank() && backdropUrl != poster) {
-            // Paint the backdrop immediately (PosterImage shows
-            // its placeholder until the bitmap lands) and warm it
-            // on the priority lane; only a real load failure
-            // (after one retry, matching PosterImage) falls back
-            // to the poster — still no visible image swap.
-            heroUrl = backdropUrl
-            val loaded = PosterLoader.load(
-                appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
-            ) ?: run {
-                kotlinx.coroutines.delay(700L)
-                PosterLoader.load(
-                    appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
-                )
-            }
-            if (loaded != null) {
-                heroLocked = true
-                heroReady = true
-            } else if (poster.isNotBlank()) {
-                heroUrl = poster
-                heroLocked = true
-                // Fallback poster bitmap gates the reveal too
-                // (same 1200px/headers the hero paints with).
-                PosterLoader.load(
-                    appContext, poster, 1200, item.effectivePosterHeaders(), priority = true,
-                )
-                heroReady = true
-            } else {
-                heroReady = true
-            }
-            return@LaunchedEffect
+    var heroFallbackTried by remember(details.item.id) { mutableStateOf(false) }
+    // Nothing known at open: adopt the first real image that
+    // arrives (backdrop preferred when both land together);
+    // a settled reply with no image at all releases the gate.
+    LaunchedEffect(details.item.id, backdropUrl, posterUrl, details.loading, details.error) {
+        if (heroUrl != null) return@LaunchedEffect
+        val adopt = backdropUrl.ifBlank { posterUrl }
+        if (adopt.isNotBlank()) {
+            heroUrl = adopt
+        } else if (!details.loading || details.error != null) {
+            heroReady = true
         }
-        if (backdropUrl.isNotBlank()) { // backdrop == poster: one image either way
-            heroUrl = backdropUrl
-            heroLocked = true
+    }
+    // Load the locked hero on the priority lane (shared flight
+    // with the hero PosterImage below); one retry, matching
+    // PosterImage, before a never-painted failure may fall
+    // back to the other known image. backdropUrl/posterUrl
+    // are keys so a hero that failed before the other image
+    // arrived (reply backdrop / healed poster) can still fall
+    // back to it — a hero that loaded fine simply re-peeks
+    // and never swaps.
+    LaunchedEffect(details.item.id, heroUrl, backdropUrl, posterUrl) {
+        val url = heroUrl ?: return@LaunchedEffect
+        val loaded = PosterLoader.load(
+            appContext, url, 1200, item.effectivePosterHeaders(), priority = true,
+        ) ?: run {
+            kotlinx.coroutines.delay(250L)
             PosterLoader.load(
-                appContext, backdropUrl, 1200, item.effectivePosterHeaders(), priority = true,
+                appContext, url, 1200, item.effectivePosterHeaders(), priority = true,
             )
+        }
+        if (loaded != null) {
             heroReady = true
             return@LaunchedEffect
         }
-        // No backdrop known yet: while details load, keep the
-        // skeleton (the backdrop may still arrive). Only a
-        // settled details reply with no backdrop earns the poster.
-        if (!details.loading || details.error != null) {
-            if (poster.isNotBlank()) {
-                heroUrl = poster
-                PosterLoader.load(
-                    appContext, poster, 1200, item.effectivePosterHeaders(), priority = true,
-                )
-            }
-            heroLocked = true
+        val fallback = listOf(backdropUrl, posterUrl)
+            .firstOrNull { it.isNotBlank() && it != url }
+        if (fallback != null && !heroFallbackTried && heroUrl == url) {
+            heroFallbackTried = true
+            heroUrl = fallback
+        } else if (fallback == null && details.loading) {
+            // The other image may still arrive with the reply;
+            // the backdropUrl key re-runs this then. The gate's
+            // 700 ms cap still bounds the reveal.
+        } else {
             heroReady = true
         }
+    }
+    // (details speed) Poster pre-warm, tapped title only:
+    // when no backdrop is known the card poster IS the locked
+    // hero and paints immediately; decode it at hero size in
+    // parallel with the details fetch (shared flight with the
+    // hero painter) so the 1200px bitmap lands as early as
+    // possible. The card-size decode already paints the first
+    // frame (see the hero underlay below).
+    LaunchedEffect(details.item.id) {
+        if (backdropUrl.isNotBlank()) return@LaunchedEffect
+        val poster = item.poster
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: return@LaunchedEffect
+        PosterLoader.load(
+            appContext, poster, 1200, item.effectivePosterHeaders(), priority = true,
+        )
     }
     // (v2.2.7) First episode thumbs load in parallel behind
     // the reveal gate — exact same maxPx/headers EpisodeRowView
@@ -274,13 +326,13 @@ fun DetailsScreen(
         kotlinx.coroutines.coroutineScope {
             firstThumbUrls.map { url ->
                 async {
-                    PosterLoader.load(appContext, url, 384, item.posterHeaders, priority = true)
+                    PosterLoader.load(appContext, url, 384, item.effectivePosterHeaders(), priority = true)
                 }
             }.forEach { it.await() }
         }
         thumbsReady = true
     }
-    // (v2.2.7) Reveal together; 1500 ms cap after settle so a
+    // (v2.2.7) Reveal together; 700 ms cap after settle so a
     // slow hero/thumb can never hold the page hostage. Error
     // settles the same way (loading=false) and reveals with
     // whatever hero is in hand.
@@ -289,7 +341,7 @@ fun DetailsScreen(
     }
     LaunchedEffect(details.item.id, details.loading) {
         if (details.loading || revealed) return@LaunchedEffect
-        kotlinx.coroutines.delay(1_500L)
+        kotlinx.coroutines.delay(700L)
         revealed = true
     }
     // (v2.2.9 owner order: Details FIRST, then server) Only
@@ -347,7 +399,13 @@ fun DetailsScreen(
         ) {
             Box(
                 modifier = Modifier.fillMaxWidth().height(340.dp)
-                    .background(skeletonColor),
+                    .drawBehind {
+                        drawRect(
+                            skeletonColor.copy(
+                                alpha = 0.16f + 0.22f * skeletonAlphaState.value,
+                            ),
+                        )
+                    },
             ) {
                 Box(
                     modifier = Modifier
@@ -367,13 +425,13 @@ fun DetailsScreen(
                         .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
                 ) {
                     DetailsSkeletonBox(
-                        skeletonColor,
+                        skeletonColor, skeletonAlphaState,
                         Modifier.width(220.dp).height(26.dp),
                         RoundedCornerShape(99.dp),
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     DetailsSkeletonBox(
-                        skeletonColor,
+                        skeletonColor, skeletonAlphaState,
                         Modifier.width(150.dp).height(14.dp),
                         RoundedCornerShape(99.dp),
                     )
@@ -381,19 +439,19 @@ fun DetailsScreen(
             }
             Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 4.dp)) {
                 DetailsSkeletonBox(
-                    skeletonColor,
+                    skeletonColor, skeletonAlphaState,
                     Modifier.fillMaxWidth().height(54.dp),
                     RoundedCornerShape(16.dp),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     DetailsSkeletonBox(
-                        skeletonColor,
+                        skeletonColor, skeletonAlphaState,
                         Modifier.weight(1f).height(46.dp),
                         RoundedCornerShape(14.dp),
                     )
                     DetailsSkeletonBox(
-                        skeletonColor,
+                        skeletonColor, skeletonAlphaState,
                         Modifier.weight(1f).height(46.dp),
                         RoundedCornerShape(14.dp),
                     )
@@ -401,7 +459,7 @@ fun DetailsScreen(
                 Spacer(modifier = Modifier.height(18.dp))
                 repeat(3) {
                     DetailsSkeletonBox(
-                        skeletonColor,
+                        skeletonColor, skeletonAlphaState,
                         Modifier.fillMaxWidth(if (it == 2) 0.55f else 1f).height(14.dp),
                         RoundedCornerShape(99.dp),
                     )
@@ -412,20 +470,20 @@ fun DetailsScreen(
                     repeat(3) {
                         Row {
                             DetailsSkeletonBox(
-                                skeletonColor,
+                                skeletonColor, skeletonAlphaState,
                                 Modifier.size(width = 116.dp, height = 66.dp),
                                 RoundedCornerShape(11.dp),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 DetailsSkeletonBox(
-                                    skeletonColor,
+                                    skeletonColor, skeletonAlphaState,
                                     Modifier.width(160.dp).height(14.dp),
                                     RoundedCornerShape(99.dp),
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 DetailsSkeletonBox(
-                                    skeletonColor,
+                                    skeletonColor, skeletonAlphaState,
                                     Modifier.width(100.dp).height(11.dp),
                                     RoundedCornerShape(99.dp),
                                 )
@@ -451,26 +509,73 @@ fun DetailsScreen(
                     .fillMaxWidth()
                     .height(340.dp),
             ) {
-                // (v2.2.3) Skeleton until the one locked hero
-                // (see heroUrl above) — never poster-then-backdrop.
+                // (instant-image order) The one locked hero
+                // (see heroUrl above) paints on the first frame:
+                // the same image's already-decoded card-size
+                // bitmap (512px, in memory from the tapped card)
+                // underlays the 1200px hero load, so the click
+                // shows the real image at once — no grey
+                // placeholder, no different-image swap, only a
+                // resolution upgrade of the same image inside
+                // the fixed 340dp hero (no layout jump). The
+                // skeleton remains only when no image is known
+                // at all yet.
                 val revealedHero = heroUrl
                 if (revealedHero == null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(skeletonColor),
+                            .drawBehind {
+                                drawRect(
+                                    skeletonColor.copy(
+                                        alpha = 0.16f + 0.22f * skeletonAlphaState.value,
+                                    ),
+                                )
+                            },
                     )
-                } else PosterImage(
-                    url = revealedHero,
-                    // (v2.1.43) Same provider headers as the card
-                    // poster (prefetch had them, hero painter didn't).
-                    headers = item.effectivePosterHeaders(),
-                    contentDescription = item.title.ifBlank { "Poster" },
-                    modifier = Modifier.fillMaxSize(),
-                    targetMaxPx = 1200,
-                    priority = true,
-                    noFade = true,
-                )
+                } else {
+                    val instantBitmap = remember(revealedHero) {
+                        PosterLoader.peek(revealedHero, 512)
+                    }
+                    if (instantBitmap != null) {
+                        Image(
+                            bitmap = instantBitmap,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                    PosterImage(
+                        url = revealedHero,
+                        // (v2.1.43) Same provider headers as the card
+                        // poster (prefetch had them, hero painter didn't).
+                        headers = item.effectivePosterHeaders(),
+                        contentDescription = item.title.ifBlank { "Poster" },
+                        modifier = Modifier.fillMaxSize(),
+                        targetMaxPx = 1200,
+                        priority = true,
+                        noFade = true,
+                        // The instant underlay is the real image;
+                        // an opaque placeholder over it would hide
+                        // it until the 1200px bitmap lands.
+                        showPlaceholder = instantBitmap == null,
+                        // Final failure of a never-painted hero:
+                        // fall back to the other known image
+                        // (the load effect above makes the same
+                        // switch; whichever fires first wins and
+                        // heroFallbackTried stops the other).
+                        onError = {
+                            if (!heroFallbackTried && heroUrl == revealedHero) {
+                                val fallback = listOf(backdropUrl, posterUrl)
+                                    .firstOrNull { it.isNotBlank() && it != revealedHero }
+                                if (fallback != null) {
+                                    heroFallbackTried = true
+                                    heroUrl = fallback
+                                }
+                            }
+                        },
+                    )
+                }
                 // (v2.1.40 Design 1 "Cinematic Hero", preview
                 // zayn-play-details-page-preview) Full-hero scrim:
                 // rgba(0,0,0,.25) -> transparent 35% ->
@@ -524,7 +629,7 @@ fun DetailsScreen(
                     }
                     if (item.title.isBlank()) {
                         DetailsSkeletonBox(
-                            skeletonColor,
+                            skeletonColor, skeletonAlphaState,
                             Modifier.padding(top = 10.dp).width(230.dp).height(30.dp),
                             RoundedCornerShape(8.dp),
                         )
@@ -611,7 +716,7 @@ fun DetailsScreen(
                             if (details.loading && metaGenres.isEmpty()) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 DetailsSkeletonBox(
-                                    skeletonColor,
+                                    skeletonColor, skeletonAlphaState,
                                     Modifier.width(72.dp).height(14.dp),
                                     RoundedCornerShape(99.dp),
                                 )
@@ -619,7 +724,7 @@ fun DetailsScreen(
                         }
                     } else if (details.loading) {
                         DetailsSkeletonBox(
-                            skeletonColor,
+                            skeletonColor, skeletonAlphaState,
                             Modifier.padding(top = 8.dp).width(190.dp).height(14.dp),
                             RoundedCornerShape(99.dp),
                         )
@@ -1004,14 +1109,14 @@ fun DetailsScreen(
                             .padding(horizontal = 18.dp, vertical = 8.dp),
                     ) {
                         DetailsSkeletonBox(
-                            skeletonColor,
+                            skeletonColor, skeletonAlphaState,
                             Modifier.width(116.dp).height(66.dp),
                             RoundedCornerShape(11.dp),
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.7f).height(14.dp), RoundedCornerShape(99.dp))
-                            DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.45f).height(11.dp), RoundedCornerShape(99.dp))
+                            DetailsSkeletonBox(skeletonColor, skeletonAlphaState, Modifier.fillMaxWidth(0.7f).height(14.dp), RoundedCornerShape(99.dp))
+                            DetailsSkeletonBox(skeletonColor, skeletonAlphaState, Modifier.fillMaxWidth(0.45f).height(11.dp), RoundedCornerShape(99.dp))
                         }
                     }
                 }
@@ -1031,13 +1136,14 @@ fun DetailsScreen(
                         index.toString() + "-" + (ep.season?.toString() ?: "x") + "-" +
                             (ep.episode?.toString() ?: ep.name) + "-" + ep.data
                     },
-                ) { _, ep ->
+                ) { epIndex, ep ->
                     Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                         val epDl = state.episodeDownloads[viewModel.episodeDownloadKey(ep)]
                         val watch = viewModel.episodeWatchState(item, ep)
                         EpisodeRowView(
                             pal, ep, item.poster,
-                            posterHeaders = item.posterHeaders,
+                            posterHeaders = item.effectivePosterHeaders(),
+                            priority = epIndex < 4,
                             onClick = { viewModel.playEpisode(ep) },
                             onLongClick = { lpEpisode = ep },
                             downloadState = epDl,
@@ -1153,7 +1259,7 @@ fun DetailsScreen(
                     ) {
                         repeat(3) {
                             DetailsSkeletonBox(
-                                skeletonColor,
+                                skeletonColor, skeletonAlphaState,
                                 Modifier.width(72.dp).height(32.dp),
                                 RoundedCornerShape(99.dp),
                             )
@@ -1258,9 +1364,9 @@ fun DetailsScreen(
                         verticalArrangement = Arrangement.spacedBy(9.dp),
                         modifier = Modifier.padding(top = 20.dp),
                     ) {
-                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
-                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
-                        DetailsSkeletonBox(skeletonColor, Modifier.fillMaxWidth(0.55f).height(14.dp), RoundedCornerShape(99.dp))
+                        DetailsSkeletonBox(skeletonColor, skeletonAlphaState, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
+                        DetailsSkeletonBox(skeletonColor, skeletonAlphaState, Modifier.fillMaxWidth().height(14.dp), RoundedCornerShape(99.dp))
+                        DetailsSkeletonBox(skeletonColor, skeletonAlphaState, Modifier.fillMaxWidth(0.55f).height(14.dp), RoundedCornerShape(99.dp))
                     }
                 }
                 val syn = details.syn.ifBlank {
@@ -1333,13 +1439,13 @@ fun DetailsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             DetailsSkeletonBox(
-                                skeletonColor,
+                                skeletonColor, skeletonAlphaState,
                                 Modifier.size(56.dp),
                                 RoundedCornerShape(26.dp),
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             DetailsSkeletonBox(
-                                skeletonColor,
+                                skeletonColor, skeletonAlphaState,
                                 Modifier.width(48.dp).height(10.dp),
                                 RoundedCornerShape(99.dp),
                             )
@@ -1791,10 +1897,10 @@ internal fun detailsTagGroup(tag: String): Int {
  * fetch in flight) so a settled screen never recomposes for it.
  */
 @Composable
-private fun rememberDetailsSkeletonAlpha(active: Boolean): Float {
-    if (!active) return 0.5f
+private fun rememberDetailsSkeletonAlpha(active: Boolean): State<Float> {
+    if (!active) return remember { mutableStateOf(0.5f) }
     val transition = rememberInfiniteTransition(label = "detailsSkeleton")
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1803,15 +1909,24 @@ private fun rememberDetailsSkeletonAlpha(active: Boolean): Float {
         ),
         label = "detailsSkeletonAlpha",
     )
-    return alpha
 }
 
 /** (v2.1.64) One skeleton block in the shared shimmer colour. */
 @Composable
 private fun DetailsSkeletonBox(
     color: Color,
+    alphaState: State<Float>,
     modifier: Modifier = Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(8.dp),
 ) {
-    Box(modifier = modifier.clip(shape).background(color))
+    // Pulse in the draw phase only (see skeletonAlphaState):
+    // color carries the 0.38 maximum, layer alpha scales it
+    // to 0.16..0.38 exactly as the old per-frame colour did.
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                alpha = (0.16f + 0.22f * alphaState.value) / 0.38f
+            }
+            .clip(shape).background(color),
+    )
 }
