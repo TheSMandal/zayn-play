@@ -22,11 +22,11 @@
         android:gravity="center"
         android:orientation="vertical">
 
-        <!-- Design-28 transparent logo 208dp (owner 2026-12-18)
-             inside the 252dp halo frame. -->
+        <!-- Design-28 transparent logo 248dp (bigger, 2026-12-18;
+             was 208dp) inside the 296dp halo frame (was 252dp). -->
         <FrameLayout
-            android:layout_width="252dp"
-            android:layout_height="252dp">
+            android:layout_width="296dp"
+            android:layout_height="296dp">
 
             <View
                 android:layout_width="match_parent"
@@ -41,8 +41,8 @@
                 android:background="@drawable/splash_halo_pulse" />
 
             <ImageView
-                android:layout_width="208dp"
-                android:layout_height="208dp"
+                android:layout_width="248dp"
+                android:layout_height="248dp"
                 android:layout_gravity="center"
                 android:contentDescription="@string/app_name"
                 android:src="@drawable/ic_logo_splash" />
