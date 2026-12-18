@@ -60,15 +60,13 @@ import androidx.compose.ui.window.Dialog
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.PosterImage
 import app.netlify.zaynplay.ui.home.PosterLoader
+import app.netlify.zaynplay.ui.home.effectivePosterHeaders
 import app.netlify.zaynplay.ui.home.ZaynGlyph
 import app.netlify.zaynplay.ui.home.ZaynGlyphIcon
 import app.netlify.zaynplay.ui.home.ZaynIconTile
 import app.netlify.zaynplay.ui.home.ProviderIcon
 import app.netlify.zaynplay.ui.home.ZaynLetterTile
 import app.netlify.zaynplay.ui.home.ZaynTiles
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -164,36 +162,17 @@ fun DetailsScreen(
     val playEpKey = playTarget?.progressKey() ?: ""
     val resumeSec = viewModel.resumeSecFor(item, playEpKey)
 
-    // (v2.1.34 speed) "More Like This" sits below the fold, so its
-    // LazyRow is not composed (and its posters not fetched) until the
-    // user scrolls there. Warm the first few card posters into the
-    // shared memory/disk cache shortly after details paint —
-    // sequential and delayed so the hero/episode thumbs win the
-    // network first. Cache-only: no UI state, nothing fake.
     val appContext = LocalContext.current.applicationContext
-    val recPosterKey = details.recommendations.take(8).joinToString("|") { it.poster }
-    // (v2.1.79 fast reveal) The v2.1.74 gate held the WHOLE
-    // page grey until the reply AND hero + 10 cast + 12 episode
-    // images all settled (bounded only by min(tap+10s, reply+3s))
-    // — and even a prefetched cache hit re-entered the grey gate
-    // because prefetch warmed data, not images. Now: cached /
-    // prefetched details reveal on the first frame; a fresh tap
-    // reveals the moment the reply is parsed (hero/title first,
-    // cast + episode photos fill in individually behind their
-    // own skeletons); a slow provider reveals the known feed
-    // data (poster/title/synopsis) after 4 s instead of 10 s of
-    // grey. Hero paints the already-cached card poster instantly
-    // and upgrades ONCE to the backdrop when it lands — never a
-    // grey hero, never repeated swapping.
+    // (v2.1.96 instant paint) No grey reveal hold: the known feed
+    // title/poster/Play paint on frame 1 and only the sections
+    // still loading keep their own skeletons. heroUrl starts from
+    // the already-painted card poster (backdrop as fallback) so
+    // the hero never waits a frame for an effect to choose it.
     val backdropUrl = details.backgroundPoster
         .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } ?: ""
-    var revealed by remember(details.item.id) {
-        mutableStateOf(
-            details.item.id in viewModel.detailsRevealedIds || !details.loading,
-        )
+    var heroUrl by remember(details.item.id) {
+        mutableStateOf<String?>(item.poster.ifBlank { backdropUrl }.ifBlank { null })
     }
-    var heroUrl by remember(details.item.id) { mutableStateOf<String?>(null) }
-    val tapAtMs = remember(details.item.id) { System.currentTimeMillis() }
     // Hero choice: backdrop if already in memory, else the card
     // poster (painted on Home/Search, so cached) while the
     // backdrop loads behind it; one upgrade, then locked.
@@ -209,7 +188,7 @@ fun DetailsScreen(
         }
         if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
         val loaded = withTimeoutOrNull(6_000L) {
-            PosterLoader.load(appContext, backdropUrl, 1200, item.posterHeaders)
+            PosterLoader.load(appContext, backdropUrl, 1200, item.effectivePosterHeaders())
         }
         if (loaded != null) heroUrl = backdropUrl
         else if (heroUrl == null && poster.isNotBlank()) heroUrl = poster
@@ -226,33 +205,6 @@ fun DetailsScreen(
             400,
         )
     }
-    LaunchedEffect(details.item.id, details.loading) {
-        if (revealed) return@LaunchedEffect
-        if (!details.loading) {
-            revealed = true
-            viewModel.detailsRevealedIds.add(details.item.id)
-            return@LaunchedEffect
-        }
-        val waitMs = (tapAtMs + 700L - System.currentTimeMillis())
-            .coerceAtLeast(0L)
-        delay(waitMs)
-        if (!revealed) {
-            revealed = true
-            viewModel.detailsRevealedIds.add(details.item.id)
-        }
-    }
-    // Suggestions load AFTER the main reveal, below the fold.
-    LaunchedEffect(details.item.id, revealed, recPosterKey) {
-        if (!revealed || recPosterKey.isBlank()) return@LaunchedEffect
-        delay(400)
-        PosterLoader.prefetch(
-            appContext,
-            details.recommendations.take(8)
-                .map { it.poster to it.posterHeaders }
-                .filter { it.first.isNotBlank() },
-        )
-    }
-
     // (v2.1.40 series preview) Episodes open on the first real
     // season (Season 1 pill selected), never a mixed All list.
     LaunchedEffect(details.item.id, details.episodes.size) {
@@ -268,70 +220,6 @@ fun DetailsScreen(
     DisposableEffect(details.item.id) {
         viewModel.startDetailsDownloadPolling()
         onDispose { viewModel.stopDetailsDownloadPolling() }
-    }
-
-    if (!revealed) {
-        // One shimmer for banner/name/cast/description; back works.
-        Box(
-            modifier = Modifier.fillMaxSize().background(gradBgBrush(pal)),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(340.dp)
-                        .background(skeletonColor),
-                )
-                Column(
-                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp),
-                ) {
-                    DetailsSkeletonBox(
-                        skeletonColor,
-                        Modifier.fillMaxWidth().height(54.dp),
-                        RoundedCornerShape(16.dp),
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
-                    DetailsSkeletonBox(
-                        skeletonColor,
-                        Modifier.fillMaxWidth(0.85f).height(14.dp),
-                        RoundedCornerShape(99.dp),
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    DetailsSkeletonBox(
-                        skeletonColor,
-                        Modifier.fillMaxWidth(0.7f).height(14.dp),
-                        RoundedCornerShape(99.dp),
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    DetailsSkeletonBox(
-                        skeletonColor,
-                        Modifier.fillMaxWidth(0.55f).height(14.dp),
-                        RoundedCornerShape(99.dp),
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        repeat(5) {
-                            Box(
-                                modifier = Modifier.size(56.dp)
-                                    .clip(CircleShape).background(skeletonColor),
-                            )
-                        }
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(top = 10.dp, start = 14.dp)
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
-                    .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                    .clickable { onBack() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(text = "‹", color = Color.White, fontSize = 20.sp)
-            }
-        }
-        return
     }
 
     // (v2.1.40 Design 1) Meta values computed once for the hero
@@ -388,7 +276,7 @@ fun DetailsScreen(
                     url = revealedHero,
                     // (v2.1.43) Same provider headers as the card
                     // poster (prefetch had them, hero painter didn't).
-                    headers = item.posterHeaders,
+                    headers = item.effectivePosterHeaders(),
                     contentDescription = item.title.ifBlank { "Poster" },
                     modifier = Modifier.fillMaxSize(),
                     targetMaxPx = 1200,
@@ -444,14 +332,14 @@ fun DetailsScreen(
                             )
                         }
                     }
-                    if (item.title.isBlank() && details.loading) {
+                    if (item.title.isBlank()) {
                         DetailsSkeletonBox(
                             skeletonColor,
                             Modifier.padding(top = 10.dp).width(230.dp).height(30.dp),
                             RoundedCornerShape(8.dp),
                         )
                     } else Text(
-                        text = item.title.ifBlank { "Untitled" },
+                        text = item.title,
                         style = gradHeadingStyle(pal, 30.sp, FontWeight.ExtraBold),
                         lineHeight = 34.sp,
                         letterSpacing = (-0.5).sp,
@@ -1285,41 +1173,6 @@ fun DetailsScreen(
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = 16.dp, top = 18.dp),
                 )
-            }
-        }
-        // More Like This — only when recommendations are non-empty.
-        if (details.recommendations.isNotEmpty()) {
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 8.dp),
-                ) {
-                    ZaynIconTile(ZaynGlyph.HEART, ZaynTiles.playback)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = BrowseStrings.MORE_LIKE_THIS,
-                        style = gradHeadingStyle(pal, 17.sp, FontWeight.Bold),
-                    )
-                }
-            }
-            item {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                ) {
-                    items(details.recommendations, key = { it.id }, contentType = { "poster" }) { rec ->
-                        BrowseContentCard(
-                            pal = pal, sizes = sizes, item = rec,
-                            showTitle = state.bottomTitles, isTv = isTv,
-                            onClick = { viewModel.navigateTo(BrowseDestination.Details(rec)) },
-                            onLongClick = { lpItem = rec },
-                            // (v2.1.27 Fix 6) "What posters show" + "Title max length".
-                            showYear = state.posterShowYear,
-                            showRating = state.posterShowRating,
-                            titleMaxChars = state.titleMaxChars,
-                        )
-                    }
-                }
             }
         }
     }
