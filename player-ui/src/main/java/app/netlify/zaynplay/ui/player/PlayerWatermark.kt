@@ -26,7 +26,9 @@ import app.netlify.zaynplay.ui.home.ZaynLogo14
  * - Montserrat weight 900 (no Montserrat TTF ships in the app, so
  *   FontWeight.Black (900) on the system sans — the closest faithful
  *   rendering; noted as an adaptation in the port report)
- * - size 17sp, letterSpacing .1em, opacity .95
+ * - size 19sp (v2.3.3 owner: watermark a little bigger so it
+ *   reads clearly, not much bigger; native text rendering from
+ *   the bundled font, so no quality loss), opacity .95
  * - text-shadow 0 1px 8px rgba(0,0,0,.85), 0 0 2px rgba(0,0,0,.9)
  * - position absolute right 14px bottom 10px, pointer-events none
  * - z-index ABOVE controls/menus/sheets (z 95 in the WebView) — in
@@ -54,7 +56,7 @@ internal fun PlayerWatermark(
     modifier: Modifier = Modifier,
 ) {
     val (endPadding, bottomPadding, fontSize) = when (variant) {
-        PlayerWatermarkVariant.Phone -> Triple(14.dp, 10.dp, 17.sp)
+        PlayerWatermarkVariant.Phone -> Triple(14.dp, 10.dp, 19.sp)
         PlayerWatermarkVariant.Tv -> Triple(30.dp, 104.dp, 11.sp)
     }
     Box(
