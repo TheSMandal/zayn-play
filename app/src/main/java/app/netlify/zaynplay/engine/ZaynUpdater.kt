@@ -370,7 +370,7 @@ class ZaynUpdater(
     // releases fetch per cold start (2-3 unauthenticated calls;
     // 60/hr/IP limit — rate-limiting then failed ALL of them).
     // Concurrent callers now serialise on one flight, and a
-    // successful non-manual result is reused for 10 minutes. A
+    // successful non-manual result is reused for 5 minutes (v2.7.2 update-popup watcher). A
     // manual check (Settings -> Update button) always fetches
     // fresh; it still joins an in-flight flight instead of
     // starting a parallel fetch. Errors are never cached.
@@ -413,7 +413,7 @@ class ZaynUpdater(
         cleanupStaleUpdateFiles()
         if (!manual) {
             cachedCheck?.let {
-                if (System.currentTimeMillis() - cachedCheckAtMs < 10 * 60_000L) {
+                if (System.currentTimeMillis() - cachedCheckAtMs < 5 * 60_000L) {
                     return JSONObject(it.toString())
                 }
             }
@@ -421,7 +421,7 @@ class ZaynUpdater(
         return checkMutex.withLock {
             if (!manual) {
                 cachedCheck?.let {
-                    if (System.currentTimeMillis() - cachedCheckAtMs < 10 * 60_000L) {
+                    if (System.currentTimeMillis() - cachedCheckAtMs < 5 * 60_000L) {
                         return@withLock JSONObject(it.toString())
                     }
                 }
