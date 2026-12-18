@@ -666,7 +666,7 @@ class MainActivity : AppCompatActivity() {
                 val bootSem = kotlinx.coroutines.sync.Semaphore(4) // (v2.1.92) unbounded amap saturated cold start
                 val failed = online.amap { data -> bootSem.withPermit {
                     try {
-                        if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data)) {
+                        if (PluginManager.loadStoredPluginIfNeeded(this@MainActivity, data, fireEvent = false)) {
                             0
                         } else {
                             1
@@ -716,6 +716,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 EngineLogger.log("engine", "APIHolder.initAll threw ${ZaynLogRedactor.redactText(t.message)}")
             }
+            // (v2.6.2 StreamPlay) Fire the upstream
+            // afterPluginsLoadedEvent shim ONCE after the boot
+            // online+local load, before markReady: plugins that
+            // defer MainAPI registration to this callback
+            // (StreamPlay) loaded with zero APIs when nothing
+            // ever fired it, and every feed failed
+            // provider_not_found. Observer-isolated; initAll
+            // re-runs inside for callback-registered APIs.
+            PluginManager.fireAfterPluginsLoadedEvent("boot")
             // (v2.1.29 E-27) Always markReady: whatever loaded is
             // usable, and a partial failure must not leave the
             // engine "not ready" forever. The error detail rides
