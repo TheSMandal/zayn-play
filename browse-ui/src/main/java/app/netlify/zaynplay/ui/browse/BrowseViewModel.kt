@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.FeedCacheCodec
+import app.netlify.zaynplay.ui.home.FeedSectionGate
 import app.netlify.zaynplay.ui.home.HomeEngine
 import app.netlify.zaynplay.ui.home.HomeFilter
 import app.netlify.zaynplay.ui.home.HomeItem
@@ -406,6 +407,12 @@ class BrowseViewModel(
     private val detailsInFlight = ConcurrentHashMap<String, Deferred<JSONObject>>()
     private var detailsPrefetchJob: Job? = null
     private var feedRetryJob: Job? = null
+
+    // (v2.4.7 buffering audit) Single-flight feed fetches, same
+    // shape as Home: Browse had NO guard, so entering Search/List
+    // while Home (or a second ensureFeed) was loading the same
+    // provider ran a second full section fan-out.
+    private val feedInFlight = ConcurrentHashMap<String, Deferred<List<HomeSection>>>()
 
     /** Shared details fetch (see detailsInFlight). Throws on
      * engine error/timeout exactly like the direct call did. */
@@ -922,7 +929,10 @@ class BrowseViewModel(
             if (System.currentTimeMillis() - cached.at >= FEED_FRESH_MS) {
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
-                        val fresh = fetchAndCacheFeed(provider, onRefreshed)
+                        // (v2.4.7 buffering audit) Background
+                        // refresh parks for the whole play.
+                        while (TitleEnricher.playbackActive) delay(400L)
+                        val fresh = fetchFeedShared(provider, onRefreshed)
                         if (fresh.isNotEmpty()) onRefreshed?.invoke(fresh)
                     } catch (e: CancellationException) {
                         throw e
@@ -933,7 +943,31 @@ class BrowseViewModel(
             }
             return cached.sections
         }
-        return fetchAndCacheFeed(provider, onRefreshed)
+        return fetchFeedShared(provider, onRefreshed)
+    }
+
+    /** (v2.4.7 buffering audit) Join a running fetch for the
+     * same provider key instead of starting a duplicate fan-out. */
+    private suspend fun fetchFeedShared(
+        provider: HomeProvider,
+        onRefreshed: ((List<HomeSection>) -> Unit)? = null,
+    ): List<HomeSection> {
+        val deferred = synchronized(feedInFlight) {
+            val existing = feedInFlight[provider.key]
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val created = viewModelScope.async(Dispatchers.IO) {
+                    fetchAndCacheFeed(provider, onRefreshed)
+                }
+                feedInFlight[provider.key] = created
+                created.invokeOnCompletion {
+                    feedInFlight.remove(provider.key, created)
+                }
+                created
+            }
+        }
+        return deferred.await()
     }
 
     /** Memory + disk feed cache insert (empty never replaces good). */
@@ -1013,7 +1047,7 @@ class BrowseViewModel(
             }
         } else {
             coroutineScope {
-                val sem = Semaphore(10) // (v2.1.43 perf) wider section fan-out // (v2.1.42 perf) match Home feed fan-out
+                val sem = FeedSectionGate.semaphore // (v2.4.7) one global section budget, Home + Browse
                 val jobs = (0 until sectionCount).map { i ->
                     async {
                         sem.withPermit {
@@ -1093,7 +1127,7 @@ class BrowseViewModel(
                 }
             } else if (missing.isNotEmpty()) {
                 coroutineScope {
-                    val sem = Semaphore(4)
+                    val sem = FeedSectionGate.semaphore
                     missing.map { i ->
                         async { sem.withPermit { retrySection(i) } }
                     }.forEach { it.await() }
