@@ -112,7 +112,10 @@ class CloudflareKiller : Interceptor {
 
         fun parseCookieMap(cookie: String): Map<String, String> {
             return cookie.split(";").associate {
-                val split = it.split("=")
+                // (v2.5.8 audit) Split on the FIRST '=' only:
+                // cookie values may contain '=' and were
+                // truncated at the second one.
+                val split = it.split("=", limit = 2)
                 (split.getOrNull(0)?.trim() ?: "") to (split.getOrNull(1)?.trim() ?: "")
             }.filter { it.key.isNotBlank() && it.value.isNotBlank() }
         }
@@ -173,17 +176,16 @@ class CloudflareKiller : Interceptor {
         response.close()
         if (saved != null) savedCookies.remove(host)
         val lock = solveLocks.getOrPut(host) { Any() }
-        val cookies = synchronized(lock) {
+        fun solveOnce(): Map<String, String>? = synchronized(lock) {
             savedCookies[host] ?: synchronized(globalSolveLock) {
                 savedCookies[host] ?: bypassCloudflare(request, linkResolve)
             }
         }
+        val cookies = solveOnce()
         if (cookies != null) {
             failedSolveUntil.remove(host)
             val resp = proceedWithCookies(chain, request, cookies)
             if (!isChallenge(resp, allowBare = linkResolve)) return@runBlocking resp
-            resp.close()
-            savedCookies.remove(host)
             // (v2.2.0) Stale-clearance loop break: upstream wipes
             // WebView cookies in the killer init, so a dead
             // cf_clearance can never be re-accepted forever.
@@ -191,9 +193,55 @@ class CloudflareKiller : Interceptor {
             // CookieManager removed that escape: trySolve accepted
             // any pre-existing cf_clearance, skipped the WebView,
             // replay failed, and the same cookie was re-read on
-            // the next Play. Expire it in CookieManager so the
-            // next attempt runs a real solve.
+            // the next Play. Expire it in CookieManager so a real
+            // solve runs.
+            // (v2.5.8 audit) The expiry used to end THIS request:
+            // the caller got a third bare replay (initial +
+            // solved replay + bare) with no clearance at all, and
+            // only the NEXT request re-solved. Now expire and
+            // re-solve once for this same request, then replay
+            // with the fresh cookies. Whatever that replay
+            // returns is the answer — no third bare replay
+            // (upstream parity: bypassCloudflare returns its
+            // replay response; the bare proceed below is only
+            // for a solve that produced no cookies at all).
+            val currentSaved = savedCookies[host]
+            if (currentSaved == null || currentSaved == cookies) {
+                savedCookies.remove(host)
+                expireClearance(request)
+                val fresh = solveOnce()
+                if (fresh != null && fresh != cookies) {
+                    resp.close()
+                    val freshResp = proceedWithCookies(chain, request, fresh)
+                    if (!isChallenge(freshResp, allowBare = linkResolve)) {
+                        return@runBlocking freshResp
+                    }
+                    savedCookies.remove(host)
+                    expireClearance(request)
+                    failedSolveUntil[host] =
+                        System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
+                    return@runBlocking freshResp
+                }
+                // Re-solve produced nothing new: return the
+                // challenge replay itself (held open across the
+                // re-solve for exactly this) — never a third
+                // bare replay.
+                failedSolveUntil[host] =
+                    System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
+                return@runBlocking resp
+            }
+            // Another thread solved fresh cookies meanwhile:
+            // replay with those instead of expiring them.
+            resp.close()
+            val retryResp = proceedWithCookies(chain, request, currentSaved)
+            if (!isChallenge(retryResp, allowBare = linkResolve)) {
+                return@runBlocking retryResp
+            }
+            savedCookies.remove(host)
             expireClearance(request)
+            failedSolveUntil[host] =
+                System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
+            return@runBlocking retryResp
         }
         failedSolveUntil[host] =
             System.currentTimeMillis() + FAILED_SOLVE_COOLDOWN_MS
@@ -247,11 +295,19 @@ class CloudflareKiller : Interceptor {
         }
         val builder = request.newBuilder()
         if (ua != null) builder.header("user-agent", ua)
-        val existing = request.header("Cookie")
-        val cookieHeader = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        // (v2.5.8 audit) Merge by cookie NAME (upstream
+        // proceed() merges maps): appending the saved cookies
+        // to an existing Cookie header sent duplicate names —
+        // a stale cf_clearance from the original request plus
+        // the fresh solved one — and the server could honour
+        // the stale first value. The solved/saved value wins
+        // per name; unrelated request cookies are kept.
+        val merged = LinkedHashMap<String, String>()
+        request.header("Cookie")?.let { merged.putAll(parseCookieMap(it)) }
+        merged.putAll(cookies)
         builder.header(
             "Cookie",
-            if (existing.isNullOrBlank()) cookieHeader else "$existing; $cookieHeader",
+            merged.entries.joinToString("; ") { "${it.key}=${it.value}" },
         )
         return chain.proceed(builder.build())
     }
