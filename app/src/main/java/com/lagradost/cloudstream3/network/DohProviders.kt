@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.network
 
 import com.lagradost.nicehttp.FallbackDns
+import com.lagradost.nicehttp.Ipv6PreferredDns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
@@ -14,7 +15,8 @@ import java.net.InetAddress
 // fails — see FallbackDns. A dead DoH endpoint must never take the
 // whole app's networking down with it.
 fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
-    FallbackDns(
+    // (v2.4.4) IPv6 first, IPv4 fallback — see Ipv6PreferredDns.
+    Ipv6PreferredDns(FallbackDns(
         DnsOverHttps
             .Builder()
             .client(build())
@@ -23,7 +25,7 @@ fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
                 ips.map { InetAddress.getByName(it) }
             )
             .build()
-    )
+    ))
 )
 
 fun OkHttpClient.Builder.addGoogleDns() = (
