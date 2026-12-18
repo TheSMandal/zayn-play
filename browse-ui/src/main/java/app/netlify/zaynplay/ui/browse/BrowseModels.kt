@@ -167,15 +167,16 @@ fun itemFromJson(o: JSONObject): HomeItem {
  * since Phase 6 (was WebView localStorage `zayn-healed-titles`).
  * MainActivity implements this from the settings snapshot. */
 interface HealedTitlesBridge {
-    /** Whole store as JSON (`prov|url` → {t, s, ty, at}), or null when unreadable. */
+    /** Whole store as JSON (`prov|url` → {t, s, ty, p, at}; `p`
+     * poster added v2.1.96, absent in older entries), or null. */
     suspend fun readAll(): JSONObject?
 
     /** Merge one entry (never stores a blank heal over a real value — the
      * merge runs in JS, mirroring saveHealedTitle). Fire-and-forget. */
-    fun write(provider: String, url: String, title: String, syn: String, type: String)
+    fun write(provider: String, url: String, title: String, syn: String, type: String, poster: String = "")
 }
 
-data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long)
+data class HealedEntry(val title: String, val syn: String, val type: String, val at: Long, val poster: String = "")
 
 data class CastMember(val name: String, val image: String, val role: String)
 
