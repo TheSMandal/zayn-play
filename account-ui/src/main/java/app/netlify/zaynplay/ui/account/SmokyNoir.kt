@@ -152,7 +152,7 @@ private val SMOKY_DARK_TOKENS = SmokyTokens(
     green = Color(0xFF30D158),
     providerBlue = Color(0xFF26262C),
     avatarFrom = Color(0xFFFFFFFF),
-    avatarTo = Color(0xFFC9C9CF),
+    avatarTo = Color(0xFFECECF1),
 )
 
 /** The preview's exact dark Smoky tokens (cached singleton — no
@@ -595,8 +595,8 @@ fun SmokyDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF1E1E22).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.55f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.38f) else Color.Black.copy(alpha = 0.22f)
+    val dockBg = if (dark) Color(0xFF17171B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
+    val dockBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
     val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
         else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
@@ -622,7 +622,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "home") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "home") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -644,7 +644,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "search") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "search") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -666,7 +666,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "downloads") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "downloads") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -688,7 +688,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "library") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "library") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
@@ -710,7 +710,7 @@ fun SmokyDock(
                 run {
                     val fg by animateColorAsState(
                         if (active == "settings") (if (dark) Color(0xFF0A0A0A) else Color.White)
-                        else if (dark) Color(0xFFC9C9CF) else Color(0xFF4A4A54),
+                        else if (dark) Color(0xFFECECF1) else Color(0xFF33333B),
                         tween(300), label = "navFg",
                     )
                     val scale by animateFloatAsState(if (active == "settings") 1.1f else 1f, tween(400, easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)), label = "navScale")
