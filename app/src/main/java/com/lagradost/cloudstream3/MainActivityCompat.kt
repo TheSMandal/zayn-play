@@ -26,10 +26,17 @@ import com.lagradost.cloudstream3.utils.Event
  * fail at runtime with a ClassCastException — that is a feature-time
  * failure, surfaced by the v0.2.6 forensic detail, not a load failure.
  *
- * The host never fires these events (the vendored PluginManager
- * does not reference them); a plugin that only SUBSCRIBES to them
- * simply never gets the callback, and a plugin that fires one
- * notifies only other plugins listening on the same event.
+ * (v2.6.2 StreamPlay) The host DOES fire afterPluginsLoadedEvent
+ * now — proven cause of "StreamPlay: provider not found": the
+ * plugin defers its MainAPI registration to this callback (the
+ * upstream contract), the shim event existed but nothing ever
+ * invoked it, so the plugin loaded with zero APIs and every
+ * feed failed provider_not_found while the same plugin worked
+ * in CloudStream. Fired (false) after the boot online+local
+ * load (before markReady) and after every successful
+ * download+load / stored-plugin load, via
+ * PluginManager.fireAfterPluginsLoadedEvent. The other events
+ * remain subscribe/fire-only between plugins.
  */
 class MainActivity : AppCompatActivity() {
     companion object {
