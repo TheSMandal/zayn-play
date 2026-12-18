@@ -222,8 +222,8 @@ private fun gradStops(dark: Boolean, kind: String): Array<Pair<Float, Color>> {
             else arrayOf(0f to c(0xFFECECF0), 1f to c(0xFFECECF0))
         "selected" -> if (dark) arrayOf(0f to c(0xFFFFFFFF), 1f to c(0xFFFFFFFF))
             else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
-        "nav" -> if (dark) arrayOf(0f to Color(0xFF17171B).copy(alpha = 0.88f), 1f to Color(0xFF17171B).copy(alpha = 0.88f))
-            else arrayOf(0f to Color.White.copy(alpha = 0.92f), 1f to Color.White.copy(alpha = 0.92f))
+        "nav" -> if (dark) arrayOf(0f to Color(0xFF141419), 1f to Color(0xFF141419))
+            else arrayOf(0f to Color.White, 1f to Color.White)
         "tile" -> if (dark) arrayOf(0f to c(0xFF151519), 1f to c(0xFF0B0B0D))
             else arrayOf(0f to c(0xFF0A0A0C), 1f to c(0xFF0A0A0C))
         "track" -> if (dark) arrayOf(0f to Color(0xFFA0A0AA).copy(alpha = 0.40f), 1f to Color(0xFFA0A0AA).copy(alpha = 0.40f))
@@ -474,8 +474,8 @@ fun SmokyBrowseDock(
         }
         ZaynNavbarSlide.lastIndex = currentIndex
     }
-    val dockBg = if (dark) Color(0xFF17171B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
-    val dockBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+    val dockBg = if (dark) Color(0xFF141419) else Color.White
+    val dockBorder = if (dark) Color(0xFF26262F) else Color(0xFFE3E3EA)
     val pillBrush = if (dark) Brush.verticalGradient(listOf(Color.White, Color(0xFFD9D9DE)))
         else Brush.verticalGradient(listOf(Color(0xFF232329), Color(0xFF000000)))
     Box(
