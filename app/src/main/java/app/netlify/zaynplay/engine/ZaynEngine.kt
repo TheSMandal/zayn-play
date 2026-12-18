@@ -297,6 +297,16 @@ class ZaynEngine(
         @Volatile var decodeReresolved: Boolean = false,
         // (v2.1.45) One delayed fresh re-resolve spent for HTTP 429.
         @Volatile var rateReresolved: Boolean = false,
+        // (v2.2.7) ONE fresh re-resolve per incident, all error
+        // classes combined. The per-class flags above each
+        // allowed their own, and the unguarded routes allowed
+        // more, so one incident could restart loadLinks 4+
+        // times (mirror probe + bypass each time).
+        @Volatile var freshReresolveSpent: Boolean = false,
+        // (v2.2.7) Attempt cap frozen at session start: a fresh
+        // list replacing `ranked` used to grow the cap with it,
+        // so recovery could walk far past the original budget.
+        @Volatile var attemptCap: Int = maxOf(ranked.size, 4),
         // (v2.1.12) Tried-URL set: every URL this session has attempted.
         // retryNextLink / reresolveAndRetry skip these, so a re-resolve
         // can never replay a dead URL.
@@ -346,7 +356,22 @@ class ZaynEngine(
     // the error overlay while a second fresh resolve would have
     // worked. triedUrls still forbids replaying a dead URL and every
     // play increments attempts, so the loop still always terminates.
-    private fun maxPlayAttemptsFor(ap: ActivePlay): Int = maxOf(ap.ranked.size, 4)
+    private fun maxPlayAttemptsFor(ap: ActivePlay): Int = ap.attemptCap
+
+    /** (v2.2.7) Tried-link identity: source + quality +
+     *  host/path, signed query stripped. A fresh resolve
+     *  re-mints the same mirror with a new token — the old
+     *  full-URL tried set saw a "new" link and replayed the
+     *  same dead mirror. */
+    private fun triedIdentity(link: ExtractorLink): String {
+        val uri = try { java.net.URI(link.url) } catch (e: Exception) { null }
+        val hostPath = if (uri?.host != null) {
+            uri.host.lowercase() + (uri.path ?: "")
+        } else {
+            link.url.substringBefore('?').substringBefore('#')
+        }
+        return "${link.source}|${link.quality}|$hostPath"
+    }
     // (v2.1.12) Per-title failed-URL memory: URLs that died mid-playback,
     // keyed by content key (url + provider + episode), 10 min TTL. A
     // banner Retry re-runs a fresh auto-play — without this it could
@@ -613,12 +638,14 @@ class ZaynEngine(
                     ap.sourceReresolved = false
                     ap.decodeReresolved = false
                     ap.rateReresolved = false
+                    ap.freshReresolveSpent = false
+                    ap.attemptCap = maxOf(ap.ranked.size, 4)
                     ap.sameSourceRetries = 0
                     ap.lastIncidentPosSec = -1
                     ap.recoveryDeadlineAtMs =
                         System.currentTimeMillis() + 150_000L
-                    val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
-                    ap.triedUrls.retainAll(setOfNotNull(currentUrl))
+                    val currentId = ap.ranked.getOrNull(ap.index)?.link?.let { triedIdentity(it) }
+                    ap.triedUrls.retainAll(setOfNotNull(currentId))
                 } else {
                     noSessionSameSourceRetries = 0
                     noSessionLastIncidentPosSec = -1
@@ -673,11 +700,13 @@ class ZaynEngine(
                 ap.sourceReresolved = false
                 ap.decodeReresolved = false
                 ap.rateReresolved = false
+                ap.freshReresolveSpent = false
+                ap.attemptCap = maxOf(ap.ranked.size, 4)
                 ap.sameSourceRetries = 0
                 ap.recoveryDeadlineAtMs =
                     System.currentTimeMillis() + 150_000L
-                val currentUrl = ap.ranked.getOrNull(ap.index)?.link?.url
-                ap.triedUrls.retainAll(setOfNotNull(currentUrl))
+                val currentId = ap.ranked.getOrNull(ap.index)?.link?.let { triedIdentity(it) }
+                ap.triedUrls.retainAll(setOfNotNull(currentId))
                 EngineLogger.log("player", "recovery budget replenished after progress posSec=$incidentPosSec session=${ap.session}")
             }
             if (ap == null && noSessionLastIncidentPosSec >= 0 &&
@@ -790,7 +819,7 @@ class ZaynEngine(
                 val currentHost = try { java.net.URI(ap.ranked.getOrNull(ap.index)?.link?.url ?: "").host } catch (e: Exception) { null }
                 val otherHost = (ap.index + 1 until ap.ranked.size).any { i ->
                     val h = try { java.net.URI(ap.ranked[i].link.url).host } catch (e: Exception) { null }
-                    h != null && !h.equals(currentHost, ignoreCase = true) && ap.ranked[i].link.url !in ap.triedUrls
+                    h != null && !h.equals(currentHost, ignoreCase = true) && triedIdentity(ap.ranked[i].link) !in ap.triedUrls
                 }
                 when {
                     otherHost && ap.attempts < maxPlayAttemptsFor(ap) -> {
@@ -878,7 +907,7 @@ class ZaynEngine(
                 // loadLinks round) when no mirror is left.
                 val hasUntriedMirror = ap.ranked.indices.any { i ->
                     i != ap.index &&
-                        ap.ranked[i].link.url !in ap.triedUrls &&
+                        triedIdentity(ap.ranked[i].link) !in ap.triedUrls &&
                         !isUnsupportedDrm(ap.ranked[i].link)
                 }
                 if (hasUntriedMirror) {
@@ -1074,7 +1103,7 @@ class ZaynEngine(
         ap.ranked = ranked
         ap.index = next
         ap.attempts++
-        ap.triedUrls.add(link.url)
+        ap.triedUrls.add(triedIdentity(link))
         EngineLogger.log("player", "retry attempt ${ap.attempts}/${maxPlayAttemptsFor(ap)}: play ${link.source} ${qualityLabel(link.quality)} type=${link.type} url=${redactUrlForLog(link.url)}")
         // (v2.1.12) Tell the UI which server the retry is trying, so the
         // buffer / Server pill / Playing badge stop showing the dead
@@ -1164,37 +1193,60 @@ class ZaynEngine(
         // A newer play() replaces the session — a late error must not
         // restart an old title.
         if (activePlay !== ap) return
+        // (v2.2.7) Exactly one fresh re-resolve per incident,
+        // every class combined (see freshReresolveSpent). A
+        // second request spends itself on untried links already
+        // in hand, or fails honestly — never another loadLinks.
+        if (ap.freshReresolveSpent) {
+            val hasUntried = ap.ranked.any {
+                !isUnsupportedDrm(it.link) && triedIdentity(it.link) !in ap.triedUrls
+            }
+            if (hasUntried && ap.attempts < maxPlayAttemptsFor(ap)) {
+                EngineLogger.log("player", "retry fresh re-resolve already spent — next untried link session=${ap.session}")
+                retryNextLink(ap)
+            } else {
+                failPlaySession(ap, "retry fresh re-resolve already spent — no retry left session=${ap.session}")
+            }
+            return
+        }
+        ap.freshReresolveSpent = true
+        // (v2.2.7) Recovery deadline enforced INSIDE the
+        // re-resolve: it used to be checked only before routing,
+        // so the resolve itself ran far past it.
+        val remainingMs = ap.recoveryDeadlineAtMs - System.currentTimeMillis()
+        if (remainingMs <= 0L) {
+            failPlaySession(ap, "retry recovery deadline spent before re-resolve session=${ap.session}")
+            return
+        }
         EngineLogger.log("player", "retry re-resolving links (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
         // (v2.1.82 HDHub4U) Recovery re-resolve collects the FULL
         // mirror list (long grace): the first burst already failed,
         // so cancelling the extractor early again would only return
         // the same dead servers. Bounded by the resolve deadline.
-        var (resolved, _) = resolveLinks(ap.params, graceMs = 8_000L)
-        if (activePlay !== ap) return
-        if (resolved == null || resolved.links.isEmpty()) {
-            // (v2.1.38 playback-error audit) An empty resolve is often
-            // a transient provider/network hiccup, not proof the title
-            // is gone: one more resolve after a short pause before
-            // giving up (bounded — this runs at most twice per call,
-            // and the attempt budget caps the plays that follow).
-            EngineLogger.log("player", "retry re-resolve empty — one more resolve after pause (session=${ap.session})")
-            delay(1_500)
-            if (activePlay !== ap) return
-            resolved = resolveLinks(ap.params).first
-            if (activePlay !== ap) return
+        // (v2.2.7) Mirror recovery uses the same quiet-period
+        // collection inside loadLinksEarly; an empty result is
+        // final for this incident (the old empty-second-resolve
+        // restarted the whole plugin flow again).
+        val resolved = withTimeoutOrNull(remainingMs) {
+            resolveLinks(ap.params, graceMs = 8_000L).first
         }
+        if (activePlay !== ap) return
         if (resolved == null || resolved.links.isEmpty()) {
             failPlaySession(ap, "retry re-resolve found no links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
-        val ranked = rankLinks(resolved.links, ap.params.str("providerName", ""))
+        val ranked = rankLinks(resolved.links, ap.params.str("providerName", ""), isMirror(ap.api, ap.params.str("providerName", "")))
         if (ranked.isEmpty()) {
             failPlaySession(ap, "retry re-resolve found no playable links — no retry left (attempts=${ap.attempts} ranked.size=${ap.ranked.size} session=${ap.session})")
             return
         }
         var next = 0
         var candidate: RankedLink? = null
-        val probeDeadlineMs = System.currentTimeMillis() + 20_000
+        val mirrorRecovery = isMirror(resolved.api, ap.params.str("providerName", ""))
+        val probeDeadlineMs = minOf(
+            System.currentTimeMillis() + 20_000,
+            ap.recoveryDeadlineAtMs,
+        )
         // (v2.1.13) Skip already-tried URLs (a fresh resolve usually
         // returns the same URLs) and DRM links without spending a probe;
         // every untried link is probed — the old 3-probe cap left
@@ -1205,15 +1257,19 @@ class ZaynEngine(
                 next++
                 continue
             }
-            if (c.link.url in ap.triedUrls) {
+            if (triedIdentity(c.link) in ap.triedUrls) {
                 next++
                 continue
             }
-            if (probePlayable(c.link, ap.params.str("providerName", ""))) {
+            // (v2.2.7) Mirror: no manifest probe — play the top
+            // untried ranked link directly (CloudStream parity).
+            if (mirrorRecovery ||
+                probePlayable(c.link, ap.params.str("providerName", ""))
+            ) {
                 candidate = c
                 break
             }
-            ap.triedUrls.add(c.link.url)
+            ap.triedUrls.add(triedIdentity(c.link))
             next++
         }
         if (candidate == null) {
@@ -1222,7 +1278,7 @@ class ZaynEngine(
             // untried links — play the first untried one and let
             // ExoPlayer + recovery judge it.
             val untried = ranked.withIndex().firstOrNull { (_, c) ->
-                !isUnsupportedDrm(c.link) && c.link.url !in ap.triedUrls
+                !isUnsupportedDrm(c.link) && triedIdentity(c.link) !in ap.triedUrls
             }
             if (untried != null) {
                 next = untried.index
@@ -1266,13 +1322,15 @@ class ZaynEngine(
             walkPos++
             val c = ap.ranked[next]
             if (isUnsupportedDrm(c.link)) continue
-            if (c.link.url in ap.triedUrls) continue
+            if (triedIdentity(c.link) in ap.triedUrls) continue
             if (skipHost != null) {
                 val h = try { java.net.URI(c.link.url).host } catch (e: Exception) { null }
                 if (h.equals(skipHost, ignoreCase = true)) continue
             }
-            if (!probePlayable(c.link, ap.params.str("providerName", ""))) {
-                ap.triedUrls.add(c.link.url)
+            if (!isMirror(ap.api, ap.params.str("providerName", "")) &&
+                !probePlayable(c.link, ap.params.str("providerName", ""))
+            ) {
+                ap.triedUrls.add(triedIdentity(c.link))
                 continue
             }
             candidate = c
@@ -1282,7 +1340,7 @@ class ZaynEngine(
             // (v2.1.64) Deadline fail-open (see reresolveAndRetry).
             val untried = walkOrder.firstOrNull { i ->
                 val c = ap.ranked[i]
-                !isUnsupportedDrm(c.link) && c.link.url !in ap.triedUrls
+                !isUnsupportedDrm(c.link) && triedIdentity(c.link) !in ap.triedUrls
             }
             if (untried != null) {
                 next = untried
@@ -5112,6 +5170,32 @@ class ZaynEngine(
     private fun isMirrorProviderName(name: String): Boolean =
         name in MIRROR_PROVIDER_NAMES
 
+    /** (v2.2.7) ONE mirror test everywhere: plugin class OR
+     *  provider name. Before, the killer passthrough, outer
+     *  budgets and external/download caps were name-only while
+     *  the resolve budget was class-or-name, so a renamed /
+     *  re-obfuscated mirror provider got the long resolve
+     *  inside a short outer cap with the killer intercepting
+     *  its own bypass — intermittent by construction. */
+    private fun isMirror(api: MainAPI?, providerName: String): Boolean =
+        isMirrorProviderName(providerName) ||
+            (api != null && isMirrorProvider(api))
+
+    /** Mirror test from play params before the api is loaded:
+     *  name, or the already-loaded api's class (cheap pool
+     *  scan, no plugin load). */
+    private fun isMirrorParams(params: JSONObject): Boolean {
+        val name = params.str("providerName", "")
+        if (isMirrorProviderName(name)) return true
+        val repoId = params.str("repoId", "").ifBlank { null }
+        val api = try {
+            resolveApi(name, null, repoId)
+        } catch (e: Exception) {
+            null
+        }
+        return api != null && isMirrorProvider(api)
+    }
+
     /** True when the provider's shared API-base cache is absent or
      * stale (the same 24 h rule resolveApiUrl uses: fresh iff
      * now - timestamp < 86_400_000). Reads the plugin's own
@@ -5422,6 +5506,8 @@ class ZaynEngine(
         foundLinks: MutableList<ExtractorLink>,
         subtitleCallback: (SubtitleFile) -> Unit,
         graceMs: Long = 700L,
+        // (v2.2.7) Mirror providers: no 700 ms early-cancel.
+        mirror: Boolean = false,
         callback: (ExtractorLink) -> Unit,
     ): EarlyLoadLinksResult {
         // Callback gate: closed before EVERY return path, so a late
@@ -5496,7 +5582,19 @@ class ZaynEngine(
                         path.endsWith(".m3u8") || path.endsWith(".mpd")
                     }
                     val elapsed = now - firstPlayableAtMs
-                    val graceDone = if (hasManifest) {
+                    val graceDone = if (mirror) {
+                        // (v2.2.7) CNC Verse intermittent: the
+                        // 700 ms manifest grace cancelled the
+                        // plugin mid-burst, keeping a partial
+                        // first burst and killing the stages
+                        // still minting working links — same
+                        // title played or stuck by timing.
+                        // CloudStream parity is one uninterrupted
+                        // loadLinks: collect until completion or
+                        // a 2 s quiet period with no new distinct
+                        // link, bounded by the caller's deadline.
+                        now - lastNewLinkAtMs >= 2_000L
+                    } else if (hasManifest) {
                         elapsed >= graceMs || (playableCount >= 3 && elapsed >= 400L)
                     } else {
                         // Collect real alternatives: 12 distinct
@@ -5564,8 +5662,7 @@ class ZaynEngine(
         background: Boolean = false,
     ): Pair<ResolvedLinks?, String?> =
         CloudflareKiller.withLinkResolve(
-            pluginOwnBypass =
-                isMirrorProviderName(params.str("providerName", "")),
+            pluginOwnBypass = isMirrorParams(params),
         ) {
             resolveLinksInner(params, repoId, graceMs, background)
         }
@@ -5601,7 +5698,7 @@ class ZaynEngine(
                         // (v2.1.92) Never wait unbounded on background
                         // prefetch (owner log: 45-63 s at 90%): 8 s,
                         // then cancel it and resolve fresh foreground.
-                        val mirrorWait = slot.providerName in setOf("Netflix", "Prime Video", "Hotstar", "Disney", "Marvel", "Star Wars", "Pixar")
+                        val mirrorWait = isMirrorProviderName(slot.providerName)
                         val r = withTimeoutOrNull(if (mirrorWait) 45_000L else 8_000L) { slot.deferred.await() }
                         if (r == null) slot.deferred.cancel()
                         r
@@ -5673,8 +5770,7 @@ class ZaynEngine(
         // base, a timeout means the play died inside the provider's
         // mirror-probe loop before anything was cached — a distinct
         // cause from a generic timeout. Read once, at play start.
-        val coldProbe = (isMirrorProvider(api) ||
-            isMirrorProviderName(providerName)) && isMirrorApiBaseCold()
+        val coldProbe = isMirror(api, providerName) && isMirrorApiBaseCold()
         // (v1.0.13 P2-C P1) Provider Loaded.
         providerDiag("P1", "Provider Loaded", "provider=$providerName", providerName)
         // (v2.1.74) TOTAL resolve deadline, scaling with the
@@ -5683,7 +5779,7 @@ class ZaynEngine(
         // many minutes). Every leg below is capped by the
         // remaining budget via legMs().
         val settingSecEarly = parseSeconds(store.getSettingString("timeout", "30s"))
-        val mirror = isMirrorProvider(api) || isMirrorProviderName(providerName)
+        val mirror = isMirror(api, providerName)
         // (v2.1.98) Mirror foreground budget must cover the whole
         // job in ONE leg. Owner log v2.1.97: api base was cached
         // (<24 h) so coldProbe was false and the play got the
@@ -5778,7 +5874,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
                     val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
@@ -5824,7 +5920,7 @@ class ZaynEngine(
                 withTimeout(legMs()) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
                         val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
@@ -5855,7 +5951,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -5898,7 +5994,14 @@ class ZaynEngine(
         // forced-load + fresh + pageUrl legs: each extra hit deepens
         // the 429 (MovieBoxIN is documented 429-prone, v2.1.45).
         val zeroLinkFailure = foundLinks.isEmpty() && !timedOut && !rateLimitedError && pageUrl.isNotBlank()
-        if ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut && !rateLimitedError && foundLinks.isEmpty()) || zeroLinkFailure) {
+        // (v2.2.7) Mirror single-shot: a zero-link mirror resolve
+        // used to restart loadLinks up to 4x (fresh-load, pageUrl,
+        // family), each restart re-running the plugin's mirror
+        // probe + own bypass inside a shrinking budget — the
+        // intermittent stuck-loading. CloudStream runs loadLinks
+        // once; so does a mirror provider here. Non-mirror
+        // cascades are unchanged.
+        if (!mirror && ((linksError != null && isDeserializationError(linksError) && !timedOut) || (skipDirectLoadLinks && !timedOut && !rateLimitedError && foundLinks.isEmpty()) || zeroLinkFailure)) {
             if (pageUrl.isNotBlank()) {
                 var freshData = try {
                     // (v2.1.64) Bounded by the stream timeout: the
@@ -5937,7 +6040,7 @@ class ZaynEngine(
                     try {
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror) { l -> retryLinks += l }
                             val retryResult = early.result
                             if (retryResult.ok && retryLinks.isNotEmpty()) {
                                 synchronized(foundLinks) {
@@ -5987,7 +6090,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
@@ -6014,14 +6117,14 @@ class ZaynEngine(
             (params.has("season") && !params.isNull("season")) ||
             (params.has("episode") && !params.isNull("episode")) ||
             params.str("type", "").equals("series", ignoreCase = true)
-        if (foundLinks.isEmpty() && !timedOut && !rateLimitedError && !isEpisodePlay &&
+        if (!mirror && foundLinks.isEmpty() && !timedOut && !rateLimitedError && !isEpisodePlay &&
             pageUrl.isNotBlank() && pageUrl != data && pageUrl != dataForLinks
         ) {
             EngineLogger.log("bridge", "resolveLinks pageUrl last-resort attempt — trying loadLinks(pageUrl)")
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror) { l -> foundLinks += l }
                     val pageResult = early.result
                     if (pageResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -6045,7 +6148,7 @@ class ZaynEngine(
         // from the same repo pool: fresh load(pageUrl) on the
         // sibling (its own data, requested episode via
         // episodeDataOf), then its loadLinks. Bounded like every leg.
-        if (foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()) {
+        if (!mirror && foundLinks.isEmpty() && !timedOut && pageUrl.isNotBlank()) {
             val stem = duplicateProviderStem(providerName)
             val pool = if (repoIdEff != null) apisForRepo(repoIdEff) else APIHolder.allProviders
             val sibling = pool.firstOrNull {
@@ -6065,7 +6168,7 @@ class ZaynEngine(
                         val sibSubs = java.util.Collections.synchronizedList(mutableListOf<SubtitleFile>())
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs) { l -> sibLinks += l }
+                            val early = loadLinksEarly(sibling, sibNormalized, sibLinks, { s -> sibSubs += s }, graceMs, isMirror(sibling, sibling.name)) { l -> sibLinks += l }
                             if (early.result.ok && sibLinks.isNotEmpty()) {
                                 synchronized(foundLinks) { foundLinks.clear(); foundLinks += sibLinks.toList() }
                                 synchronized(foundSubs) { foundSubs.clear(); foundSubs += sibSubs.toList() }
@@ -6357,15 +6460,38 @@ class ZaynEngine(
     private val lastRankedIdentities =
         ConcurrentHashMap<String, Pair<Long, List<List<String>>>>()
 
-    private fun stashRanked(params: JSONObject, ranked: List<RankedLink>) {
-        val key = library.progressKey(
-            params.str("url", ""), params.str("providerName", ""),
-            params.str("ep", ""),
-        ).ifBlank { params.str("title", "") }
+    // (v2.2.7) Manual/Sources handoff: the resolved+ranked list
+    // the user is looking at, reused by the explicit pick that
+    // follows instead of resolving loadLinks a second (or
+    // third) time for the same title — each restart re-ran the
+    // mirror probe/bypass and could return a different list
+    // than the one picked from. Short TTL: signed links age.
+    private data class ManualStash(
+        val resolved: ResolvedLinks,
+        val ranked: List<RankedLink>,
+        val atMs: Long,
+    )
+    private val manualStash = ConcurrentHashMap<String, ManualStash>()
+
+    private fun stashKey(params: JSONObject): String = library.progressKey(
+        params.str("url", ""), params.str("providerName", ""),
+        params.str("ep", ""),
+    ).ifBlank { params.str("title", "") }
+
+    private fun stashRanked(
+        params: JSONObject,
+        ranked: List<RankedLink>,
+        resolved: ResolvedLinks? = null,
+    ) {
+        val key = stashKey(params)
         if (key.isBlank()) return
         if (lastRankedIdentities.size > 32) lastRankedIdentities.clear()
         lastRankedIdentities[key] = System.currentTimeMillis() to ranked.map {
             listOf(it.link.url, it.link.source, it.link.quality.toString(), it.link.name)
+        }
+        if (resolved != null && ranked.isNotEmpty()) {
+            if (manualStash.size > 16) manualStash.clear()
+            manualStash[key] = ManualStash(resolved, ranked, System.currentTimeMillis())
         }
     }
 
@@ -6529,7 +6655,14 @@ class ZaynEngine(
      * below the +100 quality tier — a playable alternative always wins.
      * The FINAL order itself is unchanged.
      */
-    private suspend fun rankLinks(links: List<ExtractorLink>, providerName: String = ""): List<RankedLink> {
+    private suspend fun rankLinks(
+        links: List<ExtractorLink>,
+        providerName: String = "",
+        // (v2.2.7) Mirror: no TTFB HEAD burst either — extra
+        // pre-play fetches on signed/rate-limited mirror links
+        // only burned tokens/quota before the real play.
+        mirror: Boolean = false,
+    ): List<RankedLink> {
         val resPref = store.getSettingString("res", "Auto")
         // (v1.0.18 P17-05) srcPrio "speed": TTFB-first WITHIN the
         // language tier (a Hindi link never loses to a faster Tamil
@@ -6627,7 +6760,7 @@ class ZaynEngine(
         // mirrors past 8 ranked by arrival order alone). A single
         // candidate needs no measurement.
         val top = scored.sortedByDescending { it.second.first }.take(16).map { it.first }
-        val ttfb = if (top.size <= 1) emptyMap() else measureTtfb(top)
+        val ttfb = if (mirror || top.size <= 1) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
             RankedLink(link, scoreAudio.first, ttfb[link], scoreAudio.second)
         }.sortedWith(
@@ -6819,6 +6952,14 @@ class ZaynEngine(
                         resp.header("Content-Length")?.toLongOrNull()
                     }
                     val magic = videoMagicName(head, headLen)
+                    // (v2.2.7) Transient/auth HTTP = UNPROVEN
+                    // (see validateManifestLink), never DEAD.
+                    if (resp.code == 401 || resp.code == 403 ||
+                        resp.code == 429 || resp.code >= 500
+                    ) {
+                        EngineLogger.log("player", "probe unproven HTTP ${resp.code} ${link.source} url=${redactUrlForLog(link.url)}")
+                        return@use ProbeVerdict.UNPROVEN
+                    }
                     val reason = when {
                         resp.code !in 200..299 && resp.code != 206 ->
                             "HTTP ${resp.code}"
@@ -6945,6 +7086,15 @@ class ZaynEngine(
         // 60 s failure (live manifests must not be pinned).
         val cacheKey = url + "|" + headers.toSortedMap().toString().hashCode()
         manifestValidationCache[cacheKey]?.let { (cached, atMs) ->
+            // (v2.2.7) A transient-HTTP failure cached by an
+            // older path is never served as DEAD.
+            if (!cached.ok && cached.reason?.let {
+                    Regex("HTTP (401|403|429|5\\d\\d)\\b").containsMatchIn(it)
+                } == true
+            ) {
+                manifestValidationCache.remove(cacheKey)
+                return@let
+            }
             val ttl = if (cached.ok) 300_000L else 60_000L
             if (System.currentTimeMillis() - atMs < ttl) {
                 EngineLogger.log("player", "manifest validation cached ok=${cached.ok} source=${link.source} url=${redactUrlForLog(url)}")
@@ -6978,6 +7128,20 @@ class ZaynEngine(
         } catch (e: Exception) {
             EngineLogger.log("player", "manifest validation unavailable source=${link.source}: ${redactUrlForLog(e.message)}")
             null
+        }
+        // (v2.2.7) 401/403/429/5xx is UNPROVEN, not DEAD: those
+        // are token/hotlink/rate-limit/transient answers a probe
+        // (different headers, no cookies) can earn while the
+        // player itself would succeed. Caching them as a 60 s
+        // DEAD verdict rejected every candidate and failed the
+        // play. Return null (fail-open) and cache nothing.
+        if (result != null && !result.ok &&
+            result.reason?.let {
+                Regex("HTTP (401|403|429|5\\d\\d)\\b").containsMatchIn(it)
+            } == true
+        ) {
+            EngineLogger.log("player", "manifest probe unproven (transient HTTP) source=${link.source} reason=${result.reason}")
+            return null
         }
         if (result != null) {
             if (manifestValidationCache.size >= 64) {
@@ -7425,8 +7589,8 @@ class ZaynEngine(
             else if (resolved.timedOut) err("timeout", "Loading the links timed out — try again")
             else err("no_links", "No playable links found")
         }
-        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
-        stashRanked(params, ranked)
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""), isMirror(resolved.api, params.str("providerName", "")))
+        stashRanked(params, ranked, resolved)
         if (ranked.isEmpty()) {
             // (v0.2.11) C-8: links existed but all were torrent/magnet.
             return err("torrent_only", "This provider only has torrent links, which are not supported")
@@ -7454,7 +7618,10 @@ class ZaynEngine(
         // budget must leave headroom for ranking/probe after it
         // instead of equalling/cutting it (was exactly 120 s at
         // the default setting, 90 s floor at small settings).
-        return if (isMirrorProviderName(params.str("providerName", ""))) {
+        return if (isMirrorParams(params)) {
+            // 150 s resolve deadline + 30 s reserve (probe is
+            // skipped for mirror, so the reserve is headroom,
+            // never a second resolve).
             maxOf(base, 180_000L)
         } else {
             base
@@ -7464,7 +7631,7 @@ class ZaynEngine(
     /** (v2.2.0) Dispatch cap for externalPlay/downloadStart:
      * 90 s cut the 150 s mirror resolve deadline off. */
     private fun outerCapMs(params: JSONObject): Long =
-        if (isMirrorProviderName(params.str("providerName", ""))) {
+        if (isMirrorParams(params)) {
             180_000L
         } else {
             90_000L
@@ -7546,19 +7713,47 @@ class ZaynEngine(
         lastPlaySession = requestId ?: "play-$playT0"
         lastPlayTitle = titleForLog
         lastPlayResolveMs = -1L
-        val (resolved, reason) = resolveLinks(params)
-        lastPlayResolveMs = System.currentTimeMillis() - playT0
-        if (resolved == null) {
-            return if (reason == "no_data") reject("no_data", "This title has no playable data", requestId)
-            else reject("provider_not_found", "Provider not found", requestId)
+        // (v2.2.7) Explicit server pick with a fresh manual
+        // stash: play from the exact list the user saw, no
+        // second loadLinks. Identity (linkUrl/source/quality)
+        // is still validated below against this list.
+        val stashHit = if (linkIndexForLog >= 0) {
+            manualStash[stashKey(params)]?.takeIf { stash ->
+                System.currentTimeMillis() - stash.atMs < 90_000L &&
+                    stash.ranked.isNotEmpty() &&
+                    // Identity must be in the stashed list; a
+                    // pick from an older list resolves fresh
+                    // instead of failing stale against this one.
+                    params.str("linkUrl", "").let { want ->
+                        want.isBlank() || stash.ranked.any { it.link.url == want }
+                    }
+            }
+        } else {
+            null
         }
-        if (resolved.links.isEmpty()) {
-            // (v1.0.23 D) Cold mirror probe — distinct cause, see links().
-            return if (resolved.coldProbeTimeout) reject("mirror_probe_timeout", "The provider is still finding its server — try again in a moment", requestId)
-            else if (resolved.timedOut) reject("timeout", "Loading the links timed out — try again", requestId)
-            else reject("no_links", "No playable links found", requestId)
+        val resolved: ResolvedLinks
+        val ranked: List<RankedLink>
+        if (stashHit != null) {
+            EngineLogger.log("player", "manual pick reuses stashed resolve links=${stashHit.ranked.size} ageMs=${System.currentTimeMillis() - stashHit.atMs}")
+            resolved = stashHit.resolved
+            ranked = stashHit.ranked
+            lastPlayResolveMs = 0L
+        } else {
+            val (resolvedOrNull, reason) = resolveLinks(params)
+            lastPlayResolveMs = System.currentTimeMillis() - playT0
+            if (resolvedOrNull == null) {
+                return if (reason == "no_data") reject("no_data", "This title has no playable data", requestId)
+                else reject("provider_not_found", "Provider not found", requestId)
+            }
+            if (resolvedOrNull.links.isEmpty()) {
+                // (v1.0.23 D) Cold mirror probe — distinct cause, see links().
+                return if (resolvedOrNull.coldProbeTimeout) reject("mirror_probe_timeout", "The provider is still finding its server — try again in a moment", requestId)
+                else if (resolvedOrNull.timedOut) reject("timeout", "Loading the links timed out — try again", requestId)
+                else reject("no_links", "No playable links found", requestId)
+            }
+            resolved = resolvedOrNull
+            ranked = rankLinks(resolved.links, params.str("providerName", ""), isMirror(resolved.api, params.str("providerName", "")))
         }
-        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
         if (ranked.isEmpty()) return reject("torrent_only", "This provider only has torrent links, which are not supported", requestId)
         // (v2.1.12) Banner-Retry gap: filter URLs this title failed on
         // within the last 10 min — auto picks only (an explicit server
@@ -7574,7 +7769,7 @@ class ZaynEngine(
         }
         val linkIndex = if (params.has("linkIndex") && !params.isNull("linkIndex")) params.optInt("linkIndex", -1) else -1
         if (mode == "manual" && linkIndex < 0) {
-            stashRanked(params, ranked)
+            stashRanked(params, ranked, resolved)
             val arr = JSONArray()
             for ((i, r) in ranked.withIndex()) arr.put(linkJson(r, i))
             return ok(JSONObject().put("links", arr).put("manual", true).put("subtitles", subtitlesJson(resolved.subtitles)))
@@ -7596,7 +7791,11 @@ class ZaynEngine(
                 ?.second?.getOrNull(linkIndex)
             val wantUrl = params.str("linkUrl", "").ifBlank { stash?.getOrNull(0) ?: "" }
             val wantSource = params.str("linkSource", "").ifBlank { stash?.getOrNull(1) ?: "" }
-            val wantQuality = stash?.getOrNull(2)?.toIntOrNull()
+            val wantQuality = if (params.has("linkQuality") && !params.isNull("linkQuality")) {
+                params.optInt("linkQuality", -1).takeIf { it >= 0 }
+            } else {
+                stash?.getOrNull(2)?.toIntOrNull()
+            }
             val found = when {
                 wantUrl.isNotBlank() -> ranked.indexOfFirst { it.link.url == wantUrl }
                 wantSource.isNotBlank() -> ranked.indexOfFirst {
@@ -7643,7 +7842,8 @@ class ZaynEngine(
                         else -> -1
                     }
                     if (reuseIdx >= 0 && !isUnsupportedDrm(playRanked[reuseIdx].link) &&
-                        probePlayable(playRanked[reuseIdx].link, params.str("providerName", ""))
+                        (isMirror(resolved.api, params.str("providerName", "")) ||
+                            probePlayable(playRanked[reuseIdx].link, params.str("providerName", "")))
                     ) {
                         pickedIdx = reuseIdx
                         reusedPick = true
@@ -7663,6 +7863,20 @@ class ZaynEngine(
             // reresolveAndRetry probe every untried link).
             // (v2.1.29 E-33) Probe top-N with a time budget; the retry
             // chain still walks the rest on playback error.
+            // (v2.2.7) Mirror: skip TTFB (rankLinks) and the
+            // manifest probe entirely — play the top ranked
+            // link directly, like CloudStream and like manual
+            // picks already did. Probing signed mirror links
+            // burned tokens and its 403/429 verdicts rejected
+            // playable candidates (intermittent stuck).
+            if (pickedIdx < 0 &&
+                isMirror(resolved.api, params.str("providerName", ""))
+            ) {
+                pickedIdx = playRanked.indexOfFirst { !isUnsupportedDrm(it.link) }
+                if (pickedIdx >= 0) {
+                    EngineLogger.log("player", "mirror probe skipped — top ranked link idx=$pickedIdx source=${playRanked[pickedIdx].link.source}")
+                }
+            }
             val probeDeadline = System.currentTimeMillis() + 20_000
             var probes = 0
             var firstUnprobedIdx = -1
@@ -7926,7 +8140,7 @@ class ZaynEngine(
         player.diagSessionId = session
         // (v2.1.54) Arm the session BEFORE starting media, so an
         // instant error's recovery hook sees this session, not null.
-        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(link.url) }, api = resolved.api)
+        activePlay = ActivePlay(playRanked, pickedIdx, 1, session, safeStartSec, subtitleText, subtitleLang, subtitleUrl, title, params, triedUrls = ConcurrentHashMap.newKeySet<String>().apply { add(triedIdentity(link)) }, api = resolved.api)
         playActive(playLink, safeStartSec * 1000L, subtitleText, subtitleLang, subtitleUrl, cacheSizeBytes(), bufferLevel(), preferredAudioLang(picked.audio))
         // (v1.0.13 P2-C P7) Player Selected.
         providerDiag("P7", "Player Selected", "engine=exoplayer", params.str("providerName", ""))
@@ -8217,12 +8431,17 @@ class ZaynEngine(
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
         }
-        val ranked = rankLinks(resolved.links, params.str("providerName", ""))
+        val ranked = rankLinks(resolved.links, params.str("providerName", ""), isMirror(resolved.api, params.str("providerName", "")))
         // (v2.1.29 E-31) Probe like auto play; first playable wins.
         var picked: RankedLink? = null
         var probes = 0
+        val mirrorExternal = isMirror(resolved.api, params.str("providerName", ""))
         for (c in ranked) {
             if (c.link is DrmExtractorLink) continue
+            if (mirrorExternal) {
+                picked = c
+                break
+            }
             if (probes >= 8) break
             probes++
             if (probePlayable(c.link, params.str("providerName", ""))) {
@@ -8365,7 +8584,7 @@ class ZaynEngine(
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
         }
-        val rankedAll = rankLinks(resolved.links, params.str("providerName", ""))
+        val rankedAll = rankLinks(resolved.links, params.str("providerName", ""), isMirror(resolved.api, params.str("providerName", "")))
         if (rankedAll.isEmpty()) return err("no_links", "No downloadable links found")
         // (v2.1.38) Explicit server choice (movie download sheet):
         // honour it exactly — if that server has no downloadable
