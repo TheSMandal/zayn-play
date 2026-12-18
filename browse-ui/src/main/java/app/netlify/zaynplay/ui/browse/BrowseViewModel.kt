@@ -225,7 +225,39 @@ class BrowseViewModel(
         ConcurrentHashMap<String, Pair<Long, ProviderSearchResult>>()
     private val searchInFlight =
         ConcurrentHashMap<String, Deferred<ProviderSearchResult>>()
+    // (v2.6.5 perf) Which scope (providerScope true/false) created a
+    // search fetch, so a superseding query can cancel the fetches it
+    // does not join. Untagged fetches (filter sources / topic
+    // prefetch) are never cancelled by a search keystroke.
+    private val searchFetchTags =
+        ConcurrentHashMap<String, Pair<Boolean, Deferred<ProviderSearchResult>>>()
     private val searchSemaphore = Semaphore(8)
+
+    /** (v2.6.5 perf) Cancel same-scope search fetches the new query
+     * does not join: they used to run to their 120 s deadline holding
+     * searchSemaphore permits, so the CURRENT query queued behind a
+     * stale one the user had already typed past. Fetches the new
+     * query joins (same provider+query+page key) keep running and
+     * are shared via the single-flight map as before. */
+    private fun cancelSupersededSearchFetches(
+        providerScope: Boolean,
+        joinKeys: Set<String>,
+    ) {
+        val stale = synchronized(searchInFlight) {
+            val out = mutableListOf<Deferred<ProviderSearchResult>>()
+            val it = searchFetchTags.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.value.first == providerScope && e.key !in joinKeys) {
+                    out.add(e.value.second)
+                    searchInFlight.remove(e.key, e.value.second)
+                    it.remove()
+                }
+            }
+            out
+        }
+        stale.forEach { it.cancel() }
+    }
     private var topicPrefetchJob: Job? = null
     private var detailsJob: Job? = null
     private var detailsGateJob: Job? = null
@@ -2123,15 +2155,20 @@ class BrowseViewModel(
     /** (v2.1.75) One provider's search: cache-first (5 min),
      * single-flight, shared 8-way bound, repo-scoped. Successes
      * (including a real empty) cache; failures never do. The
-     * shared fetch runs in viewModelScope so a keystroke cancel
-     * does not waste a provider answer already on its way — it
-     * lands in the cache for the next keystroke/backspace. */
+     * shared fetch runs in viewModelScope; (v2.6.5) a superseding
+     * query cancels same-scope fetches it does not join instead of
+     * letting them hold semaphore permits to the 120 s deadline —
+     * joined fetches still land in the cache as before. */
     private suspend fun fetchProviderSearch(
         provider: HomeProvider,
         query: String,
         page: Int = 1,
         forceFresh: Boolean = false,
         deadlineMs: Long = 120_000L,
+        // (v2.6.5) Non-null only from runSearchInner: tags a CREATED
+        // fetch with its search scope for supersede-cancellation.
+        // Joining an untagged (filter/topic) fetch never tags it.
+        searchScope: Boolean? = null,
     ): ProviderSearchResult {
         val key = searchCacheKey(provider, query, page)
         if (!forceFresh) {
@@ -2188,7 +2225,15 @@ class BrowseViewModel(
                     }
                 }
                 searchInFlight[key] = created
-                created.invokeOnCompletion { searchInFlight.remove(key, created) }
+                if (searchScope != null) {
+                    searchFetchTags[key] = searchScope to created
+                }
+                created.invokeOnCompletion {
+                    searchInFlight.remove(key, created)
+                    if (searchFetchTags[key]?.second === created) {
+                        searchFetchTags.remove(key)
+                    }
+                }
                 created
             }
         }
@@ -2201,6 +2246,19 @@ class BrowseViewModel(
         val tok = if (providerScope) psearchToken.incrementAndGet() else searchToken.incrementAndGet()
         val provider = selectedProvider()
         val providerKeyAtStart = _uiState.value.selectedKey
+        // (v2.6.5 perf) Free the semaphore from the superseded query
+        // before this one starts joining/creating its fetches.
+        val joinKeys = if (query.isBlank()) {
+            emptySet()
+        } else {
+            val targets = if (providerScope) {
+                listOfNotNull(provider)
+            } else {
+                _uiState.value.providers
+            }
+            targets.map { searchCacheKey(it, query, 1) }.toSet()
+        }
+        cancelSupersededSearchFetches(providerScope, joinKeys)
         // (v2.1.29 Bug 3) Provider scope with no selected provider:
         // NO engine call (the old shape omitted providerName and the
         // engine ran the GLOBAL fan-out into the psearch slice).
@@ -2251,7 +2309,7 @@ class BrowseViewModel(
             val result = try {
                 // (v2.6.1) Provider-scope search gets the engine
                 // budget (upstream search 120 s), not 60 s.
-                fetchProviderSearch(provider!!, query, deadlineMs = 120_000L)
+                fetchProviderSearch(provider!!, query, deadlineMs = 120_000L, searchScope = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2337,6 +2395,7 @@ class BrowseViewModel(
                             fetchProviderSearch(
                                 prov, query,
                                 forceFresh = forceFresh, deadlineMs = deadlineMs,
+                                searchScope = false,
                             )
                         } catch (e: CancellationException) {
                             throw e
