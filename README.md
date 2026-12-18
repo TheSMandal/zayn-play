@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.5.2-00C2A8.svg" alt="Version 2.5.2" />
+  <img src="https://img.shields.io/badge/version-2.6.7-00C2A8.svg" alt="Version 2.6.7" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,25 +89,95 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.5.2
+## What's new in v2.6.7
 
-- CloudStream DNS over HTTPS categories (None, Google,
-  Cloudflare, AdGuard, DNS.WATCH, Quad9, DNS.SB, Canadian
-  Shield) and GitHub Proxy, in the same Zayn Play Settings
-  UI. The custom DNS fallback is removed, and posters now
-  honour the selected DNS instead of always using Cloudflare.
-  IPv4-only loading and the saved DNS choice are kept.
+- Repository cards now show the repository's own icon from
+  its manifest, refreshed whenever the repository updates,
+  instead of the letter tile.
+
+### v2.6.6
+
+- Content, posters and details load faster: posters are
+  fetched at the size actually shown, visible posters load
+  first, the previous and next provider tabs are prepared
+  in the background, and opening a title shows its known
+  image and details immediately while the rest loads.
+- Larger poster and content caches, so revisits are
+  instant. The UI is unchanged.
+
+### v2.6.5
+
+- Playback only; the UI is unchanged. External subtitles in
+  ASS/SSA and TTML/DFXP formats are now recognised correctly
+  (including signed URLs), instead of being treated as SRT.
+- Downloadable subtitles are searched in your subtitle
+  language first, then English, using the release year.
+- The volume and brightness swipes now go up to 200%:
+  volume adds real extra gain above 100%, and both reset
+  when you leave the player.
+- Live streams start at the live edge and no longer save a
+  resume position.
+- Faster everywhere, with the same UI: the selected provider
+  loads first at startup, search stops wasting time on the
+  previous query, posters and provider lists load with less
+  repeated work, and scrolling, the bottom bar, Settings and
+  Downloads do less work per frame.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
-- **v2.5.1** — CloudStream engine settings in the same Zayn
-  UI: GitHub Proxy, picture-in-picture on/off, autoplay next
-  episode, and parallel downloads (1–4).
-- **v2.5.0** — IPv4 only: IPv6 removed completely, so
-  content, posters and servers load over IPv4 only.
-- **v2.4.9** — Smart fastest-connection ordering
-  (superseded by IPv4 only in v2.5.0).
+- **v2.6.4** — Fast play and removed-provider cleanup.
+
+
+- Fast play: your selected quality (for example 1080p) is
+  searched for first and playback starts as soon as it is
+  found; if it is not available, playback starts from the
+  best lower servers instead — no skip button needed. The remaining
+  servers keep loading in the background while the video
+  plays and appear in the Sources list as they arrive; if
+  the playing server fails, recovery can use them too.
+- Manual server list, explicit server picks and downloads
+  still collect the full list exactly as before.
+- Providers removed from a repository now disappear from
+  the Providers list and Home after the repository refreshes,
+  and older account snapshots cannot bring them back.
+- The Zayn Play UI, theme, login and profiles are unchanged.
+
+- **v2.6.3** — MLSBD captcha works; faster Home feed and
+  play start; DNS answers cached.
+
+- MLSBD works with its own captcha solver: its host now
+  passes through untouched (like the mirror hosts), and
+  the MLSBD plugin loads with the real screen context so
+  its captcha dialog can actually show. No other plugin
+  is affected.
+- Faster Home feed: more sections load in parallel
+  (the per-host request cap is unchanged), and title
+  healing now stops immediately when a feed or playback
+  starts instead of competing with it.
+- Faster play start: direct-file and mirror providers
+  start after a 3-second quiet period instead of 8, a
+  single direct link can start playback after that same
+  quiet period, and the opening count finishes its final
+  sweep in about 0.3 seconds once the video is ready.
+- Faster networking: DNS answers are cached for
+  5 minutes on the main client (as posters already
+  were), the DNS-over-HTTPS bootstrap uses short
+  timeouts and no longer inherits the Cloudflare
+  interceptor, and the HTTP cache returns to the
+  upstream 50 MiB size. Your saved DNS choice is
+  unchanged.
+- **v2.6.2** — StreamPlay and similar providers load
+  again; slow providers such as MLSBD and CineFreak
+  finish their Home feed; 4K / direct-file providers
+  play again.
+- **v2.6.1** — Slow providers get their full time budget;
+  server collection waits for working mirrors; SonyLIV/DRM
+  playback follows the upstream shape; signed links are
+  never fetched before play.
+- **v2.6.0** — Direct-file providers play again: Cloudflare
+  is the default DNS over HTTPS once more; saved DNS choices
+  are never changed.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
