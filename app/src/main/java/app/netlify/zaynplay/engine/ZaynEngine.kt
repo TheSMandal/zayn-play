@@ -236,6 +236,9 @@ class ZaynEngine(
     /** (v2.7.1) Real sign-out for the unban path (record already
      * cleared by the caller, so ZaynCloud's banned guard passes). */
     fun cloudSignOutNow() {
+        // (v2.7.3) Tag local data with its owner before the token
+        // goes, so a different account signing in wipes it first.
+        try { store.setDataOwner("", cloudEmail()) } catch (e: Exception) { }
         try { cloud.signOut() } catch (e: Exception) { }
     }
     private val updater = ZaynUpdater(activity) { downloaded, total ->
