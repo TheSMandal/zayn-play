@@ -277,11 +277,14 @@ fun AccountGradientDialog(
     }
 }
 
-/** App icon preview design 9 "Dark Gradient Z" (owner pick
- * 2026-12-17): teal glass gradient tile (#00B386 -> #00C2A8 ->
- * #12D6C3), white filled TV glyph with V antenna and dark
- * translucent play triangle, 30% corner radius. Same artwork in
- * Dark and Light, on login/signup/OTP, profiles and update. */
+/** Logo preview design 28 "White Teal TV" (owner pick
+ * 2026-12-18): teal -> blue gradient TV glyph (#00D6A4 ->
+ * #00C2A8 -> #0A5CFF) with a cut-out play triangle, on a
+ * TRANSPARENT background inside the app so it matches the Dark
+ * and Light theme colours (owner order). Same artwork in Dark
+ * and Light, on login/signup/OTP, profiles and update. The
+ * exact white-tile version is the launcher icon / email /
+ * website / README logo. */
 @Composable
 fun AccountGradientLogo(
     pal: AccountPalette,
