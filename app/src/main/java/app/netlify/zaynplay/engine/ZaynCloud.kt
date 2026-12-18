@@ -74,8 +74,9 @@ class ZaynCloud(
                     // through Cloudflare DoH for the cloud host only
                     // if the plain attempt cannot connect (retry in
                     // http()).
-                    // (v2.5.0) System DNS, IPv4 only.
-                    else -> dns(com.lagradost.nicehttp.Ipv4OnlyDns())
+                    // (v2.5.7) System DNS exactly as CloudStream:
+                    // no override, IPv6 + IPv4 dual-stack.
+                    else -> Unit
                 }
             }
             .build()
