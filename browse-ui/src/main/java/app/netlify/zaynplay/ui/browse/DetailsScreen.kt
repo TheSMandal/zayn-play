@@ -413,7 +413,7 @@ fun DetailsScreen(
                         .padding(top = 10.dp, start = 14.dp)
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
+                        .background(Brush.linearGradient(listOf(Color(0x993A3A3A), Color(0x99000000))))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
@@ -580,7 +580,7 @@ fun DetailsScreen(
                 // zayn-play-details-page-preview) Full-hero scrim:
                 // rgba(0,0,0,.25) -> transparent 35% ->
                 // rgba(0,0,0,.55) 72% -> black (light: page bg).
-                val fadeTo = if (dark) Color(0xFF000000) else Color(0xFFFFFFFF)
+                val fadeTo = if (dark) Color(0xFF262626) else Color(0xFFEDEDED) // (v2.6.8 grey) fade into the grey page gradient
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -747,7 +747,7 @@ fun DetailsScreen(
                         .padding(top = 10.dp, start = 14.dp)
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Color(0x993A3A41), Color(0x99000000))))
+                        .background(Brush.linearGradient(listOf(Color(0x993A3A3A), Color(0x99000000))))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .clickable { onBack() },
                     contentAlignment = Alignment.Center,
