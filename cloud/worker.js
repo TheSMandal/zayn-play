@@ -1498,6 +1498,25 @@ function detailProvidersOn(map, atMap) {
   on.sort((a, b) => a.name.localeCompare(b.name));
   return { on: on.slice(0, 300), off_count: off };
 }
+// All providers (ON and OFF) so the admin control tab can toggle any
+// of them: [{repo_id, name, on, toggled_at}], ON first then by name.
+function detailProvidersAll(map, atMap) {
+  const all = [];
+  for (const [key, value] of Object.entries(detailObj(map))) {
+    const idx = key.indexOf("|");
+    const repoId = idx >= 0 ? key.slice(0, idx) : "";
+    const name = idx >= 0 ? key.slice(idx + 1) : key;
+    if (!name) continue;
+    all.push({
+      repo_id: detailStr(repoId, 200),
+      name: detailStr(name, 200),
+      on: value === true ? 1 : 0,
+      toggled_at: detailNum(detailObj(atMap)[key]),
+    });
+  }
+  all.sort((a, b) => (b.on - a.on) || a.name.localeCompare(b.name));
+  return all.slice(0, 500);
+}
 function detailSearchHistory(settings) {
   // The app stores search history as plain strings (newest first)
   // with NO per-search timestamp — at stays 0, never invented.
@@ -1623,6 +1642,7 @@ async function handleAdminUserDetail(request, env) {
       };
     }).filter((r) => r.name || r.url),
     providers_on: providers.on,
+    providers_all: detailProvidersAll(snap.provOn, snap.provOnAt),
     providers_off_count: providers.off_count,
     library: detailLibrary(snap.library),
     history: detailHistory(snap.progress),
@@ -1698,13 +1718,300 @@ async function handleAdminUserDelete(request, env) {
   if (!user) {
     return errorResponse(404, "user_not_found", "No account exists for that email.");
   }
+  await ensureAdminControlTable(env);
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM admin_control WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM backups WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
     env.DB.prepare("DELETE FROM otp_codes WHERE email = ?").bind(email),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
   ]);
   return jsonResponse(200, { ok: true, email: user.email, deleted: true });
+}
+
+
+// ---------------------------------------------------------------------------
+// Admin remote control (owner order 2026-12-19): the owner can add a
+// repo to ONE specific user, switch that user's providers ON/OFF and
+// change that user's settings from the admin app. Commands are
+// VERSIONED and ONE-TIME: each action gets the next monotonic version
+// for that user; the app polls GET /me/control?since=<last applied>,
+// applies each command once, then acks. Nothing here overwrites the
+// user's later manual changes — a command fires exactly once, in
+// version order, and is then done. Lazy table, same ensure pattern as
+// the banned column above.
+//   admin_control(user_id PK, version, updated_at, payload,
+//                 applied_version, applied_at)
+// payload is a JSON array of commands, newest last, capped at 200.
+// ---------------------------------------------------------------------------
+let adminControlTableEnsured = false;
+
+async function ensureAdminControlTable(env) {
+  if (adminControlTableEnsured) return;
+  adminControlTableEnsured = true;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS admin_control (
+         user_id TEXT PRIMARY KEY,
+         version INTEGER NOT NULL DEFAULT 0,
+         updated_at INTEGER NOT NULL DEFAULT 0,
+         payload TEXT NOT NULL DEFAULT '[]',
+         applied_version INTEGER NOT NULL DEFAULT 0,
+         applied_at INTEGER NOT NULL DEFAULT 0
+       )`,
+    ).run();
+  } catch {
+    // Table already exists — nothing to do.
+  }
+}
+
+// Setting whitelist + exact allowed values, mirroring the app's own
+// EngineStore validators so a command can never carry a value the app
+// would reject. Booleans are the literal `true` marker below.
+const CONTROL_APP_LANGS = [
+  "English", "Bengali", "Hindi", "Marathi", "Telugu", "Tamil",
+  "Gujarati", "Urdu", "Kannada", "Odia", "Malayalam",
+];
+const CONTROL_NATIVE_LANGS = [
+  "English", "বাংলা", "हिन्दी", "मराठी", "తెలుగు", "தமிழ்",
+  "ગુજરાતી", "اردو", "ಕನ್ನಡ", "ଓଡ଼ିଆ", "മലയാളം",
+];
+const CONTROL_SETTING_RULES = {
+  theme: ["system", "dark", "light"],
+  appLang: CONTROL_APP_LANGS,
+  layout: ["phone", "tablet", "tv", "auto"],
+  dns: ["system", "cloudflare", "google", "quad9", "adguard", "dnswatch", "dnssb", "canadianshield"],
+  res: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
+  dlQuality: ["Auto", "4K", "2K", "1080p", "720p", "480p", "360p"],
+  player: ["internal", "external"],
+  subLang: [...CONTROL_NATIVE_LANGS, "Off"],
+  audio1: CONTROL_NATIVE_LANGS,
+  pipEnabled: true,
+  autoPlayNext: true,
+  skipIntro: true,
+  softwareDecoding: ["auto", "hwsw", "swhw", "hw", "swaudio", "hwaudio"],
+  parallelDownloads: ["1", "2", "3", "4"],
+  jsdelivrProxy: true,
+  wifiOnly: true,
+  playSpeed: ["0.5", "0.75", "1", "1.25", "1.5", "2"],
+};
+
+// Validate + normalize ONE admin action. Returns the clean command
+// fields (without version/at) or null when invalid. Pure/exported so
+// it is unit-testable without D1.
+export function validateControlAction(action) {
+  if (!action || typeof action !== "object" || Array.isArray(action)) return null;
+  const type = typeof action.type === "string" ? action.type.trim() : "";
+  if (type === "add_repo") {
+    const url = typeof action.url === "string" ? action.url.trim() : "";
+    if (!url || url.length > 500 || /\s/.test(url)) return null;
+    if (/^https:\/\//i.test(url)) {
+      let parsed;
+      try { parsed = new URL(url); } catch { return null; }
+      if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
+      return { type, url };
+    }
+    if (/^cloudstreamrepo:\/\//i.test(url)) {
+      const rest = url.replace(/^cloudstreamrepo:\/\//i, "");
+      if (!rest || rest.length > 480) return null;
+      return { type, url };
+    }
+    // Shortcode, same shape the app's parseRepoUrl accepts.
+    if (/^[A-Za-z0-9!_-]{1,64}$/.test(url)) return { type, url };
+    return null;
+  }
+  if (type === "set_provider") {
+    const repoId = typeof action.repo_id === "string" ? action.repo_id.trim() : "";
+    const name = typeof action.name === "string" ? action.name.trim() : "";
+    if (repoId.length > 200 || !name || name.length > 200) return null;
+    if (/[\u0000-\u001f\u007f]/.test(repoId) || /[\u0000-\u001f\u007f]/.test(name)) return null;
+    let on = null;
+    if (typeof action.on === "boolean") on = action.on;
+    else if (action.on === 0 || action.on === 1) on = action.on === 1;
+    if (on === null) return null;
+    return { type, repo_id: repoId, name, on };
+  }
+  if (type === "set_setting") {
+    const key = typeof action.key === "string" ? action.key.trim() : "";
+    if (!Object.prototype.hasOwnProperty.call(CONTROL_SETTING_RULES, key)) return null;
+    const rule = CONTROL_SETTING_RULES[key];
+    if (rule === true) {
+      if (typeof action.value !== "boolean") return null;
+      return { type, key, value: action.value };
+    }
+    // parallelDownloads / playSpeed may arrive as numbers; normalize
+    // to the app's string form before checking the allowed list.
+    let value = action.value;
+    if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+    if (typeof value !== "string" || !rule.includes(value)) return null;
+    return { type, key, value };
+  }
+  return null;
+}
+
+function parseControlPayload(payload) {
+  try {
+    const parsed = JSON.parse(typeof payload === "string" ? payload : "[]");
+    return Array.isArray(parsed) ? parsed.filter((c) => c && typeof c === "object") : [];
+  } catch {
+    return [];
+  }
+}
+
+function controlStatus(email, row) {
+  const version = row ? Number(row.version) || 0 : 0;
+  const applied = row ? Number(row.applied_version) || 0 : 0;
+  const commands = row ? parseControlPayload(row.payload) : [];
+  return {
+    ok: true,
+    email,
+    version,
+    applied_version: applied,
+    applied_at: row ? Number(row.applied_at) || 0 : 0,
+    updated_at: row ? Number(row.updated_at) || 0 : 0,
+    pending_count: commands.filter((c) => (Number(c.version) || 0) > applied).length,
+    commands: commands.slice(-50).map((c) => ({
+      ...c,
+      status: (Number(c.version) || 0) <= applied ? "applied" : "pending",
+    })),
+  };
+}
+
+// POST /admin/user/control { email, actions: [...] } — owner-only.
+// Every action is validated first; one bad action rejects the whole
+// batch (nothing half-sent). Each accepted action becomes one command
+// with the next monotonic version for that user.
+async function handleAdminUserControlPost(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const body = await readJsonBody(request);
+  const email = body && typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!isValidEmail(email)) {
+    return errorResponse(400, "invalid_email", "A valid email address is required.");
+  }
+  const actions = body && Array.isArray(body.actions) ? body.actions : null;
+  if (!actions || actions.length === 0 || actions.length > 20) {
+    return errorResponse(400, "invalid_actions", "actions must be an array of 1 to 20 actions.");
+  }
+  const clean = [];
+  for (const action of actions) {
+    const validated = validateControlAction(action);
+    if (!validated) {
+      return errorResponse(400, "invalid_action", "One of the actions is invalid; nothing was sent.");
+    }
+    clean.push(validated);
+  }
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) {
+    return errorResponse(404, "user_not_found", "No account exists for that email.");
+  }
+  await ensureAdminControlTable(env);
+  // Optimistic append: re-read + retry if a concurrent admin send
+  // moved the version under us, so versions stay strictly monotonic.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await env.DB.prepare(
+      "SELECT version, payload, applied_version, applied_at, updated_at FROM admin_control WHERE user_id = ?",
+    ).bind(user.id).first();
+    const baseVersion = row ? Number(row.version) || 0 : 0;
+    const now = nowSeconds();
+    const commands = row ? parseControlPayload(row.payload) : [];
+    clean.forEach((fields, i) => {
+      commands.push({ version: baseVersion + i + 1, at: now, ...fields });
+    });
+    const newVersion = baseVersion + clean.length;
+    const payload = JSON.stringify(commands.slice(-200));
+    let result;
+    if (row) {
+      result = await env.DB.prepare(
+        "UPDATE admin_control SET version = ?, updated_at = ?, payload = ? WHERE user_id = ? AND version = ?",
+      ).bind(newVersion, now, payload, user.id, baseVersion).run();
+    } else {
+      result = await env.DB.prepare(
+        `INSERT OR IGNORE INTO admin_control
+           (user_id, version, updated_at, payload, applied_version, applied_at)
+         VALUES (?, ?, ?, ?, 0, 0)`,
+      ).bind(user.id, newVersion, now, payload).run();
+    }
+    const changes = result && result.meta ? Number(result.meta.changes) || 0 : 0;
+    if (changes > 0) {
+      return jsonResponse(200, controlStatus(user.email, {
+        version: newVersion,
+        applied_version: row ? Number(row.applied_version) || 0 : 0,
+        applied_at: row ? Number(row.applied_at) || 0 : 0,
+        updated_at: now,
+        payload,
+      }));
+    }
+  }
+  return errorResponse(409, "control_conflict", "Another control update landed first; try again.");
+}
+
+// GET /admin/user/control?email= — owner-only pending/applied status.
+async function handleAdminUserControlGet(request, env) {
+  const { session, response } = await requireOwner(request, env);
+  if (!session) return response;
+  const email = (new URL(request.url).searchParams.get("email") || "").trim().toLowerCase();
+  if (!isValidEmail(email)) return errorResponse(400, "invalid_email", "A valid email address is required.");
+  const user = await env.DB.prepare("SELECT id, email FROM users WHERE email = ?").bind(email).first();
+  if (!user) return errorResponse(404, "user_not_found", "No account exists for that email.");
+  await ensureAdminControlTable(env);
+  const row = await env.DB.prepare(
+    "SELECT version, payload, applied_version, applied_at, updated_at FROM admin_control WHERE user_id = ?",
+  ).bind(user.id).first();
+  return jsonResponse(200, controlStatus(user.email, row));
+}
+
+// GET /me/control?since=N — authed app poll: commands newer than the
+// last version this device applied, oldest first, plus the latest
+// version. Applying is the app's job; each command fires once.
+async function handleMeControlGet(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  const rawSince = new URL(request.url).searchParams.get("since");
+  const since = rawSince === null ? 0 : Number(rawSince);
+  if (!Number.isInteger(since) || since < 0) {
+    return errorResponse(400, "invalid_since", "since must be a non-negative integer version.");
+  }
+  await ensureAdminControlTable(env);
+  const row = await env.DB.prepare(
+    "SELECT version, payload, applied_version FROM admin_control WHERE user_id = ?",
+  ).bind(session.userId).first();
+  const version = row ? Number(row.version) || 0 : 0;
+  const commands = (row ? parseControlPayload(row.payload) : [])
+    .filter((c) => (Number(c.version) || 0) > since)
+    .sort((a, b) => (Number(a.version) || 0) - (Number(b.version) || 0));
+  return jsonResponse(200, {
+    ok: true,
+    version,
+    applied_version: row ? Number(row.applied_version) || 0 : 0,
+    commands,
+  });
+}
+
+// POST /me/control/ack { version } — authed. Records that this account
+// applied up to `version` (clamped to the latest issued version, never
+// moves backwards), so the admin panel can show applied vs pending.
+async function handleMeControlAck(request, env) {
+  const { session, response } = await requireAuth(request, env);
+  if (!session) return response;
+  const body = await readJsonBody(request);
+  const version = body ? Number(body.version) : NaN;
+  if (!Number.isInteger(version) || version < 0) {
+    return errorResponse(400, "invalid_version", "version must be a non-negative integer.");
+  }
+  await ensureAdminControlTable(env);
+  const row = await env.DB.prepare(
+    "SELECT version, applied_version FROM admin_control WHERE user_id = ?",
+  ).bind(session.userId).first();
+  const latest = row ? Number(row.version) || 0 : 0;
+  const already = row ? Number(row.applied_version) || 0 : 0;
+  const applied = Math.max(already, Math.min(version, latest));
+  if (row && applied > already) {
+    await env.DB.prepare(
+      "UPDATE admin_control SET applied_version = ?, applied_at = ? WHERE user_id = ?",
+    ).bind(applied, nowSeconds(), session.userId).run();
+  }
+  return jsonResponse(200, { ok: true, version: latest, applied_version: applied });
 }
 
 // GET /admin/my-backup — owner-only. Returns the OWNER's own cloud backup
@@ -2047,6 +2354,8 @@ export default {
       if (method === "POST" && path === "/sync") return await handleSyncPost(request, env);
       if (method === "GET" && path === "/me") return await handleMe(request, env);
       if (method === "GET" && path === "/me/status") return await handleMeStatus(request, env);
+      if (method === "GET" && path === "/me/control") return await handleMeControlGet(request, env);
+      if (method === "POST" && path === "/me/control/ack") return await handleMeControlAck(request, env);
       if (method === "PATCH" && path === "/me") return await handleMePatch(request, env);
       if (method === "POST" && path === "/photo") return await handlePhoto(request, env);
       if (method === "GET" && path === "/admin") {
@@ -2059,6 +2368,8 @@ export default {
       if (method === "GET" && path === "/admin/user/detail") return await handleAdminUserDetail(request, env);
       if (method === "POST" && path === "/admin/user/ban") return await handleAdminUserBan(request, env);
       if (method === "POST" && path === "/admin/user/delete") return await handleAdminUserDelete(request, env);
+      if (method === "POST" && path === "/admin/user/control") return await handleAdminUserControlPost(request, env);
+      if (method === "GET" && path === "/admin/user/control") return await handleAdminUserControlGet(request, env);
       if (method === "GET" && path === "/admin/my-backup") return await handleAdminMyBackup(request, env);
 
       return errorResponse(404, "not_found", "Route not found.");
