@@ -1934,6 +1934,28 @@ class ZaynEngine(
     // (v2.1.29 E-41) repoAdd check+add single-flight.
     private val repoAddMutex = Mutex()
 
+    // (v2.2.8 sync) Repo deletion tombstones: canonicalUrl ->
+    // deletedAt. Cloud keeps ONE snapshot (old overwritten);
+    // resurrection was client union-merge re-adding a repo
+    // whose deletion push had not landed, then pushing it back.
+    private fun repoTombstones(): JSONObject =
+        store.readJsonMap("zayn/repoTombstones")
+
+    private fun writeRepoTombstone(url: String) {
+        val map = repoTombstones()
+        map.put(RepositoryManager.canonicalRepoUrl(url), System.currentTimeMillis())
+        store.writeJsonMap("zayn/repoTombstones", map)
+    }
+
+    private fun clearRepoTombstone(url: String) {
+        val map = repoTombstones()
+        val key = RepositoryManager.canonicalRepoUrl(url)
+        if (map.has(key)) {
+            map.remove(key)
+            store.writeJsonMap("zayn/repoTombstones", map)
+        }
+    }
+
     private suspend fun repoAdd(input: String, isolate: Boolean = true): JSONObject =
         repoAddMutex.withLock { repoAddLocked(input, isolate) }
 
@@ -1962,6 +1984,7 @@ class ZaynEngine(
             EngineLogger.log("bridge", "repoAdd already installed ${existing.name} resolvedUrl=$url storedUrl=${existing.url} id=${repoId(existing.url)}")
             // (v2.1.38 profile provider delete) Re-adding a repo this
             // profile deleted brings it back in this profile.
+            clearRepoTombstone(existing.url)
             unhideRepo(repoId(existing.url))
             return ok(repoJsonFast(existing))
         }
@@ -1985,6 +2008,7 @@ class ZaynEngine(
             EngineLogger.log("bridge", "repoAdd addRepository threw")
             return err("unknown", "Could not save that repository")
         }
+        clearRepoTombstone(url)
         EngineLogger.log("bridge", "repoAdd installed ${repo.name} url=$url id=${repoId(url)}")
         // (v2.1.38 profile provider leak) New repo belongs to the
         // profile that added it: hide it in every other profile.
@@ -2101,6 +2125,7 @@ class ZaynEngine(
             return err("unknown", "Could not remove that repository")
         } finally {
             if (removed) {
+                writeRepoTombstone(repo.url)
                 store.clearRepoState(canonicalId)
                 // (v2.1.25 Fix 2) Drop this repo's last-good provider
                 // snapshot with it, so providersLocal never serves
@@ -5202,6 +5227,9 @@ class ZaynEngine(
      * SharedPreferences on the application context — the same store
      * NetflixMirrorStorage.init() opens. Never throws into the play
      * path: an unreadable store reads as cold. */
+    private fun mirrorDiag(providerName: String): Boolean =
+        isMirrorProviderName(providerName)
+
     private fun isMirrorApiBaseCold(): Boolean {
         return try {
             val prefs = activity.applicationContext.getSharedPreferences("NetflixMirrorPrefs", Context.MODE_PRIVATE)
@@ -5222,15 +5250,18 @@ class ZaynEngine(
      * mid-warm behaves exactly as today. The returned JSON only says
      * whether a job was launched; the outcome is in the log. */
     private fun warmLinks(params: JSONObject): JSONObject {
-        // (v2.1.95) Owner order: background link download OFF.
-        return ok(JSONObject().put("warming", false))
+        // (v2.2.8) Proven first-play cause: CNC cold stages
+        // (mirror probe + plugin bypass/otp) are per-process;
+        // v2.1.95 disabling this warm moved that 1-2 min onto
+        // the Play tap. Narrow revival: mirror providers ONLY,
+        // Details open only, once per process, links discarded
+        // (no prefetch slot, no signed-link reuse). Every other
+        // provider: background stays OFF exactly as v2.1.95.
         val providerName = params.str("providerName", "")
-        if (providerName.isBlank()) return ok(JSONObject().put("warming", false))
-        // (v2.1.74) With Play-target data, warming IS the link
-        // prefetch: resolve for real in the background slot (this
-        // also warms mirror providers' API base, the old job's
-        // whole purpose) and let play consume the result.
-        val prefetchKey = linkPrefetchKey(params)
+        if (providerName.isBlank() || !isMirrorParams(params)) {
+            return ok(JSONObject().put("warming", false))
+        }
+        val prefetchKey: String? = null
         if (prefetchKey != null) {
             val existing = linkPrefetchSlot
             if (existing != null && existing.key == prefetchKey &&
@@ -5285,7 +5316,12 @@ class ZaynEngine(
                 }
                 val warmDataForLinks = normalizeLoadData(data, params.str("title", "")) ?: data
                 var warmLinksFound = 0
-                val result = APIRepository(api).loadLinks(warmDataForLinks, false, {}) { warmLinksFound++ }
+                // (v2.2.8) Same killer passthrough as real mirror
+                // resolve (v2.2.0): warming must not intercept the
+                // plugin's own bypass or poison its clearance.
+                val result = CloudflareKiller.withLinkResolve(pluginOwnBypass = true) {
+                    APIRepository(api).loadLinks(warmDataForLinks, false, {}) { warmLinksFound++ }
+                }
                 val warmMs = System.currentTimeMillis() - warmT0
                 // A returned call means resolveApiUrl finished: ok, or a
                 // later-stage error (otp/player) — either way the base
@@ -5771,6 +5807,7 @@ class ZaynEngine(
         // mirror-probe loop before anything was cached — a distinct
         // cause from a generic timeout. Read once, at play start.
         val coldProbe = isMirror(api, providerName) && isMirrorApiBaseCold()
+        if (mirrorDiag(providerName)) EngineLogger.log("bridge", "mirror resolve start provider=$providerName coldProbe=$coldProbe")
         // (v1.0.13 P2-C P1) Provider Loaded.
         providerDiag("P1", "Provider Loaded", "provider=$providerName", providerName)
         // (v2.1.74) TOTAL resolve deadline, scaling with the
@@ -8813,6 +8850,20 @@ class ZaynEngine(
         if (invalidKeys.length() > 0) {
             EngineLogger.log("backup", "backupImport skipping ${invalidKeys.length()} invalid setting(s): ${(0 until invalidKeys.length()).joinToString(", ") { invalidKeys.str(it) }}")
         }
+        // (v2.2.8 sync) Merge incoming repo tombstones (max
+        // deletedAt wins) before the repo union below.
+        val incomingTombstones = json.optJSONObject("repoTombstones")
+        if (incomingTombstones != null) {
+            val local = repoTombstones()
+            val tKeys = incomingTombstones.keys()
+            while (tKeys.hasNext()) {
+                val k = tKeys.next()
+                val at = incomingTombstones.optLong(k, 0L)
+                if (at > local.optLong(k, 0L)) local.put(k, at)
+            }
+            store.writeJsonMap("zayn/repoTombstones", local)
+        }
+        val snapshotSavedAt = json.optLong("savedAt", 0L)
         var restoredRepos = 0
         var reposFailed = 0
         val reposArr = if (json.has("repos")) json.optJSONArray("repos") else null
@@ -8821,6 +8872,17 @@ class ZaynEngine(
                 val r = reposArr.optJSONObject(i) ?: continue
                 val url = r.str("url", "")
                 if (url.isBlank()) continue
+                // (v2.2.8 sync) Deleted repo stays deleted: a
+                // tombstone at/after this snapshot's save time
+                // wins over the union re-add. A snapshot saved
+                // AFTER the deletion (re-added elsewhere and
+                // pushed) wins and clears the tombstone.
+                val tombAt = repoTombstones()
+                    .optLong(RepositoryManager.canonicalRepoUrl(url), 0L)
+                if (tombAt > 0L) {
+                    if (tombAt >= snapshotSavedAt) continue
+                    clearRepoTombstone(url)
+                }
                 if (RepositoryManager.getRepositories().any {
                         RepositoryManager.canonicalRepoUrl(it.url) ==
                             RepositoryManager.canonicalRepoUrl(url)
