@@ -62,6 +62,7 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.TreeMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -188,6 +189,31 @@ object PosterLoader {
     private val memCache = LinkedHashMap<String, CachedBitmap>(128, 0.75f, true)
     private var memBytes = 0L // guarded by memCache's monitor
 
+    // (v2.6.5 perf) URL -> (decode size -> cache key) index, guarded
+    // by memCache's monitor and kept in step in memPut/clearMemCache.
+    // peek() used to scan EVERY cache entry (string-splitting each
+    // key) on the main thread for every card that composed — O(n)
+    // per poster. Now exact + smallest-sufficient are both O(1)-ish.
+    private val memIndex = HashMap<String, TreeMap<Int, String>>()
+
+    private fun indexAdd(key: String) {
+        val at = key.lastIndexOf('@')
+        if (at <= 0) return
+        val px = key.substring(at + 1).toIntOrNull() ?: return
+        memIndex.getOrPut(key.substring(0, at)) { TreeMap() }[px] = key
+    }
+
+    private fun indexRemove(key: String) {
+        val at = key.lastIndexOf('@')
+        if (at <= 0) return
+        val px = key.substring(at + 1).toIntOrNull() ?: return
+        val url = key.substring(0, at)
+        memIndex[url]?.let { sizes ->
+            if (sizes[px] == key) sizes.remove(px)
+            if (sizes.isEmpty()) memIndex.remove(url)
+        }
+    }
+
     /** D14: in-flight fetches, so N identical URLs share one network call. */
     // (v2.1.28 Fix 3) Handler: a poster fetch Error (OOM in decode)
     // must never kill the process.
@@ -204,17 +230,19 @@ object PosterLoader {
         val bytes = image.asAndroidBitmap().allocationByteCount.toLong()
         synchronized(memCache) {
             val old = memCache.put(url, CachedBitmap(image, bytes))
+            if (old == null) indexAdd(url)
             memBytes += bytes - (old?.bytes ?: 0L)
             while (memBytes > MAX_MEM_BYTES && memCache.isNotEmpty()) {
                 val eldest = memCache.entries.iterator().next()
                 memBytes -= eldest.value.bytes
                 memCache.remove(eldest.key)
+                indexRemove(eldest.key)
             }
         }
     }
 
     private fun clearMemCache() {
-        synchronized(memCache) { memCache.clear(); memBytes = 0L }
+        synchronized(memCache) { memCache.clear(); memIndex.clear(); memBytes = 0L }
     }
 
     /** D9: evict the in-memory cache under memory pressure. */
@@ -354,6 +382,11 @@ object PosterLoader {
                 }
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
+                // (v2.6.5 perf) Whole-call cap: a trickling poster
+                // host could hold a fetch permit far past the read
+                // timeout (each drip resets it). 20 s total, then the
+                // placeholder/retry path takes over as before.
+                .callTimeout(20, TimeUnit.SECONDS)
                 .build()
                 .also { client = it; clientDnsMode = dnsMode }
             }
@@ -374,14 +407,9 @@ object PosterLoader {
             // size-keyed cache used to re-fetch/re-decode the
             // same URL at every size. Smallest sufficient wins;
             // a smaller decode is never upscaled for a bigger ask.
-            memCache[cacheKey(u, maxPx)]?.image ?: memCache.entries
-                .mapNotNull { (k, v) ->
-                    val at = k.lastIndexOf('@')
-                    if (at <= 0 || k.substring(0, at) != u) null
-                    else k.substring(at + 1).toIntOrNull()
-                        ?.takeIf { it > maxPx }?.let { it to v.image }
-                }
-                .minByOrNull { it.first }?.second
+            memCache[cacheKey(u, maxPx)]?.image
+                ?: memIndex[u]?.higherEntry(maxPx)?.value
+                    ?.let { memCache[it]?.image }
         }
     }
 
