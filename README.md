@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.3.9-00C2A8.svg" alt="Version 2.3.9" />
+  <img src="https://img.shields.io/badge/version-2.4.0-00C2A8.svg" alt="Version 2.4.0" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -89,28 +89,22 @@ Zayn Play updates itself: open **Settings → Update → Check for updates**,
 or accept the update popup when the app opens. Updates come only from
 this repository's [Releases](https://github.com/TheSMandal/zayn-play/releases).
 
-## What's new in v2.3.9
+## What's new in v2.4.0
 
-- Portrait videos now play in portrait mode: a taller-than-wide
-  video rotates the player upright and fills the phone screen
-  naturally, instead of sitting between black bars in
-  landscape. Only portrait videos change — normal landscape
-  videos play exactly as before, and switching episodes
-  between portrait and landscape rotates with the video.
-- Player controls fit portrait width: every option stays
-  visible in one row, with the time above it.
-- Video quality now defaults to 1080p selected in
-  Settings → Playback (change it any time; your saved
-  choice is kept).
+- Fixed the splash screen flashing for a few seconds after
+  pressing Back from the player in White (Light) mode: Back
+  now returns straight to the page you came from. The splash
+  now shows only when the app first opens.
 
 <details>
 <summary><b>Recent highlights</b></summary>
 
+- **v2.3.9** — Portrait videos play upright in portrait mode;
+  video quality defaults to 1080p.
 - **v2.3.8** — Playback restored (Netflix, Prime Video, Disney,
   Hotstar, MovieBox play again); smoother playback kept.
 - **v2.3.7** — Feed retries parked during playback; resolution
   setting caps adaptive quality; header/watermark spacing.
-- **v2.3.6** — README made short and organised.
 
 Full notes for every version:
 [Releases](https://github.com/TheSMandal/zayn-play/releases)
