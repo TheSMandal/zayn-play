@@ -2,7 +2,6 @@ package com.lagradost.cloudstream3.utils
 
 import android.graphics.BitmapFactory
 import android.widget.ImageView
-import com.lagradost.nicehttp.FastestFamilyEventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -25,8 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 object ImageLoader {
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .eventListenerFactory(FastestFamilyEventListener.Factory) // (v2.4.9) fastest-family learning
-        .dns(com.lagradost.nicehttp.Ipv6PreferredDns())
+        .dns(com.lagradost.nicehttp.Ipv4OnlyDns())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
