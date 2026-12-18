@@ -9443,6 +9443,63 @@ class ZaynEngine(
         }
     }
 
+    /** (v2.2.6) Backdrop-only twin of [posterFromDataString]:
+     * only backdrop/backgroundPosterUrl keys count, so a card
+     * poster is never mislabelled as the wide backdrop. */
+    private fun backdropFromDataString(s: String?): String? {
+        var t = s?.trim() ?: return null
+        if (t.length > 512 * 1024) return null
+        if (t.startsWith("%7B", ignoreCase = true) || t.startsWith("%5B", ignoreCase = true)) {
+            t = try {
+                java.net.URLDecoder.decode(t, "UTF-8").trim()
+            } catch (e: Exception) {
+                return null
+            }
+        }
+        if (!t.startsWith("{") && !t.startsWith("[")) return null
+        return try {
+            if (t.startsWith("{")) backdropFromJsonObject(JSONObject(t), 0)
+            else backdropFromJsonValue(JSONArray(t), 0)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun backdropFromJsonValue(v: Any?, depth: Int): String? = when (v) {
+        is JSONObject -> backdropFromJsonObject(v, depth)
+        is JSONArray -> {
+            var found: String? = null
+            var i = 0
+            while (found == null && i < minOf(v.length(), 3)) {
+                found = backdropFromJsonValue(v.opt(i), depth)
+                i++
+            }
+            found
+        }
+        is String -> if (depth < 4) backdropFromDataString(v) else null
+        else -> null
+    }
+
+    private fun backdropFromJsonObject(o: JSONObject, depth: Int): String? {
+        for (key in listOf("backdrop", "backgroundPosterUrl", "backgroundPoster")) {
+            val v = realStrOrNull(o.opt(key) as? String)
+            if (v != null && (v.startsWith("http") || v.startsWith("/") ||
+                    v.startsWith("data:") ||
+                    listOf(".jpg", ".jpeg", ".png", ".webp", ".gif")
+                        .any { v.lowercase().contains(it) })
+            ) return v
+        }
+        if (depth >= 4) return null
+        for (key in listOf(
+            "data", "item", "result", "movie", "show", "series",
+            "anime", "media", "info", "details", "content", "entry",
+            "post", "video", "loadData",
+        )) {
+            backdropFromJsonValue(o.opt(key), depth + 1)?.let { return it }
+        }
+        return null
+    }
+
     private fun posterFromJsonValue(v: Any?, depth: Int): String? = when (v) {
         is JSONObject -> posterFromJsonObject(v, depth)
         is JSONArray -> {
@@ -9524,6 +9581,14 @@ class ZaynEngine(
             // (v2.1.34) Provider poster headers (Referer etc.) were
             // dropped, so hotlink-protected posters 403'd.
             .put("posterHeaders", posterHeadersJson(r.posterHeaders))
+            // (v2.2.6) Wide backdrop when the provider's data
+            // payload already carries one, so Details can start
+            // the hero at tap time. Absent = null, never guessed.
+            .put(
+                "backgroundPoster",
+                normalizePosterUrl(backdropFromDataString(r.url), mainUrl)
+                    ?: JSONObject.NULL,
+            )
             .put("year", year ?: JSONObject.NULL)
             .put("rating", r.score?.toDouble(10) ?: JSONObject.NULL)
             .put("url", r.url)
