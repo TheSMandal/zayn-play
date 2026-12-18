@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * (v2.1.93) Real Cloudflare bypass, ported from upstream
@@ -52,6 +53,28 @@ class CloudflareKiller : Interceptor {
         // survive them.
         val savedCookies: MutableMap<String, Map<String, String>> = ConcurrentHashMap()
 
+        // (v2.1.97) CNC regression fix: the mirror host (net89.cc)
+        // answers loadLinks with a BARE Cloudflare 403 whose whole
+        // body is "Your request was blocked." — no cf-mitigated
+        // header, no challenge markers (verified live). v2.1.94's
+        // marker-only detection therefore never ran the bypass
+        // that made v2.1.93 play, and CNC Verse stopped playing
+        // again. A bare CF 403/503 is treated as a challenge ONLY
+        // while a link resolution (Play / download) is running:
+        // the user is waiting on that one solve, while feed,
+        // details and poster traffic keep the strict v2.1.94
+        // detection and can never be starved by WebView solves.
+        private val linkResolveDepth = AtomicInteger(0)
+
+        suspend fun <T> withLinkResolve(block: suspend () -> T): T {
+            linkResolveDepth.incrementAndGet()
+            try {
+                return block()
+            } finally {
+                linkResolveDepth.decrementAndGet()
+            }
+        }
+
         fun parseCookieMap(cookie: String): Map<String, String> {
             return cookie.split(";").associate {
                 val split = it.split("=")
@@ -76,12 +99,19 @@ class CloudflareKiller : Interceptor {
         } else {
             chain.proceed(request)
         }
-        if (!isChallenge(response)) return@runBlocking response
+        val linkResolve = linkResolveDepth.get() > 0
+        if (!isChallenge(response, allowBare = linkResolve)) {
+            return@runBlocking response
+        }
         // (v2.1.94) Never solve for media/image subresources, and
         // never re-solve a host that just failed: return the real
         // response untouched instead of blocking on a WebView.
+        // (v2.1.97) The cooldown does not apply inside a link
+        // resolution: a tapped Play must re-solve exactly as
+        // v2.1.93 did, not sit out a 5-minute failure cooldown.
         if (isMediaRequest(request) ||
-            (failedSolveUntil[host] ?: 0L) > System.currentTimeMillis()
+            (!linkResolve &&
+                (failedSolveUntil[host] ?: 0L) > System.currentTimeMillis())
         ) {
             return@runBlocking response
         }
@@ -90,13 +120,13 @@ class CloudflareKiller : Interceptor {
         val lock = solveLocks.getOrPut(host) { Any() }
         val cookies = synchronized(lock) {
             savedCookies[host] ?: synchronized(globalSolveLock) {
-                savedCookies[host] ?: bypassCloudflare(request)
+                savedCookies[host] ?: bypassCloudflare(request, linkResolve)
             }
         }
         if (cookies != null) {
             failedSolveUntil.remove(host)
             val resp = proceedWithCookies(chain, request, cookies)
-            if (!isChallenge(resp)) return@runBlocking resp
+            if (!isChallenge(resp, allowBare = linkResolve)) return@runBlocking resp
             resp.close()
             savedCookies.remove(host)
         }
@@ -120,15 +150,20 @@ class CloudflareKiller : Interceptor {
     // and must pass through instantly — treating it as a challenge
     // blocked feed/details threads in 60 s WebView solves and
     // content/posters stopped loading app-wide.
-    private fun isChallenge(response: Response): Boolean {
+    private fun isChallenge(
+        response: Response,
+        allowBare: Boolean = false,
+    ): Boolean {
         if (response.code !in ERROR_CODES) return false
         if (response.header("Server") !in CLOUDFLARE_SERVERS) return false
         if (response.header("cf-mitigated")?.contains("challenge", true) == true) {
             return true
         }
         val body = safe { response.peekBody(64L * 1024L).string() }?.lowercase()
-            ?: return false
-        return CHALLENGE_MARKERS.any { body.contains(it) }
+            ?: return allowBare
+        // (v2.1.97) Bare CF block (net89.cc: "Your request was
+        // blocked.") counts only inside a link resolution.
+        return CHALLENGE_MARKERS.any { body.contains(it) } || allowBare
     }
 
     private fun proceedWithCookies(
@@ -160,7 +195,10 @@ class CloudflareKiller : Interceptor {
         } ?: false
     }
 
-    private fun bypassCloudflare(request: Request): Map<String, String>? {
+    private fun bypassCloudflare(
+        request: Request,
+        linkResolve: Boolean = false,
+    ): Map<String, String>? {
         val url = request.url.toString()
         if (!trySolveWithSavedCookies(request)) {
             runBlocking {
@@ -169,7 +207,9 @@ class CloudflareKiller : Interceptor {
                     userAgent = null,
                     useOkhttp = false,
                     additionalUrls = listOf(Regex(".")),
-                    timeout = 25_000L,
+                    // (v2.1.97) Play gets the v2.1.93 60 s solve window;
+                    // other traffic keeps the shorter v2.1.94 cap.
+                    timeout = if (linkResolve) 60_000L else 25_000L,
                 ).resolveUsingWebView(url) {
                     trySolveWithSavedCookies(request)
                 }
