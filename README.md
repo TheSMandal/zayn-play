@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.3.1-00C2A8.svg" alt="Version 2.3.1" />
+  <img src="https://img.shields.io/badge/version-2.3.3-00C2A8.svg" alt="Version 2.3.3" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -31,6 +31,15 @@
 Download the latest **Zayn Play APK** for Android from [GitHub Releases](https://github.com/TheSMandal/zayn-play/releases/latest) or the [official website](https://zaynplay.netlify.app). Zayn Play is an Android streaming app and video player for movies, web series, anime and live TV — watch anywhere, anytime.
 
 **Keywords:** Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app, movies app, web series app, anime app, live TV app, video player, ExoPlayer, Media3, Kotlin, Jetpack Compose.
+
+## What's new in v2.3.3
+
+- The ZAYN PLAY wordmark is a little bigger on Home and in the player watermark, so it reads clearly in both places. It is only slightly larger, and because it is drawn as real text from the bundled font there is no quality loss.
+
+## What's new in v2.3.2
+
+- Adding a repository is instant now: the new repo card appears the moment it is added and only that repo's providers load in the background — the whole catalog no longer goes to a loading screen and re-fetches every repo before the new one shows. Adding by shortcode is also capped so a slow shortcode service cannot hold the add spinning.
+- MovieBoxIN (from the CNC repo) is the MovieBox in Samim's repo now, replacing the previous MovieBox; its icon shows instantly like the other picked providers.
 
 ## What's new in v2.3.1
 
