@@ -280,6 +280,9 @@ internal class ZaynPlayerRuntime(
     // reset on every play mount / episode feed, so dismissing the
     // card once never silences it for the next episode.
     var nextEpisodeDismissed by mutableStateOf(false)
+    /** (v2.5.1) CloudStream autoplay-next setting, read per play. */
+    var autoPlayNextEnabled by mutableStateOf(false)
+    private var autoNextFired = false
     var episodes by mutableStateOf<List<PlayerEpisode>>(emptyList())
     // (v2.1.29) Id (list index string) of the episode now playing,
     // for the Episodes-panel highlight — matched by id, never by
@@ -684,6 +687,17 @@ internal class ZaynPlayerRuntime(
             "playerEnded" -> {
                 isEnded = true
                 controlsVisible = !playerControlsLocked
+                // (v2.5.1 owner) CloudStream autoplay-next: only
+                // when the setting is on, a next episode exists and
+                // the user did not dismiss it for this play. Fires
+                // once per play (autoNextFired); the manual card
+                // path is unchanged when the setting is off.
+                if (autoPlayNextEnabled && !autoNextFired &&
+                    nextEpisodeInfo != null && !nextEpisodeDismissed
+                ) {
+                    autoNextFired = true
+                    playNextEpisode()
+                }
             }
             "subtitleCues" -> onSubtitleCue(data.str("text", ""))
         }
@@ -1437,6 +1451,7 @@ internal class ZaynPlayerRuntime(
         val current = list.getOrNull(currentIndex)
         currentEpisodeId = current?.id
         nextEpisodeDismissed = false
+        autoNextFired = false
         showNextEpisodeCard = false
         val next = if (current == null) {
             null
@@ -1580,6 +1595,7 @@ internal class ZaynPlayerRuntime(
             holdToSpeedEnabled = settings.optBoolean("gHold2x", true)
             doubleTapSeekStepMs = (settings.optInt("seekAmt", 10).coerceIn(5, 60) * 1000).toLong()
             showVideoInfo = settings.optBoolean("showInfo", true)
+            autoPlayNextEnabled = settings.optBoolean("autoPlayNext", false)
             isBengaliUi = settings.str("appLang", "English") in listOf("Bengali", "বাংলা")
             applySavedAspectRatio(settings.str("aspectRatio", "fill"))
             // (v2.1.29) Default playback speed (playSpeed pick,
