@@ -1177,6 +1177,7 @@ private fun Hero(
                 contentDescription = h.title.ifBlank { "Hero image" },
                 modifier = Modifier.fillMaxSize(),
                 targetMaxPx = 1200,
+                priority = true,
                 fallbackProvider = h.providerName,
             )
             Box(
