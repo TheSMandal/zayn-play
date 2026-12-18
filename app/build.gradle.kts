@@ -39,8 +39,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2709
-        versionName = "2.7.9"
+        versionCode = 2800
+        versionName = "2.8.0"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -153,6 +153,7 @@ android {
     }
 
     buildFeatures {
+        viewBinding = true
         // (Phase-1 Stabilization, Step 1) Compose lives ONLY in :home-ui.
         // the Compose compiler flag is OFF here, so the compiler plugin
         // never runs on :app and emits no $stable fields for the vendored
