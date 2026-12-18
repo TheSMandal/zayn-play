@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -489,6 +492,20 @@ fun HomeScreen(viewModel: HomeViewModel) {
             }
         }
 
+        // (v2.2.4 owner) Status-bar overlap fix: edge-to-edge +
+        // transparent bar let scrolled Home content slide under
+        // the status icons (search bar / wordmark colliding with
+        // clock/battery in his screenshots). An opaque theme strip
+        // exactly the status-bar height sits over the list, so
+        // content scrolls under a clean bar, never over the icons.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                .background(if (pal.isDarkGrad) Color.Black else Color.White),
+        )
+
         if (!isTv) {
             Box(modifier = Modifier.align(Alignment.BottomCenter)) {
                 SmokyHomeDock(pal, viewModel)
@@ -579,40 +596,40 @@ private fun UpdateBanner(pal: HomePalette, version: String, viewModel: HomeViewM
 
 
 /**
- * (v2.1.66 owner pick, v2.1.67 icon) Under the ZAYN PLAY wordmark,
- * small: the provider icon + the name of the provider currently
- * loaded/selected on Home. Tapping a provider icon tile changes
- * the selection, so this name changes with it. pal.ink2 keeps it
- * readable in Dark and Light; no name yet = wordmark only.
+ * (v2.2.4 owner, supersedes v2.1.66/67 provider icon+name) Under
+ * the ZAYN PLAY wordmark, small: a glowing red dot, then the
+ * active profile's name. No provider icon here any more (the
+ * search bar still names the selected provider).
  */
 @Composable
 private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize: androidx.compose.ui.unit.TextUnit) {
-    val provider = state.providers.firstOrNull { it.key == state.selectedKey }
-    val providerName = provider?.name
     Column {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
-        if (!providerName.isNullOrBlank()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 2.dp),
-            ) {
-                // (v2.1.67) Icon + name together, like every page.
-                ProviderIcon(
-                    name = providerName, size = 16.dp,
-                    pluginName = provider?.pluginName ?: "",
-                    iconUrl = provider?.iconUrl ?: "",
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 3.dp, start = 1.dp),
+        ) {
+            // Glowing red dot: soft halo + bright core.
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
+                Box(
+                    modifier = Modifier.size(12.dp).clip(CircleShape)
+                        .background(Color(0xFFFF2D2D).copy(alpha = 0.28f)),
                 )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = providerName,
-                    color = pal.ink2,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 170.dp),
+                Box(
+                    modifier = Modifier.size(7.dp).clip(CircleShape)
+                        .background(Color(0xFFFF2D2D)),
                 )
             }
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = state.profileName,
+                color = pal.ink2,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 170.dp),
+            )
         }
     }
 }
@@ -2060,6 +2077,7 @@ private fun HomeLongPressPopup(
                 Spacer(modifier = Modifier.height(10.dp))
                 HomeLpRow(pal, "Go to details") { viewModel.lpDetails(item) }
                 HomeLpRow(pal, "Play") { viewModel.lpPlay(item, cw) }
+                HomeLpRow(pal, "Play in external player") { viewModel.lpPlayExternal(item, cw) }
                 if (cw != null) {
                     HomeLpRow(pal, "Start from beginning") {
                         viewModel.lpPlayFromBeginning(item, cw)
