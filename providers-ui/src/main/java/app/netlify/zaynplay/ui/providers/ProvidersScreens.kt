@@ -66,11 +66,11 @@ import app.netlify.zaynplay.ui.home.ZaynTiles
 private fun CircleChipButton(pal: ProvidersPalette, label: String, onClick: () -> Unit) {
     // (v2.1.52) Add action = Settings providers tile + bold plus.
     Box(
-        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(15.dp))
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
     ) {
-        ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers, size = 42.dp)
+        ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers, size = 52.dp)
     }
 }
 
@@ -330,7 +330,7 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                         Box(
                             modifier = Modifier.clip(RoundedCornerShape(10.dp))
                                 .clickable { vm.startEditRepo(repo) },
-                        ) { ZaynIconTile(ZaynGlyph.EDIT, ZaynTiles.general) }
+                        ) { ZaynIconTile(ZaynGlyph.EDIT, ZaynTiles.general, size = 38.dp) }
                         Spacer(Modifier.width(6.dp))
                         Box(
                             modifier = Modifier.clip(RoundedCornerShape(10.dp))
@@ -339,10 +339,11 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                             ZaynIconTile(
                                 if (armed) ZaynGlyph.CHECK else ZaynGlyph.TRASH,
                                 if (armed) ZaynTiles.update else ZaynTiles.playback,
+                                size = 38.dp,
                             )
                         }
                         Spacer(Modifier.width(2.dp))
-                        Text("›", color = pal.muted, fontSize = 22.sp)
+                        Text("›", color = pal.muted, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     if (armed) {
                         Text(
@@ -400,15 +401,15 @@ fun ProvidersListScreen(pal: ProvidersPalette, vm: ProvidersViewModel) {
                 .clip(RoundedCornerShape(26.dp))
                 .border(1.5.dp, pal.border, RoundedCornerShape(26.dp))
                 .clickable { showAdd = true }
-                .padding(16.dp),
+                .padding(18.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers)
+                ZaynIconTile(ZaynGlyph.PLUS, ZaynTiles.providers, size = 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(
                     ProvidersStrings.addRepository(bn), color = pal.text,
-                    fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
                 )
             }
         }
@@ -565,16 +566,16 @@ fun RepoDetailScreen(pal: ProvidersPalette, vm: ProvidersViewModel, repoId: Stri
                                     RoundedCornerShape(999.dp),
                                 )
                                 .clickable { vm.setRepoTypeFilter(type) }
-                                .padding(horizontal = 15.dp, vertical = 9.dp),
+                                .padding(horizontal = 17.dp, vertical = 11.dp),
                         ) {
                             Text(
-                                label, fontSize = 13.5.sp,
+                                label, fontSize = 14.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = if (on) Color.White else pal.text, maxLines = 1,
                             )
                             Text(
                                 " ${if (bn) ProvidersStrings.bnNum(n) else n}",
-                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = (if (on) Color.White else pal.muted)
                                     .copy(alpha = 0.65f),
                                 maxLines = 1,
