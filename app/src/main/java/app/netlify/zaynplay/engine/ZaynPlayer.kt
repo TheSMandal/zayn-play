@@ -184,6 +184,13 @@ class ZaynPlayer(
     @Volatile private var lastPlaybackState: Int = Player.STATE_IDLE
     @Volatile private var lastPlaying = false
     @Volatile private var lastBuffering = false
+    // (v2.3.1 buffering audit) Rebuffer diagnosis: count of
+    // STATE_BUFFERING entries this play + last logged selected
+    // video format, so one phone log proves whether buffering is
+    // repeated rebuffering, a too-high rendition, or recovery
+    // cycles. Reset per play in play().
+    private var bufferingEntriesThisPlay = 0
+    private var lastLoggedVideoFormat = ""
     @Volatile private var lastPosMs = 0L
     @Volatile private var lastDurMs = 0L
     @Volatile private var lastBufferedMs = 0L
@@ -743,18 +750,28 @@ class ZaynPlayer(
      * dip into a rebuffer, and it also starves adaptive track
      * selection of the headroom it needs to step quality down/up
      * smoothly instead of stalling. Normal now matches CloudStream's
-     * 50 s minimum (60 s max) while KEEPING our faster start /
-     * rebuffer thresholds (1.5 s / 3 s vs stock 2.5 s / 5 s), so
-     * play still starts as fast as before and only the cushion
-     * grows. The other levels scale around it.
+     * 50 s minimum (60 s max).
+     *
+     * (v2.3.1 buffering audit) The start/resume thresholds had
+     * drifted to 750 ms / 1.5 s — a third of CloudStream's stock
+     * 2.5 s / 5 s, and half of what this comment used to claim.
+     * On a bursty mirror CDN that resumes playback on a sliver of
+     * buffer, so one throughput dip became repeated visible
+     * rebuffering (owner report: plays, but buffers far too much
+     * on 200 Mbps WiFi). Normal now uses the stock thresholds
+     * exactly; the opening screen already masks the slightly
+     * later first frame, and a rebuffer now waits once and
+     * rebuilds cushion instead of stalling again seconds later.
+     * Low scales halfway; Very low stays the user's explicit
+     * instant-start choice.
      */
     private fun loadControlFor(level: String): DefaultLoadControl {
         val (min, max, play, rebuf) = when (level) {
             "verylow" -> intArrayOf(5_000, 10_000, 500, 1_000)
-            "low" -> intArrayOf(15_000, 30_000, 1_000, 2_000)
+            "low" -> intArrayOf(15_000, 30_000, 1_500, 3_000)
             "high" -> intArrayOf(60_000, 120_000, 2_500, 5_000)
             "veryhigh" -> intArrayOf(90_000, 180_000, 5_000, 8_000)
-            else -> intArrayOf(50_000, 60_000, 750, 1_500) // normal
+            else -> intArrayOf(50_000, 60_000, 2_500, 5_000) // normal
         }
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(min, max, play, rebuf)
@@ -871,6 +888,20 @@ class ZaynPlayer(
                             lastQuality = "${f.height}p"
                             if (f.width > 0) lastVideoW = f.width
                             lastVideoH = f.height
+                            // (v2.3.1 buffering audit) Log the
+                            // SELECTED rendition (height + bitrate)
+                            // whenever it changes: whether ABR is
+                            // climbing past what the mirror can
+                            // sustain is unprovable from a log
+                            // without this line.
+                            val fmtKey = "${f.width}x${f.height}@${f.bitrate}"
+                            if (fmtKey != lastLoggedVideoFormat) {
+                                lastLoggedVideoFormat = fmtKey
+                                EngineLogger.log(
+                                    "player",
+                                    "selected video ${f.width}x${f.height} bitrate=${f.bitrate} codec=${f.codecs ?: "?"}",
+                                )
+                            }
                         }
                     }
                 }
@@ -912,6 +943,21 @@ class ZaynPlayer(
                 lastPosMs = p.currentPosition.coerceAtLeast(0)
             }
             if (state == Player.STATE_READY) applyQueuedSeekIfSeekable()
+            // (v2.3.1 buffering audit) One line per buffering
+            // entry: count this play, position, buffered-ahead and
+            // selected rendition — distinguishes repeated
+            // rebuffering from recovery cycles in one phone log.
+            if (state == Player.STATE_BUFFERING && !lastBuffering) {
+                bufferingEntriesThisPlay++
+                val vf = p.videoFormat
+                EngineLogger.log(
+                    "player",
+                    "buffering entry #$bufferingEntriesThisPlay posMs=${p.currentPosition.coerceAtLeast(0)} " +
+                        "bufferedAheadMs=${(p.bufferedPosition - p.currentPosition).coerceAtLeast(0)} " +
+                        "awaitingFirstFrame=$awaitingFirstFrame " +
+                        "video=${vf?.width ?: 0}x${vf?.height ?: 0} bitrate=${vf?.bitrate ?: 0}",
+                )
+            }
             lastBuffering = state == Player.STATE_BUFFERING
             if (state == Player.STATE_ENDED) {
                 lastPlaying = false
@@ -1759,18 +1805,24 @@ class ZaynPlayer(
         // it supplied one, else the app default.
         val providerUa = headers.entries
             .firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+        // (v2.3.1 buffering audit) NO Cache-Control is added here.
+        // v2.2.9 put "no-store" (v2.3.0: "no-cache, no-store") into
+        // these default request properties intending the signed
+        // MANIFEST only — but default properties ride EVERY
+        // request, so every segment fetch told the CDN to bypass
+        // its edge cache and revalidate at origin. HLS loads one
+        // segment at a time per track, so that per-segment origin
+        // latency caps throughput no matter how fast the line is
+        // (owner report: plays, but buffers far too much on
+        // 200 Mbps). The header also bought nothing locally: the
+        // player client has no HTTP cache (.cache(null), v2.3.0)
+        // and manifests bypass the disk cache below, so a stored
+        // error page already cannot replay. A provider-supplied
+        // Cache-Control in the link headers is still passed
+        // through untouched. CloudStream sends no such header on
+        // segments; neither do we now.
         val restHeaders = headers.filterKeys {
             !it.equals("user-agent", ignoreCase = true)
-        }.toMutableMap().apply {
-            // (v2.2.9) Signed-manifest no-store parity with the
-            // validator fetch (ZaynHeaderManager.cacheControlFor
-            // was probe-only): an error page must never be
-            // stored in the HTTP cache and replayed on Retry.
-            if (keys.none { it.equals("cache-control", ignoreCase = true) }) {
-                ZaynHeaderManager.cacheControlFor(link.url)?.let {
-                    put("Cache-Control", it)
-                }
-            }
         }
         val httpFactory = OkHttpDataSource.Factory(playerHttpClient(link))
             .setUserAgent(providerUa ?: USER_AGENT)
@@ -1835,13 +1887,15 @@ class ZaynPlayer(
                 .setCacheKeyFactory(segmentCacheKeyFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .setUpstreamDataSourceFactory(playFactory)
-            // (v2.2.9) Signed link: manifest bypasses disk cache
-            // (see ManifestBypassDataSource), segments keep it.
-            if (ZaynHeaderManager.isSignedUrl(link.url)) {
-                ManifestBypassDataSourceFactory(playFactory, cacheFactory)
-            } else {
-                cacheFactory
-            }
+            // (v2.2.9, widened v2.3.1) Manifests ALWAYS bypass
+            // the disk cache (see ManifestBypassDataSource),
+            // segments keep it. Was signed-links only; a manifest
+            // is tiny, must be fresh (live playlists reload), and
+            // a cached error page must never replay for any link —
+            // this is what makes the Cache-Control request header
+            // above unnecessary for every provider, not just
+            // signed ones.
+            ManifestBypassDataSourceFactory(playFactory, cacheFactory)
         } else {
             playFactory
         }
@@ -1977,6 +2031,8 @@ class ZaynPlayer(
             }
             // (v1.0.12 §8/§9) Fresh per-play diagnostics + recovery budget.
             diagVisibleLogged = false
+            bufferingEntriesThisPlay = 0
+            lastLoggedVideoFormat = ""
             surfaceAvailableEmitted = false
             surfaceRecoveriesThisPlay = 0
             // (v1.0.25 D) A new play / server switch must not compute any
