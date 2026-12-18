@@ -229,6 +229,7 @@ fun LibraryScreen(
             onDismiss = { lpEntry = null },
             onDetails = { lpEntry = null; viewModel.navigateTo(BrowseDestination.Details(item)) },
             onPlay = { lpEntry = null; viewModel.playItem(item) },
+            onPlayExternal = { lpEntry = null; viewModel.playItem(item, forceExternal = true) },
             onPlayFromBeginning = null,
             onMarkWatched = { lpEntry = null; viewModel.markWatched(entry) },
             onLibraryToggle = { lpEntry = null; viewModel.toggleLibraryMembership(entry) },
