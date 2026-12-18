@@ -805,6 +805,14 @@ class AccountViewModel(
                     // it just no longer blocks the flip.
                     val flipT0 = SystemClock.elapsedRealtime()
                     val user = json.optJSONObject("user")
+                    // (v2.7.3 account isolation) Wipe a previous
+                    // account's local data BEFORE identity/restore/
+                    // upload, so it can never sync into this account.
+                    try {
+                        callData("accountIsolate", JSONObject()
+                            .put("id", user?.str("id", "") ?: "")
+                            .put("email", user?.str("email", otp.email) ?: otp.email))
+                    } catch (e: Exception) {}
                     applyUser(user, otp)
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, code = "")) }
                     refreshSignedIn()
@@ -916,6 +924,13 @@ class AccountViewModel(
                 callRaw("cloudHttp", params)
             } catch (e: Exception) {
             }
+            // (v2.7.3) Remember whose local data this is, so a
+            // different account signing in next wipes it first.
+            try {
+                callData("accountMarkOwner", JSONObject().put("id", "")
+                    .put("email", _uiState.value.signedInEmail.ifBlank { _uiState.value.profile.email }))
+            } catch (e: Exception) {
+            }
             try {
                 callData("cloudSignOut", JSONObject())
             } catch (e: Exception) {
@@ -949,6 +964,11 @@ class AccountViewModel(
     /** 401 expiry (zpCloudSessionExpired, HTML:6153-6159): clear the
      * keys, toast, show the welcome page. */
     private suspend fun sessionExpired() {
+        try {
+            callData("accountMarkOwner", JSONObject().put("id", "")
+                .put("email", _uiState.value.signedInEmail.ifBlank { _uiState.value.profile.email }))
+        } catch (e: Exception) {
+        }
         try {
             callData("cloudSignOut", JSONObject())
         } catch (e: Exception) {
@@ -1401,6 +1421,10 @@ class AccountViewModel(
         return try {
             val export = callData("backupExport", JSONObject())
             val json = export.str("json", "")
+            if (json.isBlank()) {
+                _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Sync blocked for account safety")) }
+                return false
+            }
             if (json.toByteArray(Charsets.UTF_8).size > MAX_SNAPSHOT_BYTES) {
                 _uiState.update { it.copy(backup = it.backup.copy(lastSyncError = "Backup too large")) }
                 return false
