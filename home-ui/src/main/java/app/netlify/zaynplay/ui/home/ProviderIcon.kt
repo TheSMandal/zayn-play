@@ -159,7 +159,7 @@ fun ProviderIcon(name: String, size: Dp, pluginName: String = "", iconUrl: Strin
         modifier = Modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.28f))
-            .background(Color(0xFF17171C)),
+            .background(Color(0xFF333333)),
     ) {
         if (localIconRes != null) {
             Image(
