@@ -155,46 +155,49 @@ data class HomePalette(
 // (v2.1.22) Dark is now Smoky Noir (see SmokyNoir.kt): glass panels
 // rgba(255,255,255,.06) on the ember mesh (bg Transparent — the mesh
 // is drawn behind), ink #f5f5f4, muted #b8b8c4, line .14.
+// (v2.6.8 grey theme) Flat fallbacks are the mid tones of the
+// approved gradients (Dark #333333 -> #0A0A0A, Light #FFFFFF ->
+// #E2E2E2); painted screen backgrounds use gradBgBrush.
 private val DarkPalette = HomePalette(
-    bg = Color(0xFF000000),
-    panel = Color(0xFF141419),
-    panel2 = Color(0xFF1C1C22),
-    line = Color(0xFF26262F),
+    bg = Color(0xFF1F1F1F),
+    panel = Color(0xFF2E2E2E),
+    panel2 = Color(0xFF383838),
+    line = Color(0xFF4A4A4A),
     ink = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFA8A8B4),
-    cardBorder = Color(0xFF26262F),
-    dockBg = Color(0xFF141419),
-    sheetBg = Color(0xFF141419),
+    ink2 = Color(0xFFB8B8B8),
+    cardBorder = Color(0xFF4A4A4A),
+    dockBg = Color(0xFF2E2E2E),
+    sheetBg = Color(0xFF2B2B2B),
     gradient1 = Color(0xFFFFFFFF),
     gradient2 = Color.White,
     amber = Color(0xFFFFFFFF),
     seeAll = Color(0xFFFFFFFF),
-    lineStrong = Color(0xFF26262F),
-    dotInactive = Color(0xFF1C1C22),
-    onGradient = Color(0xFF000000),
+    lineStrong = Color(0xFF4A4A4A),
+    dotInactive = Color(0xFF4A4A4A),
+    onGradient = Color(0xFF0A0A0A),
 )
 
 private val LightPalette = HomePalette(
-    bg = Color(0xFFFFFFFF),
-    panel = Color(0xFFF3F3F7),
-    panel2 = Color(0xFFECECF1),
-    line = Color(0xFFE3E3EA),
-    ink = Color(0xFF121218),
-    ink2 = Color(0xFF5D5D68),
-    cardBorder = Color(0xFFE3E3EA),
-    dockBg = Color.White,
+    bg = Color(0xFFF2F2F2),
+    panel = Color(0xFFFFFFFF),
+    panel2 = Color(0xFFEDEDED),
+    line = Color(0xFFCFCFCF),
+    ink = Color(0xFF1A1A1A),
+    ink2 = Color(0xFF555555),
+    cardBorder = Color(0xFFCFCFCF),
+    dockBg = Color(0xFFF7F7F7),
     sheetBg = Color(0xFFFFFFFF),
-    gradient1 = Color(0xFF121218),
-    gradient2 = Color(0xFF121218),
-    amber = Color(0xFF121218),
-    seeAll = Color(0xFF121218),
-    lineStrong = Color(0xFFE3E3EA),
-    dotInactive = Color(0xFFECECF1),
+    gradient1 = Color(0xFF262626),
+    gradient2 = Color(0xFF262626),
+    amber = Color(0xFF262626),
+    seeAll = Color(0xFF262626),
+    lineStrong = Color(0xFFCFCFCF),
+    dotInactive = Color(0xFFD9D9D9),
     onGradient = Color(0xFFFFFFFF),
 )
 
 private val Accent = Color(0xFFFFFFFF) // (v2.1.30 B&W) white badge/check over posters
-private val Accent2 = Color(0xFFDEDEE4)
+private val Accent2 = Color(0xFFE2E2E2)
 // (Gradient Look) Provider tiles use gradTileBrush(pal).
 private val Gold = Color(0xFFA3A3A3) // (v2.1.25 full-app audit) Smoky star gold; was #E1B101.
 
@@ -457,7 +460,7 @@ fun HomeScreen(viewModel: HomeViewModel) {
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
-                .background(if (pal.isDarkGrad) Color.Black else Color.White),
+                .background(if (pal.isDarkGrad) Color(0xFF333333) else Color.White),
         )
 
         if (!isTv) {
@@ -561,9 +564,11 @@ private fun WordmarkWithProvider(pal: HomePalette, state: HomeUiState, fontSize:
     val providerName = state.providers.firstOrNull { it.key == state.selectedKey }?.name.orEmpty()
     // (v2.3.7 owner correction of v2.3.5) -9dp pulled the
     // provider row TOO close under the wordmark on the phone.
-    // -6dp keeps a light, visible gap between ZAYN PLAY and
-    // the green dot + provider name — close, never touching.
-    Column(verticalArrangement = Arrangement.spacedBy((-6).dp)) {
+    // (v2.7.0 owner: with the Cinzel wordmark -6dp touches;
+    // move the provider name a bit down) -2dp keeps a
+    // balanced, visible gap between ZAYN PLAY and the green
+    // dot + provider name — not touching, not too much.
+    Column(verticalArrangement = Arrangement.spacedBy((-2).dp)) {
         ZaynWordmark(fontSize = fontSize, darkBackground = pal.isDarkGrad)
         if (providerName.isNotBlank()) Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -612,12 +617,13 @@ private fun AppBar(pal: HomePalette, state: HomeUiState, viewModel: HomeViewMode
             // triangle in the middle is opaque white like the
             // approved preview (v2.4.5) — it was transparent, so
             // on Dark Home it showed black. ZAYN PLAY stays
-            // beside it.
+            // beside it. (owner: logo bigger) 42dp -> 54dp; the
+            // avatar on the right stays 42dp.
             Image(
                 painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
                 contentDescription = "Zayn Play logo",
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(54.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             // (v2.1.58 owner pick) No background tile: ZAYN white,
@@ -642,8 +648,8 @@ private fun AvatarPhoto(pal: HomePalette, state: HomeUiState, viewModel: HomeVie
         }
     }
     // (Gradient Look) Conic gradient ring (preview .ava): outer
-    // size 50dp — same as the Home logo box (owner 2026-12-16:
-    // left logo and right profile boxes equal), 3dp ring.
+    // size 42dp, 2dp ring. (owner: logo bigger) The Home logo
+    // is now 54dp; the avatar deliberately stays 42dp.
     Box(
         modifier = Modifier
             .size(42.dp)
@@ -690,12 +696,12 @@ private fun TvNav(pal: HomePalette, state: HomeUiState, viewModel: HomeViewModel
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // (v2.1.62) Same design-28 logo mark as the phone
-        // AppBar, at the same 50dp profile-picture size.
+        // AppBar. (owner: logo bigger) TV 50dp -> 60dp.
         Image(
             painter = painterResource(app.netlify.zaynplay.homeui.R.drawable.ic_logo_home_dark),
             contentDescription = "Zayn Play logo",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.size(50.dp),
+            modifier = Modifier.size(60.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
         // (v2.3.3 owner) Same slight increase as the phone Home.
@@ -1297,13 +1303,13 @@ private fun Hero(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ZaynGlyphIcon(
                                 ZaynGlyph.PLAY,
-                                if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
+                                if (pal.isDarkGrad) Color(0xFF0A0A0A) else Color.White,
                                 size = 17.dp,
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (resumeSecH > 0) "Resume • ${mmss(resumeSecH)}" else "Watch Now",
-                                color = if (pal.isDarkGrad) Color(0xFF050506) else Color.White,
+                                color = if (pal.isDarkGrad) Color(0xFF0A0A0A) else Color.White,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 0.2.sp,
