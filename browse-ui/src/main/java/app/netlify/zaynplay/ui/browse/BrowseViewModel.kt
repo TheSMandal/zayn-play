@@ -1104,9 +1104,11 @@ class BrowseViewModel(
             val snapshot = HashMap(byIndex)
             feedRetryJob?.cancel()
             feedRetryJob = viewModelScope.launch(Dispatchers.IO) {
+                // (v2.3.7 buffering audit) Same as Home: park
+                // for the whole play, never wake mid-video.
                 var parkedMs = 0L
-                while (parkedMs < 60_000L &&
-                    TitleEnricher.foregroundBusyUntilMs > System.currentTimeMillis()
+                while (TitleEnricher.isForegroundBusy() &&
+                    (TitleEnricher.playbackActive || parkedMs < 60_000L)
                 ) {
                     delay(400L)
                     parkedMs += 400L
