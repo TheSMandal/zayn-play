@@ -138,14 +138,14 @@ fun LibraryScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(gradChipBrush(pal))
                                 .clickable { viewModel.loadLibrary() }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                         ) {
-                            ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 16.dp)
+                            ZaynGlyphIcon(ZaynGlyph.UPDATE, ZaynTiles.update.first, size = 19.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = BrowseStrings.retry(bn),
                                 color = pal.ink,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
