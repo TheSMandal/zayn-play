@@ -69,7 +69,6 @@ import androidx.compose.ui.window.DialogProperties
 import app.netlify.zaynplay.ui.home.CwEntry
 import app.netlify.zaynplay.ui.home.HomeItem
 import app.netlify.zaynplay.ui.home.HomeProvider
-import app.netlify.zaynplay.ui.home.PosterLoader
 import app.netlify.zaynplay.ui.home.effectivePosterHeaders
 import app.netlify.zaynplay.ui.home.BlankTitleSkeleton
 import app.netlify.zaynplay.ui.home.PosterImage
@@ -310,21 +309,9 @@ fun BrowseGrid(
     titleMaxChars: Int = 0,
     providers: List<HomeProvider> = emptyList(),
 ) {
-    // (v2.1.75) Warm the first cards' posters as results stream
-    // in (Home rails already did; Search/List grids did not, so
-    // every streamed batch painted blank posters first).
-    // PosterLoader dedupes cached/in-flight loads.
-    val warmContext = androidx.compose.ui.platform.LocalContext.current
-    val warmKey = items.take(36).joinToString("|") { it.id }
-    LaunchedEffect(warmKey) {
-        if (items.isNotEmpty()) {
-            PosterLoader.prefetch(
-                warmContext,
-                items.take(36).map { it.poster to it.effectivePosterHeaders() }
-                    .filter { it.first.isNotBlank() }.distinctBy { it.first },
-            )
-        }
-    }
+    // (v2.6.5 perf) Dead poster-warm effect deleted (prefetch is a
+    // no-op since v2.1.95; the warmKey joinToString still ran on
+    // every recomposition). Cards load on demand as before.
     LazyVerticalGrid(
         columns = GridCells.Fixed(sizes.columns),
         state = gridState,
