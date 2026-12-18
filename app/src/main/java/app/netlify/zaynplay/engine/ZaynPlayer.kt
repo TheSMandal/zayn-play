@@ -236,18 +236,15 @@ class ZaynPlayer(
     @Volatile private var lastVideoW = 0
     @Volatile private var lastVideoH = 0
     @Volatile private var aspectMode = "fill"
-    // (v2.3.5 owner: portrait video plays horizontal, ONLY such
-    // videos) A portrait (taller-than-wide) video in the saved Fit
-    // mode pillarboxed with big black sides in the landscape
-    // player. For portrait videos only, Fit is treated as Fill so
-    // the picture fills the screen horizontally (whole frame, no
-    // crop — Zoom would crop away most of a 9:16 frame). Landscape
-    // and square videos are untouched. The moment the user taps
-    // the resize button this play, their explicit choice wins for
-    // the rest of the play (setAspectRatio explicit=true); the
-    // saved-mode restore at play start is not explicit and does
-    // not disable it. Re-armed on every new play.
-    @Volatile private var portraitHorizontalFill = true
+    // (v2.3.9 owner: portrait video plays in PORTRAIT MODE, only
+    // such videos) Supersedes the v2.3.5 horizontal-fill: Samim
+    // clarified a portrait (taller-than-wide) video must rotate
+    // the player to portrait, not stretch across the landscape
+    // screen. The engine only reports the real display size
+    // (playerVideoSize from onVideoSizeChanged); MainActivity
+    // owns requestedOrientation. Aspect modes stay exact in both
+    // orientations — no auto-fill any more (Fit in portrait is
+    // the natural full-width picture; Fill would distort it).
     // (v2.1.53 pinch zoom) Owner report: pinch zoom did nothing —
     // proven: no transform gesture existed anywhere in the player,
     // so a two-finger pinch fell into the single-finger drag. The
@@ -1051,6 +1048,20 @@ class ZaynPlayer(
             lastVideoW = videoSize.width
             lastVideoH = videoSize.height
             applyAspectTransform()
+            // (v2.3.9 owner) Portrait video -> portrait mode, only
+            // such videos: report the DISPLAY size (a 90/270
+            // rotation swaps width/height) so MainActivity can
+            // rotate the player. Landscape/square report too, so
+            // an episode switch back to a landscape video rotates
+            // back. MainActivity guards phone-only + no-op when
+            // the orientation already matches.
+            val rotated = videoSize.unappliedRotationDegrees % 180 != 0
+            onEvent(
+                "playerVideoSize",
+                JSONObject()
+                    .put("videoW", if (rotated) videoSize.height else videoSize.width)
+                    .put("videoH", if (rotated) videoSize.width else videoSize.height),
+            )
             // Original resolution reaches Stream Info immediately,
             // not at the next 1 s ticker push.
             pushState()
@@ -1547,14 +1558,15 @@ class ZaynPlayer(
             return false
         }
         aspectMode = m
-        // (v2.3.5) An explicit resize-button tap ends the portrait
-        // auto-fill for this play: the user's mode is then exact,
-        // including a deliberate Fit with black sides.
-        if (explicit) portraitHorizontalFill = false
+        // (v2.3.9) `explicit` (resize-button tap vs saved-mode
+        // restore) no longer changes anything here: portrait
+        // videos rotate to portrait mode instead of auto-filling,
+        // so every mode is exact either way. The parameter stays
+        // for the bridge contract.
         // (v2.1.53 pinch zoom) The resize button is the reset: a
         // fresh aspect mode starts un-zoomed.
         userZoom = 1f
-        EngineLogger.log("player", "aspect mode=$m video=${lastVideoW}x${lastVideoH}")
+        EngineLogger.log("player", "aspect mode=$m explicit=$explicit video=${lastVideoW}x${lastVideoH}")
         applyAspectTransform()
         return true
     }
@@ -1607,11 +1619,11 @@ class ZaynPlayer(
                 return@post
             }
             val matrix = Matrix()
-            // (v2.3.5 owner) Portrait video only: saved Fit becomes
-            // Fill so it plays filling the screen horizontally
-            // instead of pillarboxed. Every other video/mode exact.
-            val effectiveMode =
-                if (portraitHorizontalFill && aspectMode == "fit" && cw < ch) "fill" else aspectMode
+            // (v2.3.9 owner) Portrait videos play in portrait
+            // mode (MainActivity rotates on playerVideoSize), so
+            // the saved mode is always exact — the v2.3.5
+            // Fit->Fill horizontal stretch is gone.
+            val effectiveMode = aspectMode
             // (v1.0.26) Fill is the IDENTITY — the default stretch already fills
             // the view with 0 crop; Zoom owns the uniform cover scale,
             // divided back by the default stretch (sx=cw*k/vw).
@@ -2083,10 +2095,6 @@ class ZaynPlayer(
             // transform, never the stale one.
             lastVideoW = 0
             lastVideoH = 0
-            // (v2.3.5) A new play re-arms the portrait-only
-            // horizontal fill; an explicit resize tap in the
-            // previous play does not carry over.
-            portraitHorizontalFill = true
             // (v2.1.53 pinch zoom) A new play starts un-zoomed.
             userZoom = 1f
             applyAspectTransform()
