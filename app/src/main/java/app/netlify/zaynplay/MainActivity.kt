@@ -843,8 +843,13 @@ class MainActivity : AppCompatActivity() {
             // restore landing while it is open must repaint ON/OFF
             // from the merged rows, not the pre-restore catalog.
             runOnUiThread {
-                homeViewModel?.onReturnedToHome()
-                providersViewModel?.loadCatalog()
+                // (v2.2.0) Restore can replace the active bundle:
+                // full profile invalidation, not just Home.
+                homeViewModel?.onProfileSwitched()
+                browseViewModel?.onProfileSwitched()
+                providersViewModel?.onProfileSwitched()
+                savedProviderMemory = null
+                readSavedProvider(allowOverride = false)
             }
         }
         avm.onProfileSwitched = {
@@ -854,7 +859,7 @@ class MainActivity : AppCompatActivity() {
                 // title pool / search / filter caches carried the
                 // previous profile's providers into search.
                 browseViewModel?.onProfileSwitched()
-                providersViewModel?.loadCatalog()
+                providersViewModel?.onProfileSwitched()
                 // New profile's saved provider, remembered/restored.
                 savedProviderMemory = null
                 readSavedProvider(allowOverride = false)
@@ -2846,9 +2851,15 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 else -> {
-                    if (entry.optJSONArray("changedProviders")?.length()?.let { it > 0 } == true) {
+                    if (entry.optBoolean("switched", false) ||
+                        entry.optJSONArray("changedProviders")?.length()?.let { it > 0 } == true
+                    ) {
                         withContext(Dispatchers.Main) {
-                            homeViewModel?.onReturnedToHome()
+                            homeViewModel?.onProfileSwitched()
+                            browseViewModel?.onProfileSwitched()
+                            providersViewModel?.onProfileSwitched()
+                            savedProviderMemory = null
+                            readSavedProvider(allowOverride = false)
                         }
                     }
                 }
