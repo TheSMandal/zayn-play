@@ -1564,7 +1564,7 @@ function detailProvidersOn(map, atMap, repoNames = {}) {
 // tab can toggle any of them: ON first then by name.
 function detailProvidersAll(map, atMap, repoNames = {}) {
   const all = detailProvidersMerged(map, atMap, repoNames);
-  all.sort((a, b) => (b.on - a.on) || a.name.localeCompare(b.name));
+  all.sort((a, b) => a.name.localeCompare(b.name));
   return all.slice(0, 500);
 }
 function detailSearchHistory(settings) {
