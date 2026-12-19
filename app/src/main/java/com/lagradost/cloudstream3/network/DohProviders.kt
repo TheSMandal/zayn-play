@@ -40,7 +40,12 @@ class CachedDns(private val primary: Dns) : Dns {
         val existing = inFlight.putIfAbsent(hostname, mine)
         if (existing != null) {
             return try {
-                existing.get()
+                // (v2.9.0) Bounded wait: a wedged first lookup
+                // must not park every waiter on this host
+                // forever (repo manifest legs hung with it).
+                existing.get(10, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                throw UnknownHostException(hostname).initCause(e)
             } catch (e: ExecutionException) {
                 throw (e.cause as? UnknownHostException)
                     ?: UnknownHostException(hostname).initCause(e.cause)
@@ -70,8 +75,28 @@ class CachedDns(private val primary: Dns) : Dns {
  * Based on https://github.com/tachiyomiorg/tachiyomi/blob/master/app/src/main/java/eu/kanade/tachiyomi/network/DohProviders.kt
  */
 
+/** (DNS audit) Manual DoH with ONE bounded fallback: the
+ * chosen resolver is tried first and exact while it answers;
+ * only when it cannot answer at all (endpoint blocked/dead
+ * on this ISP — owner evidence for Cloudflare) does system
+ * DNS answer, so content arrives instead of never. */
+class FallbackDns(
+    private val primary: Dns,
+    private val fallback: Dns = Dns.SYSTEM,
+) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+        try {
+            primary.lookup(hostname)
+                .ifEmpty { throw UnknownHostException(hostname) }
+        } catch (e: Exception) {
+            fallback.lookup(hostname)
+                .ifEmpty { throw UnknownHostException(hostname) }
+        }
+}
+
 fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
     CachedDns(
+        FallbackDns(
         DnsOverHttps
             .Builder()
             // (v2.6.3) Dedicated bootstrap client, NOT build()
@@ -95,6 +120,7 @@ fun OkHttpClient.Builder.addGenericDns(url: String, ips: List<String>) = dns(
                 ips.map { InetAddress.getByName(it) }
             )
             .build()
+        )
     )
 )
 
@@ -111,11 +137,12 @@ fun OkHttpClient.Builder.addCloudFlareDns() = (
         addGenericDns(
             "https://cloudflare-dns.com/dns-query",
             // https://www.cloudflare.com/ips/
+            // (DNS audit) IPv4 bootstrap only: the IPv6
+            // bootstrap hosts blackhole on broken-IPv6
+            // routes and stall every lookup.
             listOf(
                 "1.1.1.1",
-                "1.0.0.1",
-                "2606:4700:4700::1111",
-                "2606:4700:4700::1001"
+                "1.0.0.1"
             )
         ))
 
