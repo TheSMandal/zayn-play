@@ -1171,9 +1171,15 @@ object PluginManager {
                 // application context exactly as before. The
                 // MainActivity donation-fragment backstop still
                 // suppresses any donation dialog this enables.
-                val activityContextPlugins = setOf("MLSBDProvider", "MovieLinkBDProvider")
+                val activityContextPlugins = setOf(
+                    "mlsbd", "movielinkbd", "cinevood", "nepu",
+                    "animeworldindia", "multimovies",
+                )
+                val normalizedPluginName = data.internalName.lowercase()
+                    .replace(Regex("[^a-z0-9]"), "")
+                    .removeSuffix("provider")
                 val loadContext =
-                    if (data.internalName in activityContextPlugins &&
+                    if (normalizedPluginName in activityContextPlugins &&
                         context is Activity
                     ) {
                         EngineLogger.log(
