@@ -191,7 +191,7 @@ class CloudflareKiller : Interceptor {
         // instead of duplicating the request. peekBody does not
         // consume the original; any failure keeps old behavior.
         val challengeFallback: Response? =
-            if (saved == null || request.body?.isOneShot == true) {
+            if (saved == null || request.body?.isOneShot() == true) {
                 try {
                     val bytes = response.peekBody(256L * 1024L + 1L).bytes()
                     if (bytes.size <= 256 * 1024) {
