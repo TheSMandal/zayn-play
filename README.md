@@ -113,6 +113,10 @@ official website, and check the hash matches the release notes.
   providers appear, removed ones disappear), Update
   downloads newer versions of your ON plugins. Each
   has its own colour, progress and result.
+- Full 11-language interface: English, Bengali, Hindi,
+  Marathi, Telugu, Tamil, Gujarati, Urdu, Kannada, Odia
+  and Malayalam — every screen, dialog and message shows
+  only in the language you pick.
 - Stability and bug fixes throughout.
 
 ## What's new in v2.9.5
