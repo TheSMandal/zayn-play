@@ -54,6 +54,12 @@ class CloudflareKiller : Interceptor {
         // per client rebuild / per plugin, the clearance must
         // survive them.
         val savedCookies: MutableMap<String, Map<String, String>> = ConcurrentHashMap()
+        // (v2.8.9) Hosts whose clearance WE solved. expireClearance
+        // must never delete a plugin's own cf_clearance (its
+        // bypass state lives in the same CookieManager): only a
+        // clearance this killer minted may be expired by it.
+        val ownSolvedHosts: MutableSet<String> =
+            java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
         // (v2.1.97) CNC regression fix: the mirror host (net89.cc)
         // answers loadLinks with a BARE Cloudflare 403 whose whole
@@ -390,6 +396,13 @@ class CloudflareKiller : Interceptor {
     // CookieManager (host + parent-domain variants). See the
     // stale-clearance loop note in intercept().
     private fun expireClearance(request: Request) {
+        if (request.url.host !in ownSolvedHosts) {
+            EngineLogger.log(
+                "bridge",
+                "cloudflare clearance kept host=${request.url.host} (not solved by killer)",
+            )
+            return
+        }
         safe {
             val cm = CookieManager.getInstance() ?: return@safe
             val url = request.url.toString()
@@ -427,6 +440,8 @@ class CloudflareKiller : Interceptor {
         val solveStartMs = System.currentTimeMillis()
         EngineLogger.log("bridge", "cloudflare solve start host=${request.url.host} linkResolve=$linkResolve")
         if (!trySolveWithSavedCookies(request)) {
+            // We are about to mint this clearance ourselves.
+            ownSolvedHosts.add(request.url.host)
             runBlocking {
                 WebViewResolver(
                     Regex(".^"),
