@@ -1321,6 +1321,15 @@ class ProvidersViewModel(
 
     // ---- plugin update check ----
 
+    /** (plugin-auto round) Silent auto update landed: refresh
+     * rows only when the Providers list is on screen (entry
+     * reload covers the rest); no toast. */
+    fun onPluginsUpdatedSilently() {
+        if (_uiState.value.backStack.lastOrNull() is ProvidersDestination.List) {
+            loadCatalog()
+        }
+    }
+
     fun runPluginUpdateCheck() {
         if (_uiState.value.updateChecking) return
         _uiState.update { it.copy(updateChecking = true) }
@@ -1329,8 +1338,22 @@ class ProvidersViewModel(
                 // runUpdateCheck (HTML:11452-11469): pluginUpdateCheck, 120 s native timeout.
                 val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
                 val n = data.optJSONArray("updated")?.length() ?: 0
+                // (plugin-auto round) Honest manual result: dead
+                // repos / failed / deferred plugins are named as
+                // not-updated, never folded into "up to date".
+                val notUpdated = (data.optJSONArray("dead")?.length() ?: 0) +
+                    (data.optJSONArray("failed")?.length() ?: 0) +
+                    (data.optJSONArray("deferred")?.length() ?: 0)
                 val bn = _uiState.value.isBengali
-                toast(if (n > 0) ProvidersStrings.pluginUpdateDone(bn, n) else ProvidersStrings.pluginUpdateNone(bn))
+                toast(
+                    when {
+                        n > 0 && notUpdated > 0 ->
+                            ProvidersStrings.pluginUpdateDoneFailed(bn, n, notUpdated)
+                        n > 0 -> ProvidersStrings.pluginUpdateDone(bn, n)
+                        notUpdated > 0 -> ProvidersStrings.pluginUpdateFailed(bn, notUpdated)
+                        else -> ProvidersStrings.pluginUpdateNone(bn)
+                    },
+                )
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
