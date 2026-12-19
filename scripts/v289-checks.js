@@ -58,7 +58,7 @@ check('automatic first row', settings.includes('listOf("automatic", "system"') &
 check('smart candidates 8', smart.includes('"canadianshield",') && smart.includes('CANDIDATES'));
 check('cf pin system', smart.includes('isPinnedSystem'));
 check('margin gate', smart.includes('MARGIN = 0.70') && smart.includes('DWELL_MS'));
-check('default stays cloudflare', settings.includes('default = "cloudflare"'));
+check('default automatic (v2.9.0 owner)', settings.includes('default = "automatic"'));
 
 // Download quality
 check('hls variant expansion', ze.includes('appendHlsVariantOptions') && ze.includes('RESOLUTION='));
