@@ -261,6 +261,11 @@ data class MovieDownloadSheetUi(
     val selectedSource: String = "",
     val selectedQuality: Int = 0,
     val starting: Boolean = false,
+    // (v2.8.9) Same sheet for movie / episode / season:
+    // kind = "movie" | "episode" | "season"; titleLabel is
+    // the episode/season label shown under the title.
+    val kind: String = "movie",
+    val titleLabel: String = "",
 )
 
 /** Parsed `details` reply for one title. */
