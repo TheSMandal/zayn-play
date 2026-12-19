@@ -188,7 +188,7 @@ start/resume, not mid-download handover.
 - Gate (correct pristine invocation): 97 PASS / 2 FAIL —
   intentional TEST pins only (`player-ZaynPlayer-baseline-hash`,
   `version-name-2.8.7`).
-- Instant-loading checks: 15 PASS / 0 FAIL.
+- Instant-loading checks: 16 PASS / 0 FAIL.
 - CI run `50508721183` success at branch tip `8ad84e9fa7ad`
   (artifact `17318540719`, five APKs). Earlier CI failures this
   round were compile-only and fixed: `50506490571` (nullable
