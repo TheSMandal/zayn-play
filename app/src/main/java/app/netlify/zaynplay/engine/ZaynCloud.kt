@@ -338,8 +338,14 @@ class ZaynCloud(
      * by a mid-request drop.
      */
     private fun executeWithDnsFallback(request: Request): okhttp3.Response {
+        // (v2.9.5) Title batch must never occupy a lane for
+        // 30 s: hard 8 s call bound on /cnc/titles only.
+        val base = client()
+        val effective = if (request.url.encodedPath == "/cnc/titles") {
+            base.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+        } else base
         try {
-            return client().newCall(request).execute()
+            return effective.newCall(request).execute()
         } catch (e: java.io.IOException) {
             val preConnect = e is java.net.UnknownHostException ||
                 e is java.net.ConnectException ||
