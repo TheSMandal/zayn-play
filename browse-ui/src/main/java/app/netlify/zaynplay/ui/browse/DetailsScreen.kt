@@ -1499,7 +1499,7 @@ fun DetailsScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 when {
-                    sheet.loading -> Text(
+                    sheet.loading && sheet.options.isEmpty() -> Text(
                         text = BrowseStrings.dlLoadingLinks(bnDl),
                         color = pal.ink, fontSize = 14.sp,
                         modifier = Modifier.padding(vertical = 18.dp),
