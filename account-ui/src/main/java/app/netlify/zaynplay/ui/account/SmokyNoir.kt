@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -649,7 +651,7 @@ fun SmokyDock(
                             ZaynNavbarIcon("home") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "হোম" else "Home", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Home", "হোম"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (active == "home") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -671,7 +673,7 @@ fun SmokyDock(
                             ZaynNavbarIcon("search") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "খুঁজুন" else "Search", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Search", "খুঁজুন"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (active == "search") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -693,7 +695,7 @@ fun SmokyDock(
                             ZaynNavbarIcon("downloads") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "ডাউনলোড" else "Downloads", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Downloads", "ডাউনলোড"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (active == "downloads") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -715,7 +717,7 @@ fun SmokyDock(
                             ZaynNavbarIcon("library") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "লাইব্রেরি" else "Library", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Library", "লাইব্রেরি"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (active == "library") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
@@ -737,7 +739,7 @@ fun SmokyDock(
                             ZaynNavbarIcon("settings") { fg }
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(if (bn) "সেটিংস" else "Settings", color = fg, fontSize = 11.sp, lineHeight = 12.sp,
+                        Text(ZaynI18n.t("Settings", "সেটিংস"), color = fg, fontSize = 11.sp, lineHeight = 12.sp,
                             fontWeight = if (active == "settings") FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1, softWrap = false)
                     }
