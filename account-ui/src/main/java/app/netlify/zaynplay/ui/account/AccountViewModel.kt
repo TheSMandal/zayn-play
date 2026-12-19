@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -585,7 +587,9 @@ class AccountViewModel(
      * "বাংলা" value can also arrive — accept both. */
     fun isBengali(): Boolean =
         try {
-            store.getSettingString("appLang", "English") in setOf("Bengali", "বাংলা")
+            val lang = store.getSettingString("appLang", "English")
+            ZaynI18n.setLanguage(lang)
+            lang in setOf("Bengali", "বাংলা")
         } catch (e: Exception) {
             false
         }
@@ -608,7 +612,7 @@ class AccountViewModel(
         _uiState.update { state ->
             val snap = JSONObject(state.settings?.toString() ?: "{}")
             if (value == null) snap.remove(key) else snap.put(key, value)
-            val bn = if (key == "appLang") value == "Bengali" || value == "বাংলা" else state.isBengali
+            val bn = if (key == "appLang") { ZaynI18n.setLanguage(value.toString()); value == "Bengali" || value == "বাংলা" } else state.isBengali
             state.copy(settings = snap, isBengali = bn)
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -879,7 +883,7 @@ class AccountViewModel(
                     applyUser(user, otp)
                     _uiState.update { it.copy(otp = it.otp.copy(verifying = false, code = "")) }
                     refreshSignedIn()
-                    toast("Signed in")
+                    toast(ZaynI18n.t("Signed in"))
                     // After sign-in the user goes straight home.
                     goHome()
                     Log.d("ZaynPlay", "[postlogin] verifyOtp ok -> goHome ms=${SystemClock.elapsedRealtime() - flipT0}")
@@ -1007,7 +1011,7 @@ class AccountViewModel(
             _uiState.update { it.copy(signedIn = false, signedInEmail = "", profile = ProfileData(), signingOut = false) }
             signingOutGuard.set(false)
             loadSettings()
-            toast(if (_uiState.value.isBengali) "সাইন আউট হয়েছে" else "Signed out")
+            toast(ZaynI18n.t("Signed out", "সাইন আউট হয়েছে"))
             // (v2.1.29 item 6) Boot-login seam: MainActivity resets the
             // stack + boot-login mode — Back must not re-enter the app.
             onNavigate(AccountNav.Go("boot-login"))
@@ -1041,7 +1045,7 @@ class AccountViewModel(
         }
         _uiState.update { it.copy(signedIn = false, signedInEmail = "") }
         loadSettings()
-        toast(if (_uiState.value.isBengali) "সেশন শেষ — আবার সাইন ইন করুন" else "Session expired — please sign in again")
+        toast(ZaynI18n.t("Session expired — please sign in again", "সেশন শেষ — আবার সাইন ইন করুন"))
         onNavigate(AccountNav.Go("boot-login"))
     }
 
@@ -1134,23 +1138,19 @@ class AccountViewModel(
                 val bn = _uiState.value.isBengali
                 toast(
                     when (e.code) {
-                        "wrong_pin" -> if (bn) "ভুল PIN" else "Wrong PIN"
-                        "pin_required" -> if (bn) "এই প্রোফাইলের PIN দিন" else "Enter this profile's PIN"
-                        "invalid_pin" -> if (bn) "PIN 4–8 সংখ্যার হতে হবে" else "PIN must be 4 to 8 digits"
-                        "invalid_name" -> if (bn) "নাম খালি রাখা যাবে না" else "Name cannot be blank"
-                        "last_profile" -> if (bn) "শেষ প্রোফাইল মোছা যাবে না" else "The last profile cannot be deleted"
-                        "switch_first" -> if (bn) {
-                            "আগে অন্য প্রোফাইলে বদলান — বাকিগুলো PIN লক করা"
-                        } else {
-                            "Switch to another profile first — the others are PIN-locked"
-                        }
+                        "wrong_pin" -> ZaynI18n.t("Wrong PIN", "ভুল PIN")
+                        "pin_required" -> ZaynI18n.t("Enter this profile's PIN", "এই প্রোফাইলের PIN দিন")
+                        "invalid_pin" -> ZaynI18n.t("PIN must be 4 to 8 digits", "PIN 4–8 সংখ্যার হতে হবে")
+                        "invalid_name" -> ZaynI18n.t("Name cannot be blank", "নাম খালি রাখা যাবে না")
+                        "last_profile" -> ZaynI18n.t("The last profile cannot be deleted", "শেষ প্রোফাইল মোছা যাবে না")
+                        "switch_first" -> ZaynI18n.t("Switch to another profile first — the others are PIN-locked", "আগে অন্য প্রোফাইলে বদলান — বাকিগুলো PIN লক করা")
                         else -> e.message ?: "Could not save"
                     },
                 )
                 loadProfiles()
             } catch (e: Exception) {
                 _uiState.update { it.copy(profiles = it.profiles.copy(busy = false)) }
-                toast("Could not save — please try again")
+                toast(ZaynI18n.t("Could not save — please try again"))
             }
         }
     }
@@ -1383,7 +1383,7 @@ class AccountViewModel(
      * rollback on mismatch — the only write-verify on this path. */
     fun saveProfile(name: String, photo: String?, removePhoto: Boolean) {
         if (name.isBlank()) {
-            toast(if (_uiState.value.isBengali) "নাম খালি রাখা যাবে না" else "Name cannot be blank")
+            toast(ZaynI18n.t("Name cannot be blank", "নাম খালি রাখা যাবে না"))
             return
         }
         // (v2.1.24 B10) Cancel-and-replace: the latest save wins; an older
@@ -1398,7 +1398,7 @@ class AccountViewModel(
                     else -> settingString("profilePhoto", "")
                 }
                 if (photoValue.length > MAX_PHOTO_CHARS) {
-                    toast("Photo is too large")
+                    toast(ZaynI18n.t("Photo is too large"))
                     return@launch
                 }
                 val prevName = settingString("profileName", "")
@@ -1414,13 +1414,13 @@ class AccountViewModel(
                     // Rollback on mismatch.
                     writeSetting("profileName", prevName)
                     writeSetting("profilePhoto", prevPhoto)
-                    toast("Could not save profile — please try again")
+                    toast(ZaynI18n.t("Could not save profile — please try again"))
                     loadSettings()
                     return@launch
                 }
                 _uiState.update { it.copy(settings = snap) }
                 applyProfileFromSettings(snap)
-                toast("Profile saved")
+                toast(ZaynI18n.t("Profile saved"))
                 // (v2.1.31) Push the photo/name to the account now
                 // (debounced) so a reinstall+login restores them
                 // without waiting for sign-out/manual sync.
@@ -1428,7 +1428,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not save profile — please try again")
+                toast(ZaynI18n.t("Could not save profile — please try again"))
             }
         }
     }
@@ -1445,17 +1445,17 @@ class AccountViewModel(
         if (_uiState.value.backup.syncing) return
         viewModelScope.launch(Dispatchers.IO) {
             if (!_uiState.value.signedIn) {
-                toast("Sign in to sync")
+                toast(ZaynI18n.t("Sign in to sync"))
                 return@launch
             }
             _uiState.update { it.copy(backup = it.backup.copy(syncing = true, lastSyncError = null)) }
             val ok = cloudBackupNow(force = true, quiet = false)
             _uiState.update { it.copy(backup = it.backup.copy(syncing = false)) }
             if (ok) {
-                toast("Synced ✓ — your settings are saved in the cloud")
+                toast(ZaynI18n.t("Synced ✓ — your settings are saved in the cloud"))
             } else {
                 val err = _uiState.value.backup.lastSyncError ?: "Sync failed"
-                toast("Sync failed: $err")
+                toast(ZaynI18n.t("Sync failed: \$err", null, "err" to err))
             }
         }
     }
@@ -1615,12 +1615,12 @@ class AccountViewModel(
                         ),
                     )
                 }
-                toast("Backup saved")
+                toast(ZaynI18n.t("Backup saved"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Could not write the backup file")) }
-                toast("Could not write the backup file")
+                toast(ZaynI18n.t("Could not write the backup file"))
             }
         }
     }
@@ -1665,7 +1665,7 @@ class AccountViewModel(
                 toast(msg)
             } catch (e: Exception) {
                 _uiState.update { it.copy(backup = it.backup.copy(busy = false, error = "Invalid backup file")) }
-                toast("Invalid backup file")
+                toast(ZaynI18n.t("Invalid backup file"))
             }
         }
     }
@@ -1974,10 +1974,10 @@ class AccountViewModel(
         syncRetryJob?.cancel()
         syncRetryJob = viewModelScope.launch(Dispatchers.IO) {
             delay(20_000L)
-            if (restoreOrUpload()) toast("Cloud sync recovered ✓")
+            if (restoreOrUpload()) toast(ZaynI18n.t("Cloud sync recovered ✓"))
             delay(50_000L)
             if (restoreFailedInSession) {
-                if (restoreOrUpload()) toast("Cloud sync recovered ✓")
+                if (restoreOrUpload()) toast(ZaynI18n.t("Cloud sync recovered ✓"))
             }
         }
     }
@@ -2156,7 +2156,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not update download")
+                toast(ZaynI18n.t("Could not update download"))
             }
         }
     }
@@ -2172,13 +2172,13 @@ class AccountViewModel(
                     .put("providerName", row.providerName)
                     .put("poster", row.poster)
                 callData("downloadStart", params)
-                toast(if (_uiState.value.isBengali) "ডাউনলোড শুরু হয়েছে" else "Download started")
+                toast(ZaynI18n.t("Download started", "ডাউনলোড শুরু হয়েছে"))
                 loadDownloads()
                 restartPollingIfOnDownloads()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not start download")
+                toast(ZaynI18n.t("Could not start download"))
             }
         }
     }
@@ -2199,11 +2199,11 @@ class AccountViewModel(
                 _uiState.value.downloads.orphans.forEach { names.put(it) }
                 callData("orphanDelete", JSONObject().put("names", names))
                 loadDownloads()
-                toast("Orphan files deleted")
+                toast(ZaynI18n.t("Orphan files deleted"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not delete orphan files")
+                toast(ZaynI18n.t("Could not delete orphan files"))
             }
         }
     }
@@ -2227,8 +2227,7 @@ class AccountViewModel(
             loadDownloads()
             restartPollingIfOnDownloads()
             toast(
-                if (_uiState.value.isBengali) "${deleted}টি ডাউনলোড মুছে ফেলা হয়েছে"
-                else "Deleted $deleted download(s)",
+                ZaynI18n.t("Deleted \$deleted download(s)", "\$deletedটি ডাউনলোড মুছে ফেলা হয়েছে", "deleted" to (deleted)),
             )
         }
     }
@@ -2240,13 +2239,12 @@ class AccountViewModel(
                 val data = callData("progressClearAll", JSONObject())
                 val cleared = data.optInt("cleared", 0)
                 toast(
-                    if (_uiState.value.isBengali) "দেখার ইতিহাস মুছে ফেলা হয়েছে (${cleared}টি)"
-                    else "Watch history cleared ($cleared)",
+                    ZaynI18n.t("Watch history cleared (\$cleared)", "দেখার ইতিহাস মুছে ফেলা হয়েছে (\$clearedটি)", "cleared" to (cleared)),
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast(if (_uiState.value.isBengali) "ইতিহাস মোছা যায়নি" else "Could not clear watch history")
+                toast(ZaynI18n.t("Could not clear watch history", "ইতিহাস মোছা যায়নি"))
             }
         }
     }
@@ -2332,11 +2330,9 @@ class AccountViewModel(
                             checking = false,
                             record = if (available && newer) record else record.copy(updateAvailable = false),
                             statusText = if (available && newer) {
-                                if (_uiState.value.isBengali) "নতুন ভার্সন এসেছে — v${record.version}"
-                                else "New version available — v${record.version}"
+                                ZaynI18n.t("New version available — v\$arg0", "নতুন ভার্সন এসেছে — v\$arg0", "arg0" to (record.version))
                             } else {
-                                if (_uiState.value.isBengali) "আপনার অ্যাপ হালনাগাদ আছে ✓ (সর্বশেষ v${record.latestVersion})"
-                                else "Your app is up to date ✓ (latest v${record.latestVersion})"
+                                ZaynI18n.t("Your app is up to date ✓ (latest v\$arg0)", "আপনার অ্যাপ হালনাগাদ আছে ✓ (সর্বশেষ v\$arg0)", "arg0" to (record.latestVersion))
                             },
                         ),
                     )
@@ -2357,7 +2353,7 @@ class AccountViewModel(
      * fields through. */
     fun downloadUpdate() {
         val record = _uiState.value.update.record ?: run {
-            toast(if (isBengali()) "আগে আপডেট দেখুন — Settings → আপডেট" else "Check for updates first — Settings → Update")
+            toast(ZaynI18n.t("Check for updates first — Settings → Update", "আগে আপডেট দেখুন — Settings → আপডেট"))
             return
         }
         if (_uiState.value.update.downloading) return
@@ -2387,26 +2383,26 @@ class AccountViewModel(
                     .put("apkSha256", record.apkSha256).put("versionCode", record.versionCode)
                 val data = callData("appUpdateDownload", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, downloadPct = 100, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, downloadPct = 100, statusText = ZaynI18n.t("Installing…", "ইনস্টল হচ্ছে…"))) }
                 } else if (data.optBoolean("downloaded", false)) {
                     // Verified APK on disk but installer launch failed:
                     // keep the honest Install now path.
-                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, error = if (isBengali()) "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, এখন ইনস্টল করুন চাপুন" else "Downloaded — install did not start, tap Install now")) }
+                    _uiState.update { it.copy(update = it.update.copy(downloading = false, downloaded = true, error = ZaynI18n.t("Downloaded — install did not start, tap Install now", "ডাউনলোড হয়েছে — ইনস্টল শুরু হয়নি, এখন ইনস্টল করুন চাপুন"))) }
                 } else {
                     val err = data.str("error", "download_failed")
                     val msg = when {
-                        err == "missing_apk_hash" || err == "missing_zip_hash" -> if (isBengali()) "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য ইনস্টল করা হচ্ছে না, পরে আবার চেষ্টা করুন" else "Update verification info is missing — not installing for safety, please try again later"
-                        err == "download_empty" -> if (isBengali()) "ডাউনলোড অসম্পূর্ণ হয়েছে — আবার চেষ্টা করুন" else "Download incomplete — please try again"
-                        err == "install_permission" -> if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again"
-                        err.startsWith("verification_failed:") -> if (isBengali()) "আপডেট যাচাই হয়নি ($err) — ফাইলটি মুছে ফেলা হয়েছে, আবার চেষ্টা করুন" else "Update verification failed ($err) — file deleted, please try again"
-                        else -> if (isBengali()) "ডাউনলোড হয়নি — আবার চেষ্টা করুন" else "Download failed — please try again"
+                        err == "missing_apk_hash" || err == "missing_zip_hash" -> ZaynI18n.t("Update verification info is missing — not installing for safety, please try again later", "আপডেট যাচাইয়ের তথ্য নেই — নিরাপত্তার জন্য ইনস্টল করা হচ্ছে না, পরে আবার চেষ্টা করুন")
+                        err == "download_empty" -> ZaynI18n.t("Download incomplete — please try again", "ডাউনলোড অসম্পূর্ণ হয়েছে — আবার চেষ্টা করুন")
+                        err == "install_permission" -> ZaynI18n.t("Allow install permission — Settings opened; allow it and try again", "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন")
+                        err.startsWith("verification_failed:") -> ZaynI18n.t("Update verification failed (\$err) — file deleted, please try again", "আপডেট যাচাই হয়নি (\$err) — ফাইলটি মুছে ফেলা হয়েছে, আবার চেষ্টা করুন", "err" to (err))
+                        else -> ZaynI18n.t("Download failed — please try again", "ডাউনলোড হয়নি — আবার চেষ্টা করুন")
                     }
                     _uiState.update { it.copy(update = it.update.copy(downloading = false, error = msg)) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(downloading = false, error = if (isBengali()) "ডাউনলোড হয়নি — আবার চেষ্টা করুন" else "Download failed — please try again")) }
+                _uiState.update { it.copy(update = it.update.copy(downloading = false, error = ZaynI18n.t("Download failed — please try again", "ডাউনলোড হয়নি — আবার চেষ্টা করুন"))) }
             } finally {
                 progressJob.cancel()
             }
@@ -2428,7 +2424,7 @@ class AccountViewModel(
                     .put("versionCode", record?.versionCode ?: -1)
                 val data = callData("appUpdateInstall", params)
                 if (data.optBoolean("started", false)) {
-                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = if (isBengali()) "ইনস্টল হচ্ছে…" else "Installing…")) }
+                    _uiState.update { it.copy(update = it.update.copy(installing = false, statusText = ZaynI18n.t("Installing…", "ইনস্টল হচ্ছে…"))) }
                 } else {
                     val err = data.str("error", "")
                     when {
@@ -2437,21 +2433,21 @@ class AccountViewModel(
                             downloadUpdate()
                         }
                         err.startsWith("verification_failed:") -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ডাউনলোড করা ফাইলটি যাচাই হয়নি ($err) — আবার ডাউনলোড হচ্ছে" else "Downloaded file failed verification ($err) — downloading again")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = ZaynI18n.t("Downloaded file failed verification (\$err) — downloading again", "ডাউনলোড করা ফাইলটি যাচাই হয়নি (\$err) — আবার ডাউনলোড হচ্ছে", "err" to (err)))) }
                             downloadUpdate()
                         }
                         err == "install_permission" -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন" else "Allow install permission — Settings opened; allow it and try again")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = ZaynI18n.t("Allow install permission — Settings opened; allow it and try again", "ইনস্টল করার অনুমতি দিন — সেটিংস খুলেছে, অনুমতি দিয়ে আবার চেষ্টা করুন"))) }
                         }
                         else -> {
-                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
+                            _uiState.update { it.copy(update = it.update.copy(installing = false, error = ZaynI18n.t("Install did not start — please try again", "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন"))) }
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(update = it.update.copy(installing = false, error = if (isBengali()) "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন" else "Install did not start — please try again")) }
+                _uiState.update { it.copy(update = it.update.copy(installing = false, error = ZaynI18n.t("Install did not start — please try again", "ইনস্টল শুরু হয়নি — আবার চেষ্টা করুন"))) }
             }
         }
     }
@@ -2475,11 +2471,11 @@ class AccountViewModel(
             try {
                 callData("cacheClear", JSONObject())
                 loadCacheInfo()
-                toast("Cache cleared")
+                toast(ZaynI18n.t("Cache cleared"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not clear cache")
+                toast(ZaynI18n.t("Could not clear cache"))
             }
         }
     }
@@ -2493,7 +2489,7 @@ class AccountViewModel(
             try {
                 val data = callData("settingsReset", JSONObject())
                 loadSettingsAwait()
-                toast("Settings reset to defaults")
+                toast(ZaynI18n.t("Settings reset to defaults"))
                 // (v2.1.29) Engine re-applied DNS/backup side effects;
                 // layout returns to "auto", so recreate like a layout
                 // pick does (reload flag from settingsReset).
@@ -2501,7 +2497,7 @@ class AccountViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast("Could not reset settings")
+                toast(ZaynI18n.t("Could not reset settings"))
             }
         }
     }
