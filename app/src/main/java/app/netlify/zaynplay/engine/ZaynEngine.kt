@@ -6354,6 +6354,40 @@ class ZaynEngine(
         return typeName in selected
     }
 
+    /** (v2.9.2 diagnostic only) Honest feed-failure class for
+     * logs: enum (+ HTTP status when the exception itself
+     * carries one), never a guessed cause and never a URL,
+     * host, token or message. Empty Success stays
+     * empty_success — it is NOT labelled Cloudflare/blocked
+     * without evidence. Behaviour and UI are unchanged. */
+    private fun feedFailureClass(e: Throwable?): String {
+        if (e == null) return "resource_failure"
+        var cur: Throwable? = e
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val name = cur.javaClass.name.lowercase()
+            val msg = (cur.message ?: "").lowercase()
+            val http = Regex("""\b(401|403|404|410|429|500|502|503|504)\b""")
+                .find(msg)?.groupValues?.get(1)
+            when {
+                "unknownhost" in name || "no address associated" in msg ->
+                    return "dns"
+                "ssl" in name || "certificate" in msg -> return "tls"
+                "sockettimeout" in name || "timeout" in name ||
+                    "timed out" in msg -> return "timeout"
+                http != null -> return "http_$http"
+                "connectexception" in name || "connection refused" in msg ||
+                    "failed to connect" in msg -> return "connect"
+                "socketexception" in name || "connection reset" in msg ||
+                    "broken pipe" in msg -> return "socket"
+                "jsonexception" in name || "parse" in name -> return "parse"
+            }
+            cur = cur.cause
+            depth++
+        }
+        return "unknown"
+    }
+
     private suspend fun homeFeed(repoId: String?, providerName: String, page: Int): JSONObject {
         // (v1.0.14 P5 F4) Feed-lifecycle logging: start + EVERY return
         // path with elapsed ms + counts, so a slow/empty feed is visible
@@ -6386,12 +6420,12 @@ class ZaynEngine(
             EngineLogger.log("bridge", "homeFeed cancelled provider=$providerName ms=${hfMs()} page=$page")
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
+            EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} class=${feedFailureClass(e)} ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             return err("network_error", "Could not load the home feed")
         }
         val sections = (feed as? Resource.Success<List<HomePageResponse?>>)?.value
             ?: run {
-                EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} (not Success)")
+                EngineLogger.log("bridge", "homeFeed network_error provider=$providerName ms=${hfMs()} class=resource_failure (not Success)")
                 return err("network_error", "Could not load the home feed")
             }
         val arr = JSONArray()
@@ -6430,7 +6464,7 @@ class ZaynEngine(
         // to zero selectors, so the provider still returns Success with
         // empty lists, and the old code rendered nothing with no error.
         if (totalItems == 0 && page <= 1) {
-            EngineLogger.log("bridge", "homeFeed no_content provider=$providerName ms=${hfMs()} sections=${arr.length()}")
+            EngineLogger.log("bridge", "homeFeed no_content provider=$providerName ms=${hfMs()} class=empty_success sections=${arr.length()}")
             return err("no_content", "No homepage responses")
         }
         // (v2.1.29 E-60) Empty page>1 = end of feed, ok with hasNext=false.
@@ -6485,7 +6519,7 @@ class ZaynEngine(
             // budget / caller cancelled (context inactive) does
             // the cancellation propagate.
             if (!currentCoroutineContext().isActive) throw e
-            EngineLogger.log("bridge", "homeFeedSection timeout provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex")
+            EngineLogger.log("bridge", "homeFeedSection timeout provider=$providerName ms=${hfMs()} class=timeout sectionIndex=$sectionIndex")
             return err("timeout", "Section timed out")
         } catch (e: CancellationException) {
             // (v2.6.1) Terminal cancellation line per section: the
@@ -6494,12 +6528,12 @@ class ZaynEngine(
             EngineLogger.log("bridge", "homeFeedSection cancelled provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex")
             throw e
         } catch (e: Exception) {
-            EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
+            EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} class=${feedFailureClass(e)} sectionIndex=$sectionIndex ${e.javaClass.simpleName}: ${redactUrlForLog(e.message)}")
             return err("network_error", "Could not load the home feed")
         }
         val sections = (feed as? Resource.Success<List<HomePageResponse?>>)?.value
             ?: run {
-                EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex (not Success)")
+                EngineLogger.log("bridge", "homeFeedSection network_error provider=$providerName ms=${hfMs()} class=resource_failure sectionIndex=$sectionIndex (not Success)")
                 return err("network_error", "Could not load the home feed")
             }
         val arr = JSONArray()
@@ -6532,7 +6566,7 @@ class ZaynEngine(
             }
         }
         if (totalItems == 0 && page <= 1) {
-            EngineLogger.log("bridge", "homeFeedSection no_content provider=$providerName ms=${hfMs()} sectionIndex=$sectionIndex sections=${arr.length()}")
+            EngineLogger.log("bridge", "homeFeedSection no_content provider=$providerName ms=${hfMs()} class=empty_success sectionIndex=$sectionIndex sections=${arr.length()}")
             return err("no_content", "No homepage responses")
         }
         val effectiveHasNext = if (totalItems == 0) false else hasNext
