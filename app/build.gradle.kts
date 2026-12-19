@@ -39,8 +39,8 @@ android {
         // build MUST use versionCode >= 1000, so it can update-install
         // over every review build without an uninstall (Android refuses
         // a downgrade in versionCode even with the same signature).
-        versionCode = 2803
-        versionName = "2.8.3"
+        versionCode = 2804
+        versionName = "2.8.4"
     }
 
     // (v1.0.25 F) ABI splits: :app:assembleRelease now produces
@@ -113,6 +113,16 @@ android {
                 storePassword = fixedKeystorePassword
                 keyAlias = fixedKeyAlias
                 keyPassword = fixedKeyPassword
+                // (v2.8.4) Modern signing schemes, same certificate:
+                // v2 (Android 7+) + v3 (Android 9+, key-rotation
+                // lineage). v1/JAR signing is unnecessary at
+                // minSdk 26 and v4 needs a sidecar .idsig file, so
+                // both stay off. Update-installs are unaffected —
+                // the signer certificate does not change.
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }
