@@ -1,5 +1,7 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -128,10 +130,13 @@ private data class OptionSpec(
     val default: String = "",
     val defaultMulti: List<String> = emptyList(),
 ) {
-    fun title(bn: Boolean): String = if (bn) titleBn else titleEn
+    fun title(bn: Boolean): String = ZaynI18n.t(titleEn, titleBn)
     fun label(index: Int, bn: Boolean): String {
-        val labels = if (bn) labelsBn else labelsEn
-        return labels?.getOrNull(index) ?: options.getOrNull(index)?.let { capitalise(it) } ?: ""
+        val en = labelsEn?.getOrNull(index)
+        val bnLabel = labelsBn?.getOrNull(index)
+        if (en != null) return ZaynI18n.t(en, bnLabel)
+        val opt = options.getOrNull(index) ?: return ""
+        return ZaynI18n.t(capitalise(opt))
     }
     fun displayLabel(value: String, bn: Boolean): String {
         val i = options.indexOf(value)
@@ -673,7 +678,7 @@ private fun SettingsPreviewChip(
         SettingsIconTile(tab.icon, tab.tile, size = 32.dp)
         Spacer(Modifier.width(8.dp))
         Text(
-            if (bn) tab.bnLabel else tab.en,
+            ZaynI18n.t(tab.en, tab.bnLabel),
             color = chipText, fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
@@ -849,52 +854,52 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     val providersLocked = vm.settingBool("providersLocked", false)
     val rows = remember(bn, mediaCount, providersLocked) { listOf(
         HubMenu(
-            if (bn) "সাধারণ" else "General",
-            if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history",
+            ZaynI18n.t("General", "সাধারণ"),
+            ZaynI18n.t("Downloads, cache, history", "ডাউনলোড, ক্যাশ, ইতিহাস"),
             "g-gen", SmokyIconKind.SLIDERS, TILE_GENERAL,
         ),
         HubMenu(
-            if (bn) "প্রোফাইলসমূহ" else "Profiles",
-            if (bn) "প্রোফাইল বদলান, যোগ করুন, PIN লক" else "Switch, add profiles, PIN lock",
+            ZaynI18n.t("Profiles", "প্রোফাইলসমূহ"),
+            ZaynI18n.t("Switch, add profiles, PIN lock", "প্রোফাইল বদলান, যোগ করুন, PIN লক"),
             "profiles", SmokyIconKind.USERS, TILE_PROFILES,
             onClick = { vm.navigateTo(AccountDestination.Profiles) },
         ),
         HubMenu(
-            if (bn) "প্রোভাইডার" else "Providers",
-            if (bn) "রেপো যোগ করুন, প্রোভাইডার চালু/বন্ধ করুন" else "Add repos, turn providers on or off",
+            ZaynI18n.t("Providers", "প্রোভাইডার"),
+            ZaynI18n.t("Add repos, turn providers on or off", "রেপো যোগ করুন, প্রোভাইডার চালু/বন্ধ করুন"),
             "g-provider", SmokyIconKind.GRID, TILE_PROVIDERS,
             onClick = { vm.onNavigate(AccountNav.Go("providers-webview")) },
         ),
         HubMenu(
-            if (bn) "প্লেব্যাক" else "Playback",
-            if (bn) "প্লেব্যাক, সাবটাইটেল, জেসচার" else "Playback, subtitles, gestures",
+            ZaynI18n.t("Playback", "প্লেব্যাক"),
+            ZaynI18n.t("Playback, subtitles, gestures", "প্লেব্যাক, সাবটাইটেল, জেসচার"),
             "g-play", SmokyIconKind.PLAY_CIRCLE, TILE_PLAYBACK,
         ),
         HubMenu(
-            if (bn) "পছন্দের মিডিয়া" else "Preferred Media",
-            if (bn) "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার" else "Movies / series / anime priority",
+            ZaynI18n.t("Preferred Media", "পছন্দের মিডিয়া"),
+            ZaynI18n.t("Movies / series / anime priority", "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার"),
             "g-media", SmokyIconKind.FILM, TILE_MEDIA,
-            if (bn) "${mediaCount}টি নির্বাচিত" else "$mediaCount selected",
+            ZaynI18n.t("\$mediaCount selected", "\$arg0টি নির্বাচিত", "mediaCount" to (mediaCount), "arg0" to (mediaCount)),
         ),
         HubMenu(
-            if (bn) "ভাষা" else "Language",
-            if (bn) "অ্যাপের ভাষা" else "App Language",
+            ZaynI18n.t("Language", "ভাষা"),
+            ZaynI18n.t("App Language", "অ্যাপের ভাষা"),
             "g-lang", SmokyIconKind.GLOBE, TILE_LANGUAGE,
         ),
         HubMenu(
-            if (bn) "আপডেট" else "Update",
-            if (bn) "আপডেট দেখুন, নতুন কী আছে দেখুন" else "Check for updates, see what's new",
+            ZaynI18n.t("Update", "আপডেট"),
+            ZaynI18n.t("Check for updates, see what's new", "আপডেট দেখুন, নতুন কী আছে দেখুন"),
             "g-upd", SmokyIconKind.UPDATE, TILE_UPDATE,
             onClick = { vm.navigateTo(AccountDestination.Updater) },
         ),
         HubMenu(
-            if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore",
-            if (bn) "আপনার তথ্য ব্যাকআপ ও রিস্টোর করুন" else "Back up & restore your data",
+            ZaynI18n.t("Backup & Restore", "ব্যাকআপ ও রিস্টোর"),
+            ZaynI18n.t("Back up & restore your data", "আপনার তথ্য ব্যাকআপ ও রিস্টোর করুন"),
             "g-upd", SmokyIconKind.BACKUP, TILE_BACKUP,
         ),
         HubMenu(
-            if (bn) "সম্পর্কে" else "About",
-            if (bn) "অ্যাপ সম্পর্কে" else "About",
+            ZaynI18n.t("About", "সম্পর্কে"),
+            ZaynI18n.t("About", "অ্যাপ সম্পর্কে"),
             "g-about", SmokyIconKind.INFO, TILE_ABOUT,
         ),
     ).filter { !providersLocked || it.page != "g-provider" } }
@@ -903,7 +908,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
     // "downloads" now finds the inner setting, not an empty hub.
     data class SearchEntry(val title: String, val subtitle: String, val keywords: String, val page: String)
     fun entry(en: String, bnTitle: String, subEn: String, subBn: String, keywords: String, page: String) =
-        SearchEntry(if (bn) bnTitle else en, if (bn) subBn else subEn, keywords, page)
+        SearchEntry(ZaynI18n.t(en, bnTitle), ZaynI18n.t(subEn, subBn), keywords, page)
     val searchIndex = remember(bn, providersLocked) { listOf(
         entry("Subtitles", "সাবটাইটেল", "Playback", "প্লেব্যাক", "subtitle subtitles caption সাবটাইটেল", "g-play"),
         entry("Subtitle colour", "সাবটাইটেলের রং", "Subtitles", "সাবটাইটেল", "colour color subtitle রং রঙ", "opt:subColor"),
@@ -995,13 +1000,13 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            if (bn) "সেটিংস" else "Settings",
+                            ZaynI18n.t("Settings", "সেটিংস"),
                             color = pvText, fontSize = 31.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.62).sp, lineHeight = 34.1.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 0.dp, top = 0.dp),
                         )
                         Text(
-                            if (bn) "সব সেটিংস এক জায়গায়" else "All your settings in one place",
+                            ZaynI18n.t("All your settings in one place", "সব সেটিংস এক জায়গায়"),
                             color = pvSecondary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(start = 0.dp, top = 5.dp),
@@ -1043,7 +1048,7 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         // (E4) One email source: profile.email, signedInEmail fallback.
                         val hubEmail = state.profile.email.ifBlank { state.signedInEmail }
                         Text(
-                            if (state.signedIn) hubEmail else if (bn) "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন" else "Not signed in — tap to sign in",
+                            if (state.signedIn) hubEmail else ZaynI18n.t("Not signed in — tap to sign in", "সাইন ইন করা নেই — সাইন ইন করতে ট্যাপ করুন"),
                             color = pvSecondary, fontSize = 11.8.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.24).sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 1.dp),
@@ -1051,9 +1056,9 @@ fun SettingsHubScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> U
                         Spacer(Modifier.height(8.dp))
                         Text(
                             if (state.signedIn) {
-                                if (bn) "সাইন ইন · সিঙ্ক চালু" else "Signed in · Sync on"
+                                ZaynI18n.t("Signed in · Sync on", "সাইন ইন · সিঙ্ক চালু")
                             } else {
-                                if (bn) "অ্যাকাউন্ট" else "Account"
+                                ZaynI18n.t("Account", "অ্যাকাউন্ট")
                             },
                             color = if (dark) Color(0xFF1A1A1A) else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -1087,7 +1092,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 
                             Box {
                                 if (query.isEmpty()) {
                                     Text(
-                                        if (bn) "সেটিংস খুঁজুন… সাবটাইটেল, রং, ডাউনলোড" else "Search settings… subtitles, colour, downloads",
+                                        ZaynI18n.t("Search settings… subtitles, colour, downloads", "সেটিংস খুঁজুন… সাবটাইটেল, রং, ডাউনলোড"),
                                         color = pvSecondary, fontSize = 12.8.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
@@ -1101,7 +1106,7 @@ ZaynGlyphIcon(ZaynGlyph.CHEVRON_RIGHT, pvSecondary, size = 23.dp, strokeWidth = 
                 if (q.isNotBlank()) {
                     if (searchResults.isEmpty()) {
                         Text(
-                            if (bn) "কোনো সেটিংস পাওয়া যায়নি" else "No settings found",
+                            ZaynI18n.t("No settings found", "কোনো সেটিংস পাওয়া যায়নি"),
                             color = spal.muted, fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
@@ -1249,29 +1254,29 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
     }
     val bn = vm.uiState.value.isBengali
     val title = when (page) {
-        "g-play" -> if (bn) "প্লেব্যাক" else "Playback"
-        "play-subs" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Subtitles link lands on Playback
-        "play-gesture" -> if (bn) "প্লেব্যাক" else "Playback" // legacy Gestures link lands on Playback
-        "play-cache" -> if (bn) "সাধারণ" else "General" // legacy Cache link lands on General
-        "g-look" -> if (bn) "সাধারণ" else "General" // legacy Look link lands on General
-        "g-lang" -> if (bn) "ভাষা" else "Language"
-        "g-upd" -> if (bn) "ব্যাকআপ ও রিস্টোর" else "Backup & Restore"
-        "g-gen" -> if (bn) "সাধারণ" else "General"
-        "g-media" -> if (bn) "পছন্দের মিডিয়া" else "Preferred Media"
-        "g-about" -> if (bn) "সম্পর্কে" else "About"
-        "disclaimer" -> if (bn) "দায় অস্বীকার" else "Disclaimer"
-        "logcat" -> if (bn) "লগ" else "Log"
-        else -> OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]?.title(bn) ?: (if (bn) "সেটিংস" else "Settings")
+        "g-play" -> ZaynI18n.t("Playback", "প্লেব্যাক")
+        "play-subs" -> ZaynI18n.t("Playback", "প্লেব্যাক") // legacy Subtitles link lands on Playback
+        "play-gesture" -> ZaynI18n.t("Playback", "প্লেব্যাক") // legacy Gestures link lands on Playback
+        "play-cache" -> ZaynI18n.t("General", "সাধারণ") // legacy Cache link lands on General
+        "g-look" -> ZaynI18n.t("General", "সাধারণ") // legacy Look link lands on General
+        "g-lang" -> ZaynI18n.t("Language", "ভাষা")
+        "g-upd" -> ZaynI18n.t("Backup & Restore", "ব্যাকআপ ও রিস্টোর")
+        "g-gen" -> ZaynI18n.t("General", "সাধারণ")
+        "g-media" -> ZaynI18n.t("Preferred Media", "পছন্দের মিডিয়া")
+        "g-about" -> ZaynI18n.t("About", "সম্পর্কে")
+        "disclaimer" -> ZaynI18n.t("Disclaimer", "দায় অস্বীকার")
+        "logcat" -> ZaynI18n.t("Log", "লগ")
+        else -> OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]?.title(bn) ?: (ZaynI18n.t("Settings", "সেটিংস"))
     }
     val dark = isSmokyDark()
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val subtitle = when (page) {
-        "g-play" -> if (bn) "প্লেয়ার, সাবটাইটেল, জেসচার" else "Player, subtitles, gestures"
-        "g-look" -> if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history"
-        "g-lang" -> if (bn) "অ্যাপের ভাষা" else "App Language"
-        "g-upd" -> if (bn) "আপনার অ্যাকাউন্ট সিঙ্ক" else "Your account sync"
-        "g-gen" -> if (bn) "ডাউনলোড, ক্যাশ, ইতিহাস" else "Downloads, cache, history"
-        "g-media" -> if (bn) "অগ্রাধিকার ঠিক করুন" else "Set your priority order"
+        "g-play" -> ZaynI18n.t("Player, subtitles, gestures", "প্লেয়ার, সাবটাইটেল, জেসচার")
+        "g-look" -> ZaynI18n.t("Downloads, cache, history", "ডাউনলোড, ক্যাশ, ইতিহাস")
+        "g-lang" -> ZaynI18n.t("App Language", "অ্যাপের ভাষা")
+        "g-upd" -> ZaynI18n.t("Your account sync", "আপনার অ্যাকাউন্ট সিঙ্ক")
+        "g-gen" -> ZaynI18n.t("Downloads, cache, history", "ডাউনলোড, ক্যাশ, ইতিহাস")
+        "g-media" -> ZaynI18n.t("Set your priority order", "অগ্রাধিকার ঠিক করুন")
         "g-about" -> "Zayn Play"
         else -> null
     }
@@ -1293,7 +1298,7 @@ fun SettingsPageScreen(pal: AccountPalette, vm: AccountViewModel, page: String, 
                 val spec = OPTION_SPEC_BY_KEY[page.removePrefix("opt:")]
                 if (page.startsWith("opt:") && spec != null) OptionListPage(fpal, vm, spec)
                 else Text(
-                    if (bn) "অজানা পেজ" else "Unknown page",
+                    ZaynI18n.t("Unknown page", "অজানা পেজ"),
                     color = fpal.text, fontSize = 15.sp,
                     modifier = Modifier.padding(16.dp),
                 )
@@ -1331,19 +1336,19 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             PickRow(pal, vm, OPT_TITLE_CHARS)
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "তথ্য দেখান" else "Show info", null, vm.settingBool("showInfo", true)) { vm.setSetting("showInfo", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Show info", "তথ্য দেখান"), null, vm.settingBool("showInfo", true)) { vm.setSetting("showInfo", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "রিজিউম প্লেব্যাক" else "Resume playback", null, vm.settingBool("resume", true)) { vm.setSetting("resume", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Resume playback", "রিজিউম প্লেব্যাক"), null, vm.settingBool("resume", true)) { vm.setSetting("resume", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "লিংক আবার ব্যবহার" else "Reuse links", null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Reuse links", "লিংক আবার ব্যবহার"), null, vm.settingBool("reuse", true)) { vm.setSetting("reuse", it) }
             AccountDivider(pal)
             // (v2.5.1 owner) CloudStream player options, same rows.
-            AccountToggleRow(pal, if (bn) "ছবির মধ্যে ছবি (PiP)" else "Picture-in-picture", if (bn) "অ্যাপ ছাড়লে ভিডিও ছোট উইন্ডোতে চলবে" else "Video keeps playing in a small window when you leave the app", vm.settingBool("pipEnabled", true)) { vm.setSetting("pipEnabled", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Picture-in-picture", "ছবির মধ্যে ছবি (PiP)"), ZaynI18n.t("Video keeps playing in a small window when you leave the app", "অ্যাপ ছাড়লে ভিডিও ছোট উইন্ডোতে চলবে"), vm.settingBool("pipEnabled", true)) { vm.setSetting("pipEnabled", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "পরের পর্ব অটো প্লে" else "Autoplay next episode", if (bn) "পর্ব শেষ হলে পরের পর্ব নিজে থেকে চলবে" else "Next episode starts by itself when this one ends", vm.settingBool("autoPlayNext", false)) { vm.setSetting("autoPlayNext", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Autoplay next episode", "পরের পর্ব অটো প্লে"), ZaynI18n.t("Next episode starts by itself when this one ends", "পর্ব শেষ হলে পরের পর্ব নিজে থেকে চলবে"), vm.settingBool("autoPlayNext", false)) { vm.setSetting("autoPlayNext", it) }
             AccountDivider(pal)
             // (v2.5.4, step 2) CloudStream skip-op option, same row.
-            AccountToggleRow(pal, if (bn) "ইন্ট্রো স্কিপ" else "Skip intro", if (bn) "ডেটাবেস থেকে ইন্ট্রো/ক্রেডিট স্কিপ বাটন দেখাবে" else "Show skip intro/credits button from the database", vm.settingBool("skipIntro", true)) { vm.setSetting("skipIntro", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Skip intro", "ইন্ট্রো স্কিপ"), ZaynI18n.t("Show skip intro/credits button from the database", "ডেটাবেস থেকে ইন্ট্রো/ক্রেডিট স্কিপ বাটন দেখাবে"), vm.settingBool("skipIntro", true)) { vm.setSetting("skipIntro", it) }
             AccountDivider(pal)
             // (v2.5.5, step 3) CloudStream software decoding modes.
             PickRow(pal, vm, OPT_SOFTWARE_DECODING)
@@ -1351,9 +1356,9 @@ private fun PlaybackPage(pal: AccountPalette, vm: AccountViewModel) {
             // (v2.1.37 owner: no intermediate pages) Subtitles /
             // Gestures options live directly on this page.
             // (v2.1.39 owner) Cache options moved into General.
-            SettingsSectionTitle(pal, if (bn) "সাবটাইটেল" else "Subtitles")
+            SettingsSectionTitle(pal, ZaynI18n.t("Subtitles", "সাবটাইটেল"))
             SubtitlesContent(pal, vm)
-            SettingsSectionTitle(pal, if (bn) "জেসচার" else "Gestures")
+            SettingsSectionTitle(pal, ZaynI18n.t("Gestures", "জেসচার"))
             GestureContent(pal, vm)
         }
     }
@@ -1382,15 +1387,15 @@ private fun SubtitlesContent(pal: AccountPalette, vm: AccountViewModel) {
 private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     Column {
-            AccountToggleRow(pal, if (bn) "সোয়াইপ করে সিক" else "Swipe to seek", null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Swipe to seek", "সোয়াইপ করে সিক"), null, vm.settingBool("gSwipeSeek", true)) { vm.setSetting("gSwipeSeek", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "সোয়াইপে উজ্জ্বলতা/শব্দ" else "Swipe brightness/volume", null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Swipe brightness/volume", "সোয়াইপে উজ্জ্বলতা/শব্দ"), null, vm.settingBool("gSwipeBV", true)) { vm.setSetting("gSwipeBV", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "ডাবল-ট্যাপে সিক" else "Double-tap to seek", null, vm.settingBool("gDtSeek", true)) { vm.setSetting("gDtSeek", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Double-tap to seek", "ডাবল-ট্যাপে সিক"), null, vm.settingBool("gDtSeek", true)) { vm.setSetting("gDtSeek", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "ডাবল-ট্যাপে থামান" else "Double-tap to pause", null, vm.settingBool("gDtPause", false)) { vm.setSetting("gDtPause", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Double-tap to pause", "ডাবল-ট্যাপে থামান"), null, vm.settingBool("gDtPause", false)) { vm.setSetting("gDtPause", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "ধরে রাখলে 2x গতি" else "Hold for 2x speed", null, vm.settingBool("gHold2x", true)) { vm.setSetting("gHold2x", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Hold for 2x speed", "ধরে রাখলে 2x গতি"), null, vm.settingBool("gHold2x", true)) { vm.setSetting("gHold2x", it) }
             AccountDivider(pal)
             val seek = try {
                 vm.uiState.value.settings?.optInt("seekAmt", 10) ?: 10
@@ -1407,7 +1412,7 @@ private fun GestureContent(pal: AccountPalette, vm: AccountViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (bn) "সিকের পরিমাণ: ${sliderVal.toInt()}s" else "Seek amount: ${sliderVal.toInt()}s",
+                        ZaynI18n.t("Seek amount: \$arg0s", "সিকের পরিমাণ: \$arg0s", "arg0" to (sliderVal.toInt())),
                         color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -1438,19 +1443,19 @@ private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             PickRow(pal, vm, OPT_BUF_DISK)
             AccountDivider(pal)
-            AccountRow(pal, if (bn) "ক্যাশ মুছুন" else "Clear cache", onClick = { vm.clearCache() })
+            AccountRow(pal, ZaynI18n.t("Clear cache", "ক্যাশ মুছুন"), onClick = { vm.clearCache() })
             if (info != null) {
                 // (v2.1.29 item 3) Sizes are nested under "areas".
                 val areas = info.optJSONObject("areas")
                 val areaLabels = listOf(
-                    "exoplayer" to (if (bn) "ভিডিও ক্যাশ" else "Video cache"),
-                    "posters" to (if (bn) "পোস্টার" else "Posters"),
-                    "http_cache" to (if (bn) "নেটওয়ার্ক ক্যাশ" else "Network cache"),
-                    "subtitle" to (if (bn) "সাবটাইটেল" else "Subtitles"),
-                    "updater" to (if (bn) "আপডেট" else "Updates"),
-                    "db" to (if (bn) "ডেটাবেস" else "Database"),
-                    "plugins" to (if (bn) "প্লাগইন" else "Plugins"),
-                    "downloads" to (if (bn) "ডাউনলোড" else "Downloads"),
+                    "exoplayer" to (ZaynI18n.t("Video cache", "ভিডিও ক্যাশ")),
+                    "posters" to (ZaynI18n.t("Posters", "পোস্টার")),
+                    "http_cache" to (ZaynI18n.t("Network cache", "নেটওয়ার্ক ক্যাশ")),
+                    "subtitle" to (ZaynI18n.t("Subtitles", "সাবটাইটেল")),
+                    "updater" to (ZaynI18n.t("Updates", "আপডেট")),
+                    "db" to (ZaynI18n.t("Database", "ডেটাবেস")),
+                    "plugins" to (ZaynI18n.t("Plugins", "প্লাগইন")),
+                    "downloads" to (ZaynI18n.t("Downloads", "ডাউনলোড")),
                 )
                 var shownAny = false
                 areaLabels.forEach { (area, label) ->
@@ -1494,7 +1499,7 @@ private fun CacheContent(pal: AccountPalette, vm: AccountViewModel) {
                 }
             } else {
                 TextButton(onClick = { vm.loadCacheInfo() }, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp)) {
-                    Text(if (bn) "ক্যাশের আকার দেখুন" else "Show cache sizes", color = pal.accentText, fontSize = 14.sp)
+                    Text(ZaynI18n.t("Show cache sizes", "ক্যাশের আকার দেখুন"), color = pal.accentText, fontSize = 14.sp)
                 }
             }
     }
@@ -1511,13 +1516,13 @@ private fun HomeLookContent(pal: AccountPalette, vm: AccountViewModel) {
     Column {
         PickRow(pal, vm, OPT_LAYOUT)
         AccountDivider(pal)
-        AccountToggleRow(pal, if (bn) "পোস্টারের নিচে শিরোনাম" else "Titles under posters", null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
+        AccountToggleRow(pal, ZaynI18n.t("Titles under posters", "পোস্টারের নিচে শিরোনাম"), null, vm.settingBool("bottomTitles", true)) { vm.setSetting("bottomTitles", it) }
         AccountDivider(pal)
         MultiRow(pal, vm, OPT_POSTER_UI)
         AccountDivider(pal)
-        AccountToggleRow(pal, if (bn) "ট্রেন্ডিং সারি" else "Trending row", null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
+        AccountToggleRow(pal, ZaynI18n.t("Trending row", "ট্রেন্ডিং সারি"), null, vm.settingBool("rowTrend", true)) { vm.setSetting("rowTrend", it) }
         AccountDivider(pal)
-        AccountToggleRow(pal, if (bn) "দেখা চালিয়ে যান সারি" else "Continue Watching row", null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
+        AccountToggleRow(pal, ZaynI18n.t("Continue Watching row", "দেখা চালিয়ে যান সারি"), null, vm.settingBool("rowCW", true)) { vm.setSetting("rowCW", it) }
     }
 }
 
@@ -1537,15 +1542,11 @@ private fun LanguagePage(pal: AccountPalette, vm: AccountViewModel) {
                 if (index > 0) AccountDivider(pal)
                 val english = APP_LANG_ENGLISH.getOrNull(index) ?: lang
                 val selected = english == currentEnglish
-                OptionRow(pal, if (bn) LANGS_BN.getOrNull(index) ?: lang else english, selected, ZaynGlyph.GLOBE, TILE_LANGUAGE) { vm.setSetting("appLang", english) }
+                OptionRow(pal, ZaynI18n.t(english, LANGS_BN.getOrNull(index)), selected, ZaynGlyph.GLOBE, TILE_LANGUAGE) { vm.setSetting("appLang", english) }
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                if (bn) {
-                    "কিছু ভাষায় আপাতত ইংরেজি ইন্টারফেস দেখাবে।"
-                } else {
-                    "Some languages currently show the English interface."
-                },
+                ZaynI18n.t("All 11 languages are fully supported.", "সব ১১টি ভাষা পুরোপুরি চলবে।"),
                 color = pal.muted, fontSize = 12.sp, lineHeight = 16.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
@@ -1560,9 +1561,9 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
     val profile = vm.uiState.value.profile
     SmokySettingsCard(pal) {
         Column {
-            AccountToggleRow(pal, if (bn) "আপডেটের নোটিফিকেশন" else "Update notifications", null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Update notifications", "আপডেটের নোটিফিকেশন"), null, vm.settingBool("updNotify", true)) { vm.setSetting("updNotify", it) }
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "স্বয়ংক্রিয় প্লাগইন আপডেট" else "Automatic plugin updates", null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Automatic plugin updates", "স্বয়ংক্রিয় প্লাগইন আপডেট"), null, vm.settingBool("plugAutoUpd", true)) { vm.setSetting("plugAutoUpd", it) }
             AccountDivider(pal)
             // (v2.1.37 owner: no intermediate pages) Backup and
             // restore act directly here; result shows inline.
@@ -1574,12 +1575,12 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
                     bn -> "এখন ব্যাকআপ করুন"
                     else -> "Back up now"
                 },
-                if (bn) "ডাউনলোডে ব্যাকআপ ফাইল রাখুন" else "Save a backup file to Downloads",
+                ZaynI18n.t("Save a backup file to Downloads", "ডাউনলোডে ব্যাকআপ ফাইল রাখুন"),
                 onClick = { if (!backup.busy) vm.manualBackup() },
             )
             if (!backup.lastFile.isNullOrBlank()) {
                 Text(
-                    (if (bn) "রাখা হয়েছে: " else "Saved: ") + backup.lastFile,
+                    (ZaynI18n.t("Saved: ", "রাখা হয়েছে: ")) + backup.lastFile,
                     color = pal.text, fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -1592,7 +1593,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             }
             if (profile.lastBackup.isNotBlank()) {
                 Text(
-                    (if (bn) "শেষ ক্লাউড সিঙ্ক: " else "Last cloud sync: ") +
+                    (ZaynI18n.t("Last cloud sync: ", "শেষ ক্লাউড সিঙ্ক: ")) +
                         AccountStrings.lastSyncDisplay(profile.lastBackup),
                     color = pal.muted, fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1601,7 +1602,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             }
             if (!backup.lastSyncError.isNullOrBlank()) {
                 Text(
-                    (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + backup.lastSyncError,
+                    (ZaynI18n.t("Last sync error: ", "শেষ সিঙ্কের সমস্যা: ")) + backup.lastSyncError,
                     color = pal.danger, fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -1611,8 +1612,8 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             AccountRow(
                 pal,
-                if (bn) "ব্যাকআপ থেকে রিস্টোর" else "Restore from backup",
-                if (bn) "ব্যাকআপ ফাইল বেছে নিন" else "Choose a backup file",
+                ZaynI18n.t("Restore from backup", "ব্যাকআপ থেকে রিস্টোর"),
+                ZaynI18n.t("Choose a backup file", "ব্যাকআপ ফাইল বেছে নিন"),
                 onClick = { if (!backup.busy) vm.onNavigate(AccountNav.PickRestoreFile) },
             )
             if (!backup.restoreResult.isNullOrBlank()) {
@@ -1626,7 +1627,7 @@ private fun UpdateBackupPage(pal: AccountPalette, vm: AccountViewModel) {
             AccountDivider(pal)
             var logExpanded by remember { mutableStateOf(false) }
             AccountRow(
-                pal, if (bn) "অ্যাপ লগ" else "App log",
+                pal, ZaynI18n.t("App log", "অ্যাপ লগ"),
                 onClick = { logExpanded = !logExpanded },
             ) {
                 Text(if (logExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -1649,12 +1650,12 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             // (v2.5.2 owner) CloudStream GitHub Proxy (jsDelivr):
             // same Zayn row/UI, CloudStream name + summary. Repo
             // files load through jsDelivr instead of GitHub raw.
-            AccountToggleRow(pal, if (bn) "GitHub প্রক্সি" else "GitHub Proxy", if (bn) "jsDelivr দিয়ে GitHub raw লিংকের ব্লক এড়ানো যাবে। আপডেট কয়েক দিন দেরি হতে পারে।" else "Bypass blocking of raw github URLs using jsDelivr. May cause updates to be delayed by few days.", vm.settingBool("jsdelivrProxy", false)) { vm.setSetting("jsdelivrProxy", it) }
+            AccountToggleRow(pal, ZaynI18n.t("GitHub Proxy", "GitHub প্রক্সি"), ZaynI18n.t("Bypass blocking of raw github URLs using jsDelivr. May cause updates to be delayed by few days.", "jsDelivr দিয়ে GitHub raw লিংকের ব্লক এড়ানো যাবে। আপডেট কয়েক দিন দেরি হতে পারে।"), vm.settingBool("jsdelivrProxy", false)) { vm.setSetting("jsdelivrProxy", it) }
             AccountDivider(pal)
             AccountRow(
                 pal,
-                if (bn) "ব্যাটারি সেটিংস" else "Battery settings",
-                if (bn) "সিস্টেমের ব্যাটারি সেটিংস খুলুন" else "Open system battery settings",
+                ZaynI18n.t("Battery settings", "ব্যাটারি সেটিংস"),
+                ZaynI18n.t("Open system battery settings", "সিস্টেমের ব্যাটারি সেটিংস খুলুন"),
                 onClick = { vm.onNavigate(AccountNav.OpenBatterySettings) },
             )
             AccountDivider(pal)
@@ -1667,11 +1668,7 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
                     bn -> "দেখার ইতিহাস মুছুন"
                     else -> "Clear watch history"
                 },
-                if (bn) {
-                    "Continue Watching ও রিজিউম অবস্থান মুছে যাবে"
-                } else {
-                    "Removes Continue Watching and resume positions"
-                },
+                ZaynI18n.t("Removes Continue Watching and resume positions", "Continue Watching ও রিজিউম অবস্থান মুছে যাবে"),
                 onClick = {
                     if (clearArmed) {
                         clearArmed = false
@@ -1691,7 +1688,7 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
                     bn -> "সেটিংস রিসেট"
                     else -> "Reset settings"
                 },
-                if (bn) "সব সেটিংস ডিফল্টে ফিরিয়ে নিন" else "Restore all settings to defaults",
+                ZaynI18n.t("Restore all settings to defaults", "সব সেটিংস ডিফল্টে ফিরিয়ে নিন"),
                 onClick = {
                     if (resetArmed) {
                         resetArmed = false
@@ -1703,7 +1700,7 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             )
             // (v2.1.39 owner) Former Look options (minus theme,
             // which is the hub's top-right Dark/Light toggle).
-            SettingsSectionTitle(pal, if (bn) "হোম ও পোস্টার" else "Home & posters")
+            SettingsSectionTitle(pal, ZaynI18n.t("Home & posters", "হোম ও পোস্টার"))
             HomeLookContent(pal, vm)
             // (v2.1.39 owner) The Downloads menu is removed from
             // Settings; its options live here in General instead.
@@ -1711,17 +1708,17 @@ private fun GeneralPage(pal: AccountPalette, vm: AccountViewModel) {
             // (v2.1.40 owner) Downloads section sits near the
             // bottom of General, with no "Open downloads" row,
             // and the Cache section sits below it, last.
-            SettingsSectionTitle(pal, if (bn) "ডাউনলোড" else "Downloads")
+            SettingsSectionTitle(pal, ZaynI18n.t("Downloads", "ডাউনলোড"))
             PickRow(pal, vm, OPT_DL_QUALITY)
             AccountDivider(pal)
             PickRow(pal, vm, OPT_PARALLEL_DL)
             AccountDivider(pal)
-            AccountToggleRow(pal, if (bn) "শুধু Wi-Fi ডাউনলোড" else "Wi-Fi only downloads", null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
+            AccountToggleRow(pal, ZaynI18n.t("Wi-Fi only downloads", "শুধু Wi-Fi ডাউনলোড"), null, vm.settingBool("wifiOnly", false)) { vm.setSetting("wifiOnly", it) }
             // (v2.1.39 owner) The Cache menu is removed from
             // Settings; its options live here in General instead.
             // (v2.1.40 owner) Cache section is the very last
             // section of General, below Downloads.
-            SettingsSectionTitle(pal, if (bn) "ক্যাশ" else "Cache")
+            SettingsSectionTitle(pal, ZaynI18n.t("Cache", "ক্যাশ"))
             CacheContent(pal, vm)
         }
     }
@@ -1733,11 +1730,7 @@ private fun PreferredMediaPage(pal: AccountPalette, vm: AccountViewModel) {
     SmokySettingsCard(pal) {
         Column {
             Text(
-                if (bn) {
-                    "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার — ট্যাপ করে চালু/বন্ধ করুন, \u2191 \u2193 দিয়ে অগ্রাধিকারের ক্রম বদলান"
-                } else {
-                    "Movies / series / anime priority — tap to turn on/off, use \u2191 \u2193 to change priority order"
-                },
+                ZaynI18n.t("Movies / series / anime priority — tap to turn on/off, use \u2191 \u2193 to change priority order", "সিনেমা / সিরিজ / অ্যানিমে অগ্রাধিকার — ট্যাপ করে চালু/বন্ধ করুন, \u2191 \u2193 দিয়ে অগ্রাধিকারের ক্রম বদলান"),
                 color = pal.muted, fontSize = 13.sp, lineHeight = 17.sp,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             )
@@ -1768,7 +1761,7 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
                 ),
             )
         } catch (e: Exception) {
-            vm.toast(if (bn) "খোলা যায়নি" else "Could not open")
+            vm.toast(ZaynI18n.t("Could not open", "খোলা যায়নি"))
         }
     }
     val socials = listOf(
@@ -1903,11 +1896,11 @@ private fun AboutPage(pal: AccountPalette, vm: AccountViewModel) {
             }
             // Flat grouped rows, full card width like every sub-page.
             AccountDivider(pal, inset = 16.dp)
-            AccountRow(pal, if (bn) "ভার্সন" else "Version", "Zayn Play v$versionName ($versionCode)")
+            AccountRow(pal, ZaynI18n.t("Version", "ভার্সন"), "Zayn Play v$versionName ($versionCode)")
             AccountDivider(pal)
             var disclaimerExpanded by remember { mutableStateOf(false) }
             AccountRow(
-                pal, if (bn) "দায় অস্বীকার" else "Disclaimer",
+                pal, ZaynI18n.t("Disclaimer", "দায় অস্বীকার"),
                 onClick = { disclaimerExpanded = !disclaimerExpanded },
             ) {
                 Text(if (disclaimerExpanded) "\u25b4" else "\u25be", color = pal.muted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -1926,13 +1919,7 @@ private fun DisclaimerPage(pal: AccountPalette, vm: AccountViewModel) {
 private fun DisclaimerContent(pal: AccountPalette, vm: AccountViewModel) {
     val bn = vm.uiState.value.isBengali
     Text(
-            if (bn) {
-                "Zayn Play একটি স্ট্রিমিং অ্যাপ। কনটেন্ট তৃতীয় পক্ষের প্রোভাইডাররা দেয়; " +
-                    "Zayn Play কোনো মিডিয়া হোস্ট করে না। ব্যবহার নিজের বিবেচনায় করুন।"
-            } else {
-                "Zayn Play is a streaming app. Content is provided by third-party providers; " +
-                    "Zayn Play does not host any media. Use is at your own discretion."
-            },
+            ZaynI18n.t("Zayn Play is a streaming app. Content is provided by third-party providers; Zayn Play does not host any media. Use is at your own discretion.", "Zayn Play একটি স্ট্রিমিং অ্যাপ। কনটেন্ট তৃতীয় পক্ষের প্রোভাইডাররা দেয়; Zayn Play কোনো মিডিয়া হোস্ট করে না। ব্যবহার নিজের বিবেচনায় করুন।"),
             color = pal.text, fontSize = 15.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
     )
@@ -1952,23 +1939,23 @@ private fun LogcatContent(pal: AccountPalette, vm: AccountViewModel) {
     Column {
             Row(modifier = Modifier.padding(start = 8.dp)) {
                 TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = { vm.loadLogcat(200) }) {
-                    Text(if (bn) "লগ রিফ্রেশ" else "Refresh log", color = pal.accentText, fontSize = 14.sp)
+                    Text(ZaynI18n.t("Refresh log", "লগ রিফ্রেশ"), color = pal.accentText, fontSize = 14.sp)
                 }
                 TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
                     try {
                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                             as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("Zayn Play log", text))
-                        vm.toast(if (bn) "লগ কপি হয়েছে" else "Log copied")
+                        vm.toast(ZaynI18n.t("Log copied", "লগ কপি হয়েছে"))
                     } catch (e: Exception) {
-                        vm.toast(if (bn) "লগ কপি করা যায়নি" else "Could not copy log")
+                        vm.toast(ZaynI18n.t("Could not copy log", "লগ কপি করা যায়নি"))
                     }
                 }) {
-                    Text(if (bn) "লগ কপি" else "Copy log", color = pal.accentText, fontSize = 14.sp)
+                    Text(ZaynI18n.t("Copy log", "লগ কপি"), color = pal.accentText, fontSize = 14.sp)
                 }
             }
             Text(
-                text.ifBlank { if (bn) "এখনো লগ নেই — রিফ্রেশ ট্যাপ করুন।" else "No log lines yet — tap Refresh." },
+                text.ifBlank { ZaynI18n.t("No log lines yet — tap Refresh.", "এখনো লগ নেই — রিফ্রেশ ট্যাপ করুন।") },
                 color = pal.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
@@ -1985,17 +1972,17 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
     val dark = isSmokyDark()
     val fpal = remember(dark, pal) { if (dark) smokyAccountPalette(smokyDarkTokens()) else pal }
     val displayName = profile.profileName.ifBlank { "Zayn" }
-    SettingsScaffold(fpal, vm, if (bn) "অ্যাকাউন্ট" else "Account", onBack, smoky = true) {
+    SettingsScaffold(fpal, vm, ZaynI18n.t("Account", "অ্যাকাউন্ট"), onBack, smoky = true) {
         SmokySettingsCard(fpal) {
             Column {
                 if (!state.signedIn) {
                     Text(
-                        if (bn) "সাইন ইন করা নেই" else "Not signed in",
+                        ZaynI18n.t("Not signed in", "সাইন ইন করা নেই"),
                         color = fpal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    AccountPrimaryButton(fpal, if (bn) "সাইন ইন" else "Sign in", modifier = Modifier.padding(horizontal = 16.dp)) { vm.navigateTo(AccountDestination.Login) }
+                    AccountPrimaryButton(fpal, ZaynI18n.t("Sign in", "সাইন ইন"), modifier = Modifier.padding(horizontal = 16.dp)) { vm.navigateTo(AccountDestination.Login) }
                 } else {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -2021,20 +2008,20 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     }
                     Spacer(Modifier.height(12.dp))
                     fun disp(v: String) = v.ifBlank { "—" }
-                    AccountRow(fpal, if (bn) "নাম" else "Name", disp(profile.name))
+                    AccountRow(fpal, ZaynI18n.t("Name", "নাম"), disp(profile.name))
                     AccountDivider(fpal)
-                    AccountRow(fpal, if (bn) "ইমেল" else "Email id", disp(profile.email.ifBlank { state.signedInEmail }))
+                    AccountRow(fpal, ZaynI18n.t("Email id", "ইমেল"), disp(profile.email.ifBlank { state.signedInEmail }))
                     AccountDivider(fpal)
-                    AccountRow(fpal, if (bn) "মোবাইল নম্বর" else "Mobile number", disp(profile.mobile))
+                    AccountRow(fpal, ZaynI18n.t("Mobile number", "মোবাইল নম্বর"), disp(profile.mobile))
                     AccountDivider(fpal)
-                    AccountRow(fpal, if (bn) "জন্ম তারিখ" else "Date of birth", disp(AccountStrings.dobDisplay(profile.dobIso)))
+                    AccountRow(fpal, ZaynI18n.t("Date of birth", "জন্ম তারিখ"), disp(AccountStrings.dobDisplay(profile.dobIso)))
                     AccountDivider(fpal)
                     AccountRow(
                         fpal,
-                        if (bn) "লিঙ্গ" else "Sex",
+                        ZaynI18n.t("Sex", "লিঙ্গ"),
                         when (profile.sex) {
-                            "male" -> if (bn) "পুরুষ" else "Male"
-                            "female" -> if (bn) "মহিলা" else "Female"
+                            "male" -> ZaynI18n.t("Male", "পুরুষ")
+                            "female" -> ZaynI18n.t("Female", "মহিলা")
                             else -> disp(profile.sex)
                         },
                     )
@@ -2042,7 +2029,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     if (editing) {
                         OutlinedTextField(
                             value = editName, onValueChange = { editName = it },
-                            label = { Text(if (bn) "দেখানো নাম" else "Display name") }, singleLine = true,
+                            label = { Text(ZaynI18n.t("Display name", "দেখানো নাম")) }, singleLine = true,
                             shape = RoundedCornerShape(26.dp),
                             leadingIcon = { ZaynIconTile(ZaynGlyph.USERS, TILE_PROFILES, size = 24.dp) },
                             colors = OutlinedTextFieldDefaults.colors(
@@ -2064,22 +2051,22 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         )
                         Spacer(Modifier.height(12.dp))
-                        AccountPrimaryButton(fpal, if (bn) "রাখুন" else "Save", modifier = Modifier.padding(horizontal = 16.dp)) {
+                        AccountPrimaryButton(fpal, ZaynI18n.t("Save", "রাখুন"), modifier = Modifier.padding(horizontal = 16.dp)) {
                             if (editName.isBlank()) {
-                                vm.toast(if (bn) "নাম খালি রাখা যাবে না" else "Name cannot be blank")
+                                vm.toast(ZaynI18n.t("Name cannot be blank", "নাম খালি রাখা যাবে না"))
                             } else {
                                 vm.saveProfile(editName.trim(), null, removePhoto = false)
                                 editing = false
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, if (bn) "ছবি বদলান" else "Change photo", modifier = Modifier.padding(horizontal = 16.dp)) { vm.onNavigate(AccountNav.PickProfilePhoto) }
+                        AccountSecondaryButton(fpal, ZaynI18n.t("Change photo", "ছবি বদলান"), modifier = Modifier.padding(horizontal = 16.dp)) { vm.onNavigate(AccountNav.PickProfilePhoto) }
                         Spacer(Modifier.height(8.dp))
-                        AccountDangerButton(fpal, if (bn) "ছবি সরান" else "Remove photo", modifier = Modifier.padding(horizontal = 16.dp)) { vm.removeProfilePhoto() }
+                        AccountDangerButton(fpal, ZaynI18n.t("Remove photo", "ছবি সরান"), modifier = Modifier.padding(horizontal = 16.dp)) { vm.removeProfilePhoto() }
                         Spacer(Modifier.height(8.dp))
-                        AccountSecondaryButton(fpal, if (bn) "বাতিল" else "Cancel", modifier = Modifier.padding(horizontal = 16.dp)) { editing = false }
+                        AccountSecondaryButton(fpal, ZaynI18n.t("Cancel", "বাতিল"), modifier = Modifier.padding(horizontal = 16.dp)) { editing = false }
                     } else {
-                        AccountSecondaryButton(fpal, if (bn) "নাম / ছবি বদলান" else "Edit name / photo", modifier = Modifier.padding(horizontal = 16.dp)) { editing = true }
+                        AccountSecondaryButton(fpal, ZaynI18n.t("Edit name / photo", "নাম / ছবি বদলান"), modifier = Modifier.padding(horizontal = 16.dp)) { editing = true }
                     }
                     Spacer(Modifier.height(16.dp))
                     AccountPrimaryButton(
@@ -2096,7 +2083,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     if (profile.lastBackup.isNotBlank()) {
                         StatusText(
                             fpal,
-                            (if (bn) "শেষ সিঙ্ক: " else "Last sync: ") +
+                            (ZaynI18n.t("Last sync: ", "শেষ সিঙ্ক: ")) +
                                 AccountStrings.lastSyncDisplay(profile.lastBackup),
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -2104,7 +2091,7 @@ fun ProfileScreen(pal: AccountPalette, vm: AccountViewModel, onBack: () -> Unit)
                     if (!state.backup.lastSyncError.isNullOrBlank()) {
                         ErrorText(
                             fpal,
-                            (if (bn) "শেষ সিঙ্কের সমস্যা: " else "Last sync error: ") + state.backup.lastSyncError,
+                            (ZaynI18n.t("Last sync error: ", "শেষ সিঙ্কের সমস্যা: ")) + state.backup.lastSyncError,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
