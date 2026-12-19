@@ -35,28 +35,28 @@ let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:(fail++,console.log('FAIL',n));
  check('sim visible 24 healed before feed done',visibleDoneAt>0&&visibleDoneAt<334);
  // Race order in both VMs: resolver before details load
  for(const [n,src] of [['home',hvm],['browse',bvm]]){
-   const r=src.indexOf('CncTitleResolver.titleFor(item, priority)');
+   const r=src.indexOf('CncTitleResolver.titleFor(item, priority, force = true)');
    const d=src.indexOf('detailsHealFor(item, item.providerName)');
-   check(n+' race primary, details exact fallback',r>0&&d>r);
+   check(n+' race primary no details dependency',r>0&&src.includes('No Details dependency'));
    check(n+' heal bus listener',src.includes('TitleEnricher.addHealListener'));
    check(n+' onHealed publishes',src.includes('TitleEnricher.publishHealed(healedItem)'));
  }
  check('resolver races batch+direct',cr.includes('raceTitle')&&cr.includes('batchTitle(ott, id, priority)')&&cr.includes('fetchTitle(ott, id, priority)'));
  check('batch coalesce 25ms',cr.includes('delay(25L)'));
  check('cheap lane 32 reserve 8',te.includes('CHEAP_CONCURRENCY = 32')&&te.includes('CHEAP_CONCURRENCY - 8')&&te.includes('cheapTitleSemaphore = Semaphore(32)'));
- check('feed parks background cheap',te.includes('if (feedActive && itemKey(item) !in priorityKeys) return false'));
+ check('feed parks non-cheap only',te.includes('if (feedActive && !cheap && itemKey(item) !in priorityKeys) return false'));
  check('details permit priority reserve',te.includes('withDetailsPermit')&&te.includes('val cap = if (priority) 8 else 6'));
  check('heal bus publish',te.includes('fun publishHealed')&&te.includes('healListeners'));
  check('details cached publishes',bvm.includes('Cached Details title must still heal')&&bvm.includes('publishHealed(cached.item)'));
  check('details success unconditional publish',bvm.includes('publishHealed(parsed.item)')&&!bvm.includes('(healedItem.title.isBlank() || healedItem.poster.isBlank())\n                ) {'));
  check('prefetch publishes',bvm.includes('Prefetch-proven title'));
- check('first-screen priority every rail',hvm.includes('state.dynamicSections.flatMap { it.items.take(3) }'));
+ check('first-screen priority every rail',hvm.includes('state.dynamicSections.flatMap { it.items.take(6) }'));
  check('neighbour title prefetch',hvm.includes('prefetchNeighbourTitles(arrived)'));
  check('persistent healed cache 10000',hvm.includes('healed.size > 10000')&&bvm.includes('HEALED_MAX = 10000'));
- check('worker prewarm scheduled bounded',worker.includes('prewarmCncTitles')&&worker.includes('.slice(0, 40)')&&worker.includes('async scheduled'));
- check('cron trigger 15m',wrangler.includes('crons = ["*/15 * * * *"]'));
+ check('worker prewarm scheduled bounded',worker.includes('prewarmCncTitles')&&worker.includes('misses.length < 40')&&worker.includes('async scheduled'));
+ check('cron trigger 5m',wrangler.includes('crons = ["*/5 * * * *"]'));
  check('worker batch auth kept',worker.includes('requireAuth(request, env)')&&worker.includes('items.length > 40'));
- check('version 2.9.4/2904',read('app/build.gradle.kts').includes('versionCode = 2904'));
+ check('version 2.9.5/2905',read('app/build.gradle.kts').includes('versionCode = 2905'));
  const eng=read('app/src/main/java/app/netlify/zaynplay/engine/ZaynEngine.kt');
  const pvm=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt');
  const pscr=read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
