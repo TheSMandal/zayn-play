@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,12 +42,13 @@ object AccountUiHost {
 
 @Composable
 fun AccountScreen(viewModel: AccountViewModel) {
-    val state by viewModel.uiState.collectAsState()
+    val stateState = viewModel.uiState.collectAsState()
+    val toast by remember { derivedStateOf { stateState.value.toast } }
+    val backStack by remember { derivedStateOf { stateState.value.backStack } }
     val dark = isSystemInDarkTheme()
     val pal = if (dark) AccountDarkPalette else AccountLightPalette
     val context = LocalContext.current
 
-    val toast = state.toast
     LaunchedEffect(toast) {
         if (toast != null) {
             Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
@@ -54,7 +56,7 @@ fun AccountScreen(viewModel: AccountViewModel) {
         }
     }
 
-    val dest = state.backStack.lastOrNull()
+    val dest = backStack.lastOrNull()
     if (dest == null) {
         Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush()))
         return
@@ -76,9 +78,9 @@ fun AccountScreen(viewModel: AccountViewModel) {
 
     // (v2.1.29 P1) Screen transition: fade 180ms + 12dp slide,
     // direction from the back-stack size delta (push vs pop).
-    var prevStackSize by remember { mutableStateOf(state.backStack.size) }
-    val forward = state.backStack.size >= prevStackSize
-    LaunchedEffect(state.backStack.size) { prevStackSize = state.backStack.size }
+    var prevStackSize by remember { mutableStateOf(backStack.size) }
+    val forward = backStack.size >= prevStackSize
+    LaunchedEffect(backStack.size) { prevStackSize = backStack.size }
     val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
     Column(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
         Box(modifier = Modifier.weight(1f)) {
