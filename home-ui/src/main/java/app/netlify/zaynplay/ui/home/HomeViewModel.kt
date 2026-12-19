@@ -942,7 +942,7 @@ class HomeViewModel(
         // provider load() per blank card. Non-CNC cards return
         // "" instantly and take the exact old path.
         if (item.title.isBlank()) {
-            val cncTitle = withTimeoutOrNull(4_000L) { CncTitleResolver.titleFor(item) } ?: ""
+            val cncTitle = withTimeoutOrNull(12_000L) { CncTitleResolver.titleFor(item) } ?: ""
             if (cncTitle.isNotBlank()) {
                 return item.copy(title = cncTitle)
             }
