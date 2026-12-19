@@ -82,13 +82,13 @@ function simulateDrain(cards, laneCaps) {
   const pr = simulateDrain(pcards, { cheap: 8, nonCheap: 4 });
   check('drain: visible cheap launches first', pr.launchedAt.vis === 0);
 }
-check('drain static: CHEAP_CONCURRENCY 8', te.includes('private const val CHEAP_CONCURRENCY = 8'));
+check('drain static: CHEAP_CONCURRENCY 32', te.includes('private const val CHEAP_CONCURRENCY = 32'));
 check('drain static: global cheap slot CAS', te.includes('tryAcquireCheapSlot') &&
   te.includes('cheapActive.compareAndSet'));
 check('drain static: slot released on any completion',
   te.includes('job.invokeOnCompletion { releaseCheapSlot() }'));
-check('drain static: cheap semaphore width 8',
-  te.includes('cheapTitleSemaphore = Semaphore(8)'));
+check('drain static: cheap semaphore width 32',
+  te.includes('cheapTitleSemaphore = Semaphore(32)'));
 check('drain static: shared semaphore unchanged 4',
   te.includes('private const val CONCURRENCY = 4'));
 check('attempt static: cheap branch before feed lane', (() => {
