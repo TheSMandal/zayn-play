@@ -3531,11 +3531,11 @@ async function fetchCncTitle(ott, id) {
       "https://tv.imgcdn.kim/newtv/post.php?id=" + encodeURIComponent(id),
       { headers: { "ott": ott, "Referer": "https://tv.imgcdn.kim/newtv/",
           "User-Agent": CNC_UA, "Accept": "application/json" },
-        redirect: "manual", signal: AbortSignal.timeout(6000) });
+        redirect: "manual", signal: AbortSignal.timeout(4000) });
     if (!up.ok) return "";
     const obj = JSON.parse((await up.text()).slice(0, 65536));
-    const t = typeof obj.title === "string" ? obj.title.trim() :
-      (typeof obj.title_name === "string" ? obj.title_name.trim() : "");
+    const t = [obj.title, obj.title_name, obj.name]
+      .find(v => typeof v === "string" && v.trim())?.trim() || "";
     return t && t.toLowerCase() !== "null" ? t.slice(0, 300) : "";
   } catch { return ""; }
 }
@@ -3571,15 +3571,29 @@ async function prewarmCncTitles(env) {
   const rows = await env.DB.prepare(
     "SELECT key,title,fetched_at FROM cnc_titles").all();
   const cached = new Map((rows.results || []).map(r => [r.key, r]));
-  const misses = wanted.filter(x => {
+  const missesAll = wanted.filter(x => {
     const r = cached.get(x.key);
     if (!r) return true;
     const ttl = r.title ? 14 * 86400 : 600;
     return now - Number(r.fetched_at) >= ttl;
-  }).slice(0, 40);
+  });
+  // Round-robin across ott families so nf never starves pv/hs.
+  const byOtt = { nf: [], pv: [], hs: [] };
+  for (const x of missesAll) byOtt[x.ott].push(x);
+  const misses = [];
+  while (misses.length < 40) {
+    let progressed = false;
+    for (const ott of ["nf", "pv", "hs"]) {
+      const x = byOtt[ott].shift();
+      if (x) { misses.push(x); progressed = true; if (misses.length >= 40) break; }
+    }
+    if (!progressed) break;
+  }
   if (!misses.length) return;
-  const fetched = await Promise.all(misses.map(async x =>
-    ({ ...x, title: await fetchCncTitle(x.ott, x.id) })));
+  const fetched = (await Promise.all(misses.map(async x =>
+    ({ ...x, title: await fetchCncTitle(x.ott, x.id) }))))
+    .filter(x => x.title);
+  if (!fetched.length) return;
   const vals = fetched.map(() => "(?,?,?)").join(",");
   const binds = [];
   for (const x of fetched) binds.push(x.key, x.title, now);
@@ -3605,7 +3619,7 @@ async function handleCncTitles(request, env) {
     const ott = it && typeof it.ott === "string" ? it.ott : "";
     const id = it && typeof it.id === "string" ? it.id : "";
     if (!["nf", "pv", "hs"].includes(ott) || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-      return errorResponse(400, "invalid_item", "Invalid ott or id.");
+      continue; // one bad id must not poison 39 good titles
     }
     const key = ott + "|" + id;
     if (!seen.has(key)) { seen.add(key); clean.push({ ott, id, key }); }
@@ -3621,7 +3635,7 @@ async function handleCncTitles(request, env) {
     `INSERT INTO cnc_title_rate(user_id,minute,count) VALUES(?,?,1)
      ON CONFLICT(user_id,minute) DO UPDATE SET count=count+1 RETURNING count`
   ).bind(session.userId, minute).first();
-  if (rate && Number(rate.count) > 60) {
+  if (rate && Number(rate.count) > 240) {
     return errorResponse(429, "rate_limited", "Too many title requests.");
   }
   const titles = {};
@@ -3646,22 +3660,23 @@ async function handleCncTitles(request, env) {
         { headers: { "ott": x.ott, "Referer": "https://tv.imgcdn.kim/newtv/",
             "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
             "Accept": "application/json" },
-          redirect: "manual", signal: AbortSignal.timeout(6000) });
+          redirect: "manual", signal: AbortSignal.timeout(4000) });
       if (up.ok) {
         const text = (await up.text()).slice(0, 65536);
         const obj = JSON.parse(text);
-        const t = typeof obj.title === "string" ? obj.title.trim() :
-          (typeof obj.title_name === "string" ? obj.title_name.trim() : "");
+        const t = [obj.title, obj.title_name, obj.name]
+          .find(v => typeof v === "string" && v.trim())?.trim() || "";
         if (t && t.toLowerCase() !== "null") title = t.slice(0, 300);
       }
     } catch { title = ""; }
     return { ...x, title };
   }));
   for (const x of fetched) if (x.title) titles[x.key] = x.title;
-  if (fetched.length) {
-    const vals = fetched.map(() => "(?,?,?)").join(",");
+  const positive = fetched.filter(x => x.title);
+  if (positive.length) {
+    const vals = positive.map(() => "(?,?,?)").join(",");
     const binds = [];
-    for (const x of fetched) binds.push(x.key, x.title, now);
+    for (const x of positive) binds.push(x.key, x.title, now);
     await env.DB.prepare(
       `INSERT INTO cnc_titles(key,title,fetched_at) VALUES ${vals}
        ON CONFLICT(key) DO UPDATE SET title=excluded.title, fetched_at=excluded.fetched_at`
