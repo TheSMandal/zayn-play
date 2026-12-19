@@ -102,20 +102,20 @@ class TitleEnricher(
         private const val CONCURRENCY = 4
         /** The one shared budget both instances drain through. */
         private val sharedSemaphore = Semaphore(CONCURRENCY)
-        /** Visible-title lane while a feed refresh runs: at most
-         * 2 title probes compete with section fan-out; the rest
-         * park without holding the shared budget. */
-        private val feedTitleSemaphore = Semaphore(2)
-        // (plugin-auto round, CNC names) A details probe gets a
-        // budget in the same class as the Details screen itself
-        // (40 s dispatch cap): the old 25 s priority / 12 s
-        // background caps killed slow-but-real CNC details replies
-        // the owner could open by tapping, so posters painted and
-        // names sat on skeleton. Priority = two sequential
-        // details calls (providerName, then apiName) at 40 s each
-        // plus store/paint slack; background = one full call.
-        private const val ATTEMPT_TIMEOUT_MS = 45_000L
-        private const val PRIORITY_ATTEMPT_TIMEOUT_MS = 85_000L
+        /** Visible-title lane while a feed refresh runs: ONE
+         * title probe may compete with section fan-out; posters
+         * and feed sections always win the network budget. */
+        private val feedTitleSemaphore = Semaphore(1)
+        // (poster-regression fix) The plugin-auto round raised
+        // probe budgets to 45 s/85 s and kept priority probes
+        // alive across feed starts; on the owner's phone posters
+        // then stopped arriving too. Budgets are back below the
+        // posters-instant build's total occupancy (1 x 40 s in a
+        // feed vs its 2 x 25 s), and the timeout below starts
+        // BEFORE semaphore waits so permit queues cannot extend
+        // a probe's life. Background probes stay short.
+        private const val ATTEMPT_TIMEOUT_MS = 15_000L
+        private const val PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L
         private const val MAX_ROUNDS = 3
         private const val RETRY_WINDOW_MS = 5 * 60_000L
         /** Safety bound on queued blanks; oldest dropped past this. */
@@ -201,12 +201,11 @@ class TitleEnricher(
         private val enrichmentCancelSeq = AtomicLong(0)
 
         /**
-         * Cancel in-flight probes. [keepPriority] (feed start):
-         * visible-title probes are NOT cancelled — a provider
-         * switch / background refresh used to kill the very names
-         * on screen and re-queue them behind the new feed, so
-         * CNC posters sat nameless while sections loaded.
-         * Details/play still cancel everything (the tap wins).
+         * Cancel in-flight probes. Feed start cancels ALL of
+         * them (the posters-instant behaviour): visible cards
+         * re-queue at the front and re-enter through the
+         * one-wide feed lane, so no stale probe competes with
+         * the sections/posters the user is waiting for.
          */
         fun cancelInFlightEnrichment(keepPriority: Boolean = false) {
             enrichmentCancelSeq.incrementAndGet()
@@ -236,11 +235,10 @@ class TitleEnricher(
         fun beginForegroundFeed(): Long {
             val token = foregroundFeedSeq.incrementAndGet()
             foregroundFeedTokens.add(token)
-            // (v2.6.3) Feed starting cancels in-flight
-            // NON-visible enrichment probes competing for the
-            // same host; visible (priority) probes keep running
-            // in the bounded 2-wide lane.
-            cancelInFlightEnrichment(keepPriority = true)
+            // Feed starting cancels every in-flight probe;
+            // visible cards re-queue at the front (attempt()
+            // cancel path) and re-enter one at a time.
+            cancelInFlightEnrichment()
             return token
         }
 
@@ -303,7 +301,14 @@ class TitleEnricher(
      * screen: bounded wake-ups so sitting on a skeleton name
      * re-triggers instead of resting the full window. */
     private val wakeCounts = ConcurrentHashMap<String, Int>()
+    /** Last time promotion cleared a card's rest/backoff. */
+    private val lastPromoteClearAt = ConcurrentHashMap<String, Long>()
     private val retryJobs = mutableSetOf<Job>()
+    /** Provider whose screen owns this queue right now. */
+    @Volatile private var currentProviderName: String = ""
+    /** Bumped on provider switch; stale retry/wake jobs from
+     * the previous provider must not re-queue its cards. */
+    private val queueEpoch = AtomicLong(0)
     private fun itemKey(item: HomeItem): String =
         "${item.apiName.ifBlank { item.providerName }}|${item.url}".ifBlank { item.id }
 
@@ -317,11 +322,31 @@ class TitleEnricher(
             item.url.isNotBlank() && item.providerName.isNotBlank()
     }
 
-    /** Drop stale visible-lane marks (provider switch): the old
-     * provider's cards keep their queue place but no longer hold
-     * the priority lane against the new provider's screen. */
+    /** Drop stale visible-lane marks (provider switch). */
     fun clearPriority() {
         synchronized(lock) { priorityKeys.clear() }
+    }
+
+    /**
+     * Provider/inner-API switch: the previous provider's queued
+     * blanks must not monopolise the shared budget against the
+     * new screen (owner evidence: Netflix titles partly arrived,
+     * then Prime/Hotstar/Disney/Marvel/Star Wars/Pixar got none
+     * — the queue stayed full of the first inner API's cards).
+     * Pending cards of other providers drop (they re-enqueue on
+     * revisit), in-flight probes cancel and re-queue only if
+     * they belong to the new provider, and stale retry/wake
+     * jobs are epoch-invalidated.
+     */
+    fun onProviderSwitched(providerName: String) {
+        if (providerName.isBlank() || providerName == currentProviderName) return
+        currentProviderName = providerName
+        queueEpoch.incrementAndGet()
+        synchronized(lock) {
+            pending.entries.removeIf { it.value.providerName != providerName }
+            priorityKeys.retainAll(pending.keys)
+        }
+        cancelInFlightEnrichment()
     }
 
     /**
@@ -333,34 +358,40 @@ class TitleEnricher(
      * every card past the first screenful — scroll, loadMore and
      * BYW cards could never become priority, and a resting card
      * the user was staring at stayed skeleton for the whole
-     * 5-minute rest. Promotion clears the rest/cooldown for the
-     * bounded viewport set only; a card another queue is already
-     * probing is marked priority but never duplicated.
+     * 5-minute rest. Promotion moves the bounded viewport set
+     * to the front; rest/cooldown clearing is throttled to
+     * once per card per minute — viewport emissions repeat on
+     * every partial paint/heal, and unconditional clearing
+     * defeated backoff/round bounds and re-probed failing
+     * visible cards continuously (poster regression).
      */
     fun promoteVisible(items: List<HomeItem>) {
         val bounded = items.filter { isBlankCard(it) }
             .distinctBy { itemKey(it) }.take(48)
         if (bounded.isEmpty()) return
+        val now = System.currentTimeMillis()
         synchronized(lock) {
             for (item in bounded) {
                 val key = itemKey(item)
                 priorityKeys.add(key)
-                lastAttemptAt.remove(key)
-                rounds.remove(key)
-                wakeCounts.remove(key)
-                clearCooldown(item)
+                if (now - (lastPromoteClearAt[key] ?: 0L) >= 60_000L) {
+                    lastPromoteClearAt[key] = now
+                    lastAttemptAt.remove(key)
+                    clearCooldown(item)
+                }
             }
             if (priorityKeys.size > 512) {
                 val keep = bounded.map { itemKey(it) }.toSet() + pending.keys
                 priorityKeys.retainAll(keep)
             }
-            // Front, in viewport order; cards already probing
-            // (this queue or the other VM's) are not re-queued.
+            // Front, in viewport order. A card the OTHER queue
+            // is probing still queues here (drain eligibility
+            // skips it while sharedProbeKeys holds it) instead
+            // of being dropped and stranded on cooldown.
             val merged = LinkedHashMap<String, HomeItem>()
             for (item in bounded) {
                 val key = itemKey(item)
                 if (key in inFlight) continue
-                if (cooldownKeys(item).any { it in sharedProbeKeys }) continue
                 merged[key] = pending[key] ?: item
             }
             for ((k, v) in pending) if (k !in merged) merged[k] = v
@@ -437,7 +468,6 @@ class TitleEnricher(
                 blankCandidates.add(item)
                 val alreadyKnown = pending.containsKey(key) ||
                     key in inFlight ||
-                    cooldownKeys(item).any { it in sharedProbeKeys } ||
                     (lastAttemptAt[key]?.let { now - it < RETRY_WINDOW_MS } == true) ||
                     cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }
                 if (!alreadyKnown) needsHeal.add(item)
@@ -498,6 +528,7 @@ class TitleEnricher(
         lastAttemptAt.clear()
         rounds.clear()
         wakeCounts.clear()
+        lastPromoteClearAt.clear()
         worker?.cancel(); worker = null
     }
 
@@ -551,26 +582,32 @@ class TitleEnricher(
             while (true) {
                 val next: HomeItem? = synchronized(lock) {
                     active.removeAll { !it.isActive }
-                    if (active.size >= CONCURRENCY) {
-                        null
-                    } else {
-                        val feedActive = isForegroundFeedActive()
-                        val foregroundBusy = playbackActive ||
-                            System.currentTimeMillis() < foregroundBusyUntilMs
-                        fun eligible(item: HomeItem): Boolean {
-                            if (foregroundBusy) return false
-                            if (feedActive && itemKey(item) !in priorityKeys) return false
-                            if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
-                            return true
-                        }
-                        val pick = pending.values.firstOrNull {
-                            itemKey(it) in priorityKeys && eligible(it)
-                        } ?: pending.values.firstOrNull { eligible(it) }
-                        if (pick != null) {
-                            pending.remove(itemKey(pick))
-                            inFlight.add(itemKey(pick))
-                        }
+                    val feedActive = isForegroundFeedActive()
+                    val foregroundBusy = playbackActive ||
+                        System.currentTimeMillis() < foregroundBusyUntilMs
+                    fun eligible(item: HomeItem): Boolean {
+                        if (foregroundBusy) return false
+                        if (feedActive && itemKey(item) !in priorityKeys) return false
+                        if (cooldownKeys(item).any { it in sharedProbeKeys }) return false
+                        return true
+                    }
+                    val pick = pending.values.firstOrNull {
+                        itemKey(it) in priorityKeys && eligible(it)
+                    } ?: pending.values.firstOrNull { eligible(it) }
+                    // Parked non-visible attempts may occupy the
+                    // active slots when a feed starts; a visible
+                    // card still launches (shared/feed semaphores
+                    // bound real network work to 4 / 1).
+                    val slotFree = active.size < CONCURRENCY ||
+                        (feedActive && pick != null &&
+                            itemKey(pick) in priorityKeys &&
+                            active.size < CONCURRENCY + 2)
+                    if (pick != null && slotFree) {
+                        pending.remove(itemKey(pick))
+                        inFlight.add(itemKey(pick))
                         pick
+                    } else {
+                        null
                     }
                 }
                 if (next == null) break
@@ -617,17 +654,7 @@ class TitleEnricher(
             delay(remaining.coerceIn(50L, 500L))
         }
         lastAttemptAt[key] = System.currentTimeMillis()
-        // (plugin-auto round) Cooldown + shared-probe mark at
-        // START, not only on outcome: the other queue must not
-        // duplicate this probe while it runs. Outcome handlers
-        // overwrite the cooldown (success rest / retry backoff);
-        // a foreground cancel clears it for the re-queued card.
         val probeKeys = cooldownKeys(item)
-        sharedProbeKeys.addAll(probeKeys)
-        noteCooldown(
-            item,
-            (if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS) + 5_000L,
-        )
         var seqAtFetch = enrichmentCancelSeq.get()
         val healed = try {
             seqAtFetch = enrichmentCancelSeq.get()
@@ -636,19 +663,23 @@ class TitleEnricher(
             try {
                 val timeoutMs =
                     if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS
-                if (isForegroundFeedActive() && isPriority) {
-                    feedTitleSemaphore.withPermit {
-                        sharedSemaphore.withPermit {
-                            withContext(fetchHandle) {
-                                withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
-                            }
+                // Timeout OUTSIDE the semaphores: permit wait
+                // counts against the probe budget, so a queued
+                // probe can never extend its life past the cap.
+                // Shared-probe/cooldown marks land only when the
+                // fetch actually starts (inside the permits).
+                suspend fun fetchOnce(): HomeItem {
+                    sharedProbeKeys.addAll(probeKeys)
+                    noteCooldown(item, timeoutMs + 5_000L)
+                    return withContext(fetchHandle) { fetchHeal(item) }
+                }
+                withTimeoutOrNull(timeoutMs) {
+                    if (isForegroundFeedActive() && isPriority) {
+                        feedTitleSemaphore.withPermit {
+                            sharedSemaphore.withPermit { fetchOnce() }
                         }
-                    }
-                } else {
-                    sharedSemaphore.withPermit {
-                        withContext(fetchHandle) {
-                            withTimeoutOrNull(timeoutMs) { fetchHeal(item) }
-                        }
+                    } else {
+                        sharedSemaphore.withPermit { fetchOnce() }
                     }
                 }
             } finally {
@@ -661,13 +692,17 @@ class TitleEnricher(
                 lastAttemptAt.remove(key)
                 sharedProbeKeys.removeAll(probeKeys.toSet())
                 clearCooldown(item)
-                synchronized(lock) {
-                    if (!pending.containsKey(key)) {
-                        val merged = LinkedHashMap<String, HomeItem>()
-                        merged[key] = item
-                        merged.putAll(pending)
-                        pending.clear()
-                        pending.putAll(merged)
+                if (currentProviderName.isBlank() ||
+                    item.providerName == currentProviderName
+                ) {
+                    synchronized(lock) {
+                        if (!pending.containsKey(key)) {
+                            val merged = LinkedHashMap<String, HomeItem>()
+                            merged[key] = item
+                            merged.putAll(pending)
+                            pending.clear()
+                            pending.putAll(merged)
+                        }
                     }
                 }
                 return
@@ -734,6 +769,7 @@ class TitleEnricher(
     }
 
     private fun scheduleRetry(item: HomeItem, key: String, isPriority: Boolean) {
+        val epochAtSchedule = queueEpoch.get()
         val round = (rounds[key] ?: 0) + 1
         if (round >= MAX_ROUNDS) {
             rounds.remove(key)
@@ -748,6 +784,9 @@ class TitleEnricher(
                 noteCooldown(item, 65_000L)
                 val wakeJob = scope.launch(Dispatchers.IO) {
                     delay(60_000L)
+                    if (queueEpoch.get() != epochAtSchedule &&
+                        item.providerName != currentProviderName
+                    ) return@launch
                     lastAttemptAt.remove(key)
                     clearCooldown(item)
                     synchronized(lock) {
@@ -782,6 +821,9 @@ class TitleEnricher(
         noteCooldown(item, backoffMs + (if (isPriority) PRIORITY_ATTEMPT_TIMEOUT_MS else ATTEMPT_TIMEOUT_MS) + 5_000L)
         val job = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
+            if (queueEpoch.get() != epochAtSchedule &&
+                item.providerName != currentProviderName
+            ) return@launch
             synchronized(lock) {
                 if (!pending.containsKey(key) && key !in inFlight) {
                     if (isPriority) {
