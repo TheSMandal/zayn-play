@@ -57,5 +57,19 @@ check('sync-busy-guards',
   vm.indexOf('togglingKeys = it.togglingKeys + key') < vm.indexOf('val job = viewModelScope.launch'));
 check('worker-mirror-forms',
   worker.includes('redirector') && worker.includes('cs\\.repo') && worker.includes('known.includes(host)'));
+const apiRepo = read('app/src/main/java/app/netlify/zaynplay/engine/APIRepository.kt');
+const titleEnrich = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/TitleEnrichment.kt');
+const homeVm = read('home-ui/src/main/java/app/netlify/zaynplay/ui/home/HomeViewModel.kt');
+const browseVm = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/BrowseViewModel.kt');
+const detailsScreen = read('browse-ui/src/main/java/app/netlify/zaynplay/ui/browse/DetailsScreen.kt');
+check('provider-load-bounded-35s', apiRepo.includes('LOAD_CAP_MS = 35_000L'));
+check('provider-section-bounded-30s', apiRepo.includes('MAIN_PAGE_CAP_MS = 30_000L'));
+check('details-ui-bounded-40s', browseVm.includes('withTimeoutOrNull(40_000L)'));
+check('details-reveal-cap-1500ms', detailsScreen.includes('delay(1_500L)'));
+check('title-heal-concurrency-4', titleEnrich.includes('CONCURRENCY = 4'));
+check('title-heal-scan-skips-known', titleEnrich.includes('alreadyKnown'));
+check('preload-distance-1-to-3', homeVm.includes('(1..3).flatMap'));
+check('preload-negative-cache', homeVm.includes('prefetchNegativeUntil'));
+check('preload-whole-feed-bounded', homeVm.includes('sectionCount <= 1') && homeVm.includes('"homeFeed"'));
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
