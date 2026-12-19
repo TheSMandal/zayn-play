@@ -82,6 +82,8 @@ data class ProvidersUiState(
     val confirmDeleteRepoId: String? = null,
     val addRepoInput: String = "",
     val addRepoBusy: Boolean = false,
+    /** Exact input being added; paints an honest pending card on tap. */
+    val addRepoPendingInput: String? = null,
     val updateChecking: Boolean = false,
     val repoTypeFilter: String = "all",
     /** (v2.1.39 preview) Repo-detail provider name search. */
@@ -146,6 +148,8 @@ class ProvidersViewModel(
     private var deleteArmJob: Job? = null
     // (v2.3.2 repo instant add) Repo-card refresh loop; cancelled on profile switch.
     private var repoCardsJob: Job? = null
+    private var addRepoJob: Job? = null
+    private var editRepoJob: Job? = null
 
     /** (v2.1.29 account provider state) Fired after a successful
      * provider toggle so MainActivity can schedule the debounced
@@ -169,6 +173,7 @@ class ProvidersViewModel(
     fun onProfileSwitched() {
         catalogJob?.cancel(); settingsJob?.cancel(); testAllJob?.cancel()
         loadPollJob?.cancel(); deleteArmJob?.cancel(); repoCardsJob?.cancel()
+        addRepoJob?.cancel(); editRepoJob?.cancel()
         toggleJobs.values.forEach { it.cancel() }; toggleJobs.clear()
         synchronized(toggleMarks) { toggleMarks.clear() }
         synchronized(recentToggle) { recentToggle.clear() }
@@ -737,8 +742,8 @@ class ProvidersViewModel(
         val onNames = (st.providersByRepo[repoId] ?: emptyList())
             .filter { it.on && !it.autoOff }.map { it.name }
         val beforeIds = st.repos.map { it.id }.toSet()
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(editRepoBusy = true) }
+        _uiState.update { it.copy(editRepoBusy = true) }
+        editRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoAdd", JSONObject().put("input", input))
                 val after = parseRepos(callData("repos", JSONObject()))
@@ -762,10 +767,16 @@ class ProvidersViewModel(
                 }
                 loadCatalog()
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(editRepoBusy = false) }
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(editRepoBusy = false) }
-                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+                toast(
+                    ProvidersStrings.repoAddError(
+                        _uiState.value.isBengali,
+                        (e as? EngineError)?.code,
+                    )
+                )
             }
         }
     }
@@ -808,8 +819,13 @@ class ProvidersViewModel(
     fun addRepo() {
         val input = _uiState.value.addRepoInput.trim()
         if (input.isBlank() || _uiState.value.addRepoBusy) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(addRepoBusy = true) }
+        // Paint before any network work: a shortcode must resolve
+        // before its repo identity/card can exist, but the tap must
+        // still act instantly with an honest adding state.
+        _uiState.update {
+            it.copy(addRepoBusy = true, addRepoPendingInput = input)
+        }
+        addRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("repoAdd", JSONObject().put("input", input))
                 // (v2.3.2 repo instant add) The engine reply already
@@ -830,7 +846,12 @@ class ProvidersViewModel(
                             providerCount = it.providerCount, providersOn = it.providersOn,
                         ) else it }
                     else state.repos + added
-                    state.copy(addRepoInput = "", addRepoBusy = false, repos = repos)
+                    state.copy(
+                        addRepoInput = "",
+                        addRepoBusy = false,
+                        addRepoPendingInput = null,
+                        repos = repos,
+                    )
                 }
                 // (v2.1.39 sync audit) A repo add must reach the
                 // account snapshot by itself — before, only a
@@ -845,10 +866,22 @@ class ProvidersViewModel(
                     loadCatalog()
                 }
             } catch (e: CancellationException) {
+                _uiState.update {
+                    it.copy(addRepoBusy = false, addRepoPendingInput = null)
+                }
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(addRepoBusy = false) }
-                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+                // Keep the typed input in place so Add is an immediate
+                // retry; remove only the pending card.
+                _uiState.update {
+                    it.copy(addRepoBusy = false, addRepoPendingInput = null)
+                }
+                toast(
+                    ProvidersStrings.repoAddError(
+                        _uiState.value.isBengali,
+                        (e as? EngineError)?.code,
+                    )
+                )
             }
         }
     }
