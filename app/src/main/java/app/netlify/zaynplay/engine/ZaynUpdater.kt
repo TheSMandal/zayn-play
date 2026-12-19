@@ -7,8 +7,6 @@ import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.lagradost.cloudstream3.app
 import java.io.File
 import java.io.FileInputStream
@@ -587,48 +585,30 @@ class ZaynUpdater(
     // in-app popup in MainActivity.
 
     /**
-     * (v1.0.2) Android 8+ needs the per-app unknown-sources grant before
-     * ANY install intent can work — and the V1.0.1 APK did not even declare
-     * REQUEST_INSTALL_PACKAGES, so the grant could never be given. Check
-     * FIRST (before the ~75 MB download): if the grant is missing, open
-     * this app's "Install unknown apps" screen and report
-     * install_permission, so the user grants it and taps again instead of
-     * downloading for nothing.
+     * (audit branch) Browser update handoff: the app declares no
+     * install permission and never fires the system installer
+     * itself. The update APK URL opens in the user's browser,
+     * which downloads it and owns the install prompt (the browser
+     * needs its own "install unknown apps" grant). Only https
+     * URLs on github.com are handed over.
      */
-    private fun ensureInstallPermission(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
+    private fun openInBrowser(url: String): JSONObject {
+        val uri = try { Uri.parse(url) } catch (e: Exception) { null }
+        if (uri == null || uri.scheme != "https" ||
+            !(uri.host == "github.com" || uri.host?.endsWith(".github.com") == true)
         ) {
-            EngineLogger.log("updater", "unknown-sources grant missing — opening Settings")
-            val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${context.packageName}")
+            return JSONObject().put("started", false).put("error", "download_failed")
+        }
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            // (v2.1.28) Never let a failed Settings launch escape as
-            // an unnamed exception (downloadUpdate calls this before
-            // its try): report install_permission so the UI shows
-            // the honest "grant permission, try again" message.
-            try {
-                context.startActivity(settingsIntent)
-            } catch (e: Exception) {
-                EngineLogger.log("updater", "unknown-sources Settings launch failed")
-            }
-            return false
+            context.startActivity(intent)
+            JSONObject().put("started", true).put("browser", true)
+        } catch (e: Exception) {
+            EngineLogger.log("updater", "browser update handoff failed")
+            JSONObject().put("started", false).put("error", "download_failed")
         }
-        return true
-    }
-
-    private fun fireInstaller(file: File): JSONObject {
-        val uri: Uri = FileProvider.getUriForFile(
-            context, "${context.packageName}.provider", file,
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            setDataAndType(uri, "application/vnd.android.package-archive")
-        }
-        context.startActivity(intent)
-        return JSONObject().put("started", true)
     }
 
     /** Extract the single APK from a ZIP. Returns null on success, else
@@ -727,199 +707,13 @@ class ZaynUpdater(
         expectedApkSha256: String? = null,
     ): JSONObject {
         if (url.isBlank()) return JSONObject().put("started", false)
-        if (!ensureInstallPermission()) {
-            return JSONObject().put("started", false).put("error", "install_permission")
-        }
-        // Fill missing expectations from the newest release (URL match).
-        var expSize = expectedSize
-        var expSha = expectedSha256
-        var expVc = expectedVersionCode
-        var expApkSha = expectedApkSha256
-        if (expSize < 0 || expSha == null || expVc < 0 || expApkSha == null) {
-            try {
-                val meta = checkUpdate()
-                if (meta.str("url", "") == url) {
-                    if (expSize < 0) expSize = meta.optLong("size", -1)
-                    if (expSha == null) expSha = meta.str("sha256", "").ifBlank { null }
-                    if (expVc < 0) expVc = meta.optLong("versionCode", -1)
-                    if (expApkSha == null) expApkSha = meta.str("apkSha256", "").ifBlank { null }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Lookup is best-effort; the JS-supplied record is primary.
-            }
-        }
-        val isZip = url.substringBefore("?").substringBefore("#").endsWith(".zip", ignoreCase = true)
-        // (audit W9-U-B) Fail closed at the download leg too: a ZIP URL
-        // with no expected APK hash (no `APK SHA-256:` line in the
-        // release body) must never reach verifyApk with a null hash —
-        // that would install the extracted APK without any hash check.
-        // The checkUpdate gate above normally prevents such a record
-        // from existing; this is the enforcement point for
-        // direct/legacy callers.
-        if (isZip && expApkSha == null) {
-            EngineLogger.log("updater", "ZIP download refused: no APK SHA-256 in release body")
-            return JSONObject().put("started", false).put("error", "missing_zip_hash")
-        }
-        val apkFile = File(context.cacheDir, "ZaynPlay.apk")
-        val zipFile = File(context.cacheDir, "ZaynPlay.zip")
-        // (v1.0.20 P20-B9) A verified cached APK for this update is
-        // reused, not deleted and re-downloaded on a slow link.
-        if (expApkSha != null && expVc > 0 && apkFile.exists()) {
-            val reuseErr = verifyApk(
-                apkFile,
-                expectedSize = -1,
-                expectedSha256 = expApkSha,
-                expectedVersionCode = expVc,
-                requireNewer = false,
-            )
-            if (reuseErr == null) {
-                EngineLogger.log("updater", "cached APK verified for v$expVc — reusing, no re-download")
-                // (v2.1.29 E-22) Reuse honours autoInstall + notification
-                // exactly like a fresh download.
-                if (!autoInstall) {
-                    return JSONObject().put("started", true).put("downloaded", true).put("reused", true)
-                }
-                return try {
-                    fireInstaller(apkFile).put("downloaded", true).put("reused", true)
-                } catch (e: Exception) {
-                    JSONObject().put("started", false).put("downloaded", true)
-                        .put("reused", true).put("error", "install_failed")
-                }
-            }
-        }
-        // (v1.0.14 P4 rank 8) The target files are declared outside the
-        // try so the CancellationException path below can delete the
-        // partial download.
-        val file = if (isZip) zipFile else apkFile
-        return try {
-            // Delete stale update files first (a verified APK was already
-            // returned above, so anything left here is stale or unverified).
-            context.cacheDir.listFiles()
-                ?.filter { it.name.startsWith("ZaynPlay") && (it.extension == "apk" || it.extension == "zip") }
-                ?.forEach { it.delete() }
-            // (v2.1.28) Progress visible from the first moment, not
-            // only after the first 500 ms chunk report.
-            downloadActive = true
-            lastDownloadedBytes = 0
-            lastTotalBytes = expSize
-            val resp = app.get(url)
-            try {
-            val body = resp.body
-            if (!resp.isSuccessful || body == null) {
-                return JSONObject().put("started", false).put("error", "download_failed")
-            }
-            // (v1.0.4) F3: stream in 64 KB chunks and report progress (throttled to 500 ms, like video downloads) instead of one blocking copyTo with no feedback.
-            val total = try { body.contentLength() } catch (e: Exception) { -1L }
-            var written = 0L
-            var lastReport = 0L
-            file.outputStream().use { out ->
-                body.byteStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        // (v2.1.29 E-22) Cancellation stops the copy.
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        written += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 500) {
-                            lastReport = now
-                            lastDownloadedBytes = written
-                            lastTotalBytes = total
-                            try { onProgress(written, total) } catch (e: Exception) { }
-                            // (v2.1.28) Same 500 ms cadence drives the
-                            // visible progress notification.
-                        }
-                    }
-                }
-            }
-            lastDownloadedBytes = written
-            lastTotalBytes = total
-            try { onProgress(written, total) } catch (e: Exception) { }
-            // (v1.0.20 P20-B11) A truncated non-empty download must fail
-            // here, not later at the system installer with no message.
-            if (!file.exists() || file.length() <= 0) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "download_empty")
-            }
-            if (total >= 0 && written != total) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:truncated")
-            }
-            if (expSize > 0 && file.length() != expSize) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:size")
-            }
-            if (expSha != null && sha256Hex(file) != expSha.lowercase()) {
-                file.delete()
-                return JSONObject().put("started", false).put("error", "verification_failed:sha256")
-            }
-            if (isZip) {
-                val extractErr = extractSingleApk(zipFile, apkFile)
-                if (extractErr != null) {
-                    zipFile.delete()
-                    apkFile.delete()
-                    return JSONObject().put("started", false).put("error", extractErr)
-                }
-                zipFile.delete()
-                val apkErr = verifyApk(
-                    apkFile,
-                    expectedSize = -1,
-                    expectedSha256 = expApkSha,
-                    expectedVersionCode = expVc,
-                    requireNewer = true,
-                )
-                if (apkErr != null) {
-                    apkFile.delete()
-                    return JSONObject().put("started", false).put("error", apkErr)
-                }
-            } else {
-                val apkErr = verifyApk(
-                    apkFile,
-                    expectedSize = expSize,
-                    expectedSha256 = expSha,
-                    expectedVersionCode = expVc,
-                    requireNewer = true,
-                )
-                if (apkErr != null) {
-                    apkFile.delete()
-                    return JSONObject().put("started", false).put("error", apkErr)
-                }
-            }
-            if (!autoInstall) {
-                // (v2.1.28) Verified + waiting for the in-app Install
-                // tap: progress notification becomes "downloaded".
-                return JSONObject().put("started", true).put("downloaded", true)
-            }
-            // (v2.1.28) A failed installer launch must not be reported
-            // as a failed download (the old catch-all did exactly
-            // that): the verified APK stays, the error is named, and
-            // the "downloaded" notification points back into the app.
-            try {
-                fireInstaller(apkFile)
-            } catch (e: Exception) {
-                EngineLogger.log("updater", "install intent failed after download")
-                JSONObject().put("started", false).put("downloaded", true).put("error", "install_failed")
-            }
-            } finally {
-                // (v2.1.29 E-22) Close the HTTP body on every path.
-                try { resp.okhttpResponse.close() } catch (e: Exception) { }
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // (v1.0.14 P4 rank 8) A cancelled download must stay cancelled
-            // (the old catch-all swallowed it and replied "not started")
-            // and must not leave a partial file behind for
-            // installDownloadedApk to fire later.
-            file.delete()
-            apkFile.delete()
-            throw e
-        } catch (e: Exception) {
-            EngineLogger.log("updater", "download failed")
-            JSONObject().put("started", false).put("error", "download_failed")
-        }
+        // (audit branch) No in-app download/install and no install
+        // permission: hand the release asset URL to the browser,
+        // which downloads the APK and owns the install prompt.
+        // The verified-download/install machinery that used to
+        // live here is removed on this branch so the APK contains
+        // no self-install code path at all.
+        return openInBrowser(url)
     }
 
     /**
@@ -935,45 +729,10 @@ class ZaynUpdater(
         expectedApkSha256: String? = null,
         expectedVersionCode: Long = -1,
     ): JSONObject {
-        if (!ensureInstallPermission()) {
-            return JSONObject().put("started", false).put("error", "install_permission")
-        }
-        val file = File(context.cacheDir, "ZaynPlay.apk")
-        if (!file.exists() || file.length() <= 0) {
-            return JSONObject().put("started", false).put("error", "no_apk")
-        }
-        val err = verifyApk(
-            file,
-            expectedSize = -1,
-            expectedSha256 = expectedApkSha256,
-            expectedVersionCode = expectedVersionCode,
-            requireNewer = false,
+        // (audit branch) Nothing is installed from inside the app:
+        // open the official releases page in the browser instead.
+        return openInBrowser(
+            "https://github.com/$GITHUB_USER/$GITHUB_REPO/releases/latest",
         )
-        if (err != null) {
-            file.delete()
-            // A file that no longer matches the advertised update is
-            // stale (re-download); a cert/package/unparseable failure
-            // is reported verbatim — it must never install.
-            val code = if (err == "verification_failed:size" ||
-                err == "verification_failed:sha256" ||
-                err == "verification_failed:version"
-            ) {
-                "stale_apk"
-            } else {
-                err
-            }
-            return JSONObject().put("started", false).put("error", code)
-        }
-        return try {
-            val result = fireInstaller(file)
-            // (v2.1.28) The system installer owns the flow now; the
-            // "downloaded" notification has done its job.
-            result
-        } catch (e: Exception) {
-            // (v2.1.28) Named error, never a bare started:false — the
-            // UI must be able to say the install did not start.
-            EngineLogger.log("updater", "install intent failed")
-            JSONObject().put("started", false).put("error", "install_failed")
-        }
     }
 }
