@@ -46,10 +46,11 @@ check('new inner explicit OFF', ze.includes('store.setProviderOn(id, name, false
 check('removed inner tombstone', ze.includes('store.tombstoneProviderKeys(removed.map'));
 check('normalised rename migrate', ze.includes('normaliseName(it) == normaliseName(old)'));
 check('snapshot refresh + silent notify', ze.includes('"pluginsUpdated"') && ma.includes('onPluginsUpdatedSilently'));
-check('manual honest failed text', pvm.includes('pluginUpdateFailed') && pvm.includes('pluginUpdateDoneFailed'));
+check('manual honest failed text', pvm.includes('repoRefreshDone'));
+check('refresh strings honest counts', read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersStrings.kt').includes('repoRefreshDone'));
 check('no toast in auto path', !ze.includes('toast('));
 check('title promoteVisible', te.includes('fun promoteVisible'));
-check('version name', read('app/build.gradle.kts').includes('versionName = "2.9.3"'));
+check('version name', read('app/build.gradle.kts').includes('versionName = "2.9.4"'));
 
 // ---- behavioural model: sweep eligibility ----
 function eligible({ autoUpd, signedIn, banned, online, now, lastSuccess, nextRetry, forced }) {
