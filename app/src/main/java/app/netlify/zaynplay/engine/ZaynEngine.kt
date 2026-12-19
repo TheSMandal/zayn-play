@@ -9899,16 +9899,24 @@ class ZaynEngine(
         // before play, and mirrors past 8 rank by score/arrival
         // and are still probed in the retry walk. A single
         // candidate needs no measurement.
-        val top = scored.sortedByDescending { it.second.first }.take(5).map { it.first } // (engineering audit) dispatcher caps 5/host; 8 queued inside their own timeout
+        val topScored = scored.sortedByDescending { it.second.first }.take(5)
+        val top = topScored.map { it.first } // (engineering audit) dispatcher caps 5/host; 8 queued inside their own timeout
         // (ultimate opt) Skip the HEAD burst when TTFB cannot change
         // the ranking: quality mode sorts score-then-ttfb, so with all
         // scores distinct the order is already final. Speed mode sorts
         // by language tier first, so it needs a duplicate tier.
+        // (v2.9.1 speed) The duplicate check now covers only the
+        // measured top 5, not every link: duplicates below the
+        // top 5 cannot change the outcome (only top-5 links get
+        // a TTFB; an unmeasured link ranks after measured ones
+        // at the same score/tier either way, and distinct
+        // top-5 scores/tiers are already final), yet the old
+        // all-links check fired a 5-wide HEAD burst for them.
         val needsTtfb = if (srcPrioSpeed) {
-            scored.map { when { it.second.first >= 10000 -> 2; it.second.first >= 5000 -> 1; else -> 0 } }
+            topScored.map { when { it.second.first >= 10000 -> 2; it.second.first >= 5000 -> 1; else -> 0 } }
                 .let { it.size != it.toSet().size }
         } else {
-            scored.map { it.second.first }.let { it.size != it.toSet().size }
+            topScored.map { it.second.first }.let { it.size != it.toSet().size }
         }
         val ttfb = if (mirror || !measureSpeed || top.size <= 1 || !needsTtfb) emptyMap() else measureTtfb(top)
         val ranked = scored.map { (link, scoreAudio) ->
@@ -12313,7 +12321,7 @@ class ZaynEngine(
         // owner marker yet): the live token proves this device's
         // data is this account's — adopt it, never wipe it.
         if (owner == null && adoptIfUnknown) {
-            store.setDataOwner(id, email)
+            store.setDataOwner(id, email, replace = true)
             return JSONObject().put("wiped", false)
         }
         val hadData = store.hasLocalAccountData() ||
@@ -12324,7 +12332,11 @@ class ZaynEngine(
             }
             store.wipeAccountData()
         }
-        store.setDataOwner(id, email)
+        // (login-restore fix) Replace, never merge: the wiped
+        // device now holds THIS account's data, and a blank id
+        // (cold-start isolate) must not inherit the previous
+        // account's id into the marker (see EngineStore).
+        store.setDataOwner(id, email, replace = true)
         return JSONObject().put("wiped", owner != null || hadData)
     }
 
@@ -12446,9 +12458,25 @@ class ZaynEngine(
                     snapOwnerIdHash == ZaynBackup.ownerHash(curId)) ||
                 (snapOwnerEmailHash.isNotBlank() &&
                     snapOwnerEmailHash == ZaynBackup.ownerHash(curEmail))
-            if (idConflict || emailConflict || !anyMatch) {
+            // (login-restore fix) A CLOUD snapshot is stored
+            // server-side under this account's user_id, so one
+            // matching half proves it is this account's own
+            // snapshot even when the other half conflicts — that
+            // conflict is the stale-id stamp a mixed owner
+            // marker exported (see EngineStore.setDataOwner),
+            // and refusing it bricked every later login restore
+            // with no self-heal. Accept + re-tag below + the
+            // push-back re-stamps it correctly. A FILE backup
+            // has no server keying, so it stays both-halves
+            // strict, and a cloud snapshot matching NEITHER half
+            // is still refused.
+            val cloudHeal = source == "cloud" && anyMatch
+            if (!anyMatch || (!cloudHeal && (idConflict || emailConflict))) {
                 EngineLogger.log("backup", "restore refused: snapshot belongs to a different account")
                 return err("account_mismatch", "This backup belongs to a different account and cannot be restored here")
+            }
+            if (cloudHeal && (idConflict || emailConflict)) {
+                EngineLogger.log("backup", "cloud snapshot owner stamp conflict healed (one half matches)")
             }
         }
         if (!hasOwner && source != "cloud" && curEmail.isNotBlank()) {
@@ -12457,9 +12485,12 @@ class ZaynEngine(
         }
         // Tag local data with its owner so a later different-account
         // sign-in wipes it first (signed-out file restore included).
+        // (login-restore fix) Replace in every arm: tagging the
+        // imported data must not merge a stale half from the
+        // previous marker into this account's identity.
         when {
             curEmail.isNotBlank() || curId.isNotBlank() ->
-                store.setDataOwner(curId, curEmail)
+                store.setDataOwner(curId, curEmail, replace = true)
             hasOwner -> store.setDataOwner(
                 snapOwnerId.ifBlank {
                     if (snapOwnerIdHash.isBlank()) "" else "sha256:$snapOwnerIdHash"
@@ -12467,9 +12498,12 @@ class ZaynEngine(
                 snapOwnerEmail.ifBlank {
                     if (snapOwnerEmailHash.isBlank()) "" else "sha256:$snapOwnerEmailHash"
                 },
+                replace = true,
             )
-            source == "cloud" && curEmail.isNotBlank() -> store.setDataOwner(curId, curEmail)
-            curEmail.isBlank() -> store.setDataOwner("unknown", "unknown@local")
+            source == "cloud" && curEmail.isNotBlank() ->
+                store.setDataOwner(curId, curEmail, replace = true)
+            curEmail.isBlank() ->
+                store.setDataOwner("unknown", "unknown@local", replace = true)
         }
         // Validate settings FIRST: nothing is applied until the whole
         // file's known keys check out.
