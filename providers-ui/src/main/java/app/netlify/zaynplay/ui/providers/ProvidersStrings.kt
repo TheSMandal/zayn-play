@@ -122,6 +122,16 @@ object ProvidersStrings {
         "Update done — $n repos/plugins updated ✓"
     }
     fun pluginUpdateNone(bn: Boolean) = tr("সব আপডেট করা আছে ✓", "Everything is up to date ✓", bn)
+    fun pluginUpdateFailed(bn: Boolean, n: Int) = if (bn) {
+        "$n টি আপডেট করা যায়নি — পরে আবার চেষ্টা হবে"
+    } else {
+        "$n could not be updated — will retry later"
+    }
+    fun pluginUpdateDoneFailed(bn: Boolean, done: Int, failed: Int) = if (bn) {
+        "$done টি আপডেট হয়েছে, $failed টি করা যায়নি"
+    } else {
+        "$done updated, $failed could not be updated"
+    }
 
     // ---- Test All (HTML:13077-13122, 13421-13470, 14569-14572) ----
     fun testAll(bn: Boolean) = tr("সব পরীক্ষা করুন", "Test all", bn)
