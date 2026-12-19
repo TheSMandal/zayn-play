@@ -57,8 +57,8 @@ object CncTitleResolver {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-    private const val MAX_CACHE = 2000
-    private const val NEGATIVE_MS = 20_000L
+    private const val MAX_CACHE = 10000
+    private const val NEGATIVE_MS = 3_000L
 
     // (CNC/DNS audit) The resolver used plain system DNS
     // always, ignoring the app DNS setting — on a network
@@ -91,7 +91,7 @@ object CncTitleResolver {
     /**
      * (v2.9.2) ONE direct-fallback client for the whole
      * resolver: HTTP/2 multiplexing over a retained pool,
-     * bounded to 32 in flight. The previous shape kept
+     * bounded to 16 in flight. The previous shape kept
      * separate app/system/Smart clients and could walk
      * sequential DNS legs per card, multiplying sockets and
      * connection churn against one small host. Worker batch
@@ -128,17 +128,22 @@ object CncTitleResolver {
         }
     }
 
-    private const val DIRECT_CONCURRENCY = 32
-    // Background direct probes may use 24 of the 32 slots;
-    // 8 stay reserved so a visible card never queues behind
+    // (v2.9.5 measured 2026-12-20) Origin queues at high
+    // concurrency: first-40 wall 1.66s at 8, 2.80s at 32.
+    // 16 keeps whole-feed throughput without the tail penalty.
+    private const val DIRECT_CONCURRENCY = 16
+    // Background direct probes may use 12 of the 16 slots;
+    // 4 stay reserved so a visible card never queues behind
     // a full background wave.
     private val directSemaphore = Semaphore(DIRECT_CONCURRENCY)
-    private val directBackgroundSemaphore = Semaphore(24)
+    private val directBackgroundSemaphore = Semaphore(12)
 
     /** Cheap title-only card: blank title, poster present,
      * CNC id + ott known — post.php is the whole heal. */
     fun isCheapTitleCard(item: HomeItem): Boolean =
-        item.title.isBlank() && item.poster.isNotBlank() &&
+        (item.title.isBlank() ||
+            item.title.trim().equals("Untitled", ignoreCase = true) ||
+            item.title.trim().equals("null", ignoreCase = true)) &&
             item.url.trimStart().startsWith("{") &&
             item.url.contains("\"id\"") &&
             (ottFor(item.providerName, item.apiName) != null ||
@@ -202,7 +207,7 @@ object CncTitleResolver {
         ),
     )
 
-    suspend fun titleFor(item: HomeItem, priority: Boolean = false): String {
+    suspend fun titleFor(item: HomeItem, priority: Boolean = false, force: Boolean = false): String {
         if (item.title.isNotBlank() &&
             !item.title.trim().equals("Untitled", ignoreCase = true) &&
             !item.title.trim().equals("null", ignoreCase = true)
@@ -216,7 +221,7 @@ object CncTitleResolver {
             }
         val key = "$ott|$id"
         cache[key]?.let { return it }
-        if ((negativeUntil[key] ?: 0L) > System.currentTimeMillis()) return ""
+        if (!force && (negativeUntil[key] ?: 0L) > System.currentTimeMillis()) return ""
         // (v2.9.1 speed) Single-flight per ott|id: Home,
         // Browse and the play path could each probe the same
         // card at once (the enrichment shared-probe mark does
@@ -260,6 +265,68 @@ object CncTitleResolver {
         return flight.await()
     }
 
+
+    /**
+     * (v2.9.5) Title-first whole-feed bulk heal. The per-card
+     * enrichment queue only promoted 24 cards, parked the
+     * background wave during feed load, and a race miss then
+     * held a cheap-lane slot through a 25 s Details load —
+     * so titles arrived, but not all and not instant, until
+     * Details+back healed one card. Bulk launches EVERY
+     * blank CNC card in the feed at once through the same
+     * single-flight race (Worker chunks of 40, four lanes;
+     * direct HTTP/2 capped 16), paints each title as it
+     * lands, then force-retries misses once immediately
+     * (negative rest bypassed). No Details dependency.
+     */
+    suspend fun bulkTitles(
+        items: List<HomeItem>,
+        priority: Boolean,
+        onTitle: (HomeItem, String) -> Unit,
+    ): Int {
+        val all = items.filter { isCheapTitleCard(it) }
+            .distinctBy { "${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}" }
+        // Repeated derives must not relaunch the whole bulk:
+        // keys already bulk-healing are skipped this pass.
+        val targets = all.filter {
+            bulkInFlight.add("${ottFor(it.providerName, it.apiName)}|${cncIdOf(it.url)}")
+        }
+        if (targets.isEmpty()) return 0
+        val healed = java.util.concurrent.atomic.AtomicInteger(0)
+        suspend fun pass(list: List<HomeItem>, force: Boolean): List<HomeItem> {
+            val misses = java.util.Collections.synchronizedList(mutableListOf<HomeItem>())
+            coroutineScope {
+                list.map { item ->
+                    async(Dispatchers.IO) {
+                        val t = withTimeoutOrNull(9_000L) {
+                            titleFor(item, priority, force)
+                        } ?: ""
+                        if (t.isNotBlank()) {
+                            healed.incrementAndGet()
+                            onTitle(item, t)
+                        } else misses.add(item)
+                    }
+                }.forEach { it.await() }
+            }
+            return misses
+        }
+        try {
+            val misses = pass(targets, force = false)
+            if (misses.isNotEmpty()) pass(misses, force = true)
+        } finally {
+            for (item in targets) {
+                bulkInFlight.remove(
+                    "${ottFor(item.providerName, item.apiName)}|${cncIdOf(item.url)}")
+            }
+        }
+        Log.i("CncTitle", "bulk targets=${targets.size} healed=${healed.get()} priority=$priority")
+        return healed.get()
+    }
+
+    private val bulkInFlight =
+        java.util.Collections.newSetFromMap(
+            java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
     /** In-flight probes by ott|id (single-flight, above). */
     private val flights =
         ConcurrentHashMap<String, CompletableDeferred<String>>()
@@ -300,7 +367,7 @@ object CncTitleResolver {
         }
         val batchJob = launch {
             settle(try {
-                withTimeoutOrNull(if (priority) 6_000L else 8_000L) {
+                withTimeoutOrNull(if (priority) 4_000L else 6_000L) {
                     batchTitle(ott, id, priority)
                 } ?: ""
             } catch (e: CancellationException) {
@@ -359,7 +426,9 @@ object CncTitleResolver {
                 drainBatch()
             }
         }
-        return withTimeoutOrNull(10_000L) { waiter.done.await() } ?: ""
+        val result = withTimeoutOrNull(10_000L) { waiter.done.await() }
+        if (result == null) synchronized(batchQueue) { batchQueue.remove(waiter) }
+        return result ?: ""
     }
 
     private fun takeBatchChunk(): List<BatchWaiter> = synchronized(batchQueue) {
