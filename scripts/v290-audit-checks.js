@@ -31,6 +31,7 @@ const doh = read('app/src/main/java/com/lagradost/cloudstream3/network/DohProvid
 const pvm = read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersViewModel.kt');
 const repoMgr = read('app/src/main/java/com/lagradost/cloudstream3/plugins/RepositoryManager.kt');
 const req = read('app/src/main/java/com/lagradost/cloudstream3/network/RequestsHelper.kt');
+const pScreens = read('providers-ui/src/main/java/app/netlify/zaynplay/ui/providers/ProvidersScreens.kt');
 
 // F1/F2 sync
 check('F1 pull before push', avm.includes('pullFirst') && avm.includes('If-Match') || avm.includes('ifMatch'));
@@ -111,6 +112,13 @@ check('DNS cloudflare ipv4 bootstrap', !doh.includes('2606:4700') && !poster.inc
 check('DNS cloud automatic wired', cloud.includes('9 -> {') && cloud.includes('dns(SmartDns)'));
 check('DNS poster default automatic', poster.includes('dnsMode: Int = 9'));
 check('DNS default automatic setting', store.includes('"dns" to "automatic"'));
+
+// Repo list/detail: no visible repo link URL (owner amendment).
+check('repo card no url text', !pScreens.includes('repo.url, color = pal.muted'));
+check('repo detail no url subtitle', !pScreens.includes('repo?.url ?:'));
+check('repo pending no typed link', !pScreens.includes('pending,\n                            color = pal.muted'));
+check('repo detail counts subtitle', pScreens.includes('providersCount(bn, detailRows.size)'));
+check('repo edit still prefilled internally', pvm.includes('editRepoInput = repo.url'));
 
 // Pure logic: settings stamp guard
 function settingsWins(localAt, incomingAt) {
