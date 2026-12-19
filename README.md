@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.9.3-00C2A8.svg" alt="Version 2.9.3" />
+  <img src="https://img.shields.io/badge/version-2.9.4-00C2A8.svg" alt="Version 2.9.4" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,22 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.9.4
+
+- Poster titles now load instantly and first: visible
+  cards race the shared title cache and a direct lookup,
+  with the full details route as fallback, and blank
+  titles keep retrying until the real name arrives.
+- Opening a title now updates its card and every copy
+  of it immediately when you go back.
+- Neighbouring providers pre-load their first titles in
+  idle time, so switching providers paints names at once.
+- Providers now has a visible Refresh button, and
+  repositories also refresh automatically when the app
+  or Providers opens — removed providers disappear and
+  your ON choices and order stay as you set them.
+- Stability and bug fixes throughout.
+
 ## What's new in v2.9.3
 
 - Every poster title is now loaded through the same
@@ -121,24 +137,5 @@ official website, and check the hash matches the release notes.
 - Playback recovery is stronger: if a video server link
   is dead, the app stops retrying it and automatically
   tries a fresh link instead of showing an error.
-- Stability and bug fixes throughout.
-
-## What's new in v2.9.1
-
-- Titles now load reliably under posters on Home, browse,
-  search and related-content sections, including providers
-  that send posters before their titles.
-- If the quick title lookup does not answer, the app now
-  automatically uses the same full details route that opens
-  when you tap a title, so names no longer stay blank.
-- Saved titles are kept reliably on the device and shown
-  again instantly when you return.
-- Signing out and back in, or reinstalling and signing in,
-  now reliably restores your repositories, providers and
-  content; account data stays separate and newer changes
-  are protected.
-- Faster loading throughout: visible titles, search,
-  provider feeds and playback server selection now get
-  priority over background work.
 - Stability and bug fixes throughout.
 
