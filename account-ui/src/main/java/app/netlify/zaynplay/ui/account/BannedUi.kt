@@ -1,5 +1,9 @@
 package app.netlify.zaynplay.ui.account
 
+import app.netlify.zaynplay.ui.home.ZaynDirection
+
+import app.netlify.zaynplay.ui.home.ZaynI18n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,7 +69,7 @@ object BannedUiHost {
         onRequestUnban: () -> Unit,
     ) {
         composeView.setContent {
-            BannedScreen(state, onCheckAgain, onRequestUnban)
+            ZaynDirection { BannedScreen(state, onCheckAgain, onRequestUnban) }
         }
     }
 }
@@ -206,7 +210,7 @@ fun BannedScreen(
                     Spacer(Modifier.height(12.dp))
                     AccountSecondaryButton(
                         pal,
-                        text = "Request unban / আনব্যানের অনুরোধ",
+                        text = ZaynI18n.t("Request unban", "আনব্যানের অনুরোধ"),
                         onClick = onRequestUnban,
                     )
                 }
