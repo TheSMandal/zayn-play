@@ -14,6 +14,7 @@ import org.conscrypt.Conscrypt
 import java.io.File
 import java.security.Security
 import app.netlify.zaynplay.engine.EngineApp
+import app.netlify.zaynplay.ui.home.SmartDns
 
 // Backwards compatible constructor, mark as deprecated later
 fun Requests.initClient(context: Context) {
@@ -118,6 +119,13 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
             sharedHttpCacheFor(context)
         ).apply {
             when (dns) {
+                // (v2.8.9) Smart DNS Automatic: one shared
+                // per-host resolver for secure + insecure
+                // clients (same instance, same scores).
+                9 -> {
+                    SmartDns.init(context)
+                    dns(SmartDns)
+                }
                 1 -> addGoogleDns()
                 2 -> addCloudFlareDns()
 //                3 -> addOpenDns()
