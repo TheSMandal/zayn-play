@@ -1415,6 +1415,19 @@ private fun ContentRail(
     section: HomeSection? = null,
 ) {
     val railState = rememberLazyListState()
+    // Viewport-aware title healing: cards actually on screen
+    // (phone/tablet/TV widths differ) jump the enrichment queue.
+    LaunchedEffect(railState, items) {
+        androidx.compose.runtime.snapshotFlow {
+            railState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collect { indices ->
+            val visibleBlank = indices.mapNotNull { items.getOrNull(it) }
+                .filter { it.title.isBlank() }
+            if (visibleBlank.isNotEmpty()) {
+                viewModel.prioritizeVisibleTitles(visibleBlank)
+            }
+        }
+    }
     if (section != null) {
         // End sentinel: near the rail end, load the next provider
         // page for this category (VM guards duplicates/exhaustion).
