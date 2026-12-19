@@ -82,6 +82,8 @@ data class ProvidersUiState(
     val confirmDeleteRepoId: String? = null,
     val addRepoInput: String = "",
     val addRepoBusy: Boolean = false,
+    /** Exact input being added; paints an honest pending card on tap. */
+    val addRepoPendingInput: String? = null,
     val updateChecking: Boolean = false,
     val repoTypeFilter: String = "all",
     /** (v2.1.39 preview) Repo-detail provider name search. */
@@ -139,6 +141,8 @@ class ProvidersViewModel(
     // mid-fetch, so a pre-toggle reply flipped the switch back OFF —
     // "turn on doesn't take / turns off by itself").
     private val catalogSeq = AtomicLong(0)
+    private val deletingRepos: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
     private data class ToggleMark(val on: Boolean, val autoOff: Boolean, val catalogSeq: Long, val atMs: Long)
     private val toggleMarks = mutableMapOf<String, ToggleMark>()
     private var loadPollJob: Job? = null
@@ -146,6 +150,8 @@ class ProvidersViewModel(
     private var deleteArmJob: Job? = null
     // (v2.3.2 repo instant add) Repo-card refresh loop; cancelled on profile switch.
     private var repoCardsJob: Job? = null
+    private var addRepoJob: Job? = null
+    private var editRepoJob: Job? = null
 
     /** (v2.1.29 account provider state) Fired after a successful
      * provider toggle so MainActivity can schedule the debounced
@@ -169,12 +175,23 @@ class ProvidersViewModel(
     fun onProfileSwitched() {
         catalogJob?.cancel(); settingsJob?.cancel(); testAllJob?.cancel()
         loadPollJob?.cancel(); deleteArmJob?.cancel(); repoCardsJob?.cancel()
+        addRepoJob?.cancel(); editRepoJob?.cancel()
         toggleJobs.values.forEach { it.cancel() }; toggleJobs.clear()
         synchronized(toggleMarks) { toggleMarks.clear() }
         synchronized(recentToggle) { recentToggle.clear() }
         catalogSeq.incrementAndGet()
         val bengali = _uiState.value.isBengali
-        _uiState.value = ProvidersUiState(isBengali = bengali, catalogLoading = true)
+        // (instant-fix) Never reset to an empty back-stack: an
+        // async restore/pull landing while Providers is visible
+        // stranded it on a theme-background-only blank screen
+        // (black Dark / white Light). Keep a List root when the
+        // user is inside Providers; hidden module stays empty.
+        val wasInProviders = _uiState.value.backStack.isNotEmpty()
+        _uiState.value = ProvidersUiState(
+            isBengali = bengali,
+            catalogLoading = true,
+            backStack = if (wasInProviders) listOf(ProvidersDestination.List) else emptyList(),
+        )
         loadSettings(); loadCatalog()
     }
 
@@ -460,7 +477,13 @@ class ProvidersViewModel(
                         }
                     }.awaitAll()
                     for ((id, rows, fresh) in results) {
-                        if (rows == null) dead.add(id) else byRepo[id] = rows
+                        if (rows == null) {
+                            dead.add(id)
+                            // Keep last-good rows painted: a dead/
+                            // offline manifest must not erase known
+                            // providers or drop counts to zero.
+                            _uiState.value.providersByRepo[id]?.let { byRepo[id] = it }
+                        } else byRepo[id] = rows
                         if (fresh != null) freshRepos[id] = fresh
                     }
                 }
@@ -595,6 +618,10 @@ class ProvidersViewModel(
     }
 
     private fun applyCatalog(repos: List<RepoItem>, byRepo: Map<String, List<ProviderRow>>, dead: Set<String>, seq: Long = catalogSeq.get()) {
+        // A catalog started before an add/delete/profile switch
+        // must never overwrite newer state (erase a new card or
+        // resurrect a deleted repo).
+        if (seq < catalogSeq.get()) return
         val guarded = byRepo.mapValues { (_, rows) -> guardRows(rows, seq) }
         _uiState.update {
             it.copy(
@@ -727,8 +754,8 @@ class ProvidersViewModel(
         val onNames = (st.providersByRepo[repoId] ?: emptyList())
             .filter { it.on && !it.autoOff }.map { it.name }
         val beforeIds = st.repos.map { it.id }.toSet()
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(editRepoBusy = true) }
+        _uiState.update { it.copy(editRepoBusy = true) }
+        editRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoAdd", JSONObject().put("input", input))
                 val after = parseRepos(callData("repos", JSONObject()))
@@ -752,10 +779,16 @@ class ProvidersViewModel(
                 }
                 loadCatalog()
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(editRepoBusy = false) }
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(editRepoBusy = false) }
-                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+                toast(
+                    ProvidersStrings.repoAddError(
+                        _uiState.value.isBengali,
+                        (e as? EngineError)?.code,
+                    )
+                )
             }
         }
     }
@@ -798,8 +831,13 @@ class ProvidersViewModel(
     fun addRepo() {
         val input = _uiState.value.addRepoInput.trim()
         if (input.isBlank() || _uiState.value.addRepoBusy) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(addRepoBusy = true) }
+        // Paint before any network work: a shortcode must resolve
+        // before its repo identity/card can exist, but the tap must
+        // still act instantly with an honest adding state.
+        _uiState.update {
+            it.copy(addRepoBusy = true, addRepoPendingInput = input)
+        }
+        addRepoJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val data = callData("repoAdd", JSONObject().put("input", input))
                 // (v2.3.2 repo instant add) The engine reply already
@@ -813,6 +851,7 @@ class ProvidersViewModel(
                 val added = data.optJSONObject("repo")?.let { r ->
                     parseRepos(JSONObject().put("repos", JSONArray().put(r))).firstOrNull()
                 }
+                catalogSeq.incrementAndGet()
                 _uiState.update { state ->
                     val repos = if (added == null) state.repos
                     else if (state.repos.any { it.id == added.id })
@@ -820,7 +859,12 @@ class ProvidersViewModel(
                             providerCount = it.providerCount, providersOn = it.providersOn,
                         ) else it }
                     else state.repos + added
-                    state.copy(addRepoInput = "", addRepoBusy = false, repos = repos)
+                    state.copy(
+                        addRepoInput = "",
+                        addRepoBusy = false,
+                        addRepoPendingInput = null,
+                        repos = repos,
+                    )
                 }
                 // (v2.1.39 sync audit) A repo add must reach the
                 // account snapshot by itself — before, only a
@@ -835,10 +879,22 @@ class ProvidersViewModel(
                     loadCatalog()
                 }
             } catch (e: CancellationException) {
+                _uiState.update {
+                    it.copy(addRepoBusy = false, addRepoPendingInput = null)
+                }
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(addRepoBusy = false) }
-                toast(ProvidersStrings.repoAddFailed(_uiState.value.isBengali))
+                // Keep the typed input in place so Add is an immediate
+                // retry; remove only the pending card.
+                _uiState.update {
+                    it.copy(addRepoBusy = false, addRepoPendingInput = null)
+                }
+                toast(
+                    ProvidersStrings.repoAddError(
+                        _uiState.value.isBengali,
+                        (e as? EngineError)?.code,
+                    )
+                )
             }
         }
     }
@@ -859,11 +915,13 @@ class ProvidersViewModel(
             }
             return
         }
+        if (!deletingRepos.add(repoId)) return
         deleteArmJob?.cancel()
         _uiState.update { it.copy(confirmDeleteRepoId = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 callData("repoRemove", JSONObject().put("repoId", repoId))
+                catalogSeq.incrementAndGet()
                 // (v2.1.39 sync audit) Same for delete/hide: the
                 // removal must sync, or clear+login resurrects the
                 // repo in this profile from the stale snapshot.
@@ -877,6 +935,8 @@ class ProvidersViewModel(
                 throw e
             } catch (e: Exception) {
                 toast(ProvidersStrings.testReasonText((e as? EngineError)?.code))
+            } finally {
+                deletingRepos.remove(repoId)
             }
         }
     }
@@ -924,12 +984,15 @@ class ProvidersViewModel(
             toggleMarks[k] = ToggleMark(nowOn, false, tapSeq, System.currentTimeMillis())
         }
         applyLocalOn(keys, nowOn, false)
+        // Busy mark in the same tick as the tap: a rapid second
+        // tap must not cancel/reverse this toggle.
+        _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
         val job = viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(togglingKeys = it.togglingKeys + key) }
             try {
                 val data = callData(
                     "providerSetOn",
-                    JSONObject().put("repoId", repoId).put("providerName", providerName).put("on", nowOn),
+                    JSONObject().put("repoId", repoId).put("providerName", providerName)
+                        .put("on", nowOn).put("foreground", true),
                 )
                 val ddOn = data.optBoolean("on", nowOn)
                 val ddAutoOff = data.optBoolean("autoOff", false)
@@ -1258,16 +1321,39 @@ class ProvidersViewModel(
 
     // ---- plugin update check ----
 
+    /** (plugin-auto round) Silent auto update landed: refresh
+     * rows only when the Providers list is on screen (entry
+     * reload covers the rest); no toast. */
+    fun onPluginsUpdatedSilently() {
+        if (_uiState.value.backStack.lastOrNull() is ProvidersDestination.List) {
+            loadCatalog()
+        }
+    }
+
     fun runPluginUpdateCheck() {
         if (_uiState.value.updateChecking) return
+        _uiState.update { it.copy(updateChecking = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(updateChecking = true) }
             try {
                 // runUpdateCheck (HTML:11452-11469): pluginUpdateCheck, 120 s native timeout.
                 val data = callData("pluginUpdateCheck", JSONObject().put("manual", true))
                 val n = data.optJSONArray("updated")?.length() ?: 0
+                // (plugin-auto round) Honest manual result: dead
+                // repos / failed / deferred plugins are named as
+                // not-updated, never folded into "up to date".
+                val notUpdated = (data.optJSONArray("dead")?.length() ?: 0) +
+                    (data.optJSONArray("failed")?.length() ?: 0) +
+                    (data.optJSONArray("deferred")?.length() ?: 0)
                 val bn = _uiState.value.isBengali
-                toast(if (n > 0) ProvidersStrings.pluginUpdateDone(bn, n) else ProvidersStrings.pluginUpdateNone(bn))
+                toast(
+                    when {
+                        n > 0 && notUpdated > 0 ->
+                            ProvidersStrings.pluginUpdateDoneFailed(bn, n, notUpdated)
+                        n > 0 -> ProvidersStrings.pluginUpdateDone(bn, n)
+                        notUpdated > 0 -> ProvidersStrings.pluginUpdateFailed(bn, notUpdated)
+                        else -> ProvidersStrings.pluginUpdateNone(bn)
+                    },
+                )
                 loadCatalog()
             } catch (e: CancellationException) {
                 throw e
