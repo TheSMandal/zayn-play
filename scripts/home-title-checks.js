@@ -14,7 +14,7 @@ const check = (name, ok) => { if (ok) pass++; else { fail++; console.log('FAIL',
 
 check('no 96 enqueue cap', !te.includes('needsHeal.size >= 96'));
 check('eligible-per-permit drain (no batch barrier)', te.includes('Eligible-per-permit drain') && !te.includes('DRAIN_CHUNK'));
-check('visible feed lane semaphore 2', te.includes('feedTitleSemaphore = Semaphore(2)'));
+check('visible feed lane semaphore 1 (poster first)', te.includes('feedTitleSemaphore = Semaphore(1)'));
 check('priority bypasses feed park only', te.includes('val feedPark = isForegroundFeedActive() && !isPriority'));
 check('details/play park all probes', te.includes('remaining <= 0L && !playbackActive && !feedPark'));
 check('park before shared permit', te.indexOf('val feedPark') < te.indexOf('sharedSemaphore.withPermit'));
@@ -22,7 +22,7 @@ check('candidate order authoritative reprioritise', te.includes('Candidate order
 check('blank-title partition in shared enqueue', te.includes('Blank titles (visible skeletons) before poster-only'));
 check('canonical apiName|url key', te.includes('item.apiName.ifBlank { item.providerName }}|${item.url}'));
 check('partial heal retries still-blank field', te.includes('Partial heal painted; retry only the still-blank'));
-check('priority attempt timeout >=40s (85s two-call)', te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 85_000L'));
+check('priority attempt timeout bounded 40s', te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 15_000L'));
 check('retry jobs tracked/cancelled', te.includes('retryJobs.forEach { it.cancel() }'));
 check('priority keys bounded', te.includes('priorityKeys.size > 512'));
 check('home priority = hero + first rail explicit', hvm.includes('priorityItems = state.heroItems + firstRail'));
@@ -50,16 +50,16 @@ check('theme toggle only dark/light', settings.includes('vm.setSetting("theme", 
 check('no system theme touch choice', !settings.includes('"system" -> "dark"'));
 check('unset/system theme follows phone', themePrefs.includes('MODE_NIGHT_FOLLOW_SYSTEM'));
 check('promoteVisible regardless alreadyKnown', te.includes('fun promoteVisible') && te.includes('REGARDLESS of already-known'));
-check('promote clears rest/cooldown bounded 48', te.includes('take(48)') && te.includes('clearCooldown(item)'));
-check('feed start keeps priority probes', te.includes('cancelInFlightEnrichment(keepPriority = true)'));
+check('promote rest-clear throttled 60s', te.includes('take(48)') && te.includes('lastPromoteClearAt') && !/promoteVisible[\s\S]{0,900}rounds\.remove/.test(te));
+check('feed start cancels all probes', !te.includes('cancelInFlightEnrichment(keepPriority = true)'));
 check('shared probe mark at start', te.includes('sharedProbeKeys.addAll(probeKeys)'));
-check('cooldown at attempt start', te.includes('Cooldown + shared-probe mark at'));
+check('shared mark inside permit only', te.includes('marks land only when the')) ;
 check('visible wake after rounds', te.includes('wakes < 10') && te.includes('delay(60_000L)'));
-check('provider switch clears stale priority', hvm.includes('titleEnricher.clearPriority()'));
+check('inner switch drops old queue', hvm.includes('titleEnricher.onProviderSwitched') && te.includes('fun onProviderSwitched'));
 check('viewport uses promoteVisible', hvm.includes('titleEnricher.promoteVisible(items)'));
-check('background refresh no feed token (home)', hvm.includes('if (background) {\n                    fetchFeedShared'));
-check('background refresh no feed token (browse)', bvm.includes('foreground = false'));
-check('per-call 40s budget home+browse', hvm.includes('withTimeoutOrNull(40_000L)') && bvm.includes('withTimeoutOrNull(40_000L)'));
+check('background refresh holds feed token (home)', hvm.includes('Every feed fan-out')) ;
+check('background refresh holds feed token (browse)', bvm.includes('foreground = true')) ;
+check('heal calls bounded 25+10 home+browse', hvm.includes('withTimeoutOrNull(25_000L)') && hvm.includes('withTimeoutOrNull(10_000L)') && bvm.includes('withTimeoutOrNull(25_000L)') && bvm.includes('withTimeoutOrNull(10_000L)'));
 check('library real repoId/apiName', bvm.includes('repoId = it.repoId') && bvm.includes('it.apiName.ifBlank'));
 check('profile clearPending clears cooldown', te.includes('cooldownUntil.clear()'));
 console.log(`home-title checks: ${pass} PASS / ${fail} FAIL`);
