@@ -347,17 +347,17 @@ private val OPT_PARALLEL_DL = OptionSpec(
 // (None / Google / Cloudflare / AdGuard / DNS.WATCH / Quad9 /
 // DNS.SB / Canadian Shield), in the same Zayn Settings UI and
 // row. Same "dns" key/values, so the saved choice carries over;
-// (v2.6.0 owner) fresh-install default is Cloudflare; a saved
-// choice is kept. Row, labels and order unchanged.
+// (v2.9.0 owner) fresh/no-choice default is Automatic; a saved
+// choice (explicit Cloudflare included) is kept. Row, labels
+// and order unchanged; the selected label follows the default.
 private val OPT_DNS = OptionSpec(
     "dns", "DNS over HTTPS", "DNS over HTTPS",
     // (v2.8.9) Automatic (Smart DNS, per-host) first row,
-    // same row style; manual choices exact, default stays
-    // Cloudflare.
+    // same row style; manual choices exact.
     listOf("automatic", "system", "google", "cloudflare", "adguard", "dnswatch", "quad9", "dnssb", "canadianshield"),
     listOf("Automatic", "None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
     listOf("Automatic", "None", "Google", "Cloudflare", "AdGuard", "DNS.WATCH", "Quad9", "DNS.SB", "Canadian Shield"),
-    default = "cloudflare",
+    default = "automatic",
 )
 // Preferred Media page.
 private val MEDIA_TYPES = listOf(
