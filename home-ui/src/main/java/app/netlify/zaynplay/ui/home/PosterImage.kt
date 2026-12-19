@@ -159,7 +159,7 @@ object PosterLoader {
      * (v2.5.7) Dual-stack exactly as CloudStream: IPv6 + IPv4
      * answers kept in resolver order, nothing filtered. */
     @Volatile
-    private var dnsMode: Int = 2 // Cloudflare until boot push (v2.6.0)
+    private var dnsMode: Int = 9 // Automatic until boot push (v2.9.0)
 
     @Volatile
     private var clientDnsMode: Int = -1
@@ -169,9 +169,16 @@ object PosterLoader {
             if (dnsMode != mode) {
                 dnsMode = mode
                 posterDns = null
+                // (DNS audit) Mode change clears cached
+                // answers + CNC negative cache and rebuilds
+                // the title resolver on the new DNS.
+                SmartDns.clearAnswerCache()
+                CncTitleResolver.onDnsModeChanged(mode)
             }
         }
     }
+
+    internal fun currentDnsMode(): Int = dnsMode
 
     /** The DNS behind [client], kept so a failed lookup can evict
      * that host's cached answer. */
@@ -378,14 +385,14 @@ object PosterLoader {
     }
 
     /** CloudStream DohProviders endpoints/bootstrap hosts, by mode. */
-    private fun dnsForMode(mode: Int): Dns {
+    internal fun dnsForMode(mode: Int): Dns {
         // (v2.8.9) Smart DNS Automatic shares the engine's
         // per-host resolver/scores. Context is set in
         // clientFor before this runs (see below).
         if (mode == 9) return SmartDns
         val provider = when (mode) {
             1 -> "https://dns.google/dns-query" to listOf("8.8.4.4", "8.8.8.8")
-            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+            2 -> "https://cloudflare-dns.com/dns-query" to listOf("1.1.1.1", "1.0.0.1")
             4 -> "https://dns.adguard.com/dns-query" to listOf("94.140.14.140", "94.140.14.141")
             5 -> "https://resolver2.dns.watch/dns-query" to listOf("84.200.69.80", "84.200.70.40")
             6 -> "https://dns.quad9.net/dns-query" to listOf("9.9.9.9", "149.112.112.112")
@@ -411,7 +418,21 @@ object PosterLoader {
                 .bootstrapDnsHosts(provider.second.map { InetAddress.getByName(it) })
                 .build()
         }
-        return PosterCachedDns(primary).also { posterDns = it }
+        // (DNS audit) Manual DoH bounded fallback to system
+        // only when the chosen resolver cannot answer.
+        val effective: Dns = if (provider == null) primary else object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                try {
+                    primary.lookup(hostname).ifEmpty {
+                        throw UnknownHostException(hostname)
+                    }
+                } catch (e: Exception) {
+                    Dns.SYSTEM.lookup(hostname).ifEmpty {
+                        throw UnknownHostException(hostname)
+                    }
+                }
+        }
+        return PosterCachedDns(effective).also { posterDns = it }
     }
 
     private fun clientFor(context: Context): OkHttpClient {
