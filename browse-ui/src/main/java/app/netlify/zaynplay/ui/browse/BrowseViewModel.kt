@@ -1860,6 +1860,7 @@ class BrowseViewModel(
      * Back from a dock root goes Home — it never unwinds dock
      * history (Search->Library->Search->Library...). */
     fun switchRoot(dest: BrowseDestination) {
+        if (dest !is BrowseDestination.Details) detailsGateJob?.cancel()
         val stack = _uiState.value.backStack
         if (stack.lastOrNull() == dest) return
         val idx = stack.lastIndexOf(dest)
@@ -1912,6 +1913,7 @@ class BrowseViewModel(
         if (stack.size <= 1) return false
         _uiState.update { it.copy(backStack = it.backStack.dropLast(1)) }
         val now = _uiState.value.backStack.lastOrNull()
+        if (now !is BrowseDestination.Details) detailsGateJob?.cancel()
         if (now is BrowseDestination.Details) {
             // (v2.1.29 Bug 12) Cache miss (evicted / process-death
             // restore) must RELOAD this title — the old shape kept
@@ -3246,6 +3248,7 @@ class BrowseViewModel(
             while (true) {
                 delay(20_000L)
                 if (_uiState.value.details?.item?.id != item.id) break
+                if (_uiState.value.backStack.lastOrNull() !is BrowseDestination.Details) break
                 TitleEnricher.renewForegroundActivity()
             }
         }
