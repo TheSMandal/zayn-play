@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
@@ -1197,6 +1199,8 @@ class ProvidersViewModel(
             error = if (data.isNull("error")) null else data.str("error"),
             detail = if (data.isNull("detail")) null else data.str("detail"),
             down = data.optBoolean("down", false),
+            verdict = if (data.isNull("verdict")) "" else data.str("verdict"),
+            stage = if (data.isNull("stage")) "" else data.str("stage"),
         )
     }
 
@@ -1254,23 +1258,38 @@ class ProvidersViewModel(
         }
         testAllJob?.cancel()
         testAllJob = viewModelScope.launch(Dispatchers.IO) {
-            val jobs = mutableListOf<Pair<String, String>>()
-            val seen = mutableSetOf<String>()
+            // (v2.8.9) Test All: ON providers only by default,
+            // multi-API plugin inners grouped into ONE test
+            // (result mirrored to every inner row), bounded
+            // concurrency 3. The old sequential all-ON+OFF+
+            // inners run took many minutes and reloaded/
+            // unloaded the same plugin per inner.
+            data class TestJob(
+                val repoId: String,
+                val name: String,
+                val keys: List<String>,
+            )
+            val grouped = LinkedHashMap<String, TestJob>()
             for ((repoId, rows) in _uiState.value.providersByRepo) {
                 for (row in rows) {
-                    val k = "$repoId|${row.name}"
-                    if (seen.add(k)) jobs.add(repoId to row.name)
+                    if (!row.on) continue
+                    val groupKey = "$repoId|${row.pluginName.ifBlank { row.name }}"
+                    val existing = grouped[groupKey]
+                    grouped[groupKey] = if (existing == null) {
+                        TestJob(repoId, row.name, listOf("$repoId|${row.name}"))
+                    } else {
+                        existing.copy(keys = existing.keys + "$repoId|${row.name}")
+                    }
                 }
             }
             val order = _uiState.value.providerOrder
-            val sorted = jobs.sortedWith { a, b ->
-                val ia = order.indexOf("${a.first}|${a.second}").let { if (it == -1) 1_000_000_000 else it }
-                val ib = order.indexOf("${b.first}|${b.second}").let { if (it == -1) 1_000_000_000 else it }
+            val sorted = grouped.values.sortedWith { a, b ->
+                val ia = order.indexOf("${a.repoId}|${a.name}")
+                    .let { if (it == -1) 1_000_000_000 else it }
+                val ib = order.indexOf("${b.repoId}|${b.name}")
+                    .let { if (it == -1) 1_000_000_000 else it }
                 ia - ib
             }
-            // (v2.1.29 Bug 25) Clear previous results at run start —
-            // a re-run must never display the last run's rows as if
-            // they were current.
             _uiState.update {
                 it.copy(
                     testResults = emptyMap(),
@@ -1281,31 +1300,45 @@ class ProvidersViewModel(
                 _uiState.update { it.copy(testAll = TestAllState(running = false, done = 0, total = 0, pass = 0)) }
                 return@launch
             }
-            var pass = 0
-            for ((index, job) in sorted.withIndex()) {
-                if (_uiState.value.testAll.cancelled) return@launch
-                try {
-                    val res = runProviderTest(job.first, job.second)
-                    if (res.passed) pass++
-                    _uiState.update {
-                        it.copy(
-                            testResults = it.testResults + (res.key to res),
-                            testAll = it.testAll.copy(done = index + 1, pass = pass),
-                        )
+            val passCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val sem = kotlinx.coroutines.sync.Semaphore(3)
+            coroutineScope {
+                sorted.map { job ->
+                    async {
+                        sem.withPermit {
+                            if (_uiState.value.testAll.cancelled) {
+                                return@withPermit
+                            }
+                            val res = try {
+                                runProviderTest(job.repoId, job.name)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                val err = e as? EngineError
+                                ProviderTestResult(
+                                    job.repoId, job.name, false, false, false,
+                                    err?.code ?: "network_error", null, false,
+                                    verdict = "UNKNOWN", stage = "load",
+                                )
+                            }
+                            if (res.passed) passCount.incrementAndGet()
+                            val done = doneCount.incrementAndGet()
+                            _uiState.update { st ->
+                                st.copy(
+                                    testResults = st.testResults +
+                                        job.keys.associateWith { res },
+                                    testAll = st.testAll.copy(
+                                        done = done,
+                                        pass = passCount.get(),
+                                    ),
+                                )
+                            }
+                        }
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val err = e as? EngineError
-                    val res = ProviderTestResult(job.first, job.second, false, false, false, err?.code ?: "network_error", null, false)
-                    _uiState.update {
-                        it.copy(
-                            testResults = it.testResults + (res.key to res),
-                            testAll = it.testAll.copy(done = index + 1, pass = pass),
-                        )
-                    }
-                }
+                }.awaitAll()
             }
+            val pass = passCount.get()
             val bn = _uiState.value.isBengali
             _uiState.update { it.copy(testAll = it.testAll.copy(running = false)) }
             toast(ProvidersStrings.testAllDone(bn, pass, sorted.size))
