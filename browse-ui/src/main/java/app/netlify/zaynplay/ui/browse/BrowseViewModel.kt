@@ -2172,6 +2172,63 @@ class BrowseViewModel(
         refreshSearchHistory()
     }
 
+    /**
+     * (v2.9.6) A quiet account-sync pull / restore landed while
+     * the user may be scrolling any Browse page. Refresh the
+     * account-scoped data WITHOUT touching navigation: the old
+     * path reused onProfileSwitched(), whose backStack reset to
+     * Search made Details/List/Library/ProviderSearch jump to
+     * Search whenever a changed snapshot arrived (the watcher
+     * pulls once a minute). The visible page, its stack, query
+     * and already-painted Details/List stay exactly where they
+     * are; stale search work/caches are dropped and an active
+     * search re-runs against the restored provider set.
+     */
+    fun onAccountStateRestored() {
+        val top = _uiState.value.backStack.lastOrNull()
+        searchDebounceJob?.cancel()
+        psearchDebounceJob?.cancel()
+        searchJob?.cancel()
+        psearchJob?.cancel()
+        searchFilterJob?.cancel()
+        searchToken.incrementAndGet()
+        psearchToken.incrementAndGet()
+        searchFilterToken.incrementAndGet()
+        synchronized(titles) { titles.clear() }
+        feedMem.clear()
+        detailsCache.clear()
+        detailsCacheAt.clear()
+        filterMetaCache.clear()
+        filterListCache.clear()
+        globalFilterCache.clear()
+        searchCache.clear()
+        searchInFlight.values.forEach { it.cancel() }
+        searchInFlight.clear()
+        sectionMetaCache.clear()
+        topicPrefetchJob?.cancel()
+        progressLoaded = false
+        refreshDisplaySettings()
+        loadProvidersLocal()
+        loadProviders()
+        loadLibrary()
+        refreshSearchHistory()
+        when (top) {
+            is BrowseDestination.Search -> {
+                val search = _uiState.value.search
+                if (search.filter.isActive) {
+                    runGlobalFilterSearch(search.query, search.filter)
+                } else if (search.query.isNotBlank()) {
+                    runSearch(search.query, providerScope = false)
+                }
+            }
+            is BrowseDestination.ProviderSearch -> {
+                val query = _uiState.value.psearch.query
+                if (query.isNotBlank()) runSearch(query, providerScope = true)
+            }
+            else -> Unit
+        }
+    }
+
 
     // ---- search (global + provider; 300 ms dual debounce, token guards) ----
 
