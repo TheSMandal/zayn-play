@@ -15,10 +15,10 @@ const check = (name, ok) => { if (ok) pass++; else { fail++; console.log('FAIL',
 
 // Title lane bounds: one probe in a feed, short budgets, permit
 // wait inside the timeout.
-check('feed title lane is one-wide', te.includes('feedTitleSemaphore = Semaphore(1)'));
+check('feed title lane is two-wide (v2.8.9)', te.includes('feedTitleSemaphore = Semaphore(2)'));
 check('no 85s/45s probe budgets', !te.includes('85_000L') && !te.includes('ATTEMPT_TIMEOUT_MS = 45_000L'));
-check('priority/background budgets 40s/15s',
-  te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 15_000L'));
+check('priority/background budgets 40s/25s (v2.8.9)',
+  te.includes('PRIORITY_ATTEMPT_TIMEOUT_MS = 40_000L') && te.includes('ATTEMPT_TIMEOUT_MS = 25_000L'));
 check('timeout outside semaphores',
   te.indexOf('withTimeoutOrNull(timeoutMs)') < te.indexOf('feedTitleSemaphore.withPermit') &&
   te.indexOf('withTimeoutOrNull(timeoutMs)') < te.indexOf('sharedSemaphore.withPermit { fetchOnce() }'));
@@ -60,8 +60,8 @@ check('silent refresh keeps selected tab', hvm.includes('silentApplySeq') &&
 
 // Poster paint path untouched by enrichment/update.
 check('home card poster from item.poster', hs.includes('PosterImage(') && hs.includes('item.poster'));
-check('version name production 2.8.8',
-  read('app/build.gradle.kts').includes('versionName = "2.8.8"'));
+check('version name production 2.8.9',
+  read('app/build.gradle.kts').includes('versionName = "2.8.9"'));
 
 console.log(`poster-regression checks: ${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
