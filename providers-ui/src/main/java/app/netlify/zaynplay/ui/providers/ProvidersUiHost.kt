@@ -56,7 +56,15 @@ fun ProvidersScreen(viewModel: ProvidersViewModel) {
 
     val dest = state.backStack.lastOrNull()
     if (dest == null) {
-        Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush()))
+        // (instant-fix) An empty stack must never paint a
+        // theme-background-only blank screen (black in Dark,
+        // white in Light) if this host becomes visible before
+        // navigateAsRoot lands or after goHome/goSettings
+        // cleared the stack: restore the List root at once.
+        LaunchedEffect(Unit) { viewModel.navigateAsRoot(ProvidersDestination.List) }
+        Box(modifier = Modifier.fillMaxSize().background(pal.gradientBgBrush())) {
+            ProvidersListScreen(pal, viewModel)
+        }
         return
     }
 
