@@ -95,10 +95,16 @@ class TitleEnricher(
         // shared dispatcher/per-host budget and foreground
         // details/play never completed. 4 keeps healing moving
         // (a blank-title feed still heals, just behind the user).
-        private const val CONCURRENCY = 2 // (v2.1.92) 4 flooded play/details (owner log)
+        // (repo-fix round, owner 22:15) 2 -> 4: poster painted
+        // while its real name waited minutes behind a 2-wide
+        // queue of up-to-20 s probes. Foreground safety is now
+        // structural (park + cancel-in-flight on details/play/
+        // feed, v2.6.3) and the per-host HTTP cap stays 5, so 4
+        // heals names ~2x faster without competing with a tap.
+        private const val CONCURRENCY = 4
         /** The one shared budget both instances drain through. */
         private val sharedSemaphore = Semaphore(CONCURRENCY)
-        private const val ATTEMPT_TIMEOUT_MS = 20_000L
+        private const val ATTEMPT_TIMEOUT_MS = 12_000L
         /** Drain in chunks so a newer screen's blanks (enqueued at
          * the front) are not stuck behind a previous provider's
          * whole feed. */
@@ -318,7 +324,17 @@ class TitleEnricher(
                     item.title.trim().equals("null", ignoreCase = true)
                 val blankPoster = item.poster.isBlank() ||
                     item.poster.trim().equals("null", ignoreCase = true)
-                if ((blankTitle || blankPoster) &&
+                // (repo-fix round) Already queued/in-flight/
+                // resting/cooling blanks must not consume the 96
+                // scan cap: the old scan stopped at the first 96
+                // blanks even when all were already queued, so
+                // blank #97+ on a big feed was never enqueued
+                // until a later derive happened to re-present it.
+                val alreadyKnown = pending.containsKey(item.id) ||
+                    item.id in inFlight ||
+                    (lastAttemptAt[item.id]?.let { now - it < RETRY_WINDOW_MS } == true) ||
+                    cooldownKeys(item).any { (cooldownUntil[it] ?: 0L) > now }
+                if ((blankTitle || blankPoster) && !alreadyKnown &&
                     item.url.isNotBlank() && item.providerName.isNotBlank() &&
                     seenBlank.add(item.id.ifBlank { "${item.providerName}|${item.url}" })
                 ) {
