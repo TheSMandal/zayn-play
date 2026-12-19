@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml"><img src="https://github.com/TheSMandal/zayn-play/actions/workflows/build-apk.yml/badge.svg" alt="Build status" /></a>
-  <img src="https://img.shields.io/badge/version-2.8.7-00C2A8.svg" alt="Version 2.8.7" />
+  <img src="https://img.shields.io/badge/version-2.8.8-00C2A8.svg" alt="Version 2.8.8" />
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B-green.svg" alt="Android 8.0+" />
 </p>
@@ -103,6 +103,15 @@ with the same certificate — verify a download before installing:
 Only install APKs from this repository's Releases page or the
 official website, and check the hash matches the release notes.
 
+## What's new in v2.8.8
+
+- Faster, smoother loading everywhere: Home posters and titles,
+  provider switching, Details, search and downloads start sooner.
+- Providers and repository loading are more reliable, and
+  provider updates now apply quietly in the background.
+- Smaller, lighter app with the same design and features.
+- Stability and bug fixes.
+
 ## What's new in v2.8.7
 
 - Performance, stability and security improvements.
@@ -112,122 +121,4 @@ official website, and check the hash matches the release notes.
 
 - Scheduled maintenance, bug fixes and improvements.
 
-### v2.8.5
-
-- Scheduled maintenance, bug fixes and improvements.
-
-### v2.8.4
-
-- Scheduled maintenance, bug fixes and improvements.
-
-
-
-### v2.7.0
-
-- New grey theme across the whole app: Dark mode is a
-  grey-to-black gradient and Light mode a white-to-grey
-  gradient, on every screen.
-- New Cinzel wordmark for ZAYN PLAY on Home and as the
-  player watermark (the old Baloo font is removed).
-- Bigger preview TV logo everywhere — app icon, Home,
-  splash, login, signup, update screens and this README —
-  and bigger buttons across the app.
-- Balanced spacing between the wordmark and the provider
-  name under it on Home.
-
-<details>
-<summary><b>Recent highlights</b></summary>
-
-- **v2.6.6** — Faster content, poster and details loading; larger caches.
-- **v2.6.5** — External ASS/SSA and TTML subtitles, subtitle
-  language first, 200% volume/brightness swipes, live edge start.
-- **v2.6.4** — Fast play and removed-provider cleanup.
-
-
-- Fast play: your selected quality (for example 1080p) is
-  searched for first and playback starts as soon as it is
-  found; if it is not available, playback starts from the
-  best lower servers instead — no skip button needed. The remaining
-  servers keep loading in the background while the video
-  plays and appear in the Sources list as they arrive; if
-  the playing server fails, recovery can use them too.
-- Manual server list, explicit server picks and downloads
-  still collect the full list exactly as before.
-- Providers removed from a repository now disappear from
-  the Providers list and Home after the repository refreshes,
-  and older account snapshots cannot bring them back.
-- The Zayn Play UI, theme, login and profiles are unchanged.
-
-- **v2.6.3** — MLSBD captcha works; faster Home feed and
-  play start; DNS answers cached.
-
-- MLSBD works with its own captcha solver: its host now
-  passes through untouched (like the mirror hosts), and
-  the MLSBD plugin loads with the real screen context so
-  its captcha dialog can actually show. No other plugin
-  is affected.
-- Faster Home feed: more sections load in parallel
-  (the per-host request cap is unchanged), and title
-  healing now stops immediately when a feed or playback
-  starts instead of competing with it.
-- Faster play start: direct-file and mirror providers
-  start after a 3-second quiet period instead of 8, a
-  single direct link can start playback after that same
-  quiet period, and the opening count finishes its final
-  sweep in about 0.3 seconds once the video is ready.
-- Faster networking: DNS answers are cached for
-  5 minutes on the main client (as posters already
-  were), the DNS-over-HTTPS bootstrap uses short
-  timeouts and no longer inherits the Cloudflare
-  interceptor, and the HTTP cache returns to the
-  upstream 50 MiB size. Your saved DNS choice is
-  unchanged.
-- **v2.6.2** — StreamPlay and similar providers load
-  again; slow providers such as MLSBD and CineFreak
-  finish their Home feed; 4K / direct-file providers
-  play again.
-- **v2.6.1** — Slow providers get their full time budget;
-  server collection waits for working mirrors; SonyLIV/DRM
-  playback follows the upstream shape; signed links are
-  never fetched before play.
-- **v2.6.0** — Direct-file providers play again: Cloudflare
-  is the default DNS over HTTPS once more; saved DNS choices
-  are never changed.
-
-Full notes for every version:
-[Releases](https://github.com/TheSMandal/zayn-play/releases)
-
-</details>
-
-## Built on CloudStream
-
-Zayn Play uses [CloudStream](https://github.com/recloudstream/cloudstream)'s
-open-source engine — providers, extensions and downloads — behind its own
-design. CloudStream is licensed under GPL-3.0, and so is Zayn Play.
-
-- **Package:** `app.netlify.zaynplay`
-- **Website:** https://zaynplay.netlify.app
-- **Privacy:** [PRIVACY.md](PRIVACY.md)
-
-## Contributing & issues
-
-Found a bug, or want a feature? Open an
-[issue](https://github.com/TheSMandal/zayn-play/issues) with what happened,
-what you expected, and your app version (Settings → About).
-Pull requests are welcome.
-
-## License
-
-Zayn Play is free and open-source software under the
-[**GNU General Public License v3.0**](https://www.gnu.org/licenses/gpl-3.0).
-You are free to use, study, change and share it under the terms of the GPL-3.0.
-
----
-
-<p align="center"><b>DESIGN BY SAMIM</b></p>
-
-<p align="center">
-  <sub>Keywords: Zayn Play, ZaynPlay, Zayn Play APK download, Android streaming app,
-  movies app, web series app, anime app, live TV app, video player, ExoPlayer,
-  Media3, Kotlin, Jetpack Compose.</sub>
-</p>
+Full release history is on the [Releases](https://github.com/TheSMandal/zayn-play/releases) page.
