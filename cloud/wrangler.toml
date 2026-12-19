@@ -24,3 +24,8 @@ database_id = "84e25cea-6284-4312-9c42-f514a01a4a4f"
 # the Gmail API (see README-deploy.md step 3b): the Web-application
 # OAuth client id/secret, and the refresh token minted once for
 # zaynplayofficial@gmail.com with scope gmail.send.
+
+# (v2.9.4) CNC title cache prewarm, free-plan bounded
+# (<=40 title fetches/run, see worker.js).
+[triggers]
+crons = ["*/15 * * * *"]
