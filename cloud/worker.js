@@ -780,21 +780,6 @@ async function handleOtpRequest(request, env) {
   }
 
   const now = nowSeconds();
-  // Single D1 query: fetch the (at most one) OTP row for this email.
-  const row = await env.DB.prepare(
-    "SELECT request_count, window_start FROM otp_codes WHERE email = ?",
-  )
-    .bind(email)
-    .first();
-
-  const decision = otpRequestAllowed(
-    row ? row.request_count : 0,
-    row ? row.window_start : 0,
-    now,
-  );
-  if (!decision.allowed) {
-    return errorResponse(429, "rate_limited", "Too many code requests. Please try again later.");
-  }
 
   // 6-digit code from crypto randomness. The plain code lives only in this
   // local variable long enough to hash it and send the email — it is never
@@ -804,35 +789,56 @@ async function handleOtpRequest(request, env) {
   );
   const codeHash = await sha256Hex(code);
 
-  // Single upsert: replaces any previous (unexpired) code for this email.
+  // Atomic rate-limit claim + code replacement in ONE statement. The old
+  // SELECT-then-upsert let N concurrent requests all read the same
+  // request_count, all pass otpRequestAllowed, and all send email. Here the
+  // DO UPDATE ... WHERE guard is evaluated by D1/SQLite together with the
+  // write: inside the hour window the update only happens while
+  // request_count < OTP_MAX_REQUESTS_PER_HOUR, and the counter increments
+  // from the stored value (never from a JS-side snapshot). A rejected
+  // request returns no row and leaves code_hash/attempts untouched, exactly
+  // like the old rate_limited path. Window math matches otpRequestAllowed:
+  // no/expired window (>= 3600s old) resets to count 1 / window_start = now.
   // The purpose is stored on the row so handleOtpVerify can enforce it
   // as defense-in-depth (a login code must never create a user). For
   // signup, the five profile fields are stored alongside, so verify can
   // create the user with them; for login they are stored as NULL, which
   // also clears any stale signup profile left on an earlier row for the
   // same email.
-  await env.DB.prepare(
+  const claimed = await env.DB.prepare(
     `INSERT INTO otp_codes (email, code_hash, purpose, expires_at, attempts, requested_at, request_count, window_start, name, mobile_number, sex, birth_date)
-     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?, ?)
      ON CONFLICT(email) DO UPDATE SET
        code_hash = excluded.code_hash,
        purpose = excluded.purpose,
        expires_at = excluded.expires_at,
        attempts = 0,
        requested_at = excluded.requested_at,
-       request_count = excluded.request_count,
-       window_start = excluded.window_start,
+       request_count = CASE
+         WHEN otp_codes.window_start IS NULL OR ? - otp_codes.window_start >= 3600 THEN 1
+         ELSE otp_codes.request_count + 1 END,
+       window_start = CASE
+         WHEN otp_codes.window_start IS NULL OR ? - otp_codes.window_start >= 3600 THEN ?
+         ELSE otp_codes.window_start END,
        name = excluded.name,
        mobile_number = excluded.mobile_number,
        sex = excluded.sex,
-       birth_date = excluded.birth_date`,
+       birth_date = excluded.birth_date
+     WHERE otp_codes.window_start IS NULL
+        OR ? - otp_codes.window_start >= 3600
+        OR otp_codes.request_count < ?
+     RETURNING request_count`,
   )
-    .bind(email, codeHash, purpose, now + OTP_TTL_SECONDS, now, decision.requestCount, decision.windowStart,
+    .bind(email, codeHash, purpose, now + OTP_TTL_SECONDS, now, now,
       signupProfile ? signupProfile.name : null,
       signupProfile ? signupProfile.mobile_number : null,
       signupProfile ? signupProfile.sex : null,
-      signupProfile ? signupProfile.birth_date : null)
-    .run();
+      signupProfile ? signupProfile.birth_date : null,
+      now, now, now, now, OTP_MAX_REQUESTS_PER_HOUR)
+    .first();
+  if (!claimed) {
+    return errorResponse(429, "rate_limited", "Too many code requests. Please try again later.");
+  }
 
   const mailResult = await sendOtpEmail(email, code, env);
   if (!mailResult.ok) {
@@ -882,6 +888,9 @@ async function handleOtpVerify(request, env) {
   }
 
   const now = nowSeconds();
+  // Pre-read ONLY to classify errors (missing / locked / expired, in the
+  // original order) and to pin the code generation (code_hash) this attempt
+  // belongs to. It authorises nothing: the claim below is authoritative.
   const row = await env.DB.prepare(
     "SELECT code_hash, purpose, expires_at, attempts, name, mobile_number, sex, birth_date FROM otp_codes WHERE email = ?",
   )
@@ -899,54 +908,129 @@ async function handleOtpVerify(request, env) {
     return errorResponse(401, "code_expired", "The code has expired. Please request a new code.");
   }
 
-  const codeHash = await sha256Hex(code);
-  if (!constantTimeEqual(codeHash, row.code_hash)) {
-    // One query: count this failed attempt.
-    await env.DB.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE email = ?")
+  // Atomic attempt claim: ONE guarded UPDATE counts this attempt iff the
+  // same code generation is still current, unexpired, and under the limit.
+  // D1/SQLite applies the WHERE check and the increment together, so at
+  // most OTP_MAX_ATTEMPTS claims can ever succeed per code no matter how
+  // many verifies run concurrently (the old SELECT-check-then-UPDATE let a
+  // parallel batch all pass the attempts check before any increment
+  // landed). Pinning code_hash means a superseded code neither counts
+  // against nor deletes its replacement. A correct code claims an attempt
+  // too; that is invisible on success (the row is consumed below) and
+  // preserves the old boundary: correct on the 5th try succeeds, a 6th try
+  // of any kind is 429.
+  const claimed = await env.DB.prepare(
+    `UPDATE otp_codes SET attempts = attempts + 1
+     WHERE email = ? AND code_hash = ? AND attempts < ? AND expires_at >= ?
+     RETURNING purpose, name, mobile_number, sex, birth_date`,
+  )
+    .bind(email, row.code_hash, OTP_MAX_ATTEMPTS, now)
+    .first();
+  if (!claimed) {
+    // Lost the race: re-read once to classify. Same generation now locked
+    // or expired keeps the original errors; consumed/superseded is the
+    // generic invalid_code.
+    const current = await env.DB.prepare(
+      "SELECT code_hash, expires_at, attempts FROM otp_codes WHERE email = ?",
+    )
       .bind(email)
-      .run();
+      .first();
+    if (current && current.code_hash === row.code_hash && current.attempts >= OTP_MAX_ATTEMPTS) {
+      return errorResponse(429, "too_many_attempts", "Too many incorrect attempts. Please request a new code.");
+    }
+    if (current && current.code_hash === row.code_hash && now > current.expires_at) {
+      return errorResponse(401, "code_expired", "The code has expired. Please request a new code.");
+    }
     return errorResponse(401, "invalid_code", "The code is incorrect or has expired.");
   }
 
-  // Success: for purpose "signup", create the user WITH the five profile
-  // fields stored on the OTP row at request time — the account is created
-  // at verify, not before. For purpose "login", the user MUST already
-  // exist — defense-in-depth against a login code ever creating an
+  const codeHash = await sha256Hex(code);
+  if (!constantTimeEqual(codeHash, row.code_hash)) {
+    // Already counted by the claim above — no second UPDATE.
+    return errorResponse(401, "invalid_code", "The code is incorrect or has expired.");
+  }
+
+  // Success path: for purpose "signup", create the user WITH the five
+  // profile fields stored on the OTP row at request time — the account is
+  // created at verify, not before. For purpose "login", the user MUST
+  // already exist — defense-in-depth against a login code ever creating an
   // account, and a login verify never creates or modifies profile fields.
   // The stored profile is re-validated here: a row with missing/invalid
   // profile data (e.g. requested before this change landed) must not
   // create a half-filled account — the code is discarded and the client
   // requests a fresh one.
   let user = await env.DB.prepare(
-    "SELECT id, email, name, mobile_number, birth_date, photo_key, sex FROM users WHERE email = ?",
+    "SELECT id, email, name, mobile_number, birth_date, photo_key, sex, banned FROM users WHERE email = ?",
   )
     .bind(email)
     .first();
-  if (row.purpose === "login" && !user) {
+  // Ban re-check (the pre-check above can race a ban landing mid-verify):
+  // no session is issued to a now-banned account. The claim already counted
+  // this attempt, so a banned account cannot probe codes for free.
+  if (user && user.banned) {
+    return errorResponse(403, "account_banned", "This account has been banned.");
+  }
+  if (claimed.purpose === "login" && !user) {
     return errorResponse(401, "invalid_code", "The code is incorrect or has expired.");
   }
+  let signupProfile = null;
   if (!user) {
     const validated = validateSignupProfile({
-      name: row.name,
-      mobile_number: row.mobile_number,
-      sex: row.sex,
-      birth_date: row.birth_date,
+      name: claimed.name,
+      mobile_number: claimed.mobile_number,
+      sex: claimed.sex,
+      birth_date: claimed.birth_date,
     });
     if (validated.error) {
-      await env.DB.prepare("DELETE FROM otp_codes WHERE email = ?").bind(email).run();
+      // Discard only this generation — never a replacement code.
+      await env.DB.prepare("DELETE FROM otp_codes WHERE email = ? AND code_hash = ?")
+        .bind(email, row.code_hash)
+        .run();
       return errorResponse(400, "invalid_profile", "Your sign-up details could not be verified — please request a new code.");
     }
-    const p = validated.profile;
-    const id = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO users (id, email, name, mobile_number, birth_date, photo_key, sex, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
-    )
-      .bind(id, email, p.name, p.mobile_number, p.birth_date, p.sex, now)
-      .run();
-    user = { id, email, name: p.name, mobile_number: p.mobile_number, birth_date: p.birth_date, photo_key: null, sex: p.sex };
+    signupProfile = validated.profile;
   }
 
-  await env.DB.prepare("DELETE FROM otp_codes WHERE email = ?").bind(email).run();
+  // Atomic single-use consume: exactly one concurrent verify can delete
+  // this generation and proceed to session issuance; every duplicate gets
+  // the generic invalid_code. (The old unconditional DELETE was a no-op
+  // for losers, who still minted their own session.) If a newer code has
+  // superseded this one, the hash guard leaves the new row untouched.
+  const consumed = await env.DB.prepare(
+    "DELETE FROM otp_codes WHERE email = ? AND code_hash = ? RETURNING email",
+  )
+    .bind(email, row.code_hash)
+    .first();
+  if (!consumed) {
+    return errorResponse(401, "invalid_code", "The code is incorrect or has expired.");
+  }
+
+  if (!user) {
+    // Only the consume winner reaches here, so duplicate signups cannot
+    // both insert. ON CONFLICT(email) DO NOTHING still guards an account
+    // created by another path between the SELECT above and now: fall back
+    // to that row instead of throwing a UNIQUE-constraint 500.
+    const p = signupProfile;
+    user = await env.DB.prepare(
+      `INSERT INTO users (id, email, name, mobile_number, birth_date, photo_key, sex, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+       ON CONFLICT(email) DO NOTHING
+       RETURNING id, email, name, mobile_number, birth_date, photo_key, sex`,
+    )
+      .bind(crypto.randomUUID(), email, p.name, p.mobile_number, p.birth_date, p.sex, now)
+      .first();
+    if (!user) {
+      user = await env.DB.prepare(
+        "SELECT id, email, name, mobile_number, birth_date, photo_key, sex FROM users WHERE email = ?",
+      )
+        .bind(email)
+        .first();
+    }
+    if (!user) {
+      // OTP already consumed (fail-closed): client requests a fresh code.
+      return errorResponse(500, "internal", "Internal server error.");
+    }
+  }
 
   const expiresAt = now + SESSION_TTL_SECONDS;
   const token = await signSessionToken(user.id, expiresAt, env.SESSION_SECRET);
