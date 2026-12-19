@@ -799,17 +799,17 @@ class ZaynEngine(
     )
     private val providerLoadStates = ConcurrentHashMap<String, ProviderLoadInfo>()
     private val providerLoadJobs = ConcurrentHashMap<String, Job>()
-    // (phase3 fresh-account) Cap concurrent provider download+dex
-    // loads at 4, the same bound boot plugin load already uses
-    // (MainActivity bootSem: unbounded load saturated cold start).
-    // A fresh account / All-Providers-ON started up to 16 jobs at
-    // once (restoreProviderPlugins + sequential providerSetOn calls
-    // each launching a background job): 16 .cs3 downloads and dex
-    // loads competing with the first feed/details/posters for CPU,
-    // network and IO threads, so everything felt delayed. Jobs
-    // queue in launch order; restore launches the selected
-    // provider first (below), so the first feed is never last.
-    private val providerLoadGate = Semaphore(4)
+    // Provider download+dex loads: total concurrency 4 (boot
+    // parity; unbounded fresh-account loads saturated cold
+    // start), split 3 background + 1 RESERVED foreground permit.
+    // The plain FIFO Semaphore(4) shape made a provider the user
+    // just tapped queue behind bulk restore/All-ON jobs — the
+    // tap felt stuck while earlier providers downloaded. A
+    // manual single toggle and the selected provider (restore)
+    // take the reserved permit and start at once; bulk work
+    // keeps the other three.
+    private val providerLoadGate = Semaphore(3)
+    private val providerForegroundGate = Semaphore(1)
     private val providerLoadSeq = AtomicLong(0)
     // Per-key generation: every toggle bumps it; a background task
     // (load job, unload job) acts only while its generation is current.
@@ -2318,6 +2318,9 @@ class ZaynEngine(
                             params.str("repoId", ""),
                             params.str("providerName", ""),
                             params.optBoolean("on", false),
+                            // Single manual toggle = foreground;
+                            // All-ON / repo-edit bulk = background.
+                            foreground = params.optBoolean("foreground", false),
                         )
                     }
                 }
@@ -2420,6 +2423,7 @@ class ZaynEngine(
                 // honest "timeout" result. Decision recorded: bound,
                 // not accept. play() gets its own 90 s bound below.
                 "links" -> withTimeout(playBudgetMs(params)) { links(params) }
+                "linksPartial" -> linksPartial(params)
                 // (v1.0.23 D) Background mirror-probe warming (see
                 // warmLinks): fire-and-forget, replies at once.
                 "warmLinks" -> warmLinks(params)
@@ -4105,7 +4109,7 @@ class ZaynEngine(
         providerLoadStates[canonicalProviderKey(repoId, providerName)]
             ?: providerLoadStates["${canonicalRepoId(repoId)}|$providerName"]
 
-    private suspend fun providerSetOn(repoId: String, providerName: String, on: Boolean): JSONObject {
+    private suspend fun providerSetOn(repoId: String, providerName: String, on: Boolean, foreground: Boolean = false): JSONObject {
         // (repo fix §4) Canonicalise the id BEFORE the lock key and
         // every Room write: the caller may pass any id form (hash,
         // bare hex, raw URL, catalogue id). The canonical id is the
@@ -4129,10 +4133,10 @@ class ZaynEngine(
                 .take(128).forEach { providerLoadStates.remove(it.key) }
         }
         val lock = providerSetOnLocks.getOrPut(key) { Mutex() }
-        return lock.withLock { providerSetOnLocked(canonicalId, providerName, on, key) }
+        return lock.withLock { providerSetOnLocked(canonicalId, providerName, on, key, foreground) }
     }
 
-    private suspend fun providerSetOnLocked(repoId: String, providerName: String, on: Boolean, key: String): JSONObject {
+    private suspend fun providerSetOnLocked(repoId: String, providerName: String, on: Boolean, key: String, foreground: Boolean = false): JSONObject {
         val repo = findRepo(repoId) ?: return err("repo_not_found", "Repository not found")
         if (on && repoId(repo.url) in store.hiddenRepoIds()) return err("repo_not_found", "Repository not found")
         // Identify the plugin WITHOUT a network fetch when it is already
@@ -4318,7 +4322,7 @@ class ZaynEngine(
         }
         val loadState: String
         if (on) {
-            startProviderLoadJob(repo, repoId, canonicalName, key, gen, writtenKeys)
+            startProviderLoadJob(repo, repoId, canonicalName, key, gen, writtenKeys, foreground)
             loadState = "downloading"
         } else {
             // No load job for OFF: mark the key idle (clearing any stale
@@ -4459,18 +4463,20 @@ class ZaynEngine(
         key: String,
         gen: Long,
         writtenKeys: List<String>,
+        foreground: Boolean = false,
     ) {
         val myId = providerLoadSeq.incrementAndGet()
         val info = ProviderLoadInfo("downloading", null, null, null, myId)
         providerLoadStates[key] = info
         val job = bridgeScope.launch {
             try {
-                // (phase3) Queue for a load permit BEFORE the job
-                // budget starts: time spent queued behind other
-                // providers is not this provider's load time, and
-                // must not eat its 100 s budget. A superseding
-                // toggle cancels the wait like any other phase.
-                providerLoadGate.withPermit {
+                // Queue for a load permit BEFORE the job budget
+                // starts: queued time is not this provider's load
+                // time. Foreground (manual toggle / selected
+                // provider) takes the reserved permit, never the
+                // bulk queue. A superseding toggle cancels the
+                // wait like any other phase.
+                (if (foreground) providerForegroundGate else providerLoadGate).withPermit {
                     // (repo fix §3) The job's own budget: a pathological load
                     // fails honestly instead of running past the UI's patience.
                     withTimeout(100_000) {
@@ -7011,6 +7017,10 @@ class ZaynEngine(
         cacheKey: String = "",
         liveSubs: MutableList<SubtitleFile> =
             java.util.Collections.synchronizedList(mutableListOf()),
+        // Download-options streaming: snapshot of links in hand
+        // as they arrive, so the sheet paints usable servers
+        // immediately instead of after full collection/grace.
+        onSnapshot: ((List<ExtractorLink>) -> Unit)? = null,
         callback: (ExtractorLink) -> Unit,
     ): EarlyLoadLinksResult {
         // Callback gate: closed before EVERY return path, so a late
@@ -7069,6 +7079,7 @@ class ZaynEngine(
                 if (playableCount > lastDistinctCount) {
                     lastDistinctCount = playableCount
                     lastNewLinkAtMs = System.currentTimeMillis()
+                    onSnapshot?.invoke(playable)
                 }
                 if (playableCount > 0) {
                     val now = System.currentTimeMillis()
@@ -7336,11 +7347,12 @@ class ZaynEngine(
         background: Boolean = false,
         bypassLinksCache: Boolean = false,
         fastPlay: Boolean = false,
+        onSnapshot: ((List<ExtractorLink>) -> Unit)? = null,
     ): Pair<ResolvedLinks?, String?> =
         CloudflareKiller.withLinkResolve(
             pluginOwnBypass = isMirrorParams(params),
         ) {
-            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache, fastPlay)
+            resolveLinksInner(params, repoId, graceMs, background, bypassLinksCache, fastPlay, onSnapshot)
         }
 
     private suspend fun resolveLinksInner(
@@ -7350,6 +7362,7 @@ class ZaynEngine(
         background: Boolean = false,
         bypassLinksCache: Boolean = false,
         fastPlay: Boolean = false,
+        onSnapshot: ((List<ExtractorLink>) -> Unit)? = null,
     ): Pair<ResolvedLinks?, String?> {
         // (v2.1.74) Consume the details link-prefetch slot when it
         // matches this resolve; a mismatched/expired slot is
@@ -7702,7 +7715,7 @@ class ZaynEngine(
                 // (v0.2.9) Fix C: loadLinks now returns its cause.
                 if (!skipDirectLoadLinks) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val linksResult = early.result
                     if (linksResult.ok) {
                         loadLinksOk = true
@@ -7755,7 +7768,7 @@ class ZaynEngine(
                 withTimeout(legMs()) {
                     if (!skipDirectLoadLinks) {
                         loadLinksAttempts++
-                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
+                        val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                         val retryResult = early.result
                         if (retryResult.ok) {
                             loadLinksOk = true
@@ -7787,7 +7800,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -7896,7 +7909,7 @@ class ZaynEngine(
                     try {
                         withTimeout(legMs()) {
                             loadLinksAttempts++
-                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = retrySubs) { l -> retryLinks += l }
+                            val early = loadLinksEarly(api, freshData, retryLinks, { s -> retrySubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = retrySubs, onSnapshot = onSnapshot) { l -> retryLinks += l }
                             val retryResult = early.result
                             if (retryResult.ok && retryLinks.isNotEmpty()) {
                                 synchronized(foundLinks) {
@@ -7947,7 +7960,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, dataForLinks, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val rawResult = early.result
                     if (rawResult.ok) {
                         loadLinksOk = true
@@ -7982,7 +7995,7 @@ class ZaynEngine(
             try {
                 withTimeout(legMs()) {
                     loadLinksAttempts++
-                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs) { l -> foundLinks += l }
+                    val early = loadLinksEarly(api, pageUrl, foundLinks, { s -> foundSubs += s }, graceMs, mirror, fastPlay, providerName, linksCacheKey, liveSubs = foundSubs, onSnapshot = onSnapshot) { l -> foundLinks += l }
                     val pageResult = early.result
                     if (pageResult.ok && foundLinks.isNotEmpty()) {
                         loadLinksOk = true
@@ -8339,6 +8352,11 @@ class ZaynEngine(
         val atMs: Long,
     )
     private val manualStash = ConcurrentHashMap<String, ManualStash>()
+
+    // Live download-options snapshots while a streaming links()
+    // resolve is still collecting (see linksPartial).
+    private val liveLinkSnapshots =
+        ConcurrentHashMap<String, List<ExtractorLink>>()
 
     private fun stashKey(params: JSONObject): String = library.progressKey(
         params.str("url", ""), params.str("providerName", ""),
@@ -9623,6 +9641,26 @@ class ZaynEngine(
         }
     }
 
+    /** Options collected so far by a streaming links() resolve.
+     * Source/quality/type only — no ranking/TTFB work; the final
+     * links() reply remains authoritative. */
+    private fun linksPartial(params: JSONObject): JSONObject {
+        val snap = liveLinkSnapshots[stashKey(params)] ?: emptyList()
+        val arr = JSONArray()
+        for ((i, l) in snap.withIndex()) {
+            arr.put(
+                JSONObject()
+                    .put("index", i)
+                    .put("source", l.source)
+                    .put("name", l.name)
+                    .put("quality", l.quality)
+                    .put("qualityLabel", qualityLabel(l.quality))
+                    .put("type", l.type.name),
+            )
+        }
+        return ok(JSONObject().put("links", arr).put("partial", true))
+    }
+
     private suspend fun links(params: JSONObject): JSONObject {
         // (v2.6.4 fast-play) Sources for the CURRENT play serves
         // the live session list — including servers the background
@@ -9638,7 +9676,20 @@ class ZaynEngine(
         }
         // (audit P1 #15) Repo-scoped when the caller sends repoId;
         // blank keeps the global fallback for old callers.
-        val (resolved, reason) = resolveLinks(params, params.str("repoId", "").takeIf { it.isNotBlank() }, graceMs = 3_500L)
+        val streamKey = if (params.optBoolean("streamOptions", false)) {
+            stashKey(params).also { k ->
+                if (liveLinkSnapshots.size > 16) liveLinkSnapshots.clear()
+                liveLinkSnapshots[k] = emptyList()
+            }
+        } else null
+        val (resolved, reason) = resolveLinks(
+            params,
+            params.str("repoId", "").takeIf { it.isNotBlank() },
+            graceMs = 3_500L,
+            onSnapshot = streamKey?.let { k ->
+                { snap: List<ExtractorLink> -> liveLinkSnapshots[k] = snap }
+            },
+        )
         if (resolved == null) {
             return if (reason == "no_data") err("no_data", "This title has no playable data")
             else err("provider_not_found", "Provider not found")
@@ -10670,12 +10721,47 @@ class ZaynEngine(
         val title = params.str("title", "")
         val url = params.str("url", "")
         if (title.isBlank() || url.isBlank()) return err("invalid_input", "Missing title or link")
-        val (resolved, reason) = resolveLinks(params, graceMs = 3_500L)
-        if (resolved == null) {
-            return if (reason == "no_data") err("no_data", "This title has no playable data")
-            else err("provider_not_found", "Provider not found")
+        // Explicit server pick from the download sheet: start
+        // from the exact ranked list the user just saw (fresh
+        // stash, same rule Play uses) instead of resolving
+        // load()+loadLinks+grace a second time. Stale/missing/
+        // mismatched stash falls back to a normal resolve.
+        val wantServerEarly = params.str("server", "")
+        val stash = if (wantServerEarly.isNotBlank()) {
+            manualStash[stashKey(params)]?.takeIf { st ->
+                System.currentTimeMillis() - st.atMs < 90_000L &&
+                    st.ranked.any { it.link.source == wantServerEarly }
+            }
+        } else null
+        val resolved: ResolvedLinks?
+        val rankedAll: List<RankedLink>
+        val liveSnap = if (stash == null && wantServerEarly.isNotBlank()) {
+            liveLinkSnapshots[stashKey(params)]?.takeIf { snap ->
+                snap.any { it.source == wantServerEarly && isPlausiblyPlayable(it) }
+            }
+        } else null
+        if (stash != null) {
+            EngineLogger.log("bridge", "downloadStart reusing sheet stash links=${stash.ranked.size}")
+            resolved = stash.resolved
+            rankedAll = stash.ranked
+        } else if (liveSnap != null) {
+            // Early confirm from streamed options: start from
+            // the links already in hand, no second resolve.
+            EngineLogger.log("bridge", "downloadStart reusing streamed snapshot links=${liveSnap.size}")
+            resolved = null
+            rankedAll = rankLinks(
+                liveSnap, params.str("providerName", ""),
+                mirror = false, measureSpeed = false,
+            )
+        } else {
+            val (r, reason) = resolveLinks(params, graceMs = 3_500L)
+            if (r == null) {
+                return if (reason == "no_data") err("no_data", "This title has no playable data")
+                else err("provider_not_found", "Provider not found")
+            }
+            resolved = r
+            rankedAll = rankLinks(r.links, params.str("providerName", ""), isMirror(r.api, params.str("providerName", "")))
         }
-        val rankedAll = rankLinks(resolved.links, params.str("providerName", ""), isMirror(resolved.api, params.str("providerName", "")))
         if (rankedAll.isEmpty()) return err("no_links", "No downloadable links found")
         // (v2.1.38) Explicit server choice (movie download sheet):
         // honour it exactly — if that server has no downloadable
@@ -11334,7 +11420,15 @@ class ZaynEngine(
                     val gen = providerLoadGen.getOrPut(key) { AtomicLong(0) }.incrementAndGet()
                     cancelProviderLoad(key)
                     EngineLogger.log("bridge", "restore install ON provider $name")
-                    startProviderLoadJob(repo, rid, name, key, gen, listOf("$rid|$name"))
+                    // Selected provider = foreground permit; a
+                    // blank savedProvider (brand-new account)
+                    // makes the first ON provider foreground.
+                    val isForeground = if (selectedKey.isNotBlank()) {
+                        "$rid|$name" == selectedKey
+                    } else {
+                        started.size == 1
+                    }
+                    startProviderLoadJob(repo, rid, name, key, gen, listOf("$rid|$name"), isForeground)
                 }
             } catch (e: CancellationException) {
                 throw e
